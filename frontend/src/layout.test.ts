@@ -210,3 +210,38 @@ describe('layoutNodes with a parallel fan-out (naru task 2868)', () => {
     })
   })
 })
+
+describe('layoutNodes with a join input order (naru task 2882)', () => {
+  // 1 fans out to 2 and 3 with no order of its own; both feed join 4. Frame
+  // order puts 2 above 3, so only the join's input order can flip them.
+  const frames = [1, 2, 3, 4].map((id) => frame(id))
+  it('lines the branches up with the join inputs where nothing else decides', () => {
+    const flipped = layoutNodes(
+      frames,
+      [edge(1, 2), edge(1, 3), { from: 2, to: 4, inOrder: 1 }, { from: 3, to: 4, inOrder: 0 }],
+      'horizontal',
+    )
+    expect(flipped.get(3)!.y).toBeLessThan(flipped.get(2)!.y)
+    const straight = layoutNodes(
+      frames,
+      [edge(1, 2), edge(1, 3), { from: 2, to: 4, inOrder: 0 }, { from: 3, to: 4, inOrder: 1 }],
+      'horizontal',
+    )
+    expect(straight.get(2)!.y).toBeLessThan(straight.get(3)!.y)
+  })
+  it("lets a parallel's output order win over the join's input order", () => {
+    const pos = layoutNodes(
+      frames,
+      [{ from: 1, to: 2, order: 0 }, { from: 1, to: 3, order: 1 }, { from: 2, to: 4, inOrder: 1 }, { from: 3, to: 4, inOrder: 0 }],
+      'horizontal',
+    )
+    expect(pos.get(2)!.y).toBeLessThan(pos.get(3)!.y)
+  })
+  it('leaves a graph with no join exactly as it was', () => {
+    const plain = [edge(1, 2), edge(1, 3), edge(2, 4), edge(3, 4)]
+    const base = layoutNodes(frames, plain, 'horizontal')
+    const x1 = ORIGIN + W + GAP_LAYER
+    expect(base.get(2)).toEqual({ x: x1, y: ORIGIN })
+    expect(base.get(3)).toEqual({ x: x1, y: ORIGIN + H + GAP_NODE })
+  })
+})

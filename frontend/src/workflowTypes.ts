@@ -7,7 +7,7 @@
 // canvas can refuse a wire with a reason before the round trip.
 
 import type { WorkflowEdge } from './types/WorkflowEdge'
-import { FAILURE_BRANCH } from './workflowConfig'
+import { FAILURE_BRANCH, joinInputOf, joinInputs } from './workflowConfig'
 import type { WorkflowNode } from './types/WorkflowNode'
 import type { WorkflowType } from './types/WorkflowType'
 import type { WorkflowTypeField } from './types/WorkflowTypeField'
@@ -295,6 +295,13 @@ const isShape = (n: WorkflowNode) => n.kind === 'break' || n.kind === 'make'
  *  first handle in DOM order, which is a data pin when the card has any. */
 export const FLOW_IN = 'flow-in'
 export const FLOW_OUT = 'flow-out'
+/** React Flow handle id of a join card's exec-in row for input `label` (naru
+ *  task 2882): the card draws one per input in place of the single arrow. */
+export const joinInHandleId = (label: string) => `join-in:${label}`
+/** The input label inside a join-input handle id, or null for any other handle. */
+export function joinInputOfHandle(handle: string | null | undefined): string | null {
+  return handle && handle.startsWith('join-in:') ? handle.slice('join-in:'.length) : null
+}
 /** Kinds whose exits are all labelled handles (`WorkflowCanvas.tsx::NodeCard`). */
 const LABELLED_EXITS: readonly string[] = ['branch', 'decide', 'switch', 'gate', 'trycatch', 'parallel']
 
@@ -337,11 +344,18 @@ export function edgeHandles(
     const p = n ? effectivePin(n, side, pin, types) : null
     return p === null ? null : pinHandleId(side, p)
   }
+  // An exec edge into a join lands on its input's row: the `to_pin` label, a
+  // legacy edge's null on the first input.
+  const joinHandle =
+    edge.kind === 'exec' && to?.kind === 'join'
+      ? joinInHandleId(joinInputOf(joinInputs(to.config), edge.to_pin) ?? '')
+      : null
   return {
     sourceHandle: onPin(from, edge.from_pin)
       ? pinHandle(from, 'out', edge.from_pin)
       : (edge.branch ?? (labelled ? null : FLOW_OUT)),
-    targetHandle: onPin(to, edge.to_pin) || failureIntoPin ? pinHandle(to, 'in', edge.to_pin) : FLOW_IN,
+    targetHandle:
+      joinHandle ?? (onPin(to, edge.to_pin) || failureIntoPin ? pinHandle(to, 'in', edge.to_pin) : FLOW_IN),
   }
 }
 
@@ -363,6 +377,22 @@ export function execOutputTaken(
       (from.kind === 'break' ? e.from_pin === fromPin : (e.branch ?? null) === branch),
   )
 }
+
+/** Whether an exec edge already enters the join input a new exec wire would
+ *  land on (naru task 2882): one exec edge per input, a legacy edge with no
+ *  `to_pin` counting against the first. */
+export function joinInputTaken(
+  edges: readonly Pick<WorkflowEdge, 'to_node' | 'kind' | 'to_pin'>[],
+  target: WorkflowNode,
+  toPin: string | null,
+): boolean {
+  if (target.kind !== 'join') return false
+  const inputs = joinInputs(target.config)
+  const want = joinInputOf(inputs, toPin)
+  return edges.some((e) => e.kind === 'exec' && e.to_node === target.id && joinInputOf(inputs, e.to_pin) === want)
+}
+
+export const INPUT_TAKEN_MESSAGE = 'This input already has a connection. Add an input to the Join.'
 
 export const OUTPUT_TAKEN_MESSAGE = 'This output already has a connection. Add a Parallel node to fan out.'
 

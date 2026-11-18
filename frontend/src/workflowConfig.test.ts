@@ -25,6 +25,10 @@ import {
   parallelEdgeOrder,
   parallelOutputs,
   usedOutputLabels,
+  joinEdgeOrder,
+  joinInputOf,
+  joinInputs,
+  usedInputLabels,
 } from './workflowConfig'
 import type { WorkflowNodeKind } from './types/WorkflowNodeKind'
 
@@ -395,12 +399,12 @@ describe('foreach node (naru task 1988)', () => {
 })
 
 describe('parallel / join nodes (naru task 1989)', () => {
-  it('are in the palette with an empty config', () => {
+  it('are in the palette with their default labels', () => {
     for (const k of ['parallel', 'join'] as const) {
       expect(kinds).toContain(k)
       expect(hasInput(k)).toBe(true)
       expect(hasOutput(k)).toBe(true)
-      expect(defaultConfig(k)).toEqual(k === 'parallel' ? { outputs: ['1', '2'] } : {})
+      expect(defaultConfig(k)).toEqual(k === 'parallel' ? { outputs: ['1', '2'] } : { inputs: ['1', '2'] })
       expect(buildConfig(k, draftFromConfig(k, defaultConfig(k))).config).toEqual(defaultConfig(k))
     }
   })
@@ -876,5 +880,38 @@ describe('hook trigger and reply output (naru task 1639)', () => {
   it('refuses an unknown decision', () => {
     const d = { ...draftFromConfig('output', { target: 'reply' }), reply_decision: 'deny' }
     expect(buildConfig('output', d).error).toBeTruthy()
+  })
+})
+
+describe('join inputs (naru task 2882)', () => {
+  it('reads the labels, defaulting a config without any to 1 and 2', () => {
+    expect(joinInputs({ inputs: ['a', 'b', 'c'] })).toEqual(['a', 'b', 'c'])
+    expect(joinInputs({})).toEqual(['1', '2'])
+  })
+  it('a draft keeps the inputs through a save', () => {
+    const config = { inputs: ['1', '2', '3'] }
+    expect(buildConfig('join', draftFromConfig('join', config)).config).toEqual(config)
+    expect(buildConfig('join', draftFromConfig('join', {})).config).toEqual({ inputs: ['1', '2'] })
+  })
+  it('an edge with no (or an unknown) to_pin lands on the first input', () => {
+    expect(joinInputOf(['a', 'b'], 'b')).toBe('b')
+    expect(joinInputOf(['a', 'b'], null)).toBe('a')
+    expect(joinInputOf(['a', 'b'], 'zz')).toBe('a')
+    expect(joinInputOf([], null)).toBeNull()
+  })
+  it('counts exec edges into the join as using their input', () => {
+    const e = (kind: string, to_pin: string | null, to_node = 7) => ({ to_node, kind, to_pin })
+    expect([...usedInputLabels([e('exec', null)], 7, ['a', 'b', 'c'])]).toEqual(['a'])
+    expect([...usedInputLabels([e('exec', 'b'), e('data', 'c'), e('exec', 'c', 8)], 7, ['a', 'b', 'c'])]).toEqual(['b'])
+  })
+  it('lets an input go by the same rule as an output', () => {
+    expect(canRemoveOutput(['1', '2', '3'], new Set(['1']), '3')).toBe(true)
+    expect(canRemoveOutput(['1', '2', '3'], new Set(['3']), '3')).toBe(false)
+    expect(canRemoveOutput(['1', '2'], new Set<string>(), '2')).toBe(false)
+  })
+  it('orders an edge into a join by its input, and no other edge', () => {
+    expect(joinEdgeOrder('join', { inputs: ['a', 'b'] }, 'b')).toBe(1)
+    expect(joinEdgeOrder('join', { inputs: ['a', 'b'] }, null)).toBe(0)
+    expect(joinEdgeOrder('cli', {}, 'b')).toBeUndefined()
   })
 })

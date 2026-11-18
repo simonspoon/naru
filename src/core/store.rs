@@ -1649,6 +1649,12 @@ const MIGRATIONS: &[&str] = &[
     // this entry (parallel outputs labelled, multi-edge outputs given a
     // parallel node of their own).
     "SELECT 'task 2868: parallel fan-out normalisation';",
+    // Naru task 2882: a `join` node has an exec input pin per incoming edge
+    // (config `inputs`) and the order of its result is the order of those
+    // inputs. The SQL is a no-op: the work is
+    // `normalize_all_workflow_join_inputs`, run by `migrate` right after this
+    // entry (each join's incoming edges named an input, in edge-id order).
+    "SELECT 'task 2882: join input normalisation';",
 ];
 
 /// Selects full task rows including the derived `blocked` flag.
@@ -6163,7 +6169,7 @@ impl Store {
         }
         let base = validate_workflow_name(&file.workflow.name)?;
         self.ensure_script_project(project_id)?;
-        let (new_id, final_name, fanout) = self.immediate(|s| {
+        let (new_id, final_name, fanout, joins) = self.immediate(|s| {
             let mut n = 1;
             let name = loop {
                 let cand = match n {
@@ -6227,9 +6233,11 @@ impl Store {
             }
             // A file from before the one-edge rule is rewritten (naru task 2868).
             let fanout = normalize_workflow_fanouts(&s.conn, new_id)?;
+            // So is one whose joins name no input (naru task 2882).
+            let joins = normalize_workflow_join_inputs(&s.conn, new_id)?;
             let actor = s.actor.clone();
             s.record_workflow_revision(new_id, &actor, "import")?;
-            Ok((new_id, name, fanout))
+            Ok((new_id, name, fanout, joins))
         })?;
         if fanout.changed {
             warnings.push(
@@ -6240,6 +6248,16 @@ impl Store {
             );
         }
         for v in &fanout.remaining {
+            warnings.push(format!("node {}: {} (left as it is)", v.node_id, v.reason));
+        }
+        if joins.changed {
+            warnings.push(
+                "the file has join nodes whose incoming edges name no input; each edge was \
+                 given an input of its own, in edge order"
+                    .to_string(),
+            );
+        }
+        for v in &joins.remaining {
             warnings.push(format!("node {}: {} (left as it is)", v.node_id, v.reason));
         }
         let view = self.get_workflow_view(new_id)?;
@@ -7045,6 +7063,43 @@ impl Store {
             from_pin.as_deref().map(str::trim).filter(|p| !p.is_empty()),
             to_pin.as_deref().map(str::trim).filter(|p| !p.is_empty()),
         );
+        // An exec edge into a `join` enters one of its inputs (naru task
+        // 2882): the first free one when it names none.
+        let join_pin: Option<String> = if kind == WorkflowEdgeKind::Exec
+            && to.kind == WorkflowNodeKind::Join
+        {
+            let inputs = super::workflow::join_inputs(&to.config);
+            match to_pin {
+                Some(p) if !inputs.iter().any(|i| i == p) => {
+                    return Err(Error::Validation(format!(
+                        "node {to_node} is a join node; its input {p:?} does not exist (its \
+                         inputs: {})",
+                        inputs.join(", ")
+                    )));
+                }
+                Some(_) => None,
+                None => {
+                    let taken: HashSet<String> = read_workflow_edges(&self.conn, workflow_id)?
+                        .into_iter()
+                        .filter(|e| e.to_node == to_node && e.kind == WorkflowEdgeKind::Exec)
+                        .filter_map(|e| e.to_pin)
+                        .collect();
+                    match inputs.iter().find(|i| !taken.contains(*i)) {
+                        Some(i) => Some(i.clone()),
+                        None => {
+                            return Err(Error::Validation(format!(
+                                "node {to_node} is a join node and every input ({}) already has \
+                                 a connection: add an input to the join (config \"inputs\")",
+                                inputs.join(", ")
+                            )));
+                        }
+                    }
+                }
+            }
+        } else {
+            None
+        };
+        let to_pin = join_pin.as_deref().or(to_pin);
         super::wftypes::check_edge(&from, &to, branch.as_deref(), from_pin, to_pin, &types)
             .map_err(Error::Validation)?;
         if let (WorkflowEdgeKind::Data, Some(pin)) = (kind, to_pin)
@@ -7096,6 +7151,25 @@ impl Store {
                 return Err(Error::Validation(format!(
                     "node {from_node}'s exec output {output:?} already has a connection (edge \
                      {other}); an exec output carries one edge: add a parallel node to fan out"
+                )));
+            }
+        }
+        // A join input carries one exec edge (naru task 2882).
+        if let (WorkflowEdgeKind::Exec, WorkflowNodeKind::Join, Some(pin)) = (kind, to.kind, to_pin)
+        {
+            let other: Option<i64> = self
+                .conn
+                .query_row(
+                    "SELECT id FROM workflow_edges \
+                     WHERE to_node = ?1 AND kind = 'exec' AND to_pin = ?2 ORDER BY id LIMIT 1",
+                    (to_node, pin),
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(other) = other {
+                return Err(Error::Validation(format!(
+                    "node {to_node}'s input {pin:?} already has a connection (edge {other}); a \
+                     join input carries one edge: add an input to the join"
                 )));
             }
         }
@@ -7460,6 +7534,7 @@ impl Store {
         // A snapshot from before the one-edge rule is put back normalised
         // (naru task 2868).
         normalize_workflow_fanouts(&self.conn, id)?;
+        normalize_workflow_join_inputs(&self.conn, id)?;
         Ok(())
     }
 
@@ -14182,6 +14257,18 @@ fn backfill_board_index(conn: &Connection) -> Result<()> {
 /// columns that existed at `user_version` 112 before doing that.
 const FANOUT_MIGRATION: usize = 111;
 
+/// The `MIGRATIONS` index that gives every join's incoming edges an input of
+/// their own (naru task 2882): the SQL is a no-op, the work is
+/// [`normalize_all_workflow_join_inputs`].
+///
+/// WARNING: like [`FANOUT_MIGRATION`], the Rust step reads through
+/// [`read_workflow_nodes`] and [`read_workflow_edges`], which select *today's*
+/// columns. A later migration that adds a column those readers select would
+/// break upgrading a database that is still at index 112 — give this step its
+/// own raw SELECT of the columns that existed at `user_version` 113 before
+/// doing that.
+const JOIN_INPUTS_MIGRATION: usize = 112;
+
 /// One exec output that still breaks the one-edge rule
 /// ([`Store::workflow_fanout_violations`]).
 #[derive(Debug, Clone, PartialEq)]
@@ -14264,6 +14351,69 @@ pub(crate) fn normalize_workflow_fanouts(
     })
 }
 
+/// What [`normalize_workflow_join_inputs`] did to one workflow.
+pub(crate) struct JoinInputsReport {
+    pub changed: bool,
+    /// The joins it left as they were, and why.
+    pub remaining: Vec<super::joins::Violation>,
+}
+
+/// Gives one workflow's join nodes an input per incoming exec edge in place
+/// with raw writes ([`super::joins::plan`]), so each join's result keeps the
+/// order it had. Idempotent. Works on a bare connection like
+/// [`normalize_workflow_fanouts`].
+pub(crate) fn normalize_workflow_join_inputs(
+    conn: &Connection,
+    workflow_id: i64,
+) -> Result<JoinInputsReport> {
+    let nodes = read_workflow_nodes(conn, workflow_id)?;
+    let edges = read_workflow_edges(conn, workflow_id)?;
+    let plan = super::joins::plan(&nodes, &edges);
+    if plan.is_empty() {
+        return Ok(JoinInputsReport {
+            changed: false,
+            remaining: plan.unresolved,
+        });
+    }
+    for (id, config) in &plan.configs {
+        conn.execute(
+            "UPDATE workflow_nodes SET config = ?1, updated_at = datetime('now') WHERE id = ?2",
+            (config.to_string(), id),
+        )?;
+    }
+    for (id, pin) in plan.to_pins.iter() {
+        // OR IGNORE: an identical twin edge would break the unique index.
+        conn.execute(
+            "UPDATE OR IGNORE workflow_edges SET to_pin = ?1 WHERE id = ?2",
+            (pin, id),
+        )?;
+    }
+    Ok(JoinInputsReport {
+        changed: true,
+        remaining: plan.unresolved,
+    })
+}
+
+/// Runs [`normalize_workflow_join_inputs`] over every stored workflow
+/// (built-ins included) inside the migration's transaction, and prints one
+/// stderr line per join it could not normalise.
+fn normalize_all_workflow_join_inputs(conn: &Connection) -> Result<()> {
+    let workflows: Vec<(i64, String)> = {
+        let mut stmt = conn.prepare("SELECT id, name FROM workflows ORDER BY id")?;
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    for (id, name) in workflows {
+        for v in normalize_workflow_join_inputs(conn, id)?.remaining {
+            eprintln!(
+                "naru: migration left workflow {id} ({name}) as it was: node {}: {}",
+                v.node_id, v.reason
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Runs [`normalize_workflow_fanouts`] over every stored workflow (built-ins
 /// included) inside the migration's transaction, and prints one stderr line
 /// per workflow output it could not normalise.
@@ -14302,6 +14452,9 @@ fn migrate(conn: &Connection) -> Result<()> {
             }
             if i == FANOUT_MIGRATION {
                 normalize_all_workflow_fanouts(conn)?;
+            }
+            if i == JOIN_INPUTS_MIGRATION {
+                normalize_all_workflow_join_inputs(conn)?;
             }
             conn.pragma_update(None, "user_version", (i + 1) as i64)?;
         }
@@ -14603,6 +14756,192 @@ mod tests {
         let snap = s.workflow_snapshot(wf).unwrap();
         s.apply_workflow_snapshot(wf, &snap, true).unwrap();
         assert!(s.workflow_fanout_violations().unwrap().is_empty());
+    }
+
+    // ---- join input migration (naru task 2882) ----
+
+    /// Two joins as a pre-rule database holds them: no `inputs` key and plain
+    /// edges, whose ids (not the nodes') set the result order. "Evidence"
+    /// gets five edges, created out of node order; "Proposed + existing" two,
+    /// the proposed one first. Answers the workflow id.
+    fn legacy_joins(s: &mut Store) -> i64 {
+        use WorkflowNodeKind as K;
+        let wf = s.create_workflow(None, "LegacyJoins", None).unwrap().id;
+        let t = fo_node(
+            s,
+            wf,
+            K::Trigger,
+            "T",
+            serde_json::json!({"mode": "manual"}),
+        );
+        let labels: Vec<String> = (1..=7).map(|i| i.to_string()).collect();
+        let fan = fo_node(
+            s,
+            wf,
+            K::Parallel,
+            "Fan",
+            serde_json::json!({"outputs": labels}),
+        );
+        s.create_workflow_edge(wf, t, fan, None).unwrap();
+        let leaves: Vec<i64> = (1..=7)
+            .map(|i| {
+                let title = match i {
+                    6 => "Proposed".to_string(),
+                    7 => "Existing".to_string(),
+                    _ => format!("L{i}"),
+                };
+                let leaf = fo_node(s, wf, K::Cli, &title, cli_cfg(&format!("printf {title}")));
+                s.create_workflow_edge(wf, fan, leaf, Some(i.to_string()))
+                    .unwrap();
+                leaf
+            })
+            .collect();
+        let evidence = fo_node(s, wf, K::Join, "Evidence", serde_json::json!({}));
+        let both = fo_node(s, wf, K::Join, "Proposed + existing", serde_json::json!({}));
+        let k1 = fo_node(s, wf, K::Cli, "K1", cli_cfg("cat"));
+        let k2 = fo_node(s, wf, K::Cli, "K2", cli_cfg("cat"));
+        // The way a pre-rule join is stored: the one `in` pin, no `inputs`.
+        s.conn
+            .execute(
+                "UPDATE workflow_nodes SET config = '{\"pins\":{\"in\":[{\"name\":\"in\",\"ty\":\"any\"}],\"out\":[{\"name\":\"out\",\"ty\":\"list<string>\"}]}}' \
+                 WHERE kind = 'join'",
+                [],
+            )
+            .unwrap();
+        for i in [2, 0, 1, 4, 3] {
+            legacy_edge(s, wf, leaves[i], evidence, None, None);
+        }
+        legacy_edge(s, wf, leaves[5], both, None, None);
+        legacy_edge(s, wf, leaves[6], both, None, None);
+        legacy_edge(s, wf, evidence, k1, None, None);
+        legacy_edge(s, wf, both, k2, None, None);
+        wf
+    }
+
+    fn reopen_before_join_migration(s: Store, path: &std::path::Path) -> Store {
+        s.conn
+            .pragma_update(None, "user_version", JOIN_INPUTS_MIGRATION as i64)
+            .unwrap();
+        drop(s);
+        Store::open(path).unwrap()
+    }
+
+    /// `(to node title, to_pin)` of every exec edge into a join, in edge order.
+    fn join_edge_pins(s: &Store, wf: i64) -> Vec<(String, String)> {
+        let view = s.get_workflow_view(wf).unwrap();
+        view.edges
+            .iter()
+            .filter_map(|e| {
+                let to = view.nodes.iter().find(|n| n.id == e.to_node)?;
+                (to.kind == WorkflowNodeKind::Join).then(|| {
+                    (
+                        to.title.clone(),
+                        e.to_pin.clone().unwrap_or_else(|| "none".into()),
+                    )
+                })
+            })
+            .collect()
+    }
+
+    fn join_steps(run: &WorkflowRun) -> Vec<(String, String)> {
+        let mut v: Vec<_> = run
+            .steps
+            .iter()
+            .filter(|st| st.kind == WorkflowNodeKind::Join)
+            .map(|st| (st.title.clone(), st.output.clone()))
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn the_join_migration_is_pinned_by_index() {
+        assert!(MIGRATIONS[JOIN_INPUTS_MIGRATION].contains("task 2882"));
+    }
+
+    #[test]
+    fn the_migration_gives_each_join_edge_an_input_and_keeps_the_run_result() {
+        use crate::core::workflow::run_workflow;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("m.db");
+        let mut s = Store::open(&path).unwrap();
+        let wf = legacy_joins(&mut s);
+        let st = std::sync::Mutex::new(s);
+        let before = run_workflow(&st, wf, WorkflowTrigger::Manual, "").unwrap();
+        assert_eq!(before.status, WorkflowRunStatus::Succeeded, "{before:?}");
+        let before_joins = join_steps(&before);
+        assert_eq!(
+            before_joins[0],
+            (
+                "Evidence".to_string(),
+                r#"["L3","L1","L2","L5","L4"]"#.to_string()
+            ),
+            "edge-id order: {before_joins:?}"
+        );
+        let s = st.into_inner().unwrap();
+        let s = reopen_before_join_migration(s, &path);
+
+        let pins = |titles: &[&str], pins: &[&str]| -> Vec<(String, String)> {
+            titles
+                .iter()
+                .zip(pins)
+                .map(|(t, p)| (t.to_string(), p.to_string()))
+                .collect()
+        };
+        let mut want = pins(&["Evidence"; 5], &["1", "2", "3", "4", "5"]);
+        want.extend(pins(&["Proposed + existing"; 2], &["1", "2"]));
+        assert_eq!(join_edge_pins(&s, wf), want);
+        let view = s.get_workflow_view(wf).unwrap();
+        let evidence = view.nodes.iter().find(|n| n.title == "Evidence").unwrap();
+        assert_eq!(
+            evidence.config["inputs"],
+            serde_json::json!(["1", "2", "3", "4", "5"])
+        );
+        assert_eq!(evidence.pins.inputs.len(), 5);
+        assert_eq!(evidence.pins.inputs[4].name, "5");
+        // Idempotent: a second pass changes nothing.
+        let again = normalize_workflow_join_inputs(&s.conn, wf).unwrap();
+        assert!(!again.changed && again.remaining.is_empty());
+        assert_eq!(s.get_workflow_view(wf).unwrap(), view);
+
+        let st = std::sync::Mutex::new(s);
+        let after = run_workflow(&st, wf, WorkflowTrigger::Manual, "").unwrap();
+        assert_eq!(after.status, WorkflowRunStatus::Succeeded, "{after:?}");
+        assert_eq!(join_steps(&after), before_joins);
+        assert_eq!(
+            outputs_by_title(&after)
+                .into_iter()
+                .filter(|(t, _)| t.starts_with('K'))
+                .collect::<Vec<_>>(),
+            outputs_by_title(&before)
+                .into_iter()
+                .filter(|(t, _)| t.starts_with('K'))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn import_and_restore_give_a_legacy_joins_edges_inputs() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::open(&dir.path().join("m.db")).unwrap();
+        let wf = legacy_joins(&mut s);
+        assert!(join_edge_pins(&s, wf).iter().all(|(_, p)| p == "none"));
+        let doc = serde_json::to_value(s.export_workflow(wf).unwrap()).unwrap();
+        let imported = s.import_workflow(&doc, None).unwrap();
+        assert!(
+            imported.warnings.iter().any(|w| w.contains("join")),
+            "{:?}",
+            imported.warnings
+        );
+        let pins = join_edge_pins(&s, imported.workflow.id);
+        assert_eq!(pins.len(), 7);
+        assert!(pins.iter().all(|(_, p)| p != "none"), "{pins:?}");
+        // A snapshot with plain edges is put back with inputs.
+        let snap = s.workflow_snapshot(wf).unwrap();
+        s.apply_workflow_snapshot(wf, &snap, true).unwrap();
+        let pins = join_edge_pins(&s, wf);
+        assert!(pins.iter().all(|(_, p)| p != "none"), "{pins:?}");
+        assert_eq!(pins[4], ("Evidence".to_string(), "5".to_string()));
     }
 
     fn rev_node(s: &mut Store, wf: i64, title: &str) -> i64 {
@@ -20362,15 +20701,15 @@ mod tests {
         );
         assert_eq!(
             MIGRATIONS.len(),
-            112,
-            "a fresh db should report user_version 112"
+            113,
+            "a fresh db should report user_version 113"
         );
         let (store, _dir) = temp_store();
         let version: i64 = store
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 112);
+        assert_eq!(version, 113);
     }
 
     /// Naru task 2651: legacy loop reports stored as questions become

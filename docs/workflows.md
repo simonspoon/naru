@@ -55,6 +55,10 @@ Graph rules (`Store`):
   (below). **Data edges are never counted or refused**: any number may leave
   one output pin. A graph written before the rule is rewritten by
   `core::fanout` (see "Fan-out normalisation").
+- **A join input carries one exec edge** (naru task 2882; `validation`): an
+  exec edge into a `join` enters one of its `inputs` (`to_pin`, default the
+  first free one); see the `join` paragraph below. Every other node takes any
+  number of incoming exec edges.
 - An edge leaving a `branch` node **needs** `branch` (`true`/`false`); an edge
   leaving a `decide` node **needs** one of that node's `options` or `fallback`
   (`validation`, naming the options); an edge leaving a `switch` node needs one
@@ -303,13 +307,36 @@ body is one inline step, not a downstream subgraph. Drawn in the amber data
 group colour (`--amber`; board export `#ffb444`); the editor offers a body
 textarea and a per-item timeout field.
 
-**`parallel` and `join`** (naru task 1989, 2868) are the flow pair: a fan-out
-and a gather. `join` takes no config (any key is `validation`); it runs **only
-when every incoming edge is active**, and its output is a JSON array of the
-incoming outputs in edge-id order (pins: `in: any` → `out: list<string>`). If
-any incoming branch was skipped (a branch's other verdict, a skipped upstream,
-a branch stopped by a sibling's failure) the join is `skipped` and the run
-still succeeds; a failed upstream node fails the run as usual.
+**`parallel` and `join`** (naru task 1989, 2868, 2882) are the flow pair: a
+fan-out and a gather. A `join` runs **only when every incoming edge is
+active**, and its output is a JSON array of the incoming outputs (pins: one
+`any` input per label → `out: list<string>`). If any incoming branch was
+skipped (a branch's other verdict, a skipped upstream, a branch stopped by a
+sibling's failure) the join is `skipped` and the run still succeeds; a failed
+upstream node fails the run as usual.
+
+A `join` has a list of **exec inputs** (naru task 2882). Its config is
+`{"inputs": ["lint", "test", "build"]}`: 2 to 32 unique, trimmed, non-empty
+labels of at most 40 characters (the same rules as a `parallel` node's
+`outputs`, minus the reserved `failure`). A missing or empty `inputs` is stored
+as `["1", "2"]`; any other key is `validation`. Each input is an input pin
+(`{"name": <label>, "ty": "any"}`, in order). **Input order sets result
+order**: the output array lists the incoming edges by the position of the input
+each enters, not by edge id and not by which branch finished first. An exec
+edge into a join names its input with `--to-pin <label>` (API `to_pin`); left
+out it takes the first input that has no exec edge. An input carries **one**
+exec edge: a second is `validation` (`node N's input "x" already has a
+connection (edge E); a join input carries one edge: add an input to the join`),
+and so is an unknown label (the message lists the inputs) or no free input for
+an edge that names none (add an input to the join's config first). A
+`--branch failure` edge into a join takes an input like any other exec edge and
+still never satisfies it. A config change that drops an input an exec edge
+enters is `validation` (the pin edit guard: `edge E would no longer type-check:
+… has no In pin "x"`). A join's inputs take exec edges only: a data edge into
+a join is `validation` ("never reads input pin"), and one left in a stored graph
+is reported by the migration and by import, never moved. Only a join limits its
+incoming exec edges: any other node still takes several (the two sides of a
+`branch` may meet again).
 
 `parallel` is **the only way to fan out, and its branches really run
 concurrently** (naru task 2868; the engine, below). Its config is
@@ -331,6 +358,10 @@ naru workflow edge create WF <trigger> <fan>
 naru workflow edge create WF <fan> <lint-node>  --branch lint
 naru workflow edge create WF <fan> <test-node>  --branch test
 naru workflow edge create WF <fan> <build-node> --branch build
+naru workflow node create WF join Gather --config '{"inputs":["lint","test","build"]}'
+naru workflow edge create WF <lint-node>  <gather> --to-pin lint
+naru workflow edge create WF <test-node>  <gather> --to-pin test
+naru workflow edge create WF <build-node> <gather> --to-pin build
 ```
 
 **`retry`** (naru task 1991) wraps one `cli`, `script`, `prompt` or `agent`
@@ -510,7 +541,10 @@ Import (`Store::import_workflow`, one `BEGIN IMMEDIATE` transaction, an
    target handles the failure without anything running from it.
 4. A node with at least one incoming edge runs iff **at least one incoming
    exec edge is active** (a data edge never activates; see "Exec and data"); its **input** is the outputs of its active upstream nodes
-   joined by `"\n"` in **edge-id order**. A node whose incoming edges are all
+   joined by `"\n"` in **edge-id order** (a `join`'s output is instead a JSON
+   array in **input order**: the position of each edge's `to_pin` among the
+   node's `inputs`; an edge naming no known input sorts after them, by edge id;
+   naru task 2882). A node whose incoming edges are all
    inactive is `skipped`. A node with no incoming edges that is not the trigger
    is unreachable, so it is `skipped` too.
 5. A **failed node fails the run** unless it has at least one `failure` edge:
@@ -646,6 +680,30 @@ id, reason; empty once everything is normalised). The same list in SQL, for the
 multi-edge case: `SELECT workflow_id, from_node, IFNULL(branch,''), COUNT(*)
 FROM workflow_edges WHERE kind = 'exec' GROUP BY 1, 2, 3 HAVING COUNT(*) > 1`.
 The engine still runs such a leftover graph sequentially (rule 7).
+
+## Join input normalisation (naru task 2882)
+
+Before join inputs a `join` had one `in` pin and its result was in edge-id
+order. `core::joins::plan` is the one pure function that gives every incoming
+exec edge an input of its own, and it is run (all through
+`store::normalize_workflow_join_inputs`, raw writes) exactly where the fan-out
+normalisation is: once for **every stored workflow, built-ins included**, when a
+database crosses `user_version` 113 (the `MIGRATIONS` entry at index 112, whose
+SQL is a no-op; `migrate` runs the Rust step in the same transaction), by
+`workflow import` (a `warnings` entry when it changed something, and one per
+join it could not fix) and when a snapshot is put back.
+
+The rules: a join whose edges all hold a known, distinct input is never touched
+(whatever its order). Otherwise the join's edges, in edge-id order, each get an
+input — the one they already hold when it is known and not held by an earlier
+edge, else the join's next unused input, else the next free number — and the
+config's `inputs` is rewritten in that same edge order, padded to two, so **the
+result keeps exactly the order it had**. A legacy join (no `inputs` key) with n
+edges becomes inputs `"1"` … `"max(2, n)"`, edge i on input i. A data edge into
+a join no longer feeds it: it is left as it is and reported. A join with more than 32 incoming
+edges is **left as it is** and reported (`naru: migration left workflow <id>
+(<name>) as it was: node <n>: …`); the engine still runs it, its edges naming no
+input sorting by edge id.
 
 ## Claude Code hooks (naru task 1639)
 
@@ -869,7 +927,7 @@ and data edges naming its default pins.
 | `mapfilter` | `list` | `list` → the mapped/filtered list |
 | `foreach` | `list` | `results` → the results list |
 | `parallel`, `delay`, `subworkflow`, `task`, `http`, `notify`, `board` | `in` | `out` → the node's text output |
-| `join` | `in` | `out` (`list<string>`) → the joined list |
+| `join` | one per config `inputs` label (default `1`, `2`) | `out` (`list<string>`) → the joined list, in input order |
 | `retry`, `trycatch` | `input` | `output` → the node's text output |
 | `git` | `input` | `result`, `ok`, `status` → those fields of its output |
 | `file` | `input` | `result`, `path` → those fields |
@@ -1342,7 +1400,20 @@ context kind `workflows`, with the workflow's id and name once one is open.
   second exec wire from a plain exit, a labelled exit, the failure exit or a break
   pin that already has one is refused on the canvas with "This output already has
   a connection. Add a Parallel node to fan out." before any request (the server
-  refuses it too, and its error is shown); data wires are never limited. A trigger has no input
+  refuses it too, and its error is shown); data wires are never limited. **A join card**
+  (naru task 2882) draws one labelled exec-input row per input on its left, in
+  place of a single exec-in arrow, the mirror of a parallel card's output rows
+  (handle id `join-in:<label>`, `workflowTypes.ts::joinInHandleId`). A wire
+  dropped on an input's handle creates the edge with `to_pin` set to that
+  input's label. Each input takes one exec connection
+  (`workflowTypes.ts::joinInputTaken`): a second wire onto a used input is
+  refused on the canvas with "This input already has a connection. Add an input
+  to the Join." before any request (the server refuses it too). "+ input" under
+  the last row appends the next unused number (hidden at 32 inputs); an input's
+  "×" appears only while more than two inputs remain and no exec edge uses it.
+  Both save the node's `config.inputs` and are hidden when the canvas is
+  read-only; the inspector lists the inputs with the same add and remove. A
+  legacy edge with a null `to_pin` is drawn on the first input. A trigger has no input
   handle and an output node no output handle. **Failure exit** (naru task
   2536): every card but a comment and a break/make also has a red **failure**
   source handle — in a row at the card's foot, or as the last labelled row on
@@ -1383,7 +1454,9 @@ context kind `workflows`, with the workflow's id and name once one is open.
   layout** lays the graph out left to right (`layout.ts`) and PATCHes what
   moved; the edges leaving a parallel node carry their output's position, so its
   branches stack one row each in output order (the failure edge last), each chain
-  running left to right into the join, while a graph with no parallel node lays out
+  running left to right into the join; an edge into a join carries its input's
+  position (`inOrder`), which breaks a tie the parallel's output order leaves, so
+  the branches line up with the join's inputs, while a graph with no parallel or join node lays out
   as before. Pan/zoom is remembered per workflow in `localStorage`
   (`boardView.ts`).
 - **Running**: the header's **▶ Run** (with an optional input) posts

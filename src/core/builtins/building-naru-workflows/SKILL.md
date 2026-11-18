@@ -51,7 +51,7 @@ Read each file only at its moment. Per-kind files: config fields, pins, edge lab
 - [branch](nodes/branch.md): yes/no test on text (contains, regex, equals, score_above/below).
 - [switch](nodes/switch.md): many-way split on text; `default` edge.
 - [parallel](nodes/parallel.md): the only fan-out: labelled outputs whose branches run at the same time. An exec output carries one edge.
-- [join](nodes/join.md): wait for every incoming edge, output them as a list.
+- [join](nodes/join.md): wait for every incoming edge (one per input pin), output them as a list in input order.
 - [foreach](nodes/foreach.md): run a bash body once per list item.
 - [mapfilter](nodes/mapfilter.md): map or filter a list in-process.
 

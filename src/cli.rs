@@ -2625,7 +2625,7 @@ CONFIG BY KIND
   mapfilter {\"mode\":\"map|filter\",\"expr\":\"...\"}
   foreach  {\"body\":\"<bash script; item is $1>\",\"timeout_secs\":N (1-3600 per item)} (a failed item stops the rest)
   parallel {\"outputs\":[\"lint\",\"test\"]} (2-32 unique labels, default 1 and 2; the only way to fan out: each edge leaving it uses --branch <label>, and its branches run at once)
-  join     {} (no keys; waits for every incoming edge)
+  join     {\"inputs\":[\"a\",\"b\"]} (2-32 unique labels, default 1 and 2; waits for every incoming edge, one per input, and its result lists them in input order)
   retry    {\"wrap\":{\"kind\":\"cli|script|prompt|agent\",\"config\":{...}},\"attempts\":1-10 (3),\"backoff_ms\":0-60000 (0),\"backoff_factor\":1-10 (1),\"timeout_secs\":N}
   delay    {\"seconds\":0-3600} | {\"until\":\"HH:MM\" or \"YYYY-MM-DDTHH:MM:SSZ\" (UTC)}; exactly one
   trycatch {\"wrap\":{\"kind\":\"cli|script|prompt|agent|notify\",\"config\":{...}},\"timeout_secs\":N} (a failure is caught, not fatal; edges use --branch ok|caught)
@@ -2769,14 +2769,17 @@ enum WorkflowEdgeCmd {
     /// only when the source fails, carrying its error, and wiring one keeps
     /// that failure from failing the run. An exec output carries one edge (a
     /// second is `validation`; to fan out, route the output through a
-    /// `parallel` node, whose labelled outputs run concurrently); data edges
-    /// are not counted.
+    /// `parallel` node, whose labelled outputs run concurrently). An exec edge
+    /// into a `join` node enters one of its inputs (`--to-pin <input>`, default
+    /// the first free one) and an input carries one edge; the inputs' order is
+    /// the order of the join's result. Data edges are not counted.
     #[command(after_help = "\
 EXAMPLES
   naru workflow edge create ambient 1 2
   naru workflow edge create ambient 3 4 --branch true
   naru workflow node create ambient parallel Fan --config '{\"outputs\":[\"lint\",\"test\"]}'
-  naru workflow edge create ambient 5 6 --branch lint")]
+  naru workflow edge create ambient 5 6 --branch lint
+  naru workflow edge create ambient 6 9 --to-pin lint   # into a join's input")]
     Create {
         /// Workflow id or name
         #[arg(value_name = "WORKFLOW", required_unless_present = "workflow")]
@@ -2807,7 +2810,8 @@ EXAMPLES
         #[arg(long, value_name = "PIN")]
         from_pin: Option<String>,
         /// The input pin the edge enters (default: the target's first; a
-        /// make node's pins are its struct's fields)
+        /// make node's pins are its struct's fields; a join's are its inputs,
+        /// default the first free one)
         #[arg(long, value_name = "PIN")]
         to_pin: Option<String>,
         /// A data edge: carries --from-pin's value into --to-pin (both

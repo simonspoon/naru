@@ -20,6 +20,7 @@ pub mod git;
 pub mod guard;
 pub mod hooks;
 pub mod inbox_triage;
+pub mod joins;
 pub mod kb;
 pub mod kb_lookup;
 pub mod library;

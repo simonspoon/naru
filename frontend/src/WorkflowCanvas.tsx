@@ -66,9 +66,12 @@ import {
   kindInfo,
   loadPaletteCollapsed,
   missingValueRows,
+  joinEdgeOrder,
+  joinInputs,
   nextOutputLabel,
   parallelEdgeOrder,
   parallelOutputs,
+  usedInputLabels,
   usedOutputLabels,
   savePaletteCollapsed,
   SWITCH_OPS,
@@ -96,6 +99,10 @@ import {
   edgeHandles,
   effectivePin,
   execOutputTaken,
+  INPUT_TAKEN_MESSAGE,
+  joinInHandleId,
+  joinInputOfHandle,
+  joinInputTaken,
   FLOW_IN,
   FLOW_OUT,
   isList,
@@ -144,6 +151,10 @@ type CardData = {
   /** A label save is in flight: the controls wait for it. */
   outputsBusy: boolean
   onOutputs?: (node: WorkflowNode, outputs: string[]) => void
+  /** A join node's inputs an exec edge still enters, and the handler that
+   *  saves a new input list (absent when the canvas is read-only). */
+  usedInputs: ReadonlySet<string>
+  onInputs?: (node: WorkflowNode, inputs: string[]) => void
 }
 type CardNode = Node<CardData, 'card'>
 
@@ -162,9 +173,12 @@ const BRANCH_FALSE_TOP = `calc((100% - ${DECIDE_ROW + 8}px) * 0.8)`
  *  decided by where the line is dragged from, and a decide node one per option
  *  plus `fallback`. The last run's step state is a ring. */
 function NodeCard({ data, selected }: NodeProps<CardNode>) {
-  const { node, status, handled, types, drag, onPinMenu, gate, gateBusy, gateError, onDecide, outputOpen, onOutput, usedOutputs, outputsBusy, onOutputs } = data
+  const { node, status, handled, types, drag, onPinMenu, gate, gateBusy, gateError, onDecide, outputOpen, onOutput, usedOutputs, outputsBusy, onOutputs, usedInputs, onInputs } = data
   const pressTimer = useRef<number | undefined>(undefined)
-  const typedPins = pinsOf(node, types)
+  const allPins = pinsOf(node, types)
+  // A join's inputs are exec rows of its own, not data pins (naru task 2882).
+  const typedPins = node.kind === 'join' ? { ...allPins, inputs: [] } : allPins
+  const joinIns = node.kind === 'join' ? joinInputs(node.config) : []
   const typedRows = Math.max(typedPins.inputs.length, typedPins.outputs.length)
   const isShape = node.kind === 'break' || node.kind === 'make'
   const failureExit = hasFailureExit(node.kind)
@@ -253,7 +267,7 @@ function NodeCard({ data, selected }: NodeProps<CardNode>) {
       className={`wf-node wf-kind-${node.kind}${selected ? ' selected' : ''} ${stepClass(status)}${handled ? ' step-handled' : ''}`}
       title={status ? `last run: ${status}${handled ? ' (handled)' : ''}` : undefined}
     >
-      {hasInput(node.kind) && !isShape && (
+      {hasInput(node.kind) && !isShape && node.kind !== 'join' && (
         <Handle
           id={FLOW_IN}
           type="target"
@@ -300,6 +314,58 @@ function NodeCard({ data, selected }: NodeProps<CardNode>) {
         >
           output
         </button>
+      )}
+      {node.kind === 'join' && (
+        <div className="wf-join-ins">
+          {joinIns.map((label) => (
+            <div key={label} className="wf-join-in-row">
+              <Handle
+                id={joinInHandleId(label)}
+                type="target"
+                position={Position.Left}
+                className="wf-flow-pin"
+                aria-label={`${label} in`}
+                style={{ top: '50%' }}
+              />
+              <span className="wf-in-label" data-testid={`wf-input-${label}`}>
+                {onInputs && canRemoveOutput(joinIns, usedInputs, label) && (
+                  <button
+                    type="button"
+                    className="wf-out-btn nodrag nopan"
+                    data-testid={`wf-remove-input-${label}`}
+                    disabled={outputsBusy}
+                    aria-label={`Remove input ${label}`}
+                    title="remove this input"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      onInputs(node, joinIns.filter((o) => o !== label))
+                    }}
+                  >
+                    ×
+                  </button>
+                )}
+                {label}
+              </span>
+            </div>
+          ))}
+          {onInputs && joinIns.length < 32 && (
+            <div className="wf-join-in-row">
+              <button
+                type="button"
+                className="wf-in-add nodrag nopan"
+                data-testid="wf-add-input"
+                disabled={outputsBusy}
+                aria-label="Add input"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onInputs(node, [...joinIns, nextOutputLabel(joinIns)])
+                }}
+              >
+                + input
+              </button>
+            </div>
+          )}
+        </div>
       )}
       {node.kind === 'gate' && (
         <>
@@ -1184,6 +1250,44 @@ function NodeInspector({
           <p className="wf-field-hint muted">
             Drag an output&apos;s handle to wire its branch; an output with a connection cannot be removed, and each
             output takes one connection. Save the node after changing its outputs.
+          </p>
+        </>
+      )}
+
+      {node.kind === 'join' && (
+        <>
+          <div className="wf-values">
+            <span className="wf-field-label">inputs (the join waits for every branch)</span>
+            {draft.join_inputs.map((label) => (
+              <div key={label} className="wf-value-row">
+                <input type="text" value={label} readOnly aria-label={`Input ${label}`} />
+                {!readOnly &&
+                  canRemoveOutput(draft.join_inputs, usedInputLabels(edges, node.id, draft.join_inputs), label) && (
+                    <button
+                      type="button"
+                      title="remove"
+                      aria-label={`Remove input ${label}`}
+                      onClick={() =>
+                        set(
+                          'join_inputs',
+                          draft.join_inputs.filter((o) => o !== label),
+                        )
+                      }
+                    >
+                      ×
+                    </button>
+                  )}
+              </div>
+            ))}
+            {!readOnly && draft.join_inputs.length < 32 && (
+              <button type="button" onClick={() => set('join_inputs', [...draft.join_inputs, nextOutputLabel(draft.join_inputs)])}>
+                + input
+              </button>
+            )}
+          </div>
+          <p className="wf-field-hint muted">
+            Drag a branch&apos;s wire onto an input; an input with a connection cannot be removed, and each input
+            takes one connection. Save the node after changing its inputs.
           </p>
         </>
       )}
@@ -2126,6 +2230,13 @@ export function WorkflowCanvas({
       .finally(() => setOutputsBusy(false))
   }
 
+  function setJoinInputs(node: WorkflowNode, inputs: string[]) {
+    setOutputsBusy(true)
+    updateWorkflowNode(node.id, { config: { ...node.config, inputs } })
+      .then(changed, showError)
+      .finally(() => setOutputsBusy(false))
+  }
+
   // The graph the server holds is the truth: re-derive the card nodes from it
   // whenever it or the shown run changes. Selection is deliberately not a
   // dependency (it is read through a ref): a position rebuild on a click would
@@ -2159,6 +2270,8 @@ export function WorkflowCanvas({
           usedOutputs: n.kind === 'parallel' ? usedOutputLabels(view.edges, n.id, parallelOutputs(n.config)) : new Set<string>(),
           outputsBusy,
           onOutputs: readOnly ? undefined : setParallelOutputs,
+          usedInputs: n.kind === 'join' ? usedInputLabels(view.edges, n.id, joinInputs(n.config)) : new Set<string>(),
+          onInputs: readOnly ? undefined : setJoinInputs,
         },
       })),
     )
@@ -2287,6 +2400,13 @@ export function WorkflowCanvas({
       setRefusal(OUTPUT_TAKEN_MESSAGE)
       return
     }
+    // A wire dropped on a join's input row names that input (naru task 2882).
+    // A drop that names no input sends none: the server takes the first free one.
+    const joinIn = target.kind === 'join' && kind === 'exec' ? joinInputOfHandle(c.targetHandle) : null
+    if (joinIn !== null && joinInputTaken(view.edges, target, joinIn)) {
+      setRefusal(INPUT_TAKEN_MESSAGE)
+      return
+    }
     createWorkflowEdge(workflowId, {
       from_node: Number(c.source),
       to_node: Number(c.target),
@@ -2294,6 +2414,7 @@ export function WorkflowCanvas({
       branch,
       ...(fromPin ? { from_pin: fromPin } : {}),
       ...(toPin ? { to_pin: toPin } : {}),
+      ...(joinIn !== null ? { to_pin: joinIn } : {}),
     }).then(changed, showError)
   }
 
@@ -2304,6 +2425,7 @@ export function WorkflowCanvas({
     const n = view.nodes.find((x) => String(x.id) === p.nodeId)
     if (!n || !p.handleType) return
     const side: PinSide = p.handleType === 'source' ? 'out' : 'in'
+    if (joinInputOfHandle(p.handleId) !== null) return setDrag(null)
     const ty = p.handleId === FAILURE_BRANCH ? 'string' : pinType(n, side, pinOfHandle(side, p.handleId), types)
     setDrag(ty === null ? null : { side, ty })
   }
@@ -2374,7 +2496,9 @@ export function WorkflowCanvas({
       view.edges.map((e) => {
         const from = view.nodes.find((n) => n.id === e.from_node)
         const order = from ? parallelEdgeOrder(from.kind, from.config, e.branch) : undefined
-        return { from: e.from_node, to: e.to_node, ...(order !== undefined ? { order } : {}) }
+        const to = view.nodes.find((n) => n.id === e.to_node)
+        const inOrder = to && e.kind === 'exec' ? joinEdgeOrder(to.kind, to.config, e.to_pin) : undefined
+        return { from: e.from_node, to: e.to_node, ...(order !== undefined ? { order } : {}), ...(inOrder !== undefined ? { inOrder } : {}) }
       }),
       'horizontal',
     )

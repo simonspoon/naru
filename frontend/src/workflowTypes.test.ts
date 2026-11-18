@@ -3,7 +3,13 @@ import type { WorkflowNode } from './types/WorkflowNode'
 import type { WorkflowType } from './types/WorkflowType'
 import {
   edgeHandles,
+  INPUT_TAKEN_MESSAGE,
   execOutputTaken,
+  joinInHandleId,
+  joinInputOfHandle,
+  joinInputTaken,
+  mixedWireReason,
+  wireKind,
   pinColorVar,
   pinType,
   pinsConfig,
@@ -299,5 +305,51 @@ describe('parallel exits (naru task 2868)', () => {
     const to = node(5, 'cli', {})
     const h = edgeHandles({ kind: 'exec', branch: '2', from_pin: null, to_pin: null }, par, to, [])
     expect(h.sourceHandle).toBe('2')
+  })
+})
+
+describe('join inputs (naru task 2882)', () => {
+  const join = node(9, 'join', { inputs: ['a', 'b', 'c'] })
+  const cli = node(1, 'cli', {})
+  const exec = (to_pin: string | null, branch: string | null = null) => ({ kind: 'exec' as const, branch, from_pin: null, to_pin })
+
+  it('an exec edge into a join attaches to its to_pin input handle', () => {
+    expect(edgeHandles(exec('b'), cli, join, []).targetHandle).toBe(joinInHandleId('b'))
+  })
+  it('a legacy null or unknown to_pin attaches to the first input', () => {
+    expect(edgeHandles(exec(null), cli, join, []).targetHandle).toBe(joinInHandleId('a'))
+    expect(edgeHandles(exec('zz'), cli, join, []).targetHandle).toBe(joinInHandleId('a'))
+  })
+  it('a failure edge into a join lands on an input too, not a data pin', () => {
+    expect(edgeHandles(exec('c', 'failure'), cli, join, []).targetHandle).toBe(joinInHandleId('c'))
+  })
+  it('any other target keeps its single exec-in arrow', () => {
+    expect(edgeHandles(exec(null), join, cli, []).targetHandle).toBe('flow-in')
+  })
+  it('round-trips a handle id to its label', () => {
+    expect(joinInputOfHandle(joinInHandleId('x:y'))).toBe('x:y')
+    expect(joinInputOfHandle('flow-in')).toBeNull()
+    expect(joinInputOfHandle(null)).toBeNull()
+  })
+  it('refuses a second exec edge into the same input, only', () => {
+    const edges = [{ to_node: 9, kind: 'exec' as const, to_pin: 'a' }]
+    expect(joinInputTaken(edges, join, 'a')).toBe(true)
+    expect(joinInputTaken(edges, join, 'b')).toBe(false)
+    expect(INPUT_TAKEN_MESSAGE).toBe('This input already has a connection. Add an input to the Join.')
+  })
+  it('a legacy null to_pin edge takes the first input', () => {
+    const edges = [{ to_node: 9, kind: 'exec' as const, to_pin: null }]
+    expect(joinInputTaken(edges, join, 'a')).toBe(true)
+    expect(joinInputTaken(edges, join, 'b')).toBe(false)
+  })
+  it('ignores data edges, other targets and non-join targets', () => {
+    expect(joinInputTaken([{ to_node: 9, kind: 'data' as const, to_pin: 'a' }], join, 'a')).toBe(false)
+    expect(joinInputTaken([{ to_node: 8, kind: 'exec' as const, to_pin: 'a' }], join, 'a')).toBe(false)
+    expect(joinInputTaken([{ to_node: 1, kind: 'exec' as const, to_pin: null }], cli, null)).toBe(false)
+  })
+  it('a wire onto a join input is exec; a data pin onto it is refused', () => {
+    expect(wireKind(cli, null, join, null)).toBe('exec')
+    expect(mixedWireReason(cli, null, join, null)).toBeNull()
+    expect(mixedWireReason(cli, 'out', join, null)).toMatch(/data pin to an exec arrow/)
   })
 })

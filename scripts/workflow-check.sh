@@ -481,10 +481,13 @@ run 0 "$NARU" workflow node create FanJoin cli PA --config '{"command":"printf a
 PJA=$(jqs .id)
 run 0 "$NARU" workflow node create FanJoin cli PB --config '{"command":"printf b"}'
 PJB=$(jqs .id)
-run 0 "$NARU" workflow node create FanJoin join Gather
+run 0 "$NARU" workflow node create FanJoin join Gather --config '{"inputs":["a","b","c"]}'
 PJJ=$(jqs .id)
+[ "$(jqs '.pins.in | map(.name) | join(",")')" = "a,b,c" ] || fail "join input pins are its inputs: $STDOUT"
 run 1 "$NARU" workflow node create FanJoin join Bad --config '{"x":1}'
-[ "$(jqe .error.code)" = "validation" ] || fail "join takes no config: validation"
+[ "$(jqe .error.code)" = "validation" ] || fail "join takes only inputs: validation"
+run 1 "$NARU" workflow node create FanJoin join Bad --config '{"inputs":["x"]}'
+[ "$(jqe .error.code)" = "validation" ] || fail "join with one input: validation"
 run 0 "$NARU" workflow edge create FanJoin "$PJT" "$PJP"
 run 0 "$NARU" workflow edge create FanJoin "$PJP" "$PJA" --branch a
 run 0 "$NARU" workflow edge create FanJoin "$PJP" "$PJB" --branch b
@@ -522,14 +525,14 @@ run 0 "$NARU" workflow node create ParTime trigger QT
 QT=$(jqs .id)
 run 0 "$NARU" workflow node create ParTime parallel QP --config '{"outputs":["x","y","z"]}'
 QP=$(jqs .id)
-run 0 "$NARU" workflow node create ParTime join QJ
+run 0 "$NARU" workflow node create ParTime join QJ --config '{"inputs":["x","y","z"]}'
 QJ=$(jqs .id)
 run 0 "$NARU" workflow edge create ParTime "$QT" "$QP"
 for l in x y z; do
   run 0 "$NARU" workflow node create ParTime cli "S$l" --config "{\"command\":\"sleep 2; printf $l\"}"
   QS=$(jqs .id)
   run 0 "$NARU" workflow edge create ParTime "$QP" "$QS" --branch "$l"
-  run 0 "$NARU" workflow edge create ParTime "$QS" "$QJ"
+  run 0 "$NARU" workflow edge create ParTime "$QS" "$QJ" --to-pin "$l"
 done
 PAR_T0=$SECONDS
 run 0 "$NARU" workflow run ParTime
@@ -539,6 +542,51 @@ PAR_ELAPSED=$((SECONDS - PAR_T0))
 [ "$(jqs '.steps[] | select(.title=="QJ") | .output')" = '["x","y","z"]' ] || fail "parallel join order: $STDOUT"
 [ "$(jqs '[.steps[] | select(.title | startswith("S")) | .duration_ms >= 2000] | all')" = "true" ] || fail "each branch ran its full sleep: $STDOUT"
 ok "parallel branches run concurrently: 3 x sleep 2 finished in ${PAR_ELAPSED}s, join output in edge order"
+
+# ---- join inputs set the result order (naru task 2882) ----
+run 0 "$NARU" workflow create JoinPins
+run 0 "$NARU" workflow node create JoinPins trigger JT
+JPT=$(jqs .id)
+run 0 "$NARU" workflow node create JoinPins parallel JP --config '{"outputs":["a","b","c"]}'
+JPP=$(jqs .id)
+run 0 "$NARU" workflow node create JoinPins join JJ --config '{"inputs":["first","second","third"]}'
+JPJ=$(jqs .id)
+run 0 "$NARU" workflow edge create JoinPins "$JPT" "$JPP"
+# the slowest branch feeds the first input, the fastest the last
+run 0 "$NARU" workflow node create JoinPins cli Ja --config '{"command":"sleep 1.2; printf A"}'
+JPA=$(jqs .id)
+run 0 "$NARU" workflow node create JoinPins cli Jb --config '{"command":"sleep 0.6; printf B"}'
+JPB=$(jqs .id)
+run 0 "$NARU" workflow node create JoinPins cli Jc --config '{"command":"printf C"}'
+JPC=$(jqs .id)
+run 0 "$NARU" workflow edge create JoinPins "$JPP" "$JPA" --branch a
+run 0 "$NARU" workflow edge create JoinPins "$JPP" "$JPB" --branch b
+run 0 "$NARU" workflow edge create JoinPins "$JPP" "$JPC" --branch c
+# edges into the join are created third, first, second: pin order is none of them
+run 0 "$NARU" workflow edge create JoinPins "$JPC" "$JPJ" --to-pin third
+[ "$(jqs .to_pin)" = "third" ] || fail "the edge records its input: $STDOUT"
+run 0 "$NARU" workflow edge create JoinPins "$JPA" "$JPJ" --to-pin first
+run 0 "$NARU" workflow edge create JoinPins "$JPB" "$JPJ" --to-pin second
+run 0 "$NARU" workflow run JoinPins
+[ "$(jqs .status)" = "succeeded" ] || fail "join pin run: $STDOUT"
+[ "$(jqs '.steps[] | select(.title=="JJ") | .output')" = '["A","B","C"]' ] || fail "join output follows input order: $STDOUT"
+# an input carries one edge; an unknown input and a full join are refused too
+run 0 "$NARU" workflow node create JoinPins cli JX --config '{"command":"printf x"}'
+JPX=$(jqs .id)
+run 1 "$NARU" workflow edge create JoinPins "$JPX" "$JPJ" --to-pin first
+[ "$(jqe .error.code)" = "validation" ] || fail "an occupied join input: validation: $STDERR"
+case "$(jqe .error.message)" in *'input "first" already has a connection'*"add an input to the join"*) ;; *) fail "occupied input message: $STDERR" ;; esac
+run 1 "$NARU" workflow edge create JoinPins "$JPX" "$JPJ" --to-pin nope
+[ "$(jqe .error.code)" = "validation" ] || fail "an unknown join input: validation: $STDERR"
+run 1 "$NARU" workflow edge create JoinPins "$JPX" "$JPJ"
+[ "$(jqe .error.code)" = "validation" ] || fail "no free join input: validation: $STDERR"
+run 1 "$NARU" workflow node update "$JPJ" --config '{"inputs":["first","second"]}'
+[ "$(jqe .error.code)" = "validation" ] || fail "dropping a used join input: validation: $STDERR"
+# adding an input frees one: an edge naming none takes the first free input
+run 0 "$NARU" workflow node update "$JPJ" --config '{"inputs":["first","second","third","fourth"]}'
+run 0 "$NARU" workflow edge create JoinPins "$JPX" "$JPJ"
+[ "$(jqs .to_pin)" = "fourth" ] || fail "the default input is the first free one: $STDOUT"
+ok "join inputs: the result follows input order (not edge or finish order); an occupied or unknown input, a full join and dropping a used input are validation; the default is the first free input"
 
 # ================= a failing node =================
 

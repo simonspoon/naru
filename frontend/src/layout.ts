@@ -19,7 +19,11 @@ export type LayoutNode = { id: number; w: number; h: number }
 /** `order`, when set, ranks this edge among its source's out-edges (a
  *  parallel node's output order): a layer breaks a barycenter tie by it, so
  *  the branches stack in that order. Edges without one lay out as ever. */
-export type LayoutEdge = { from: number; to: number; order?: number }
+/** `inOrder`, when set (an edge into a join node), ranks this edge among its
+ *  target's in-edges (the join's input order): it breaks a tie on the node the
+ *  edge leaves, after `order` does, so the branches feeding a join line up
+ *  with its inputs. */
+export type LayoutEdge = { from: number; to: number; order?: number; inOrder?: number }
 export type LayoutDirection = 'vertical' | 'horizontal'
 
 const GAP_LAYER = 80 // gap between layers, along the flow (primary) axis
@@ -105,6 +109,8 @@ export function layoutNodes(
   const noteOrder = (id: number, order: number | undefined) => {
     if (order !== undefined) edgeOrder.set(id, Math.min(edgeOrder.get(id) ?? order, order))
   }
+  // The lowest `inOrder` of any edge into a join leaving a node (or dummy).
+  const joinOrder = new Map<number, number>()
   let nextDummy = -1
   for (const e of edges) {
     if (e.from === e.to) continue
@@ -126,6 +132,7 @@ export function layoutNodes(
       noteOrder(dummy, e.order)
       prev = dummy
     }
+    if (e.inOrder !== undefined) joinOrder.set(prev, Math.min(joinOrder.get(prev) ?? e.inOrder, e.inOrder))
     predsOf(e.to).push(prev)
     if (rv === ru + 1) noteOrder(e.to, e.order)
   }
@@ -149,6 +156,7 @@ export function layoutNodes(
       (a, b) =>
         a.key - b.key ||
         (edgeOrder.get(a.id) ?? Infinity) - (edgeOrder.get(b.id) ?? Infinity) ||
+        (joinOrder.get(a.id) ?? Infinity) - (joinOrder.get(b.id) ?? Infinity) ||
         inputOrder.get(a.id)! - inputOrder.get(b.id)!,
     )
     withKeys.forEach(({ id }, i) => {

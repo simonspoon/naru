@@ -232,7 +232,9 @@ pub fn server_pins(kind: WorkflowNodeKind, side: Side) -> &'static [(&'static st
             K::Break | K::Make | K::Comment | K::Variable => &[],
             K::ParseJson => &[("text", "string")],
             K::MapFilter | K::ForEach => &[("list", "any")],
-            K::Parallel | K::Join | K::Delay | K::Gate | K::Subworkflow => IN_ANY,
+            // A join's input pins are its config's `inputs` (naru task 2882).
+            K::Join => &[],
+            K::Parallel | K::Delay | K::Gate | K::Subworkflow => IN_ANY,
             K::Task | K::Http | K::Notify | K::Board => IN_ANY,
             K::Retry | K::Trycatch | K::Git | K::File | K::Memory | K::Verify => INPUT_ANY,
         },
@@ -315,9 +317,13 @@ impl WorkflowNode {
 /// Whether a data edge (naru tasks 2534, 2535) into `node`'s pin `pin`
 /// feeds anything at run time: the kind's input pin ([`stdin_pin`]), the
 /// node's first declared input pin, a prompt's `model`, or a `make` node's
-/// field pin. The engine reads no other input pin, so the store refuses a
-/// data edge into one.
+/// field pin. A `join`'s input pins take exec edges only (naru task 2882).
+/// The engine reads no other input pin, so the store refuses a data edge into
+/// one.
 pub fn data_feeds(node: &WorkflowNode, pin: &str) -> bool {
+    if node.kind == WorkflowNodeKind::Join {
+        return false;
+    }
     node.kind == WorkflowNodeKind::Make
         || stdin_pin(node.kind) == Some(pin)
         || (node.kind == WorkflowNodeKind::Prompt && pin == MODEL_PIN)

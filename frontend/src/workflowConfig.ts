@@ -196,7 +196,7 @@ export function defaultConfig(kind: WorkflowNodeKind, script?: string, agent?: s
     case 'parallel':
       return { outputs: [...PARALLEL_DEFAULT] }
     case 'join':
-      return {}
+      return { inputs: [...JOIN_DEFAULT] }
     case 'delay':
       return { seconds: 5 }
     case 'gate':
@@ -431,6 +431,46 @@ export function parallelOutputs(config: NodeConfig): string[] {
   return Array.isArray(config.outputs) ? own : [...PARALLEL_DEFAULT]
 }
 
+/** A join node's input labels when its config names none (the server reads it
+ *  the same way). */
+const JOIN_DEFAULT = ['1', '2'] as const
+
+/** A join node's input labels, in the order they are drawn. */
+export function joinInputs(config: NodeConfig): string[] {
+  return Array.isArray(config.inputs) ? optionList(config.inputs) : [...JOIN_DEFAULT]
+}
+
+/** The input an exec edge into a join lands on: its `to_pin`, else (a legacy
+ *  edge) the first input. Null when the join has no inputs. */
+export function joinInputOf(inputs: readonly string[], toPin: string | null): string | null {
+  return toPin !== null && inputs.includes(toPin) ? toPin : (inputs[0] ?? null)
+}
+
+/** The layout order of an edge into a join: its input's place among the
+ *  inputs. Undefined for any other target, so a graph with no join lays out as
+ *  ever. */
+export function joinEdgeOrder(kind: WorkflowNodeKind, config: NodeConfig, toPin: string | null): number | undefined {
+  if (kind !== 'join') return undefined
+  const i = joinInputs(config).indexOf(joinInputOf(joinInputs(config), toPin) ?? '')
+  return i < 0 ? undefined : i
+}
+
+/** The inputs of a join node `id` an exec edge enters (a legacy edge with no
+ *  `to_pin` is drawn on the first input, so it uses that). */
+export function usedInputLabels(
+  edges: readonly { to_node: number; kind: string; to_pin: string | null }[],
+  id: number,
+  labels: readonly string[],
+): Set<string> {
+  const used = new Set<string>()
+  for (const e of edges) {
+    if (e.to_node !== id || e.kind !== 'exec') continue
+    const l = joinInputOf(labels, e.to_pin)
+    if (l !== null) used.add(l)
+  }
+  return used
+}
+
 /** The layout order of an edge leaving a parallel node on `branch`: its
  *  label's place among the outputs (a failure edge last). Undefined for any
  *  other source, so the layout of a graph with no parallel node is untouched. */
@@ -563,6 +603,8 @@ export interface ConfigDraft {
   cases: SwitchCase[]
   /** A parallel node's output labels. */
   par_outputs: string[]
+  /** A join node's input labels. */
+  join_inputs: string[]
   threshold: string
   target: string
   log: string
@@ -762,6 +804,7 @@ export function draftFromConfig(kind: WorkflowNodeKind, config: NodeConfig): Con
     options: kind === 'decide' ? optionList(config.options) : [],
     cases: kind === 'switch' ? caseList(config.cases) : [],
     par_outputs: kind === 'parallel' ? parallelOutputs(config) : [],
+    join_inputs: kind === 'join' ? joinInputs(config) : [],
     threshold: str(config, 'threshold'),
     target: str(config, 'target') || 'log',
     log: str(config, 'log'),
@@ -1090,7 +1133,7 @@ export function buildConfig(kind: WorkflowNodeKind, d: ConfigDraft): BuildResult
     case 'parallel':
       return ok({ outputs: d.par_outputs })
     case 'join':
-      return ok({})
+      return ok({ inputs: d.join_inputs })
     case 'delay': {
       if (d.dl_mode === 'until') {
         if (!DELAY_UNTIL.test(d.dl_until.trim())) return bad('until must be HH:MM or 2026-10-17T14:30:00Z (UTC)')

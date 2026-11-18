@@ -141,12 +141,19 @@ pub const PARALLEL_OUTPUTS_MIN: usize = 2;
 pub const PARALLEL_OUTPUTS_MAX: usize = 32;
 const PARALLEL_LABEL_MAX: usize = 40;
 
-/// A `parallel` node's validated, trimmed output labels: 2..=32 unique,
-/// non-empty labels of at most 40 characters, none the failure exit's;
-/// `["1", "2"]` when the config names none.
-fn parallel_labels(raw: Option<&Value>) -> std::result::Result<Vec<String>, String> {
+/// A `parallel` node's output labels or a `join` node's input labels
+/// (`kind` names the node, `key` the config key, `noun` one label):
+/// validated and trimmed, 2..=32 unique, non-empty labels of at most 40
+/// characters (a parallel node's none the failure exit's); `["1", "2"]` when
+/// the config names none.
+fn fan_labels(
+    kind: &str,
+    key: &str,
+    noun: &str,
+    raw: Option<&Value>,
+) -> std::result::Result<Vec<String>, String> {
     let bad = format!(
-        "parallel config: \"outputs\" must be an array of {PARALLEL_OUTPUTS_MIN} to \
+        "{kind} config: \"{key}\" must be an array of {PARALLEL_OUTPUTS_MIN} to \
          {PARALLEL_OUTPUTS_MAX} unique labels like [\"lint\", \"test\"]"
     );
     let items = match raw {
@@ -163,17 +170,17 @@ fn parallel_labels(raw: Option<&Value>) -> std::result::Result<Vec<String>, Stri
         let l = l.trim();
         if l.is_empty() || l.chars().count() > PARALLEL_LABEL_MAX {
             return Err(format!(
-                "parallel config: an output label is 1 to {PARALLEL_LABEL_MAX} characters, got {l:?}"
+                "{kind} config: an {noun} label is 1 to {PARALLEL_LABEL_MAX} characters, got {l:?}"
             ));
         }
-        if l == FAILURE_EXIT {
+        if kind == "parallel" && l == FAILURE_EXIT {
             return Err(format!(
                 "parallel config: an output label may not be {FAILURE_EXIT:?}; that is the \
                  label of the failure exit"
             ));
         }
         if labels.iter().any(|x| x == l) {
-            return Err(format!("parallel config: duplicate output label {l:?}"));
+            return Err(format!("{kind} config: duplicate {noun} label {l:?}"));
         }
         labels.push(l.to_string());
     }
@@ -183,15 +190,27 @@ fn parallel_labels(raw: Option<&Value>) -> std::result::Result<Vec<String>, Stri
     Ok(labels)
 }
 
-/// The output labels of a stored `parallel` config (default `1`, `2`).
-pub fn parallel_outputs(config: &Value) -> Vec<String> {
-    match config.get("outputs").and_then(Value::as_array) {
+/// The labels under `key` of a stored `parallel`/`join` config (default
+/// `1`, `2`).
+fn stored_labels(config: &Value, key: &str) -> Vec<String> {
+    match config.get(key).and_then(Value::as_array) {
         Some(a) => a
             .iter()
             .filter_map(|l| l.as_str().map(String::from))
             .collect(),
         None => vec!["1".into(), "2".into()],
     }
+}
+
+/// The output labels of a stored `parallel` config (default `1`, `2`).
+pub fn parallel_outputs(config: &Value) -> Vec<String> {
+    stored_labels(config, "outputs")
+}
+
+/// The input labels of a stored `join` config (default `1`, `2`), in the
+/// order that sets the order of the join's result (naru task 2882).
+pub fn join_inputs(config: &Value) -> Vec<String> {
+    stored_labels(config, "inputs")
 }
 
 fn required_str<'a>(
@@ -763,26 +782,39 @@ pub fn validate_config(
                 }),
             );
         }
-        WorkflowNodeKind::Parallel | WorkflowNodeKind::Join => {
-            if kind == WorkflowNodeKind::Parallel {
-                only_keys(name, obj, &["outputs"])?;
-                out.insert(
-                    "outputs".into(),
-                    json!(parallel_labels(obj.get("outputs"))?),
-                );
-            } else {
-                only_keys(name, obj, &[])?;
-            }
-            let out_ty = if kind == WorkflowNodeKind::Join {
-                "list<string>"
-            } else {
-                "any"
-            };
+        WorkflowNodeKind::Parallel => {
+            only_keys(name, obj, &["outputs"])?;
+            out.insert(
+                "outputs".into(),
+                json!(fan_labels(
+                    "parallel",
+                    "outputs",
+                    "output",
+                    obj.get("outputs")
+                )?),
+            );
             out.insert(
                 "pins".into(),
                 json!({
                     "in": [{"name": "in", "ty": "any"}],
-                    "out": [{"name": "out", "ty": out_ty}],
+                    "out": [{"name": "out", "ty": "any"}],
+                }),
+            );
+        }
+        WorkflowNodeKind::Join => {
+            only_keys(name, obj, &["inputs"])?;
+            let inputs = fan_labels("join", "inputs", "input", obj.get("inputs"))?;
+            // One input pin per label, in order: the order sets the result's.
+            let pins_in: Vec<Value> = inputs
+                .iter()
+                .map(|l| json!({"name": l, "ty": "any"}))
+                .collect();
+            out.insert("inputs".into(), json!(inputs));
+            out.insert(
+                "pins".into(),
+                json!({
+                    "in": pins_in,
+                    "out": [{"name": "out", "ty": "list<string>"}],
                 }),
             );
         }
@@ -3979,8 +4011,10 @@ fn make_input(view: &WorkflowView, done: &HashMap<i64, Done>, node_id: i64) -> O
     Some(Value::Object(pins).to_string())
 }
 
-/// A `join` node's input: a JSON array of its incoming edges' texts in edge
-/// order, but only when *every* incoming edge is active (naru task 1989);
+/// A `join` node's input: a JSON array of its incoming edges' texts in input
+/// order (the position of each edge's `to_pin` among the node's `inputs`; an
+/// edge naming none sorts after, then edge order, naru task 2882), but only
+/// when *every* incoming edge is active (naru task 1989);
 /// `None` (skipped) when it has none or any branch did not reach it.
 fn join_input(view: &WorkflowView, done: &HashMap<i64, Done>, node_id: i64) -> Option<String> {
     let total = view
@@ -3988,10 +4022,23 @@ fn join_input(view: &WorkflowView, done: &HashMap<i64, Done>, node_id: i64) -> O
         .iter()
         .filter(|e| e.to_node == node_id && e.kind == WorkflowEdgeKind::Exec)
         .count();
-    let edges = active_edges(view, done, node_id);
+    let mut edges = active_edges(view, done, node_id);
     if edges.is_empty() || edges.len() != total {
         return None;
     }
+    let inputs = view
+        .nodes
+        .iter()
+        .find(|n| n.id == node_id)
+        .map(|n| join_inputs(&n.config))
+        .unwrap_or_default();
+    // `active_edges` is in edge order and the sort is stable: ties keep it.
+    edges.sort_by_key(|e| {
+        e.to_pin
+            .as_deref()
+            .and_then(|p| inputs.iter().position(|i| i == p))
+            .unwrap_or(usize::MAX)
+    });
     let texts: Vec<String> = edges.iter().map(|e| edge_text(view, done, e)).collect();
     Some(json!(texts).to_string())
 }
@@ -6608,6 +6655,180 @@ mod tests {
         assert_eq!(run.status, WorkflowRunStatus::Succeeded, "{run:?}");
         let join = run.steps.iter().find(|s| s.title == "Join").unwrap();
         assert_eq!(join.status, WorkflowStepStatus::Skipped);
+    }
+
+    #[test]
+    fn a_join_config_names_its_inputs_and_they_become_its_pins() {
+        use WorkflowNodeKind as K;
+        let c = validate_config(K::Join, &json!({"inputs": [" a ", "b", "c"]})).unwrap();
+        assert_eq!(c["inputs"], json!(["a", "b", "c"]));
+        assert_eq!(c["pins"]["in"][2], json!({"name": "c", "ty": "any"}));
+        assert_eq!(c["pins"]["out"][0]["ty"], "list<string>");
+        assert_eq!(
+            validate_config(K::Join, &json!({})).unwrap()["inputs"],
+            json!(["1", "2"])
+        );
+        assert_eq!(join_inputs(&json!({})), ["1", "2"]);
+        for bad in [
+            json!({"inputs": ["a"]}),
+            json!({"inputs": ["a", "a"]}),
+            json!({"inputs": ["a", " "]}),
+            json!({"inputs": "a"}),
+            json!({"inputs": (0..33).map(|i| i.to_string()).collect::<Vec<_>>()}),
+            json!({"outputs": ["a", "b"]}),
+        ] {
+            let e = validate_config(K::Join, &bad).unwrap_err();
+            assert!(e.contains("join") || e.contains("unknown key"), "{e}");
+        }
+        // A failure exit's label is fine for an input.
+        assert!(validate_config(K::Join, &json!({"inputs": ["failure", "b"]})).is_ok());
+    }
+
+    #[test]
+    fn a_join_orders_its_result_by_input_not_by_edge_id_or_finish_time() {
+        use WorkflowNodeKind as K;
+        let (st, _d) = store();
+        let wf = st.with(|s| {
+            let wf = s.create_workflow(None, "JoinOrder", None).unwrap().id;
+            let t = node(s, wf, K::Trigger, "T", json!({"mode": "manual"}));
+            // The slowest branch is the first input, the fastest the last.
+            let a = node(s, wf, K::Cli, "A", cli("sleep 0.6; printf a"));
+            let b = node(s, wf, K::Cli, "B", cli("sleep 0.3; printf b"));
+            let c = node(s, wf, K::Cli, "C", cli("printf c"));
+            fan(s, wf, t, &[a, b, c]);
+            let j = node(
+                s,
+                wf,
+                K::Join,
+                "Join",
+                json!({"inputs": ["first", "second", "third"]}),
+            );
+            // Edge ids run third, first, second: pin order is none of them.
+            for (n, pin) in [(c, "third"), (a, "first"), (b, "second")] {
+                s.create_workflow_edge_pins(wf, n, j, None, None, Some(pin.into()))
+                    .unwrap();
+            }
+            wf
+        });
+        let run = run_workflow(&st, wf, WorkflowTrigger::Manual, "").unwrap();
+        assert_eq!(run.status, WorkflowRunStatus::Succeeded, "{run:?}");
+        assert_eq!(step(&run, "Join").output, r#"["a","b","c"]"#);
+    }
+
+    #[test]
+    fn a_join_input_carries_one_edge_and_the_default_is_the_first_free_one() {
+        use WorkflowNodeKind as K;
+        let (st, _d) = store();
+        st.with(|s| {
+            let wf = s.create_workflow(None, "JoinPins", None).unwrap().id;
+            let a = node(s, wf, K::Cli, "A", cli("true"));
+            let b = node(s, wf, K::Cli, "B", cli("true"));
+            let c = node(s, wf, K::Cli, "C", cli("true"));
+            let j = node(s, wf, K::Join, "J", json!({"inputs": ["x", "y"]}));
+            let pinned = |s: &mut Store, from, pin: Option<&str>| {
+                s.create_workflow_edge_pins(wf, from, j, None, None, pin.map(String::from))
+            };
+            // Naming "y" first leaves "x" the first free input.
+            let e1 = pinned(s, a, Some("y")).unwrap();
+            assert_eq!(e1.to_pin.as_deref(), Some("y"));
+            let e2 = pinned(s, b, None).unwrap();
+            assert_eq!(e2.to_pin.as_deref(), Some("x"));
+            // Taken, unknown, and none free.
+            let err = pinned(s, c, Some("x")).unwrap_err().to_string();
+            assert!(
+                err.contains("input \"x\" already has a connection (edge")
+                    && err.contains("add an input to the join"),
+                "{err}"
+            );
+            let err = pinned(s, c, Some("z")).unwrap_err().to_string();
+            assert!(
+                err.contains("\"z\" does not exist") && err.contains("x, y"),
+                "{err}"
+            );
+            let err = pinned(s, c, None).unwrap_err().to_string();
+            assert!(err.contains("add an input to the join"), "{err}");
+            // A failure edge takes an input like any exec edge.
+            let err = s
+                .create_workflow_edge_pins(wf, c, j, Some("failure".into()), None, None)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("add an input to the join"), "{err}");
+            // Dropping a used input is refused; adding one is not.
+            let patch = |cfg: Value| WorkflowNodePatch {
+                title: None,
+                config: Some(cfg),
+                x: None,
+                y: None,
+            };
+            let err = s
+                .update_workflow_node(j, patch(json!({"inputs": ["x", "z"]})))
+                .unwrap_err()
+                .to_string();
+            // The wire-check that guards every pin edit refuses it.
+            assert!(err.contains("no In pin \"y\""), "{err}");
+            s.update_workflow_node(j, patch(json!({"inputs": ["x", "y", "z"]})))
+                .unwrap();
+            let e3 = pinned(s, c, None).unwrap();
+            assert_eq!(e3.to_pin.as_deref(), Some("z"));
+        });
+    }
+
+    #[test]
+    fn a_join_input_takes_exec_edges_only() {
+        use WorkflowNodeKind as K;
+        let (st, _d) = store();
+        st.with(|s| {
+            let wf = s.create_workflow(None, "JoinData", None).unwrap().id;
+            let a = node(s, wf, K::Cli, "A", cli("true"));
+            let j = node(s, wf, K::Join, "J", json!({"inputs": ["x", "y"]}));
+            for pin in ["x", "y"] {
+                let err = s
+                    .create_workflow_edge_kind(
+                        wf,
+                        a,
+                        j,
+                        None,
+                        Some("stdout".into()),
+                        Some(pin.into()),
+                        crate::core::types::WorkflowEdgeKind::Data,
+                    )
+                    .unwrap_err()
+                    .to_string();
+                assert!(err.contains("never reads input pin"), "{err}");
+            }
+        });
+    }
+
+    #[test]
+    fn any_other_node_still_takes_several_incoming_exec_edges() {
+        use WorkflowNodeKind as K;
+        let (st, _d) = store();
+        let wf = st.with(|s| {
+            let wf = s.create_workflow(None, "Meet", None).unwrap().id;
+            let t = node(s, wf, K::Trigger, "T", json!({"mode": "manual"}));
+            let br = node(
+                s,
+                wf,
+                K::Branch,
+                "Br",
+                json!({"op": "contains", "value": "go"}),
+            );
+            let yes = node(s, wf, K::Cli, "Yes", cli("printf yes"));
+            let no = node(s, wf, K::Cli, "No", cli("printf no"));
+            let end = node(s, wf, K::Cli, "End", cli("cat"));
+            s.create_workflow_edge(wf, t, br, None).unwrap();
+            s.create_workflow_edge(wf, br, yes, Some("true".into()))
+                .unwrap();
+            s.create_workflow_edge(wf, br, no, Some("false".into()))
+                .unwrap();
+            // Both sides of the branch meet again at `End`.
+            s.create_workflow_edge(wf, yes, end, None).unwrap();
+            s.create_workflow_edge(wf, no, end, None).unwrap();
+            wf
+        });
+        let run = run_workflow(&st, wf, WorkflowTrigger::Manual, "go").unwrap();
+        assert_eq!(run.status, WorkflowRunStatus::Succeeded, "{run:?}");
+        assert_eq!(step(&run, "End").output, "yes");
     }
 
     #[test]
@@ -11432,6 +11653,11 @@ esac
         for (kind, cfg) in cfgs {
             let cfg = validate_config(kind, &cfg).unwrap_or_else(|e| panic!("{kind:?}: {e}"));
             for (side, key) in [(wftypes::Side::In, "in"), (wftypes::Side::Out, "out")] {
+                // A join's input pins are its config's `inputs`, not the table's.
+                if kind == K::Join && key == "in" {
+                    assert_eq!(cfg["pins"]["in"][1]["name"], "2");
+                    continue;
+                }
                 let written: Vec<&str> = cfg["pins"][key]
                     .as_array()
                     .unwrap()
@@ -12230,7 +12456,7 @@ esac
                     "sleep 2; printf c",
                 ],
             );
-            let j = node(s, wf, K::Join, "Join", json!({}));
+            let j = node(s, wf, K::Join, "Join", json!({"inputs": ["a", "b", "c"]}));
             for id in ids {
                 s.create_workflow_edge(wf, id, j, None).unwrap();
             }
