@@ -296,7 +296,7 @@ const isShape = (n: WorkflowNode) => n.kind === 'break' || n.kind === 'make'
 export const FLOW_IN = 'flow-in'
 export const FLOW_OUT = 'flow-out'
 /** Kinds whose exits are all labelled handles (`WorkflowCanvas.tsx::NodeCard`). */
-const LABELLED_EXITS: readonly string[] = ['branch', 'decide', 'switch', 'gate', 'trycatch']
+const LABELLED_EXITS: readonly string[] = ['branch', 'decide', 'switch', 'gate', 'trycatch', 'parallel']
 
 /** Why a drag may not be made because it joins a data pin to an exec arrow
  *  (naru task 2539) — or null when it does not. A break/make is exempt: its
@@ -344,6 +344,27 @@ export function edgeHandles(
     targetHandle: onPin(to, edge.to_pin) || failureIntoPin ? pinHandle(to, 'in', edge.to_pin) : FLOW_IN,
   }
 }
+
+/** Whether an exec edge already leaves the exec output a new exec wire would
+ *  leave from (naru task 2868): one exec edge per output, where the output is
+ *  `(from_node, branch)` — branch null being the plain exec-out arrow — or, on
+ *  a break, whose pins are its handles, `(from_node, from_pin)`. Data
+ *  edges never count. */
+export function execOutputTaken(
+  edges: readonly Pick<WorkflowEdge, 'from_node' | 'kind' | 'branch' | 'from_pin'>[],
+  from: WorkflowNode,
+  branch: string | null,
+  fromPin: string | null,
+): boolean {
+  return edges.some(
+    (e) =>
+      e.kind === 'exec' &&
+      e.from_node === from.id &&
+      (from.kind === 'break' ? e.from_pin === fromPin : (e.branch ?? null) === branch),
+  )
+}
+
+export const OUTPUT_TAKEN_MESSAGE = 'This output already has a connection. Add a Parallel node to fan out.'
 
 export interface DataInput {
   /** The input pin the wire fills. */

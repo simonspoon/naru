@@ -13,6 +13,7 @@ pub mod decide;
 pub mod dev_guard;
 pub mod drain;
 pub mod env;
+pub mod fanout;
 pub mod files;
 pub mod files_watch;
 pub mod git;

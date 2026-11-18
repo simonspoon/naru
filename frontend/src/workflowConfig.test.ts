@@ -20,6 +20,11 @@ import {
   missingValueRows,
   summarize,
   webhookSample,
+  nextOutputLabel,
+  canRemoveOutput,
+  parallelEdgeOrder,
+  parallelOutputs,
+  usedOutputLabels,
 } from './workflowConfig'
 import type { WorkflowNodeKind } from './types/WorkflowNodeKind'
 
@@ -395,13 +400,52 @@ describe('parallel / join nodes (naru task 1989)', () => {
       expect(kinds).toContain(k)
       expect(hasInput(k)).toBe(true)
       expect(hasOutput(k)).toBe(true)
-      expect(defaultConfig(k)).toEqual({})
-      expect(buildConfig(k, draftFromConfig(k, {})).config).toEqual({})
+      expect(defaultConfig(k)).toEqual(k === 'parallel' ? { outputs: ['1', '2'] } : {})
+      expect(buildConfig(k, draftFromConfig(k, defaultConfig(k))).config).toEqual(defaultConfig(k))
     }
   })
   it('summarize', () => {
     expect(summarize('parallel', {})).toBe('fan out')
     expect(summarize('join', {})).toBe('wait for all')
+  })
+})
+
+describe('parallel outputs (naru task 2868)', () => {
+  it('reads the labels, defaulting a config without any to 1 and 2', () => {
+    expect(parallelOutputs({ outputs: ['a', 'b', 'c'] })).toEqual(['a', 'b', 'c'])
+    expect(parallelOutputs({})).toEqual(['1', '2'])
+    expect(sourceHandles('parallel', { outputs: ['x', 'y'] })).toEqual(['x', 'y'])
+  })
+  it('a draft keeps the outputs through a save', () => {
+    const config = { outputs: ['1', '2', '3'] }
+    expect(buildConfig('parallel', draftFromConfig('parallel', config)).config).toEqual(config)
+  })
+  it('names a new output the lowest unused positive integer', () => {
+    expect(nextOutputLabel(['1', '2'])).toBe('3')
+    expect(nextOutputLabel(['1', '3'])).toBe('2')
+    expect(nextOutputLabel(['a', 'b'])).toBe('1')
+  })
+  it('lets an output go only when unused and more than two remain', () => {
+    const none = new Set<string>()
+    expect(canRemoveOutput(['1', '2', '3'], none, '3')).toBe(true)
+    expect(canRemoveOutput(['1', '2', '3'], new Set(['3']), '3')).toBe(false)
+    expect(canRemoveOutput(['1', '2'], none, '2')).toBe(false)
+  })
+  it('counts a legacy null-branch exec edge as using the first label', () => {
+    const e = (kind: string, branch: string | null, from_node = 7) => ({ from_node, kind, branch })
+    expect([...usedOutputLabels([e('exec', null)], 7, ['a', 'b', 'c'])]).toEqual(['a'])
+    expect([...usedOutputLabels([e('exec', 'b'), e('data', null), e('exec', 'c', 8)], 7, ['a', 'b', 'c'])]).toEqual(['b'])
+  })
+  it('an edge dragged from an output carries its label', () => {
+    expect(branchForHandle('parallel', '2')).toBe('2')
+    expect(branchForHandle('parallel', 'failure')).toBe('failure')
+  })
+  it('orders edges by output position, a failure edge last', () => {
+    const cfg = { outputs: ['a', 'b'] }
+    expect(parallelEdgeOrder('parallel', cfg, 'b')).toBe(1)
+    expect(parallelEdgeOrder('parallel', cfg, 'failure')).toBe(2)
+    expect(parallelEdgeOrder('parallel', cfg, null)).toBeUndefined()
+    expect(parallelEdgeOrder('switch', cfg, 'b')).toBeUndefined()
   })
 })
 

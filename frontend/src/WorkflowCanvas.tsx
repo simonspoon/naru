@@ -50,6 +50,7 @@ import {
   TRIGGER_MODES,
   branchForHandle,
   buildConfig,
+  canRemoveOutput,
   decodeKindDrag,
   defaultConfig,
   edgeLabelClass,
@@ -65,6 +66,10 @@ import {
   kindInfo,
   loadPaletteCollapsed,
   missingValueRows,
+  nextOutputLabel,
+  parallelEdgeOrder,
+  parallelOutputs,
+  usedOutputLabels,
   savePaletteCollapsed,
   SWITCH_OPS,
   sourceHandles,
@@ -90,6 +95,7 @@ import {
   declaredPinsOf,
   edgeHandles,
   effectivePin,
+  execOutputTaken,
   FLOW_IN,
   FLOW_OUT,
   isList,
@@ -100,6 +106,7 @@ import {
   pinsConfig,
   pinsOf,
   mixedWireReason,
+  OUTPUT_TAKEN_MESSAGE,
   refusalReason,
   shapePlan,
   typesMatch,
@@ -131,6 +138,12 @@ type CardData = {
   /** Whether this node's live output panel is the one open (naru task 2531). */
   outputOpen: boolean
   onOutput: (nodeId: number) => void
+  /** A parallel node's labels an edge still leaves on, and the handler that
+   *  saves a new label list (absent when the canvas is read-only). */
+  usedOutputs: ReadonlySet<string>
+  /** A label save is in flight: the controls wait for it. */
+  outputsBusy: boolean
+  onOutputs?: (node: WorkflowNode, outputs: string[]) => void
 }
 type CardNode = Node<CardData, 'card'>
 
@@ -149,7 +162,7 @@ const BRANCH_FALSE_TOP = `calc((100% - ${DECIDE_ROW + 8}px) * 0.8)`
  *  decided by where the line is dragged from, and a decide node one per option
  *  plus `fallback`. The last run's step state is a ring. */
 function NodeCard({ data, selected }: NodeProps<CardNode>) {
-  const { node, status, handled, types, drag, onPinMenu, gate, gateBusy, gateError, onDecide, outputOpen, onOutput } = data
+  const { node, status, handled, types, drag, onPinMenu, gate, gateBusy, gateError, onDecide, outputOpen, onOutput, usedOutputs, outputsBusy, onOutputs } = data
   const pressTimer = useRef<number | undefined>(undefined)
   const typedPins = pinsOf(node, types)
   const typedRows = Math.max(typedPins.inputs.length, typedPins.outputs.length)
@@ -158,7 +171,7 @@ function NodeCard({ data, selected }: NodeProps<CardNode>) {
   // A labelled-exit card draws its failure exit as one more row under its own
   // (naru task 2536); every other card draws it in a row at its foot.
   const decideHandles =
-    node.kind === 'decide' || node.kind === 'switch' || node.kind === 'gate' || node.kind === 'trycatch'
+    node.kind === 'decide' || node.kind === 'switch' || node.kind === 'gate' || node.kind === 'trycatch' || node.kind === 'parallel'
       ? [...sourceHandles(node.kind, node.config), FAILURE_BRANCH]
       : []
   const footFailure = failureExit && decideHandles.length === 0
@@ -233,7 +246,9 @@ function NodeCard({ data, selected }: NodeProps<CardNode>) {
     <div
       style={{
         ['--kc' as string]: `var(${kindColorVar(node.kind)})`,
-        ...(decideHandles.length > 0 && node.kind !== 'gate' ? { paddingBottom: DECIDE_ROW * decideHandles.length + 8 } : {}),
+        ...(decideHandles.length > 0 && node.kind !== 'gate'
+          ? { paddingBottom: DECIDE_ROW * (decideHandles.length + (node.kind === 'parallel' && onOutputs ? 1 : 0)) + 8 }
+          : {}),
       }}
       className={`wf-node wf-kind-${node.kind}${selected ? ' selected' : ''} ${stepClass(status)}${handled ? ' step-handled' : ''}`}
       title={status ? `last run: ${status}${handled ? ' (handled)' : ''}` : undefined}
@@ -350,9 +365,10 @@ function NodeCard({ data, selected }: NodeProps<CardNode>) {
             false
           </span>
         </>
-      ) : node.kind === 'decide' || node.kind === 'switch' || node.kind === 'gate' || node.kind === 'trycatch' ? (
+      ) : node.kind === 'decide' || node.kind === 'switch' || node.kind === 'gate' || node.kind === 'trycatch' || node.kind === 'parallel' ? (
         decideHandles.map((label, i) => {
           const top = DECIDE_ROWS_TOP + DECIDE_ROW * i + DECIDE_ROW / 2
+          const outputs = node.kind === 'parallel' ? parallelOutputs(node.config) : []
           return (
             <Fragment key={label}>
               <Handle
@@ -375,6 +391,22 @@ function NodeCard({ data, selected }: NodeProps<CardNode>) {
                 }`}
                 style={{ top }}
               >
+                {onOutputs && outputs.includes(label) && canRemoveOutput(outputs, usedOutputs, label) && (
+                  <button
+                    type="button"
+                    className="wf-out-btn nodrag nopan"
+                    data-testid={`wf-remove-output-${label}`}
+                    disabled={outputsBusy}
+                    aria-label={`Remove output ${label}`}
+                    title="remove this output"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      onOutputs(node, outputs.filter((o) => o !== label))
+                    }}
+                  >
+                    ×
+                  </button>
+                )}
                 {label}
               </span>
             </Fragment>
@@ -392,6 +424,23 @@ function NodeCard({ data, selected }: NodeProps<CardNode>) {
             style={{ top: 16 }}
           />
         )
+      )}
+      {node.kind === 'parallel' && onOutputs && parallelOutputs(node.config).length < 32 && (
+        <button
+          type="button"
+          className="wf-out-add nodrag nopan"
+          data-testid="wf-add-output"
+          disabled={outputsBusy}
+          aria-label="Add output"
+          style={{ top: DECIDE_ROWS_TOP + DECIDE_ROW * decideHandles.length + DECIDE_ROW / 2 }}
+          onClick={(e) => {
+            e.stopPropagation()
+            const labels = parallelOutputs(node.config)
+            onOutputs(node, [...labels, nextOutputLabel(labels)])
+          }}
+        >
+          + output
+        </button>
       )}
       {footFailure && (
         <div className="wf-fail-row">
@@ -1093,6 +1142,48 @@ function NodeInspector({
           <p className="wf-field-hint muted">
             Drag a case&apos;s handle to wire it; the <b>default</b> handle is taken when nothing matches (with no
             default edge, everything downstream is skipped). Save the node first after changing its cases.
+          </p>
+        </>
+      )}
+
+      {node.kind === 'parallel' && (
+        <>
+          <div className="wf-values">
+            <span className="wf-field-label">outputs (each runs its own branch at once)</span>
+            {draft.par_outputs.map((label) => (
+              <div key={label} className="wf-value-row">
+                <input type="text" value={label} readOnly aria-label={`Output ${label}`} />
+                {!readOnly &&
+                  canRemoveOutput(
+                    draft.par_outputs,
+                    usedOutputLabels(edges, node.id, draft.par_outputs),
+                    label,
+                  ) && (
+                    <button
+                      type="button"
+                      title="remove"
+                      aria-label={`Remove output ${label}`}
+                      onClick={() =>
+                        set(
+                          'par_outputs',
+                          draft.par_outputs.filter((o) => o !== label),
+                        )
+                      }
+                    >
+                      ×
+                    </button>
+                  )}
+              </div>
+            ))}
+            {!readOnly && draft.par_outputs.length < 32 && (
+              <button type="button" onClick={() => set('par_outputs', [...draft.par_outputs, nextOutputLabel(draft.par_outputs)])}>
+                + output
+              </button>
+            )}
+          </div>
+          <p className="wf-field-hint muted">
+            Drag an output&apos;s handle to wire its branch; an output with a connection cannot be removed, and each
+            output takes one connection. Save the node after changing its outputs.
           </p>
         </>
       )}
@@ -2020,6 +2111,21 @@ export function WorkflowCanvas({
     setMenu({ ...at, nodeId, side, pin, ty })
   }
 
+  const showError = useCallback((err: unknown) => {
+    setError(err instanceof Error ? err.message : String(err))
+  }, [])
+  const changed = useCallback(() => {
+    setError(null)
+    onChanged()
+  }, [onChanged])
+  const [outputsBusy, setOutputsBusy] = useState(false)
+  function setParallelOutputs(node: WorkflowNode, outputs: string[]) {
+    setOutputsBusy(true)
+    updateWorkflowNode(node.id, { config: { ...node.config, outputs } })
+      .then(changed, showError)
+      .finally(() => setOutputsBusy(false))
+  }
+
   // The graph the server holds is the truth: re-derive the card nodes from it
   // whenever it or the shown run changes. Selection is deliberately not a
   // dependency (it is read through a ref): a position rebuild on a click would
@@ -2050,11 +2156,14 @@ export function WorkflowCanvas({
           onDecide: decideGate,
           outputOpen: outputNode === n.id,
           onOutput: (id: number) => setOutputNode((cur) => (cur === id ? null : id)),
+          usedOutputs: n.kind === 'parallel' ? usedOutputLabels(view.edges, n.id, parallelOutputs(n.config)) : new Set<string>(),
+          outputsBusy,
+          onOutputs: readOnly ? undefined : setParallelOutputs,
         },
       })),
     )
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view.nodes, statuses, handled, types, setNodes, gatesByNode, gateBusy, gateError, outputNode])
+  }, [view.nodes, view.edges, outputsBusy, statuses, handled, types, setNodes, gatesByNode, gateBusy, gateError, outputNode])
 
   // A wire in flight dims the pins it cannot land on, in place (no rebuild,
   // so no node snaps back).
@@ -2100,14 +2209,6 @@ export function WorkflowCanvas({
       }),
     [view.edges, view.nodes, types, selection],
   )
-
-  const showError = useCallback((err: unknown) => {
-    setError(err instanceof Error ? err.message : String(err))
-  }, [])
-  const changed = useCallback(() => {
-    setError(null)
-    onChanged()
-  }, [onChanged])
 
   const addNode = useCallback(
     (kind: WorkflowNodeKind, pos?: { x: number; y: number }) => {
@@ -2181,11 +2282,16 @@ export function WorkflowCanvas({
     }
     // Pin to pin is a data wire; a flow handle at either end makes it exec.
     const kind = wireKind(source, fromPin, target, toPin)
+    const branch = fromPin ? undefined : branchForHandle(source.kind, c.sourceHandle)
+    if (kind === 'exec' && execOutputTaken(view.edges, source, branch ?? null, fromPin)) {
+      setRefusal(OUTPUT_TAKEN_MESSAGE)
+      return
+    }
     createWorkflowEdge(workflowId, {
       from_node: Number(c.source),
       to_node: Number(c.target),
       ...(kind === 'data' ? { kind } : {}),
-      branch: fromPin ? undefined : branchForHandle(source.kind, c.sourceHandle),
+      branch,
       ...(fromPin ? { from_pin: fromPin } : {}),
       ...(toPin ? { to_pin: toPin } : {}),
     }).then(changed, showError)
@@ -2265,7 +2371,11 @@ export function WorkflowCanvas({
     const boxes = view.nodes.map((n) => ({ id: n.id, ...(measured.get(n.id) ?? { w: 180, h: 64 }) }))
     const positions = layoutNodes(
       boxes,
-      view.edges.map((e) => ({ from: e.from_node, to: e.to_node })),
+      view.edges.map((e) => {
+        const from = view.nodes.find((n) => n.id === e.from_node)
+        const order = from ? parallelEdgeOrder(from.kind, from.config, e.branch) : undefined
+        return { from: e.from_node, to: e.to_node, ...(order !== undefined ? { order } : {}) }
+      }),
       'horizontal',
     )
     const moves = view.nodes

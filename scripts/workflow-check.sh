@@ -439,10 +439,14 @@ run 0 "$NARU" workflow run FE --input '[1,2,3]'
 [ "$(jqs '.steps[] | select(.title=="FL") | .output')" = '["item-1","item-2","item-3"]' ] || fail "foreach results: $STDOUT"
 run 0 "$NARU" workflow run FE --input '["$(echo pwned)"]'
 [ "$(jqs '.steps[] | select(.title=="FL") | .output')" = '["item-$(echo pwned)"]' ] || fail "foreach hostile item literal: $STDOUT"
-run 0 "$NARU" workflow node create FE foreach FX --config '{"body":"[ \"$1\" = 2 ] && exit 3; echo ok"}'
+# A second workflow for the failing body: an exec output carries one edge.
+run 0 "$NARU" workflow create FE2
+run 0 "$NARU" workflow node create FE2 trigger FT2
+FET2=$(jqs .id)
+run 0 "$NARU" workflow node create FE2 foreach FX --config '{"body":"[ \"$1\" = 2 ] && exit 3; echo ok"}'
 FEX=$(jqs .id)
-run 0 "$NARU" workflow edge create FE "$FET" "$FEX"
-run 0 "$NARU" workflow run FE --input '[1,2,3]'
+run 0 "$NARU" workflow edge create FE2 "$FET2" "$FEX"
+run 0 "$NARU" workflow run FE2 --input '[1,2,3]'
 [ "$(jqs .status)" = "failed" ] || fail "foreach failing item fails the run: $STDOUT"
 case "$(jqs '.steps[] | select(.title=="FX") | .error')" in *"item 1 exited 3"*) ;; *) fail "foreach failing item reason: $STDOUT" ;; esac
 run 0 "$NARU" workflow run FE --input '{"a":1}'
@@ -464,8 +468,15 @@ ok "a run needs exactly one trigger: validation; an unknown workflow is not_foun
 run 0 "$NARU" workflow create FanJoin
 run 0 "$NARU" workflow node create FanJoin trigger PT
 PJT=$(jqs .id)
-run 0 "$NARU" workflow node create FanJoin parallel Fan
+run 0 "$NARU" workflow node create FanJoin parallel Fan --config '{"outputs":["a","b","c"]}'
 PJP=$(jqs .id)
+[ "$(jqs '.config.outputs | join(",")')" = "a,b,c" ] || fail "parallel outputs: $STDOUT"
+run 0 "$NARU" workflow node create FanJoin parallel Default
+[ "$(jqs '.config.outputs | join(",")')" = "1,2" ] || fail "a bare parallel node defaults to outputs 1,2: $STDOUT"
+run 1 "$NARU" workflow node create FanJoin parallel Bad --config '{"outputs":["x"]}'
+[ "$(jqe .error.code)" = "validation" ] || fail "parallel with one output: validation"
+run 1 "$NARU" workflow node create FanJoin parallel Bad --config '{"outputs":["x","failure"]}'
+[ "$(jqe .error.code)" = "validation" ] || fail "parallel output named failure: validation"
 run 0 "$NARU" workflow node create FanJoin cli PA --config '{"command":"printf a"}'
 PJA=$(jqs .id)
 run 0 "$NARU" workflow node create FanJoin cli PB --config '{"command":"printf b"}'
@@ -474,10 +485,21 @@ run 0 "$NARU" workflow node create FanJoin join Gather
 PJJ=$(jqs .id)
 run 1 "$NARU" workflow node create FanJoin join Bad --config '{"x":1}'
 [ "$(jqe .error.code)" = "validation" ] || fail "join takes no config: validation"
-for e in "$PJT $PJP" "$PJP $PJA" "$PJP $PJB" "$PJA $PJJ" "$PJB $PJJ"; do
-  set -- $e
-  run 0 "$NARU" workflow edge create FanJoin "$1" "$2"
-done
+run 0 "$NARU" workflow edge create FanJoin "$PJT" "$PJP"
+run 0 "$NARU" workflow edge create FanJoin "$PJP" "$PJA" --branch a
+run 0 "$NARU" workflow edge create FanJoin "$PJP" "$PJB" --branch b
+run 0 "$NARU" workflow edge create FanJoin "$PJA" "$PJJ"
+run 0 "$NARU" workflow edge create FanJoin "$PJB" "$PJJ"
+# an exec output carries one edge: a second one from the same output is refused
+run 1 "$NARU" workflow edge create FanJoin "$PJT" "$PJA"
+[ "$(jqe .error.code)" = "validation" ] || fail "a second exec edge from one output: validation: $STDERR"
+case "$(jqe .error.message)" in *"already has a connection"*"add a parallel node"*) ;; *) fail "one-edge message: $STDERR" ;; esac
+run 1 "$NARU" workflow edge create FanJoin "$PJP" "$PJA" --branch b
+[ "$(jqe .error.code)" = "validation" ] || fail "a parallel output used twice: validation: $STDERR"
+run 1 "$NARU" workflow edge create FanJoin "$PJP" "$PJJ"
+[ "$(jqe .error.code)" = "validation" ] || fail "an edge from a parallel node needs a label: validation: $STDERR"
+run 1 "$NARU" workflow edge create FanJoin "$PJP" "$PJJ" --branch nope
+[ "$(jqe .error.code)" = "validation" ] || fail "an edge from a parallel node on an unknown label: validation: $STDERR"
 run 0 "$NARU" workflow run FanJoin
 [ "$(jqs .status)" = "succeeded" ] || fail "parallel/join run: $STDOUT"
 [ "$(jqs '.steps[] | select(.title=="Gather") | .output')" = '["a","b"]' ] || fail "join output is the ordered array: $STDOUT"
@@ -486,13 +508,37 @@ run 0 "$NARU" workflow node create FanJoin branch PG --config '{"op":"contains",
 PJG=$(jqs .id)
 run 0 "$NARU" workflow node create FanJoin cli PC --config '{"command":"printf c"}'
 PJC=$(jqs .id)
-run 0 "$NARU" workflow edge create FanJoin "$PJP" "$PJG"
+run 0 "$NARU" workflow edge create FanJoin "$PJP" "$PJG" --branch c
 run 0 "$NARU" workflow edge create FanJoin "$PJG" "$PJC" --branch true
 run 0 "$NARU" workflow edge create FanJoin "$PJC" "$PJJ"
 run 0 "$NARU" workflow run FanJoin
 [ "$(jqs .status)" = "succeeded" ] || fail "join with an inactive branch: run succeeds: $STDOUT"
 [ "$(jqs '.steps[] | select(.title=="Gather") | .status')" = "skipped" ] || fail "join waits for every branch: $STDOUT"
-ok "parallel/join: both branches gathered in order; an inactive branch skips the join; join config is validated"
+ok "parallel/join: both branches gathered in order; an inactive branch skips the join; join config is validated; one exec edge per output, labelled parallel edges"
+
+# ---- parallel branches really run at once (naru task 2868) ----
+run 0 "$NARU" workflow create ParTime
+run 0 "$NARU" workflow node create ParTime trigger QT
+QT=$(jqs .id)
+run 0 "$NARU" workflow node create ParTime parallel QP --config '{"outputs":["x","y","z"]}'
+QP=$(jqs .id)
+run 0 "$NARU" workflow node create ParTime join QJ
+QJ=$(jqs .id)
+run 0 "$NARU" workflow edge create ParTime "$QT" "$QP"
+for l in x y z; do
+  run 0 "$NARU" workflow node create ParTime cli "S$l" --config "{\"command\":\"sleep 2; printf $l\"}"
+  QS=$(jqs .id)
+  run 0 "$NARU" workflow edge create ParTime "$QP" "$QS" --branch "$l"
+  run 0 "$NARU" workflow edge create ParTime "$QS" "$QJ"
+done
+PAR_T0=$SECONDS
+run 0 "$NARU" workflow run ParTime
+PAR_ELAPSED=$((SECONDS - PAR_T0))
+[ "$(jqs .status)" = "succeeded" ] || fail "parallel timing run: $STDOUT"
+[ "$PAR_ELAPSED" -lt 6 ] || fail "3 x sleep 2 in parallel branches took ${PAR_ELAPSED}s (sequential would be 6s+)"
+[ "$(jqs '.steps[] | select(.title=="QJ") | .output')" = '["x","y","z"]' ] || fail "parallel join order: $STDOUT"
+[ "$(jqs '[.steps[] | select(.title | startswith("S")) | .duration_ms >= 2000] | all')" = "true" ] || fail "each branch ran its full sleep: $STDOUT"
+ok "parallel branches run concurrently: 3 x sleep 2 finished in ${PAR_ELAPSED}s, join output in edge order"
 
 # ================= a failing node =================
 
@@ -700,7 +746,8 @@ case "$(jqe .error.message)" in *Review*number*) ;; *) fail "the refusal names b
 # A bool field into a number input is refused too; a number field is accepted.
 run 1 "$NARU" workflow edge create Typed "$TY_BRK" "$TY_NUM" --from-pin ok
 [ "$(jqe .error.code)" = "validation" ] || fail "bool -> number is validation: $STDERR"
-run 0 "$NARU" workflow edge create Typed "$TY_BRK" "$TY_NUM" --from-pin score
+# (As a data edge: the score pin's exec output already carries the make wire.)
+run 0 "$NARU" workflow edge create Typed "$TY_BRK" "$TY_NUM" --from-pin score --to-pin input --data
 # A pin the node does not have is validation.
 run 1 "$NARU" workflow edge create Typed "$TY_BRK" "$TY_SINK" --from-pin nope
 [ "$(jqe .error.code)" = "validation" ] || fail "an unknown pin is validation: $STDERR"
@@ -893,11 +940,15 @@ GK=$(jqs .id)
 run 0 "$NARU" workflow node create Filing output "File inbox" \
   --config "{\"target\":\"inbox\",\"task_id\":$OT,\"kind\":\"change-request\"}"
 GI=$(jqs .id)
-"$NARU" workflow edge create Filing "$GT" "$GK" >/dev/null
-"$NARU" workflow edge create Filing "$GT" "$GI" >/dev/null
+# Three outputs: the board node below takes the third (an exec output carries one edge).
+run 0 "$NARU" workflow node create Filing parallel Fan --config '{"outputs":["1","2","3"]}'
+GP=$(jqs .id)
+"$NARU" workflow edge create Filing "$GT" "$GP" >/dev/null
+"$NARU" workflow edge create Filing "$GP" "$GK" --branch 1 >/dev/null
+"$NARU" workflow edge create Filing "$GP" "$GI" --branch 2 >/dev/null
 run 0 "$NARU" workflow run Filing --input "ship the workflows"
 [ "$(jqs .status)" = "succeeded" ] || fail "filing run: $STDOUT"
-grep -q "^created task " <<<"$(jqs '.steps[1].output')" || fail "task receipt: $STDOUT"
+grep -q "^created task " <<<"$(jqs '.steps[] | select(.title == "File task") | .output')" || fail "task receipt: $STDOUT"
 run 0 "$NARU" task list "$P"
 [ "$(jqs '[.[] | select(.name == "ship the workflows")] | length')" = "1" ] || fail "the task output created a task: $STDOUT"
 run 0 "$NARU" inbox list
@@ -912,7 +963,7 @@ run 0 "$NARU" task list "$P"
 ok "an output node given no text delivers nothing (output \"nothing to deliver\", no record) rather than failing the run"
 
 run 0 "$NARU" workflow node create Filing output "Board" --config '{"target":"board"}'
-"$NARU" workflow edge create Filing "$GT" "$(jqs .id)" >/dev/null
+"$NARU" workflow edge create Filing "$GP" "$(jqs .id)" --branch 3 >/dev/null
 run 0 "$NARU" workflow run Filing --input "x"
 [ "$(jqs '.steps | map(select(.title == "Board")) | .[0].status')" = "failed" ] || fail "board output with no live session fails"
 grep -q "no live session" <<<"$(jqs '.steps | map(select(.title == "Board")) | .[0].error')" || fail "board failure names the cause"
@@ -1155,7 +1206,7 @@ ok "switch: no match takes the default edge"
 run 0 "$NARU" workflow delete other --quiet
 [ "$(keys "$STDOUT")" = '["edges","nodes","workflow"]' ] || fail "delete echoes the view: $STDOUT"
 run 0 "$NARU" workflow delete "Filing"
-[ "$(jqs '.nodes | length')" = "4" ] || fail "delete echoes every destroyed node: $STDOUT"
+[ "$(jqs '.nodes | length')" = "5" ] || fail "delete echoes every destroyed node: $STDOUT"
 run 1 "$NARU" workflow show Filing
 [ "$(jqe .error.code)" = "not_found" ] || fail "show a deleted workflow: not_found"
 run 0 "$NARU" workflow log yes
@@ -2163,7 +2214,9 @@ GS=$(jqs .id)
 "$NARU" workflow edge create Gitting "$GT" "$GB" >/dev/null
 "$NARU" workflow edge create Gitting "$GB" "$GC" >/dev/null
 "$NARU" workflow edge create Gitting "$GC" "$GD" >/dev/null
-"$NARU" workflow edge create Gitting "$GC" "$GS" --from-pin status >/dev/null
+# Status runs after Diff (an exec output carries one edge) and reads the commit's status pin over a data edge.
+"$NARU" workflow edge create Gitting "$GD" "$GS" >/dev/null
+"$NARU" workflow edge create Gitting "$GC" "$GS" --from-pin status --to-pin stdin --data >/dev/null
 run 0 "$NARU" workflow run Gitting --input work
 [ "$(jqs .status)" = "succeeded" ] || fail "git run: $STDOUT"
 [ "$(git -C "$GITREPO" branch --show-current)" = "feat/work" ] || fail "branch created and switched to"

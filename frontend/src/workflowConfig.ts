@@ -194,6 +194,7 @@ export function defaultConfig(kind: WorkflowNodeKind, script?: string, agent?: s
     case 'foreach':
       return { body: 'echo "$1"' }
     case 'parallel':
+      return { outputs: [...PARALLEL_DEFAULT] }
     case 'join':
       return {}
     case 'delay':
@@ -420,6 +421,55 @@ export function hasFailureExit(kind: WorkflowNodeKind): boolean {
   return kind !== 'comment' && kind !== 'break' && kind !== 'make'
 }
 
+/** A parallel node's output labels when its config names none (a node saved
+ *  before `outputs` existed; the server reads it the same way). */
+const PARALLEL_DEFAULT = ['1', '2'] as const
+
+/** A parallel node's output labels, in the order they are drawn. */
+export function parallelOutputs(config: NodeConfig): string[] {
+  const own = optionList(config.outputs)
+  return Array.isArray(config.outputs) ? own : [...PARALLEL_DEFAULT]
+}
+
+/** The layout order of an edge leaving a parallel node on `branch`: its
+ *  label's place among the outputs (a failure edge last). Undefined for any
+ *  other source, so the layout of a graph with no parallel node is untouched. */
+export function parallelEdgeOrder(kind: WorkflowNodeKind, config: NodeConfig, branch: string | null): number | undefined {
+  if (kind !== 'parallel' || branch === null) return undefined
+  const labels = parallelOutputs(config)
+  const i = labels.indexOf(branch)
+  return i < 0 ? labels.length : i
+}
+
+/** The labels of a parallel node `id` an exec edge leaves on. A legacy edge
+ *  with no branch is drawn from the first output's handle, so it uses that. */
+export function usedOutputLabels(
+  edges: readonly { from_node: number; kind: string; branch: string | null }[],
+  id: number,
+  labels: readonly string[],
+): Set<string> {
+  const used = new Set<string>()
+  for (const e of edges) {
+    if (e.from_node !== id || e.kind !== 'exec') continue
+    if (e.branch !== null) used.add(e.branch)
+    else if (labels.length > 0) used.add(labels[0])
+  }
+  return used
+}
+
+/** The label "add output" appends: the lowest positive integer not in use. */
+export function nextOutputLabel(labels: readonly string[]): string {
+  let n = 1
+  while (labels.includes(String(n))) n += 1
+  return String(n)
+}
+
+/** Whether `label` may be removed from a parallel node: at least two outputs
+ *  must remain, and an output an edge still leaves on is refused by the server. */
+export function canRemoveOutput(labels: readonly string[], used: ReadonlySet<string>, label: string): boolean {
+  return labels.length > 2 && !used.has(label)
+}
+
 /** The labelled source handles a node offers, in the order they are drawn:
  *  `true`/`false` on a branch, one per option plus `fallback` on a decide
  *  node, `approved`/`rejected` on a gate, none (one unlabelled handle)
@@ -430,6 +480,7 @@ export function sourceHandles(kind: WorkflowNodeKind, config: NodeConfig): strin
   if (kind === 'switch') return [...caseList(config.cases).map((k) => k.label || k.match), SWITCH_DEFAULT]
   if (kind === 'gate') return [...GATE_HANDLES]
   if (kind === 'trycatch') return [...TRYCATCH_HANDLES]
+  if (kind === 'parallel') return parallelOutputs(config)
   return []
 }
 
@@ -447,6 +498,7 @@ export function branchForHandle(
   if (sourceKind === 'switch') return handle ? handle : SWITCH_DEFAULT
   if (sourceKind === 'gate') return handle === 'rejected' ? 'rejected' : 'approved'
   if (sourceKind === 'trycatch') return handle === 'caught' ? 'caught' : 'ok'
+  if (sourceKind === 'parallel') return handle ? handle : PARALLEL_DEFAULT[0]
   return undefined
 }
 
@@ -509,6 +561,8 @@ export interface ConfigDraft {
   question: string
   options: string[]
   cases: SwitchCase[]
+  /** A parallel node's output labels. */
+  par_outputs: string[]
   threshold: string
   target: string
   log: string
@@ -707,6 +761,7 @@ export function draftFromConfig(kind: WorkflowNodeKind, config: NodeConfig): Con
     question: str(config, 'question'),
     options: kind === 'decide' ? optionList(config.options) : [],
     cases: kind === 'switch' ? caseList(config.cases) : [],
+    par_outputs: kind === 'parallel' ? parallelOutputs(config) : [],
     threshold: str(config, 'threshold'),
     target: str(config, 'target') || 'log',
     log: str(config, 'log'),
@@ -1033,6 +1088,7 @@ export function buildConfig(kind: WorkflowNodeKind, d: ConfigDraft): BuildResult
       return ok(config)
     }
     case 'parallel':
+      return ok({ outputs: d.par_outputs })
     case 'join':
       return ok({})
     case 'delay': {

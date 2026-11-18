@@ -50,7 +50,7 @@ Read each file only at its moment. Per-kind files: config fields, pins, edge lab
 **Flow**
 - [branch](nodes/branch.md): yes/no test on text (contains, regex, equals, score_above/below).
 - [switch](nodes/switch.md): many-way split on text; `default` edge.
-- [parallel](nodes/parallel.md): fan one input out to several edges.
+- [parallel](nodes/parallel.md): the only fan-out: labelled outputs whose branches run at the same time. An exec output carries one edge.
 - [join](nodes/join.md): wait for every incoming edge, output them as a list.
 - [foreach](nodes/foreach.md): run a bash body once per list item.
 - [mapfilter](nodes/mapfilter.md): map or filter a list in-process.
@@ -79,7 +79,7 @@ Read each file only at its moment. Per-kind files: config fields, pins, edge lab
 1. Plan the graph on paper first: entry, one node per step, the edge labels. Pick the kind from the lists above; open its file.
 2. `naru help workflow node create`, then `naru workflow create <name>`.
 3. `naru workflow node create <wf> <kind> "<title>" --config '<json>'`. Capture each id (`jq -r .id`). A rejected config is `validation`: read `error.message`, fix the command, never retry it unchanged. Never put `pins` in `agent`, `verify`, `break`, `make`, `git`, `file`, `memory` or `comment` configs.
-4. `naru workflow edge create <wf> <from id> <to id> [--branch L] [--from-pin P --to-pin Q] [--data]`.
+4. `naru workflow edge create <wf> <from id> <to id> [--branch L] [--from-pin P --to-pin Q] [--data]`. An exec output carries one edge: a second edge from the same output is `validation`; to start several nodes from one input put a `parallel` node in between and use `--branch <label>`.
 5. `naru workflow show <wf>` to check nodes, edges and effective pins.
 6. `naru workflow run <wf> --input "<text>"`, then read the result: `jq '{status, error, steps: [.steps[] | {title, status, error}]}'`. **A failed run exits 0**; `status` is the truth. Fix, re-run.
 7. Do not run a workflow that notifies, writes or commits for real just to test it; test the graph with offline nodes, or point `output` at a `log`.

@@ -172,3 +172,41 @@ describe('layoutNodes', () => {
     expect(pos.get(3)!.x).toBe(ORIGIN + W + GAP_NODE)
   })
 })
+
+describe('layoutNodes with a parallel fan-out (naru task 2868)', () => {
+  // 1 = parallel; 2-3, 4-5, 6-7 = three two-node branches; 8 = join.
+  // Frames are listed out of branch order so only the edge order can sort them.
+  const frames = [1, 8, 6, 7, 4, 5, 2, 3].map((id) => frame(id))
+  const edges = [
+    { from: 1, to: 2, order: 0 },
+    { from: 1, to: 4, order: 1 },
+    { from: 1, to: 6, order: 2 },
+    edge(2, 3),
+    edge(4, 5),
+    edge(6, 7),
+    edge(3, 8),
+    edge(5, 8),
+    edge(7, 8),
+  ]
+  const pos = layoutNodes(frames, edges, 'horizontal')
+
+  it('gives each branch its own row, in output order', () => {
+    for (const [a, b] of [[2, 4], [4, 6], [3, 5], [5, 7]]) {
+      expect(pos.get(b)!.y).toBeGreaterThanOrEqual(pos.get(a)!.y + H)
+    }
+    for (const [a, b] of [[2, 3], [4, 5], [6, 7]]) expect(pos.get(b)!.y).toBe(pos.get(a)!.y)
+  })
+  it('runs each chain left to right and puts the join right of every branch node', () => {
+    for (const id of [2, 3, 4, 5, 6, 7]) expect(pos.get(8)!.x).toBeGreaterThan(pos.get(id)!.x)
+    expect(pos.get(3)!.x).toBeGreaterThan(pos.get(2)!.x)
+  })
+  it('leaves a graph with no parallel edge exactly as it was', () => {
+    const plain = layoutNodes([frame(1), frame(2), frame(3)], [edge(1, 2), edge(1, 3)], 'horizontal')
+    const x1 = ORIGIN + W + GAP_LAYER
+    expect(Object.fromEntries(plain)).toEqual({
+      1: { x: ORIGIN, y: ORIGIN + (H + GAP_NODE) / 2 },
+      2: { x: x1, y: ORIGIN },
+      3: { x: x1, y: ORIGIN + H + GAP_NODE },
+    })
+  })
+})

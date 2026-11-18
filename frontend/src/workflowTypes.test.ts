@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import type { WorkflowNode } from './types/WorkflowNode'
 import type { WorkflowType } from './types/WorkflowType'
 import {
+  edgeHandles,
+  execOutputTaken,
   pinColorVar,
   pinType,
   pinsConfig,
@@ -248,5 +250,54 @@ describe('server pins, wire kind and data inputs (naru task 2537)', () => {
       ['input', true, false],
     ])
     expect(dataInputs(a, edges, nodes)).toEqual([])
+  })
+})
+
+describe('execOutputTaken (naru task 2868)', () => {
+  const edge = (from_node: number, kind: 'exec' | 'data', branch: string | null, from_pin: string | null = null) => ({
+    from_node,
+    kind,
+    branch,
+    from_pin,
+  })
+  const cli = node(1, 'cli', {})
+  const par = node(2, 'parallel', { outputs: ['1', '2'] })
+  const brk = node(3, 'break', { struct: 'Review' })
+
+  it('a plain exit with an exec edge is taken', () => {
+    expect(execOutputTaken([edge(1, 'exec', null)], cli, null, null)).toBe(true)
+    expect(execOutputTaken([], cli, null, null)).toBe(false)
+  })
+  it('a labelled exit is taken per label', () => {
+    const edges = [edge(2, 'exec', '1')]
+    expect(execOutputTaken(edges, par, '1', null)).toBe(true)
+    expect(execOutputTaken(edges, par, '2', null)).toBe(false)
+  })
+  it('the failure exit is its own output', () => {
+    expect(execOutputTaken([edge(1, 'exec', 'failure')], cli, null, null)).toBe(false)
+    expect(execOutputTaken([edge(1, 'exec', 'failure')], cli, 'failure', null)).toBe(true)
+    expect(execOutputTaken([edge(1, 'exec', null)], cli, 'failure', null)).toBe(false)
+  })
+  it('a break node is keyed by its pin', () => {
+    const edges = [edge(3, 'exec', null, 'score')]
+    expect(execOutputTaken(edges, brk, null, 'score')).toBe(true)
+    expect(execOutputTaken(edges, brk, null, 'ok')).toBe(false)
+  })
+  it('a make node is keyed by branch, not pin', () => {
+    const make = node(4, 'make', { struct: 'Review' })
+    expect(execOutputTaken([edge(4, 'exec', null, 'score')], make, null, 'ok')).toBe(true)
+  })
+  it('data edges never count, and other nodes edges are ignored', () => {
+    expect(execOutputTaken([edge(1, 'data', null, 'out')], cli, null, null)).toBe(false)
+    expect(execOutputTaken([edge(9, 'exec', null)], cli, null, null)).toBe(false)
+  })
+})
+
+describe('parallel exits (naru task 2868)', () => {
+  it('an edge leaves on its label handle', () => {
+    const par = node(2, 'parallel', { outputs: ['1', '2'] })
+    const to = node(5, 'cli', {})
+    const h = edgeHandles({ kind: 'exec', branch: '2', from_pin: null, to_pin: null }, par, to, [])
+    expect(h.sourceHandle).toBe('2')
   })
 })

@@ -1643,6 +1643,12 @@ const MIGRATIONS: &[&str] = &[
     // Naru task 2700: the options a question offers (`naru ask --choice`), a
     // JSON array of strings; NULL = none (answered by free text only).
     "ALTER TABLE agent_questions ADD COLUMN choices TEXT;",
+    // Naru task 2868: an exec output carries one edge, and branches run
+    // concurrently only through a `parallel` node. The SQL is a no-op: the
+    // work is `normalize_all_workflow_fanouts`, run by `migrate` right after
+    // this entry (parallel outputs labelled, multi-edge outputs given a
+    // parallel node of their own).
+    "SELECT 'task 2868: parallel fan-out normalisation';",
 ];
 
 /// Selects full task rows including the derived `blocked` flag.
@@ -6157,7 +6163,7 @@ impl Store {
         }
         let base = validate_workflow_name(&file.workflow.name)?;
         self.ensure_script_project(project_id)?;
-        let (new_id, final_name) = self.immediate(|s| {
+        let (new_id, final_name, fanout) = self.immediate(|s| {
             let mut n = 1;
             let name = loop {
                 let cand = match n {
@@ -6219,10 +6225,23 @@ impl Store {
                     ),
                 )?;
             }
+            // A file from before the one-edge rule is rewritten (naru task 2868).
+            let fanout = normalize_workflow_fanouts(&s.conn, new_id)?;
             let actor = s.actor.clone();
             s.record_workflow_revision(new_id, &actor, "import")?;
-            Ok((new_id, name))
+            Ok((new_id, name, fanout))
         })?;
+        if fanout.changed {
+            warnings.push(
+                "the file fans out from one exec output (or leaves a parallel node without \
+                 output labels); parallel nodes and labels were added so each exec output \
+                 carries one edge"
+                    .to_string(),
+            );
+        }
+        for v in &fanout.remaining {
+            warnings.push(format!("node {}: {} (left as it is)", v.node_id, v.reason));
+        }
         let view = self.get_workflow_view(new_id)?;
         let missing = self.workflow_missing_refs(&view)?;
         Ok(WorkflowImportResult {
@@ -6706,6 +6725,26 @@ impl Store {
                 )));
             }
         }
+        if current.kind == WorkflowNodeKind::Parallel && patch.config.is_some() {
+            // Same guard again: an edge on an output the node no longer has
+            // would never run.
+            let labels = super::workflow::parallel_outputs(&config);
+            let edges = read_workflow_edges(&self.conn, current.workflow_id)?;
+            if let Some((e, label)) = edges.iter().find_map(|e| {
+                let label = e.branch.as_deref()?;
+                (e.from_node == id
+                    && label != super::workflow::FAILURE_EXIT
+                    && !labels.iter().any(|l| l == label))
+                .then_some((e, label))
+            }) {
+                return Err(Error::Validation(format!(
+                    "edge {} leaves this parallel node on {label:?}, which is not among the new \
+                     outputs ({}); delete or relabel the edge first",
+                    e.id,
+                    labels.join(", ")
+                )));
+            }
+        }
         let x = patch.x.unwrap_or(current.x);
         let y = patch.y.unwrap_or(current.y);
         validate_workflow_position(x, y)?;
@@ -6952,6 +6991,23 @@ impl Store {
                     )));
                 }
             }
+            (WorkflowNodeKind::Parallel, None) => {
+                return Err(Error::Validation(format!(
+                    "node {from_node} is a parallel node; its edges need --branch <output label> \
+                     (one of {}) or failure",
+                    super::workflow::parallel_outputs(&from.config).join(", ")
+                )));
+            }
+            (WorkflowNodeKind::Parallel, Some(label)) => {
+                let labels = super::workflow::parallel_outputs(&from.config);
+                if !labels.iter().any(|l| l == label) {
+                    return Err(Error::Validation(format!(
+                        "node {from_node} is a parallel node; --branch must be one of its output \
+                         labels ({}) or failure, got {label:?}",
+                        labels.join(", ")
+                    )));
+                }
+            }
             (WorkflowNodeKind::Gate, None) => {
                 return Err(Error::Validation(format!(
                     "node {from_node} is a gate node; its edges need --branch approved|rejected"
@@ -6978,7 +7034,7 @@ impl Store {
             }
             (_, Some(_)) => {
                 return Err(Error::Validation(format!(
-                    "node {from_node} is not a branch, decide, switch, gate or trycatch node; only those nodes' edges \
+                    "node {from_node} is not a branch, decide, switch, gate, parallel or trycatch node; only those nodes' edges \
                      carry a branch (besides {:?}, every node's failure exit)",
                     super::workflow::FAILURE_EXIT
                 )));
@@ -7016,6 +7072,32 @@ impl Store {
                 "edge {other} already connects {from_node} to {to_node}{}",
                 branch_text.map(|b| format!(" on {b}")).unwrap_or_default()
             )));
+        }
+        // An exec output carries one edge (naru task 2868): fanning out is a
+        // `parallel` node's job. A `break` node's outputs are its pins.
+        if kind == WorkflowEdgeKind::Exec {
+            let by_pin = from.kind == WorkflowNodeKind::Break;
+            let other: Option<i64> = self
+                .conn
+                .query_row(
+                    "SELECT id FROM workflow_edges \
+                     WHERE from_node = ?1 AND kind = 'exec' AND IFNULL(branch, '') = IFNULL(?2, '') \
+                     AND (?3 = 0 OR IFNULL(from_pin, '') = IFNULL(?4, '')) ORDER BY id LIMIT 1",
+                    (from_node, branch_text, by_pin as i64, from_pin),
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(other) = other {
+                let output = if by_pin {
+                    from_pin.unwrap_or("out")
+                } else {
+                    branch_text.unwrap_or("out")
+                };
+                return Err(Error::Validation(format!(
+                    "node {from_node}'s exec output {output:?} already has a connection (edge \
+                     {other}); an exec output carries one edge: add a parallel node to fan out"
+                )));
+            }
         }
         // A new edge from -> to closes a cycle iff `from` is reachable from `to`.
         let edges = read_workflow_edges(&self.conn, workflow_id)?;
@@ -7375,6 +7457,9 @@ impl Store {
                 id,
             ),
         )?;
+        // A snapshot from before the one-edge rule is put back normalised
+        // (naru task 2868).
+        normalize_workflow_fanouts(&self.conn, id)?;
         Ok(())
     }
 
@@ -8093,6 +8178,33 @@ impl Store {
         ))?;
         let rows = stmt.query_map((log, workflow_id, limit), row_to_workflow_log)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Every exec output that still breaks the one-edge rule (naru task 2868):
+    /// an exec output with several edges, or an edge leaving a `parallel`
+    /// node on no known label. Read-only; empty once the migration (or an
+    /// import) has normalised everything it could.
+    pub fn workflow_fanout_violations(&self) -> Result<Vec<WorkflowFanoutViolation>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, name FROM workflows ORDER BY id")?;
+        let workflows: Vec<(i64, String)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut out = Vec::new();
+        for (workflow_id, workflow_name) in workflows {
+            let nodes = read_workflow_nodes(&self.conn, workflow_id)?;
+            let edges = read_workflow_edges(&self.conn, workflow_id)?;
+            for v in super::fanout::violations(&nodes, &edges) {
+                out.push(WorkflowFanoutViolation {
+                    workflow_id,
+                    workflow_name: workflow_name.clone(),
+                    node_id: v.node_id,
+                    reason: v.reason,
+                });
+            }
+        }
+        Ok(out)
     }
 
     /// Test seams for `core::workflow`'s tests: write what `Store` itself
@@ -14059,6 +14171,119 @@ fn backfill_board_index(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// The `MIGRATIONS` index that normalises every stored workflow's fan-outs
+/// (naru task 2868): the SQL is a no-op, the work is
+/// [`normalize_all_workflow_fanouts`].
+///
+/// WARNING: the Rust step reads through [`read_workflow_nodes`] and
+/// [`read_workflow_edges`], which select *today's* columns. A later migration
+/// that adds a column those readers select would break upgrading a database
+/// that is still at index 111 — give this step its own raw SELECT of the
+/// columns that existed at `user_version` 112 before doing that.
+const FANOUT_MIGRATION: usize = 111;
+
+/// One exec output that still breaks the one-edge rule
+/// ([`Store::workflow_fanout_violations`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorkflowFanoutViolation {
+    pub workflow_id: i64,
+    pub workflow_name: String,
+    pub node_id: i64,
+    pub reason: String,
+}
+
+/// What [`normalize_workflow_fanouts`] did to one workflow.
+pub(crate) struct FanoutReport {
+    pub changed: bool,
+    /// The outputs it left as they were, and why.
+    pub remaining: Vec<super::fanout::Violation>,
+}
+
+/// Rewrites one workflow's fan-outs in place with raw writes
+/// ([`super::fanout::plan`]): parallel nodes get output labels, and an exec
+/// output with several edges gets a `parallel` node of its own. Idempotent.
+/// Works on a bare connection so the migration (before any `Store` exists)
+/// and a transaction in progress can both call it.
+pub(crate) fn normalize_workflow_fanouts(
+    conn: &Connection,
+    workflow_id: i64,
+) -> Result<FanoutReport> {
+    use super::fanout::{NodeRef, plan, violations};
+    let nodes = read_workflow_nodes(conn, workflow_id)?;
+    let edges = read_workflow_edges(conn, workflow_id)?;
+    let plan = plan(&nodes, &edges);
+    if plan.is_empty() {
+        return Ok(FanoutReport {
+            changed: false,
+            remaining: plan.unresolved,
+        });
+    }
+    let mut ids = Vec::new();
+    for n in &plan.new_nodes {
+        conn.execute(
+            "INSERT INTO workflow_nodes (workflow_id, kind, title, config, x, y, created_at, updated_at) \
+             VALUES (?1, 'parallel', ?2, ?3, ?4, ?5, datetime('now'), datetime('now'))",
+            (workflow_id, &n.title, n.config.to_string(), n.x, n.y),
+        )?;
+        ids.push(conn.last_insert_rowid());
+    }
+    let resolve = |r: NodeRef| match r {
+        NodeRef::Old(id) => id,
+        NodeRef::New(i) => ids[i],
+    };
+    for (id, config) in &plan.configs {
+        conn.execute(
+            "UPDATE workflow_nodes SET config = ?1, updated_at = datetime('now') WHERE id = ?2",
+            (config.to_string(), id),
+        )?;
+    }
+    for e in &plan.new_edges {
+        conn.execute(
+            "INSERT INTO workflow_edges (workflow_id, from_node, to_node, branch, from_pin, to_pin, kind) \
+             VALUES (?1, ?2, ?3, ?4, ?5, NULL, 'exec')",
+            (workflow_id, resolve(e.from), resolve(e.to), &e.branch, &e.from_pin),
+        )?;
+    }
+    for r in &plan.rewires {
+        conn.execute(
+            "UPDATE workflow_edges SET from_node = ?1, branch = ?2, from_pin = ?3 WHERE id = ?4",
+            (resolve(r.from), &r.branch, &r.from_pin, r.edge_id),
+        )?;
+    }
+    let mut remaining = plan.unresolved;
+    let after_nodes = read_workflow_nodes(conn, workflow_id)?;
+    let after_edges = read_workflow_edges(conn, workflow_id)?;
+    for v in violations(&after_nodes, &after_edges) {
+        if !remaining.iter().any(|r| r.node_id == v.node_id) {
+            remaining.push(v);
+        }
+    }
+    Ok(FanoutReport {
+        changed: true,
+        remaining,
+    })
+}
+
+/// Runs [`normalize_workflow_fanouts`] over every stored workflow (built-ins
+/// included) inside the migration's transaction, and prints one stderr line
+/// per workflow output it could not normalise.
+fn normalize_all_workflow_fanouts(conn: &Connection) -> Result<()> {
+    let workflows: Vec<(i64, String)> = {
+        let mut stmt = conn.prepare("SELECT id, name FROM workflows ORDER BY id")?;
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    for (id, name) in workflows {
+        for v in normalize_workflow_fanouts(conn, id)?.remaining {
+            eprintln!(
+                "naru: migration left workflow {id} ({name}) as it was: node {}: {}",
+                v.node_id, v.reason
+            );
+        }
+    }
+    Ok(())
+}
+
 /// `BEGIN IMMEDIATE` serializes concurrent first-opens of a brand-new db: two
 /// processes racing here would otherwise both read `user_version = 0` and
 /// both try to `CREATE TABLE`, crashing the loser with "table already
@@ -14074,6 +14299,9 @@ fn migrate(conn: &Connection) -> Result<()> {
             conn.execute_batch(sql)?;
             if i == BOARD_INDEX_MIGRATION {
                 backfill_board_index(conn)?;
+            }
+            if i == FANOUT_MIGRATION {
+                normalize_all_workflow_fanouts(conn)?;
             }
             conn.pragma_update(None, "user_version", (i + 1) as i64)?;
         }
@@ -14098,6 +14326,283 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("test.db")).unwrap();
         (store, dir)
+    }
+
+    // ---- fan-out migration (naru task 2868) ----
+
+    fn fo_node(
+        s: &mut Store,
+        wf: i64,
+        kind: WorkflowNodeKind,
+        title: &str,
+        cfg: serde_json::Value,
+    ) -> i64 {
+        s.create_workflow_node(
+            wf,
+            &WorkflowNodeNew {
+                kind,
+                title: title.into(),
+                config: Some(cfg),
+                x: None,
+                y: None,
+            },
+        )
+        .unwrap()
+        .id
+    }
+
+    /// An edge written the way a pre-rule database holds one: no checks.
+    fn legacy_edge(
+        s: &Store,
+        wf: i64,
+        from: i64,
+        to: i64,
+        branch: Option<&str>,
+        pin: Option<&str>,
+    ) {
+        s.conn
+            .execute(
+                "INSERT INTO workflow_edges (workflow_id, from_node, to_node, branch, from_pin, kind) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'exec')",
+                (wf, from, to, branch, pin),
+            )
+            .unwrap();
+    }
+
+    fn cli_cfg(c: &str) -> serde_json::Value {
+        serde_json::json!({"command": c})
+    }
+
+    /// Workflow 398's shape: trigger -> parallel "Gather" -> five cli nodes
+    /// -> join -> cli -> cli, and Gather -> a sixth cli that bypasses the
+    /// join into the last one; every edge plain. Answers the workflow id.
+    fn legacy_398(s: &mut Store) -> i64 {
+        use WorkflowNodeKind as K;
+        let wf = s.create_workflow(None, "Legacy398", None).unwrap().id;
+        let t = fo_node(
+            s,
+            wf,
+            K::Trigger,
+            "T",
+            serde_json::json!({"mode": "manual"}),
+        );
+        let g = fo_node(s, wf, K::Parallel, "Gather", serde_json::json!({}));
+        // The way a pre-rule parallel node is stored: no `outputs` key.
+        s.conn
+            .execute(
+                "UPDATE workflow_nodes SET config = '{\"pins\":{\"in\":[{\"name\":\"in\",\"ty\":\"any\"}],\"out\":[{\"name\":\"out\",\"ty\":\"any\"}]}}' WHERE id = ?1",
+                [g],
+            )
+            .unwrap();
+        let leaves: Vec<i64> = (1..=5)
+            .map(|i| {
+                fo_node(
+                    s,
+                    wf,
+                    K::Cli,
+                    &format!("L{i}"),
+                    cli_cfg(&format!("printf {i}")),
+                )
+            })
+            .collect();
+        let j = fo_node(s, wf, K::Join, "Join", serde_json::json!({}));
+        let k = fo_node(s, wf, K::Cli, "K", cli_cfg("cat"));
+        let last = fo_node(s, wf, K::Cli, "Last", cli_cfg("cat"));
+        let bypass = fo_node(s, wf, K::Cli, "Bypass", cli_cfg("printf 6"));
+        legacy_edge(s, wf, t, g, None, None);
+        for l in &leaves {
+            legacy_edge(s, wf, g, *l, None, None);
+        }
+        for l in &leaves {
+            legacy_edge(s, wf, *l, j, None, None);
+        }
+        legacy_edge(s, wf, j, k, None, None);
+        legacy_edge(s, wf, k, last, None, None);
+        legacy_edge(s, wf, g, bypass, None, None);
+        legacy_edge(s, wf, bypass, last, None, None);
+        wf
+    }
+
+    /// Reopens the db as one that has not yet crossed the fan-out migration.
+    fn reopen_before_fanout_migration(s: Store, path: &std::path::Path) -> Store {
+        s.conn
+            .pragma_update(None, "user_version", FANOUT_MIGRATION as i64)
+            .unwrap();
+        drop(s);
+        Store::open(path).unwrap()
+    }
+
+    fn outputs_by_title(run: &WorkflowRun) -> Vec<(String, String)> {
+        let mut v: Vec<_> = run
+            .steps
+            .iter()
+            .filter(|st| st.kind != WorkflowNodeKind::Parallel)
+            .map(|st| (st.title.clone(), st.output.clone()))
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn the_fanout_migration_is_pinned_by_index() {
+        assert!(MIGRATIONS[FANOUT_MIGRATION].contains("task 2868"));
+    }
+
+    #[test]
+    fn the_migration_labels_workflow_398s_gather_and_keeps_its_run_result() {
+        use crate::core::workflow::run_workflow;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("m.db");
+        let mut s = Store::open(&path).unwrap();
+        let wf = legacy_398(&mut s);
+        assert!(!s.workflow_fanout_violations().unwrap().is_empty());
+        let st = std::sync::Mutex::new(s);
+        let before = run_workflow(&st, wf, WorkflowTrigger::Manual, "").unwrap();
+        assert_eq!(before.status, WorkflowRunStatus::Succeeded, "{before:?}");
+        let s = st.into_inner().unwrap();
+        let s = reopen_before_fanout_migration(s, &path);
+
+        let view = s.get_workflow_view(wf).unwrap();
+        let gather = view.nodes.iter().find(|n| n.title == "Gather").unwrap();
+        assert_eq!(
+            gather.config["outputs"],
+            serde_json::json!(["1", "2", "3", "4", "5", "6"])
+        );
+        let labels: Vec<_> = view
+            .edges
+            .iter()
+            .filter(|e| e.from_node == gather.id)
+            .map(|e| e.branch.clone().unwrap())
+            .collect();
+        assert_eq!(labels, ["1", "2", "3", "4", "5", "6"]);
+        assert_eq!(view.nodes.len(), 11, "nothing inserted");
+        assert!(s.workflow_fanout_violations().unwrap().is_empty());
+
+        let st = std::sync::Mutex::new(s);
+        let after = run_workflow(&st, wf, WorkflowTrigger::Manual, "").unwrap();
+        assert_eq!(after.status, WorkflowRunStatus::Succeeded, "{after:?}");
+        assert_eq!(outputs_by_title(&before), outputs_by_title(&after));
+        let last = after.steps.iter().find(|x| x.title == "Last").unwrap();
+        assert_eq!(last.output, "[\"1\",\"2\",\"3\",\"4\",\"5\"]\n6");
+    }
+
+    #[test]
+    fn the_migration_gives_another_fan_out_a_parallel_node_and_leaves_differing_pins() {
+        use crate::core::workflow::run_workflow;
+        use WorkflowNodeKind as K;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("m.db");
+        let mut s = Store::open(&path).unwrap();
+        let wf = s.create_workflow(None, "Fans", None).unwrap().id;
+        let t = fo_node(
+            &mut s,
+            wf,
+            K::Trigger,
+            "T",
+            serde_json::json!({"mode": "manual"}),
+        );
+        let br = fo_node(
+            &mut s,
+            wf,
+            K::Branch,
+            "Br",
+            serde_json::json!({"op": "contains", "value": "go"}),
+        );
+        let a = fo_node(&mut s, wf, K::Cli, "A", cli_cfg("cat"));
+        let b = fo_node(&mut s, wf, K::Cli, "B", cli_cfg("cat"));
+        let c = fo_node(&mut s, wf, K::Cli, "C", cli_cfg("cat"));
+        let x = fo_node(&mut s, wf, K::Cli, "X", cli_cfg("echo out; echo err >&2"));
+        let y = fo_node(&mut s, wf, K::Cli, "Y", cli_cfg("cat"));
+        let z = fo_node(&mut s, wf, K::Cli, "Z", cli_cfg("cat"));
+        legacy_edge(&s, wf, t, br, None, None);
+        legacy_edge(&s, wf, br, a, Some("true"), None);
+        legacy_edge(&s, wf, br, b, Some("true"), None);
+        legacy_edge(&s, wf, br, c, Some("false"), None);
+        legacy_edge(&s, wf, t, x, Some("failure"), None);
+        legacy_edge(&s, wf, x, y, None, Some("stdout"));
+        legacy_edge(&s, wf, x, z, None, Some("stderr"));
+        let s = reopen_before_fanout_migration(s, &path);
+        let view = s.get_workflow_view(wf).unwrap();
+        // One parallel node, between Br and its two `true` targets.
+        let par: Vec<_> = view
+            .nodes
+            .iter()
+            .filter(|n| n.kind == K::Parallel)
+            .collect();
+        assert_eq!(par.len(), 1);
+        assert_eq!(par[0].title, "Parallel");
+        let into = view.edges.iter().find(|e| e.to_node == par[0].id).unwrap();
+        assert_eq!((into.from_node, into.branch.as_deref()), (br, Some("true")));
+        let out: Vec<_> = view
+            .edges
+            .iter()
+            .filter(|e| e.from_node == par[0].id)
+            .collect();
+        assert_eq!(
+            out.iter()
+                .map(|e| (e.to_node, e.branch.as_deref()))
+                .collect::<Vec<_>>(),
+            [(a, Some("1")), (b, Some("2"))]
+        );
+        assert!(
+            view.edges.iter().any(|e| e.from_node == br
+                && e.to_node == c
+                && e.branch.as_deref() == Some("false"))
+        );
+        // X's two edges leave different pins: left as they were, reported.
+        let left = s.workflow_fanout_violations().unwrap();
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert_eq!((left[0].node_id, left[0].workflow_id), (x, wf));
+        assert!(left[0].reason.contains("different pins"), "{left:?}");
+        assert!(
+            view.edges
+                .iter()
+                .any(|e| e.from_node == x && e.to_node == y)
+        );
+        // Idempotent: a second pass changes nothing.
+        let again = normalize_workflow_fanouts(&s.conn, wf).unwrap();
+        assert!(!again.changed);
+        assert_eq!(s.get_workflow_view(wf).unwrap(), view);
+        // The rewritten branch still runs (both targets see the input).
+        let st = std::sync::Mutex::new(s);
+        let run = run_workflow(&st, wf, WorkflowTrigger::Manual, "go").unwrap();
+        assert_eq!(run.status, WorkflowRunStatus::Succeeded, "{run:?}");
+        let out = |t: &str| {
+            run.steps
+                .iter()
+                .find(|x| x.title == t)
+                .unwrap()
+                .output
+                .clone()
+        };
+        assert_eq!((out("A"), out("B")), ("go".to_string(), "go".to_string()));
+    }
+
+    #[test]
+    fn import_and_restore_normalise_a_legacy_graph() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::open(&dir.path().join("m.db")).unwrap();
+        let wf = legacy_398(&mut s);
+        let doc = serde_json::to_value(s.export_workflow(wf).unwrap()).unwrap();
+        let imported = s.import_workflow(&doc, None).unwrap();
+        assert!(
+            imported.warnings.iter().any(|w| w.contains("parallel")),
+            "{:?}",
+            imported.warnings
+        );
+        let gather = imported.nodes.iter().find(|n| n.title == "Gather").unwrap();
+        assert_eq!(gather.config["outputs"].as_array().unwrap().len(), 6);
+        assert!(
+            imported
+                .edges
+                .iter()
+                .filter(|e| e.from_node == gather.id)
+                .all(|e| e.branch.is_some())
+        );
+        // A snapshot with plain edges is put back normalised.
+        let snap = s.workflow_snapshot(wf).unwrap();
+        s.apply_workflow_snapshot(wf, &snap, true).unwrap();
+        assert!(s.workflow_fanout_violations().unwrap().is_empty());
     }
 
     fn rev_node(s: &mut Store, wf: i64, title: &str) -> i64 {
@@ -19857,15 +20362,15 @@ mod tests {
         );
         assert_eq!(
             MIGRATIONS.len(),
-            111,
-            "a fresh db should report user_version 111"
+            112,
+            "a fresh db should report user_version 112"
         );
         let (store, _dir) = temp_store();
         let version: i64 = store
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 111);
+        assert_eq!(version, 112);
     }
 
     /// Naru task 2651: legacy loop reports stored as questions become

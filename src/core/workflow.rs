@@ -13,7 +13,9 @@
 //! a node's process runs**: every engine function takes a [`StoreAccess`] and
 //! asks it for the store only for the brief reads and writes around a node.
 //! The CLI wraps the `Store` it owns in a `Mutex`; the server hands over the
-//! `Arc<Mutex<Store>>` it already has — one engine for both.
+//! `Arc<Mutex<Store>>` it already has — one engine for both. A `parallel`
+//! node's branches run on their own threads (naru task 2868), which is why
+//! [`StoreAccess`] is `Sync` and the run's shared state sits behind locks.
 //!
 //! Node semantics, data flow and failure rules are in the doc; the short
 //! version: the trigger's output is the run input, every other node's input is
@@ -63,7 +65,7 @@ const ARG_INPUT_MAX: usize = 64 * 1024;
 /// `Mutex<Store>`, which is all both callers need — and a trait rather than a
 /// type so the engine says, in its signature, that it only ever borrows the
 /// store for the length of a closure.
-pub trait StoreAccess {
+pub trait StoreAccess: Sync {
     fn with<R>(&self, f: impl FnOnce(&mut Store) -> R) -> R;
 }
 
@@ -132,6 +134,64 @@ fn only_keys(
         }
     }
     Ok(())
+}
+
+/// The exec outputs a `parallel` node may declare, and the longest label.
+pub const PARALLEL_OUTPUTS_MIN: usize = 2;
+pub const PARALLEL_OUTPUTS_MAX: usize = 32;
+const PARALLEL_LABEL_MAX: usize = 40;
+
+/// A `parallel` node's validated, trimmed output labels: 2..=32 unique,
+/// non-empty labels of at most 40 characters, none the failure exit's;
+/// `["1", "2"]` when the config names none.
+fn parallel_labels(raw: Option<&Value>) -> std::result::Result<Vec<String>, String> {
+    let bad = format!(
+        "parallel config: \"outputs\" must be an array of {PARALLEL_OUTPUTS_MIN} to \
+         {PARALLEL_OUTPUTS_MAX} unique labels like [\"lint\", \"test\"]"
+    );
+    let items = match raw {
+        None | Some(Value::Null) => return Ok(vec!["1".into(), "2".into()]),
+        Some(Value::Array(a)) if a.is_empty() => return Ok(vec!["1".into(), "2".into()]),
+        Some(Value::Array(a)) => a,
+        Some(_) => return Err(bad),
+    };
+    let mut labels: Vec<String> = Vec::new();
+    for item in items {
+        let Value::String(l) = item else {
+            return Err(bad);
+        };
+        let l = l.trim();
+        if l.is_empty() || l.chars().count() > PARALLEL_LABEL_MAX {
+            return Err(format!(
+                "parallel config: an output label is 1 to {PARALLEL_LABEL_MAX} characters, got {l:?}"
+            ));
+        }
+        if l == FAILURE_EXIT {
+            return Err(format!(
+                "parallel config: an output label may not be {FAILURE_EXIT:?}; that is the \
+                 label of the failure exit"
+            ));
+        }
+        if labels.iter().any(|x| x == l) {
+            return Err(format!("parallel config: duplicate output label {l:?}"));
+        }
+        labels.push(l.to_string());
+    }
+    if !(PARALLEL_OUTPUTS_MIN..=PARALLEL_OUTPUTS_MAX).contains(&labels.len()) {
+        return Err(bad);
+    }
+    Ok(labels)
+}
+
+/// The output labels of a stored `parallel` config (default `1`, `2`).
+pub fn parallel_outputs(config: &Value) -> Vec<String> {
+    match config.get("outputs").and_then(Value::as_array) {
+        Some(a) => a
+            .iter()
+            .filter_map(|l| l.as_str().map(String::from))
+            .collect(),
+        None => vec!["1".into(), "2".into()],
+    }
 }
 
 fn required_str<'a>(
@@ -704,7 +764,15 @@ pub fn validate_config(
             );
         }
         WorkflowNodeKind::Parallel | WorkflowNodeKind::Join => {
-            only_keys(name, obj, &[])?;
+            if kind == WorkflowNodeKind::Parallel {
+                only_keys(name, obj, &["outputs"])?;
+                out.insert(
+                    "outputs".into(),
+                    json!(parallel_labels(obj.get("outputs"))?),
+                );
+            } else {
+                only_keys(name, obj, &[])?;
+            }
             let out_ty = if kind == WorkflowNodeKind::Join {
                 "list<string>"
             } else {
@@ -2421,6 +2489,24 @@ fn install_router_review(
         (K::Output, "Log approval", log.clone(), 2000.0, 40.0),
         (K::Output, "Log rejection", log.clone(), 1720.0, 200.0),
         (K::Output, "Log report", log, 880.0, 200.0),
+        // The three consumers of a raised flag, and the two of the prompt's
+        // proposals, fanned out through parallel nodes (an exec output
+        // carries one edge, naru task 2868); the log and the gate also wait
+        // on what comes before them, so only the prompt runs on a branch.
+        (
+            K::Parallel,
+            "Fan out",
+            json!({"outputs": ["1", "2", "3"]}),
+            740.0,
+            120.0,
+        ),
+        (
+            K::Parallel,
+            "Fan out proposals",
+            json!({"outputs": ["1", "2"]}),
+            1020.0,
+            120.0,
+        ),
     ];
     let review_edges = vec![
         (0, 1, None),
@@ -2428,11 +2514,13 @@ fn install_router_review(
         (2, 9, Some("false")),
         // The prompt reads the report; the log and the gate get the report,
         // then the proposals (the gate also the log's receipt, last).
-        (2, 3, Some("true")),
-        (2, 4, Some("true")),
-        (3, 4, None),
-        (2, 5, Some("true")),
-        (3, 5, None),
+        (2, 10, Some("true")),
+        (10, 3, Some("1")),
+        (10, 4, Some("2")),
+        (3, 11, None),
+        (11, 4, Some("1")),
+        (10, 5, Some("3")),
+        (11, 5, Some("2")),
         (4, 5, None),
         (5, 6, Some("approved")),
         (6, 7, None),
@@ -3257,13 +3345,171 @@ pub fn execute_run<A: StoreAccess>(
         .clone()
         .unwrap_or_else(|| config::workspace_dir().to_string_lossy().into_owned());
 
-    let mut done: HashMap<i64, Done> = HashMap::new();
-    // `variable` nodes' shared state: per run, never persisted (naru task 1986).
-    let mut vars: HashMap<String, String> = HashMap::new();
-    let mut steps: Vec<WorkflowStep> = Vec::new();
-    let mut failure: Option<String> = None;
-    for id in order {
-        let node = nodes[&id];
+    let ctx = RunCtx {
+        access,
+        view,
+        run: &run,
+        nodes,
+        always_ids,
+        trigger_id,
+        cwd,
+        order: order.clone(),
+        done: Mutex::new(HashMap::new()),
+        // `variable` nodes' shared state: per run, never persisted (naru task 1986).
+        vars: Mutex::new(HashMap::new()),
+        steps: Mutex::new(Vec::new()),
+    };
+    let top = Scope::new(None);
+    ctx.run_sequence(&top, None, &order);
+    let steps = lock(&ctx.steps).clone();
+    match top.own_message() {
+        Some(message) => finish(WorkflowRunStatus::Failed, &steps, Some(&message)),
+        None => finish(WorkflowRunStatus::Succeeded, &steps, None),
+    }
+}
+
+/// Locks `m`, riding over a poisoned lock (a panicked branch thread): the
+/// data is plain state the run still has to finish with.
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The stack of a branch thread: a node's process handling is deep enough
+/// that the 2 MiB default is not worth betting on.
+const BRANCH_STACK_BYTES: usize = 8 * 1024 * 1024;
+
+/// Where an unhandled failure lands (naru task 2868). The run's own scope
+/// holds the failure that fails the run; each `parallel` fan-out gets a child
+/// scope shared by its branches, so a failure inside one is the fan-out's
+/// failure (and the signal for its siblings to stop at their next node
+/// boundary), not yet the run's.
+struct Scope<'a> {
+    failure: Mutex<Option<String>>,
+    parent: Option<&'a Scope<'a>>,
+}
+
+impl<'a> Scope<'a> {
+    fn new(parent: Option<&'a Scope<'a>>) -> Self {
+        Scope {
+            failure: Mutex::new(None),
+            parent,
+        }
+    }
+
+    /// Whether this scope, or any scope around it, has failed.
+    fn failed(&self) -> bool {
+        lock(&self.failure).is_some() || self.parent.is_some_and(Scope::failed)
+    }
+
+    /// This scope's own failure text (the first one recorded).
+    fn own_message(&self) -> Option<String> {
+        lock(&self.failure).clone()
+    }
+
+    /// Records an unhandled failure of `node`; the first one wins. Inside a
+    /// branch the text names it: `branch "<label>": node N (title) failed: …`.
+    fn fail(&self, label: Option<&str>, node: &WorkflowNode, message: &str) {
+        let text = match label {
+            Some(l) => format!(
+                "branch \"{l}\": node {} ({}) failed: {message}",
+                node.id, node.title
+            ),
+            None => format!("node {} ({}) failed: {message}", node.id, node.title),
+        };
+        lock(&self.failure).get_or_insert(text);
+    }
+}
+
+/// What every node of one run shares, branches included: the finished nodes,
+/// the step list and the `variable` state, each behind its own lock. No lock
+/// is ever held while a node's process runs, and `steps` and `done` are never
+/// held together.
+struct RunCtx<'a, A: StoreAccess> {
+    access: &'a A,
+    view: &'a WorkflowView,
+    run: &'a WorkflowRun,
+    nodes: HashMap<i64, &'a WorkflowNode>,
+    always_ids: Vec<i64>,
+    trigger_id: i64,
+    cwd: String,
+    /// Every node to run, topologically, `always` nodes last.
+    order: Vec<i64>,
+    done: Mutex<HashMap<i64, Done>>,
+    steps: Mutex<Vec<WorkflowStep>>,
+    vars: Mutex<HashMap<String, String>>,
+}
+
+impl<A: StoreAccess> RunCtx<'_, A> {
+    /// Persists the steps so far (best-effort: the final `finish` is
+    /// authoritative). Called with the `steps` guard held so two branches'
+    /// writes never land out of order.
+    fn persist(&self, steps: &[WorkflowStep]) {
+        let _ = self
+            .access
+            .with(|s| s.update_workflow_run_steps(self.run.id, steps));
+    }
+
+    /// Changes `node_id`'s step in place and persists.
+    fn update_step(&self, node_id: i64, f: impl FnOnce(&mut WorkflowStep)) {
+        let mut steps = lock(&self.steps);
+        if let Some(st) = steps.iter_mut().find(|s| s.node_id == node_id) {
+            f(st);
+        }
+        self.persist(&steps);
+    }
+
+    fn run_sequence(&self, scope: &Scope<'_>, label: Option<&str>, order: &[i64]) {
+        for &id in order {
+            self.run_one(scope, label, id);
+        }
+    }
+
+    /// Runs one `parallel` node's branches, each on its own thread, and
+    /// answers the fan-out's failure text, if a branch failed unhandled.
+    fn fan_out(&self, scope: &Scope<'_>, plan: &[(String, Vec<i64>)]) -> Option<String> {
+        let fan = Scope::new(Some(scope));
+        std::thread::scope(|sc| {
+            for (label, ids) in plan {
+                let fan = &fan;
+                let spawned = std::thread::Builder::new()
+                    .stack_size(BRANCH_STACK_BYTES)
+                    .spawn_scoped(sc, move || {
+                        // A panic is this branch's unhandled failure, so the
+                        // run still finishes (never left `running`).
+                        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            self.run_sequence(fan, Some(label), ids)
+                        }));
+                        if ran.is_err() {
+                            lock(&fan.failure)
+                                .get_or_insert(format!("branch \"{label}\": panicked"));
+                            let mut steps = lock(&self.steps);
+                            for st in steps.iter_mut().filter(|st| {
+                                ids.contains(&st.node_id)
+                                    && st.status == WorkflowStepStatus::Running
+                            }) {
+                                st.status = WorkflowStepStatus::Failed;
+                                st.error = Some("panicked".into());
+                            }
+                            self.persist(&steps);
+                        }
+                    });
+                if let Err(e) = spawned {
+                    lock(&fan.failure).get_or_insert(format!(
+                        "branch \"{label}\": could not start its thread: {e}"
+                    ));
+                }
+            }
+        });
+        fan.own_message()
+    }
+
+    fn run_one(&self, scope: &Scope<'_>, label: Option<&str>, id: i64) {
+        // A fan-out's branches ran their nodes already.
+        if lock(&self.done).contains_key(&id) {
+            return;
+        }
+        let view = self.view;
+        let node = self.nodes[&id];
         let skipped = |node: &WorkflowNode| WorkflowStep {
             node_id: node.id,
             title: node.title.clone(),
@@ -3275,35 +3521,40 @@ pub fn execute_run<A: StoreAccess>(
             started_at: None,
             log: None,
         };
-        let always = always_ids.contains(&id);
-        let input = if always {
-            // The run's input plus how it ended, for a closing notice.
-            Some(match &failure {
-                Some(f) => format!(
-                    "{}\nrun_status=failed error={}",
-                    run.input,
-                    f.replace('\n', " ")
-                ),
-                None => format!("{}\nrun_status=succeeded", run.input),
-            })
-        } else if id == trigger_id {
-            Some(run.input.clone())
-        } else if node.kind == WorkflowNodeKind::Make {
-            make_input(view, &done, id)
-        } else if node.kind == WorkflowNodeKind::Join {
-            join_input(view, &done, id)
-        } else {
-            active_input(view, &done, id)
-        };
-        // Data edges (naru task 2534) fill the input pins they are wired to;
-        // they never make a node run. A prompt's wired `model` pin replaces
-        // its configured model for this run (naru task 2535).
-        let (input, model) = match input {
-            Some(i) if !always && id != trigger_id => match data_input(view, &done, node, i) {
-                Some((i, m)) => (Some(i), m),
-                None => (None, None),
-            },
-            other => (other, None),
+        let always = self.always_ids.contains(&id);
+        let (input, model) = {
+            let done = lock(&self.done);
+            let input = if always {
+                // The run's input plus how it ended, for a closing notice.
+                Some(match scope.own_message() {
+                    Some(f) => format!(
+                        "{}\nrun_status=failed error={}",
+                        self.run.input,
+                        f.replace('\n', " ")
+                    ),
+                    None => format!("{}\nrun_status=succeeded", self.run.input),
+                })
+            } else if id == self.trigger_id {
+                Some(self.run.input.clone())
+            } else if node.kind == WorkflowNodeKind::Make {
+                make_input(view, &done, id)
+            } else if node.kind == WorkflowNodeKind::Join {
+                join_input(view, &done, id)
+            } else {
+                active_input(view, &done, id)
+            };
+            // Data edges (naru task 2534) fill the input pins they are wired to;
+            // they never make a node run. A prompt's wired `model` pin replaces
+            // its configured model for this run (naru task 2535).
+            match input {
+                Some(i) if !always && id != self.trigger_id => {
+                    match data_input(view, &done, node, i) {
+                        Some((i, m)) => (Some(i), m),
+                        None => (None, None),
+                    }
+                }
+                other => (other, None),
+            }
         };
         let wired;
         let node = match model {
@@ -3315,19 +3566,22 @@ pub fn execute_run<A: StoreAccess>(
             }
             None => node,
         };
-        let (Some(input), None) = (input, failure.as_ref().filter(|_| !always)) else {
-            steps.push(skipped(node));
-            done.insert(
-                id,
-                Done {
-                    status: WorkflowStepStatus::Skipped,
-                    output: String::new(),
-                    route: None,
-                    error: None,
-                    pins: HashMap::new(),
-                },
-            );
-            continue;
+        let input = match input {
+            Some(i) if always || !scope.failed() => i,
+            _ => {
+                lock(&self.steps).push(skipped(node));
+                lock(&self.done).insert(
+                    id,
+                    Done {
+                        status: WorkflowStepStatus::Skipped,
+                        output: String::new(),
+                        route: None,
+                        error: None,
+                        pins: HashMap::new(),
+                    },
+                );
+                return;
+            }
         };
         // Show the node as in flight; best-effort, the final `finish` is
         // authoritative. One brief lock, released before the node's process.
@@ -3335,37 +3589,62 @@ pub fn execute_run<A: StoreAccess>(
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .ok();
-        steps.push(WorkflowStep {
-            status: WorkflowStepStatus::Running,
-            started_at,
-            ..skipped(node)
-        });
-        let _ = access.with(|s| s.update_workflow_run_steps(run.id, &steps));
-        let mut running = steps.pop().expect("just pushed");
+        {
+            let mut steps = lock(&self.steps);
+            steps.push(WorkflowStep {
+                status: WorkflowStepStatus::Running,
+                started_at,
+                ..skipped(node)
+            });
+            self.persist(&steps);
+        }
         let started = Instant::now();
         // A cli or script node streams its output onto the running step, so
         // the run view can show it live (naru task 2531); best-effort too.
         let mut log: Option<String> = None;
         let mut pins: HashMap<String, String> = HashMap::new();
-        let result = run_node(
-            access,
+        let mut result = run_node(
+            self.access,
             view,
             node,
             &input,
-            &cwd,
-            run.id,
-            id == trigger_id,
-            &mut vars,
+            &self.cwd,
+            self.run.id,
+            id == self.trigger_id,
+            &self.vars,
             &mut pins,
             &mut |bytes| {
                 let text = String::from_utf8_lossy(bytes).into_owned();
-                running.log = Some(text.clone());
-                steps.push(running.clone());
-                let _ = access.with(|s| s.update_workflow_run_steps(run.id, &steps));
-                steps.pop();
+                self.update_step(id, |st| st.log = Some(text.clone()));
                 log = Some(text);
             },
         );
+        // A `parallel` node fans out (naru task 2868): its step stays running
+        // for the whole fan-out and, while the branches run, it reads as `ok`
+        // to the nodes that take their input from it. A failed branch fails
+        // the node, which is then handled like any failed node.
+        if node.kind == WorkflowNodeKind::Parallel
+            && let Ok((out, _)) = &result
+        {
+            let done_ids: HashSet<i64> = lock(&self.done).keys().copied().collect();
+            if let Some(plan) =
+                parallel_branches(view, node, &self.order, &done_ids, &self.always_ids)
+            {
+                lock(&self.done).insert(
+                    id,
+                    Done {
+                        status: WorkflowStepStatus::Ok,
+                        output: cap(out.clone()),
+                        route: None,
+                        error: None,
+                        pins: HashMap::new(),
+                    },
+                );
+                if let Some(message) = self.fan_out(scope, &plan) {
+                    result = Err(message);
+                }
+            }
+        }
         let duration_ms = started.elapsed().as_millis() as i64;
         let (status, output, error, route) = match result {
             Ok((output, route)) => (WorkflowStepStatus::Ok, output, None, route),
@@ -3377,9 +3656,7 @@ pub fn execute_run<A: StoreAccess>(
                     .iter()
                     .any(|e| e.from_node == id && e.branch.as_deref() == Some(FAILURE_EXIT));
                 if !handled {
-                    failure.get_or_insert_with(|| {
-                        format!("node {} ({}) failed: {message}", node.id, node.title)
-                    });
+                    scope.fail(label, node, &message);
                 }
                 (
                     WorkflowStepStatus::Failed,
@@ -3390,33 +3667,142 @@ pub fn execute_run<A: StoreAccess>(
             }
         };
         let output = cap(output);
-        steps.push(WorkflowStep {
-            node_id: node.id,
-            title: node.title.clone(),
-            kind: node.kind,
-            status,
-            output: output.clone(),
-            error: error.clone(),
-            duration_ms,
-            started_at,
-            log,
-        });
-        done.insert(
+        lock(&self.done).insert(
             id,
             Done {
                 status,
-                output,
+                output: output.clone(),
                 route,
-                error: error.map(cap),
+                error: error.clone().map(cap),
                 pins: pins.into_iter().map(|(k, v)| (k, cap(v))).collect(),
             },
         );
-        let _ = access.with(|s| s.update_workflow_run_steps(run.id, &steps));
+        self.update_step(id, |st| {
+            st.status = status;
+            st.output = output;
+            st.error = error;
+            st.duration_ms = duration_ms;
+            st.log = log;
+        });
     }
-    match failure {
-        Some(message) => finish(WorkflowRunStatus::Failed, &steps, Some(&message)),
-        None => finish(WorkflowRunStatus::Succeeded, &steps, None),
+}
+
+/// The branches a `parallel` node fans out into (naru task 2868): per output
+/// label, in label order, the nodes that run on that branch's thread, in
+/// topological order; `None` when the node runs its edges the old way (one
+/// after another) — no exec edge, or one without a known label.
+///
+/// A branch holds the nodes reachable (by exec or data edges) from that
+/// label's targets and from no other label of the node, minus anything with
+/// an upstream node that is not already done, not the `parallel` node itself
+/// and not in the same branch (repeated to a fixpoint). Those, and merges
+/// like a `join`, run afterwards in the normal sequence. An `always` node is
+/// never in a branch.
+fn parallel_branches(
+    view: &WorkflowView,
+    p: &WorkflowNode,
+    order: &[i64],
+    done: &HashSet<i64>,
+    always: &[i64],
+) -> Option<Vec<(String, Vec<i64>)>> {
+    let outputs = parallel_outputs(&p.config);
+    let leaving: Vec<&WorkflowEdge> = view
+        .edges
+        .iter()
+        .filter(|e| {
+            e.from_node == p.id
+                && e.kind == WorkflowEdgeKind::Exec
+                && e.branch.as_deref() != Some(FAILURE_EXIT)
+        })
+        .collect();
+    if leaving.is_empty()
+        || leaving
+            .iter()
+            .any(|e| !e.branch.as_ref().is_some_and(|b| outputs.contains(b)))
+    {
+        return None;
     }
+    let reach = |seeds: Vec<i64>| -> HashSet<i64> {
+        let mut seen = HashSet::new();
+        let mut stack = seeds;
+        while let Some(n) = stack.pop() {
+            if seen.insert(n) {
+                stack.extend(
+                    view.edges
+                        .iter()
+                        .filter(|e| e.from_node == n)
+                        .map(|e| e.to_node),
+                );
+            }
+        }
+        seen
+    };
+    let reached: Vec<(String, HashSet<i64>)> = outputs
+        .iter()
+        .filter_map(|l| {
+            let seeds: Vec<i64> = leaving
+                .iter()
+                .filter(|e| e.branch.as_deref() == Some(l.as_str()))
+                .map(|e| e.to_node)
+                .collect();
+            (!seeds.is_empty()).then(|| (l.clone(), reach(seeds)))
+        })
+        .collect();
+    let mut sets: Vec<(String, HashSet<i64>)> = reached
+        .iter()
+        .enumerate()
+        .map(|(i, (l, set))| {
+            let own: HashSet<i64> = set
+                .iter()
+                .copied()
+                .filter(|n| {
+                    *n != p.id
+                        && !done.contains(n)
+                        && !always.contains(n)
+                        && !reached
+                            .iter()
+                            .enumerate()
+                            .any(|(j, (_, other))| j != i && other.contains(n))
+                })
+                .collect();
+            (l.clone(), own)
+        })
+        .collect();
+    loop {
+        let mut changed = false;
+        for (_, set) in sets.iter_mut() {
+            let drop: Vec<i64> = set
+                .iter()
+                .copied()
+                .filter(|n| {
+                    view.edges.iter().any(|e| {
+                        e.to_node == *n
+                            && !(e.from_node == p.id && e.branch.as_deref() != Some(FAILURE_EXIT))
+                            && !done.contains(&e.from_node)
+                            && !set.contains(&e.from_node)
+                    })
+                })
+                .collect();
+            for n in drop {
+                set.remove(&n);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let plan: Vec<(String, Vec<i64>)> = sets
+        .into_iter()
+        .map(|(l, set)| {
+            (
+                l,
+                order.iter().copied().filter(|n| set.contains(n)).collect(),
+            )
+        })
+        .filter(|(_, ids): &(String, Vec<i64>)| !ids.is_empty())
+        .collect();
+    (!plan.is_empty()).then_some(plan)
 }
 
 /// The joined outputs of `node_id`'s active upstream nodes, or `None` when it
@@ -4172,7 +4558,7 @@ fn run_node<A: StoreAccess>(
     cwd: &str,
     run_id: i64,
     is_trigger: bool,
-    vars: &mut HashMap<String, String>,
+    vars: &Mutex<HashMap<String, String>>,
     pins: &mut HashMap<String, String>,
     on_log: &mut dyn FnMut(&[u8]),
 ) -> std::result::Result<(String, Option<String>), String> {
@@ -4463,7 +4849,7 @@ fn run_node<A: StoreAccess>(
             cfg.get("type").and_then(Value::as_str).unwrap_or("any"),
             input,
             &view.workflow.types,
-            vars,
+            &mut lock(vars),
         )
         .map(|o| (o, None)),
         WorkflowNodeKind::Branch => {
@@ -5722,6 +6108,24 @@ mod tests {
         json!({"command": command})
     }
 
+    /// Wires `from` to every node of `to` through a new `parallel` node (an
+    /// exec output carries one edge, naru task 2868); answers its id.
+    fn fan(s: &mut Store, wf: i64, from: i64, to: &[i64]) -> i64 {
+        let labels: Vec<String> = (1..=to.len().max(2)).map(|i| i.to_string()).collect();
+        let p = node(
+            s,
+            wf,
+            WorkflowNodeKind::Parallel,
+            "Fan",
+            json!({"outputs": labels}),
+        );
+        s.create_workflow_edge(wf, from, p, None).unwrap();
+        for (l, t) in labels.iter().zip(to) {
+            s.create_workflow_edge(wf, p, *t, Some(l.clone())).unwrap();
+        }
+        p
+    }
+
     #[test]
     fn first_number_finds_the_first_decimal() {
         assert_eq!(first_number("score: 0.85 of 1"), Some(0.85));
@@ -5899,7 +6303,16 @@ mod tests {
             s.create_workflow_edge(wf, a, br, Some("true".into())),
             Err(Error::Validation(_))
         ));
-        s.create_workflow_edge(wf, a, br, None).unwrap();
+        // An exec output carries one edge (naru task 2868): `a` already
+        // leads to `b`.
+        let err = s.create_workflow_edge(wf, a, br, None).unwrap_err();
+        assert!(
+            matches!(&err, Error::Validation(m) if m.contains("already has a connection")
+                && m.contains("add a parallel node")),
+            "{err}"
+        );
+        let c = node(&mut s, wf, WorkflowNodeKind::Cli, "C", cli("true"));
+        s.create_workflow_edge(wf, c, br, None).unwrap();
         s.create_workflow_edge(wf, br, b, Some("true".into()))
             .unwrap();
         // Another workflow's node.
@@ -6164,7 +6577,7 @@ mod tests {
                 let b = node(s, wf, K::Cli, "B", cli("printf b"));
                 let j = node(s, wf, K::Join, "Join", json!({}));
                 s.create_workflow_edge(wf, t, p, None).unwrap();
-                s.create_workflow_edge(wf, p, a, None).unwrap();
+                s.create_workflow_edge(wf, p, a, Some("1".into())).unwrap();
                 if gate {
                     // B sits behind a branch whose false edge nothing reaches
                     let g = node(
@@ -6174,11 +6587,11 @@ mod tests {
                         "Gate",
                         json!({"op": "contains", "value": "zzz"}),
                     );
-                    s.create_workflow_edge(wf, p, g, None).unwrap();
+                    s.create_workflow_edge(wf, p, g, Some("2".into())).unwrap();
                     s.create_workflow_edge(wf, g, b, Some("true".into()))
                         .unwrap();
                 } else {
-                    s.create_workflow_edge(wf, p, b, None).unwrap();
+                    s.create_workflow_edge(wf, p, b, Some("2".into())).unwrap();
                 }
                 s.create_workflow_edge(wf, a, j, None).unwrap();
                 s.create_workflow_edge(wf, b, j, None).unwrap();
@@ -6781,17 +7194,17 @@ mod tests {
             let j = node(s, wf, WorkflowNodeKind::Cli, "J", cli("cat"));
             let _orphan = node(s, wf, WorkflowNodeKind::Cli, "Orphan", cli("echo never"));
             // Edge ids decide the join order: b's edge is created first.
-            s.create_workflow_edge(wf, t, a, None).unwrap();
-            s.create_workflow_edge(wf, t, b, None).unwrap();
+            fan(s, wf, t, &[a, b]);
             s.create_workflow_edge(wf, b, j, None).unwrap();
             s.create_workflow_edge(wf, a, j, None).unwrap();
             wf
         });
         let run = run_workflow(&st, wf, WorkflowTrigger::Manual, "").unwrap();
-        assert_eq!(run.steps[3].title, "J");
-        assert_eq!(run.steps[3].output, "b\n\na\n");
-        assert_eq!(run.steps[4].title, "Orphan");
-        assert_eq!(run.steps[4].status, WorkflowStepStatus::Skipped);
+        // The branches run concurrently, so their steps' order is the order
+        // they started in; J, which needs both, comes after them.
+        assert_eq!(run.steps.last().unwrap().title, "J");
+        assert_eq!(step(&run, "J").output, "b\n\na\n");
+        assert_eq!(step(&run, "Orphan").status, WorkflowStepStatus::Skipped);
         let shared: Arc<Mutex<Store>> = Arc::new(st);
         // The API's shape works too.
         assert!(run_workflow(&*shared, wf, WorkflowTrigger::Manual, "").is_ok());
@@ -6870,19 +7283,20 @@ mod tests {
                 "Board",
                 json!({"target": "board"}),
             );
-            for n in [mk, ib, bd] {
-                s.create_workflow_edge(wf, t, n, None).unwrap();
-            }
+            fan(s, wf, t, &[mk, ib, bd]);
             (wf, task.id)
         });
         let run = run_workflow(&st, wf, WorkflowTrigger::Manual, "do the thing").unwrap();
-        assert_eq!(run.steps[1].status, WorkflowStepStatus::Ok, "{run:?}");
-        assert!(run.steps[1].output.starts_with("created task"));
-        assert_eq!(run.steps[2].status, WorkflowStepStatus::Ok, "{run:?}");
+        // The branches run concurrently: look the steps up by title.
+        let (task_step, inbox_step, board_step) =
+            (step(&run, "Task"), step(&run, "Inbox"), step(&run, "Board"));
+        assert_eq!(task_step.status, WorkflowStepStatus::Ok, "{run:?}");
+        assert!(task_step.output.starts_with("created task"));
+        assert_eq!(inbox_step.status, WorkflowStepStatus::Ok, "{run:?}");
         // No live session: the board node fails with a clear message.
-        assert_eq!(run.steps[3].status, WorkflowStepStatus::Failed);
+        assert_eq!(board_step.status, WorkflowStepStatus::Failed);
         assert!(
-            run.steps[3]
+            board_step
                 .error
                 .as_deref()
                 .unwrap()
@@ -8121,7 +8535,7 @@ mod tests {
         );
         let review = s.find_workflow_by_name(ROUTER_REVIEW_WORKFLOW).unwrap();
         let view = s.get_workflow_view(review.id).unwrap();
-        assert_eq!((view.nodes.len(), view.edges.len()), (10, 12));
+        assert_eq!((view.nodes.len(), view.edges.len()), (12, 14));
         for n in &view.nodes {
             assert!(!n.config.to_string().contains("/Users/"), "{}", n.title);
             // No sink needs a task or a project this install may not have.
@@ -8189,7 +8603,7 @@ mod tests {
             let w = s2.find_workflow_by_name(ROUTER_REVIEW_WORKFLOW).unwrap();
             assert_eq!(w.id, old.id);
             assert!(w.builtin && w.enabled && w.project_id.is_none());
-            assert_eq!(s2.get_workflow_view(w.id).unwrap().nodes.len(), 10);
+            assert_eq!(s2.get_workflow_view(w.id).unwrap().nodes.len(), 12);
             let wk = s2
                 .find_workflow_by_name(ROUTER_REVIEW_WEEKLY_WORKFLOW)
                 .unwrap();
@@ -10662,9 +11076,7 @@ esac
             let a = node(s, wf, WorkflowNodeKind::Cli, "A", cli("echo out"));
             let b = node(s, wf, WorkflowNodeKind::Cli, "B", cli("cat"));
             let c = node(s, wf, WorkflowNodeKind::Cli, "C", cli("cat"));
-            s.create_workflow_edge(wf, t, a, None).unwrap();
-            s.create_workflow_edge(wf, t, b, None).unwrap();
-            s.create_workflow_edge(wf, t, c, None).unwrap();
+            fan(s, wf, t, &[a, b, c]);
             data_edge(s, wf, a, b, "stdout", "stdin");
             // Pin types are checked: exit_code (number) cannot feed stdin
             // (string).
@@ -10819,11 +11231,9 @@ esac
             let orphan = node(s, wf, WorkflowNodeKind::Cli, "Orphan", cli("echo o"));
             let r1 = node(s, wf, WorkflowNodeKind::Cli, "ReadsBad", cli("cat"));
             let r2 = node(s, wf, WorkflowNodeKind::Cli, "ReadsOrphan", cli("cat"));
-            s.create_workflow_edge(wf, t, bad, None).unwrap();
+            fan(s, wf, t, &[bad, r1, r2]);
             s.create_workflow_edge(wf, bad, h, Some(FAILURE_EXIT.into()))
                 .unwrap();
-            s.create_workflow_edge(wf, t, r1, None).unwrap();
-            s.create_workflow_edge(wf, t, r2, None).unwrap();
             data_edge(s, wf, bad, r1, "stderr", "stdin");
             data_edge(s, wf, orphan, r2, "stdout", "stdin");
             wf
@@ -11277,13 +11687,6 @@ esac
                         K::Trigger | K::Schedule | K::FileWatch | K::TaskEvent | K::Webhook
                     );
                     let src = node(s, wf, kind, "S", cfg);
-                    let t = if is_trigger {
-                        src
-                    } else {
-                        let t = node(s, wf, K::Trigger, "T", json!({"mode": "manual"}));
-                        s.create_workflow_edge(wf, t, src, None).unwrap();
-                        t
-                    };
                     // Reads anything: its first declared pin feeds its input.
                     let r = node(
                         s,
@@ -11292,7 +11695,12 @@ esac
                         "R",
                         json!({"command": "cat", "pins": {"in": [{"name": "v", "ty": "any"}]}}),
                     );
-                    s.create_workflow_edge(wf, t, r, None).unwrap();
+                    if is_trigger {
+                        s.create_workflow_edge(wf, src, r, None).unwrap();
+                    } else {
+                        let t = node(s, wf, K::Trigger, "T", json!({"mode": "manual"}));
+                        fan(s, wf, t, &[src, r]);
+                    }
                     data_edge(s, wf, src, r, pin, "v");
                     wf
                 });
@@ -11420,9 +11828,8 @@ esac
                     "Plain",
                     json!({"model": "haiku", "prompt": "hi"}),
                 );
-                s.create_workflow_edge(wf, t, m, None).unwrap();
+                fan(s, wf, t, &[m, plain]);
                 s.create_workflow_edge(wf, m, p, None).unwrap();
-                s.create_workflow_edge(wf, t, plain, None).unwrap();
                 data_edge(s, wf, m, p, "stdout", "model");
                 wf
             });
@@ -11621,5 +12028,433 @@ esac
                 .any(|s| s.output.contains(r#""reply":"allow""#)),
             "{run:?}"
         );
+    }
+
+    // ---- parallel fan-out (naru task 2868) ----------------------------------
+
+    /// A trigger, a `parallel` node with `labels`, and one cli node per
+    /// label running `commands`, each wired from its label; answers
+    /// `(wf, parallel, [branch nodes])`.
+    fn fan_graph(
+        s: &mut Store,
+        name: &str,
+        labels: &[&str],
+        commands: &[&str],
+    ) -> (i64, i64, Vec<i64>) {
+        use WorkflowNodeKind as K;
+        let wf = s.create_workflow(None, name, None).unwrap().id;
+        let t = node(s, wf, K::Trigger, "T", json!({"mode": "manual"}));
+        let p = node(s, wf, K::Parallel, "Fan", json!({"outputs": labels}));
+        s.create_workflow_edge(wf, t, p, None).unwrap();
+        let mut ids = Vec::new();
+        for (i, (l, c)) in labels.iter().zip(commands).enumerate() {
+            let n = node(s, wf, K::Cli, &format!("B{}", i + 1), cli(c));
+            s.create_workflow_edge(wf, p, n, Some((*l).into())).unwrap();
+            ids.push(n);
+        }
+        (wf, p, ids)
+    }
+
+    #[test]
+    fn parallel_config_is_normalised_and_validated() {
+        use WorkflowNodeKind as K;
+        let ok = |c: Value| validate_config(K::Parallel, &c).unwrap();
+        assert_eq!(ok(json!({}))["outputs"], json!(["1", "2"]));
+        assert_eq!(ok(json!({"outputs": []}))["outputs"], json!(["1", "2"]));
+        assert_eq!(
+            ok(json!({"outputs": [" lint ", "test", "build"]}))["outputs"],
+            json!(["lint", "test", "build"])
+        );
+        assert!(ok(json!({}))["pins"]["out"][0]["ty"] == "any");
+        let many: Vec<String> = (0..32).map(|i| format!("o{i}")).collect();
+        assert_eq!(
+            ok(json!({"outputs": many}))["outputs"]
+                .as_array()
+                .unwrap()
+                .len(),
+            32
+        );
+        let bad = |c: Value| validate_config(K::Parallel, &c).unwrap_err();
+        assert!(bad(json!({"outputs": ["a"]})).contains("2 to 32"));
+        let too_many: Vec<String> = (0..33).map(|i| format!("o{i}")).collect();
+        assert!(bad(json!({"outputs": too_many})).contains("2 to 32"));
+        assert!(bad(json!({"outputs": ["a", "a"]})).contains("duplicate"));
+        assert!(bad(json!({"outputs": ["a", " a "]})).contains("duplicate"));
+        assert!(bad(json!({"outputs": ["a", ""]})).contains("1 to 40"));
+        assert!(bad(json!({"outputs": ["a", "x".repeat(41)]})).contains("1 to 40"));
+        assert!(bad(json!({"outputs": ["a", "failure"]})).contains("failure"));
+        assert!(bad(json!({"outputs": ["a", 2]})).contains("array"));
+        assert!(bad(json!({"outputs": "ab"})).contains("array"));
+        assert!(bad(json!({"mode": "x"})).contains("unknown key"));
+    }
+
+    #[test]
+    fn an_exec_output_carries_one_edge_and_a_parallel_node_edges_need_a_label() {
+        use WorkflowNodeKind as K;
+        let (st, _d) = store();
+        st.with(|s| {
+            let wf = s.create_workflow(None, "One", None).unwrap().id;
+            let t = node(s, wf, K::Trigger, "T", json!({"mode": "manual"}));
+            let a = node(s, wf, K::Cli, "A", cli("true"));
+            let b = node(s, wf, K::Cli, "B", cli("true"));
+            let c = node(s, wf, K::Cli, "C", cli("true"));
+            let e1 = s.create_workflow_edge(wf, t, a, None).unwrap();
+            // Plain exit: a second edge is refused, naming the first.
+            let err = s.create_workflow_edge(wf, t, b, None).unwrap_err();
+            let Error::Validation(m) = &err else {
+                panic!("{err:?}")
+            };
+            assert!(
+                m.contains(&format!("node {t}'s exec output \"out\" already has a connection (edge {})", e1.id))
+                    && m.contains("add a parallel node to fan out"),
+                "{m}"
+            );
+            // The failure exit and a labelled exit are outputs of their own.
+            s.create_workflow_edge(wf, t, b, Some(FAILURE_EXIT.into())).unwrap();
+            assert!(matches!(
+                s.create_workflow_edge(wf, t, c, Some(FAILURE_EXIT.into())),
+                Err(Error::Validation(m)) if m.contains("\"failure\"")
+            ));
+            let br = node(s, wf, K::Branch, "Br", json!({"op": "contains", "value": "x"}));
+            s.create_workflow_edge(wf, a, br, None).unwrap();
+            s.create_workflow_edge(wf, br, b, Some("true".into())).unwrap();
+            s.create_workflow_edge(wf, br, c, Some("false".into())).unwrap();
+            assert!(matches!(
+                s.create_workflow_edge(wf, br, c, Some("true".into())),
+                Err(Error::Validation(m)) if m.contains("\"true\"")
+            ));
+            // Data edges are never counted or refused.
+            let d1 = node(s, wf, K::Cli, "D1", cli("cat"));
+            let d2 = node(s, wf, K::Cli, "D2", cli("cat"));
+            data_edge(s, wf, a, d1, "stdout", "stdin");
+            data_edge(s, wf, a, d2, "stdout", "stdin");
+            data_edge(s, wf, a, d2, "stderr", "stdin");
+            // Parallel node: a label of its own, one edge each.
+            let p = node(s, wf, K::Parallel, "P", json!({"outputs": ["x", "y"]}));
+            assert!(s.create_workflow_edge(wf, d1, p, None).is_ok());
+            assert!(matches!(
+                s.create_workflow_edge(wf, p, d2, None),
+                Err(Error::Validation(m)) if m.contains("--branch <output label>")
+            ));
+            assert!(matches!(
+                s.create_workflow_edge(wf, p, d2, Some("z".into())),
+                Err(Error::Validation(m)) if m.contains("x, y")
+            ));
+            let e_x = s.create_workflow_edge(wf, p, d2, Some("x".into())).unwrap();
+            assert!(matches!(
+                s.create_workflow_edge(wf, p, c, Some("x".into())),
+                Err(Error::Validation(m)) if m.contains(&format!("edge {}", e_x.id))
+            ));
+            s.create_workflow_edge(wf, p, c, Some("y".into())).unwrap();
+            // A data edge out of a parallel node's `out` pin is unaffected.
+            let d3 = node(s, wf, K::Cli, "D3", cli("cat"));
+            s.create_workflow_edge_kind(
+                wf,
+                p,
+                d3,
+                None,
+                Some("out".into()),
+                Some("stdin".into()),
+                WorkflowEdgeKind::Data,
+            )
+            .unwrap();
+            // The outputs may not shrink under an edge that uses one.
+            let upd = |s: &mut Store, outputs: Value| {
+                s.update_workflow_node(
+                    p,
+                    WorkflowNodePatch {
+                        config: Some(json!({"outputs": outputs})),
+                        ..Default::default()
+                    },
+                )
+            };
+            assert!(matches!(
+                upd(s, json!(["x", "q"])),
+                Err(Error::Validation(m)) if m.contains("\"y\"") && m.contains("x, q")
+            ));
+            assert!(upd(s, json!(["x", "y", "z"])).is_ok());
+            // A `break` node's pins are its handles: one edge per pin.
+            let wf2 = s.create_workflow(None, "Brk", None).unwrap().id;
+            s.update_workflow(
+                wf2,
+                WorkflowPatch {
+                    types: Some(review_type()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let src = node(s, wf2, K::Cli, "Src", json!({"command": "true", "pins": {"out": [{"name": "result", "ty": "Review"}]}}));
+            let brk = node(s, wf2, K::Break, "Brk", json!({"struct": "Review"}));
+            let m1 = node(s, wf2, K::Cli, "M1", cli("cat"));
+            let m2 = node(s, wf2, K::Cli, "M2", cli("cat"));
+            let m3 = node(s, wf2, K::Cli, "M3", cli("cat"));
+            s.create_workflow_edge(wf2, src, brk, None).unwrap();
+            let on = |s: &mut Store, to: i64, pin: &str| {
+                s.create_workflow_edge_pins(wf2, brk, to, None, Some(pin.into()), None)
+            };
+            on(s, m1, "score").unwrap();
+            on(s, m2, "ok").unwrap();
+            let err = on(s, m3, "score").unwrap_err();
+            assert!(
+                matches!(&err, Error::Validation(m) if m.contains("\"score\"") && m.contains("already has a connection")),
+                "{err:?}"
+            );
+        });
+    }
+
+    #[test]
+    fn built_in_workflows_obey_the_one_edge_rule() {
+        let (st, _d) = store();
+        let mut s = st.lock().unwrap();
+        let (created, _) = install_builtins(&mut s).unwrap();
+        assert!(!created.is_empty());
+        for v in &created {
+            let bad = crate::core::fanout::violations(&v.nodes, &v.edges);
+            assert!(bad.is_empty(), "{}: {bad:?}", v.workflow.name);
+        }
+        assert!(s.workflow_fanout_violations().unwrap().is_empty());
+    }
+
+    #[test]
+    fn three_branches_sleeping_two_seconds_finish_together() {
+        use WorkflowNodeKind as K;
+        let (st, _d) = store();
+        let wf = st.with(|s| {
+            let (wf, _p, ids) = fan_graph(
+                s,
+                "Three",
+                &["a", "b", "c"],
+                &[
+                    "sleep 2; printf a",
+                    "sleep 2; printf b",
+                    "sleep 2; printf c",
+                ],
+            );
+            let j = node(s, wf, K::Join, "Join", json!({}));
+            for id in ids {
+                s.create_workflow_edge(wf, id, j, None).unwrap();
+            }
+            wf
+        });
+        let t0 = Instant::now();
+        let run = run_workflow(&st, wf, WorkflowTrigger::Manual, "").unwrap();
+        let wall = t0.elapsed();
+        eprintln!("3 x sleep 2 wall clock: {wall:?}");
+        assert_eq!(run.status, WorkflowRunStatus::Succeeded, "{run:?}");
+        assert!(wall < Duration::from_secs(5), "{wall:?}");
+        // Join output keeps edge-id order.
+        assert_eq!(step(&run, "Join").output, r#"["a","b","c"]"#);
+        let (b1, b2, b3) = (step(&run, "B1"), step(&run, "B2"), step(&run, "B3"));
+        // Overlap proof that is not second-truncated: every branch slept its
+        // 2 s, yet the whole fan-out took under 5 s (sequential is 6 s).
+        for b in [b1, b2, b3] {
+            assert!(b.duration_ms >= 2000, "{b:?}");
+        }
+        // The parallel node's step covers the whole fan-out.
+        let fan = step(&run, "Fan");
+        assert!(
+            (2000..5000).contains(&fan.duration_ms) && fan.status == WorkflowStepStatus::Ok,
+            "{fan:?}"
+        );
+        // Steps are in start order: trigger, fan, then the branches, then Join.
+        let titles: Vec<&str> = run.steps.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(&titles[..2], ["T", "Fan"]);
+        assert_eq!(titles.last(), Some(&"Join"));
+    }
+
+    #[test]
+    fn a_branch_can_bypass_the_join_and_a_nested_parallel_fans_out_again() {
+        use WorkflowNodeKind as K;
+        let (st, _d) = store();
+        // Workflow 398's shape: P -> A, B, C; A, B -> Join -> K; C -> K.
+        let wf = st.with(|s| {
+            let (wf, _p, ids) = fan_graph(
+                s,
+                "Bypass",
+                &["1", "2", "3"],
+                &["printf a", "printf b", "printf c"],
+            );
+            let j = node(s, wf, K::Join, "Join", json!({}));
+            let k = node(s, wf, K::Cli, "K", cli("cat"));
+            s.create_workflow_edge(wf, ids[0], j, None).unwrap();
+            s.create_workflow_edge(wf, ids[1], j, None).unwrap();
+            s.create_workflow_edge(wf, j, k, None).unwrap();
+            s.create_workflow_edge(wf, ids[2], k, None).unwrap();
+            wf
+        });
+        let run = run_workflow(&st, wf, WorkflowTrigger::Manual, "").unwrap();
+        assert_eq!(run.status, WorkflowRunStatus::Succeeded, "{run:?}");
+        assert_eq!(step(&run, "Join").output, r#"["a","b"]"#);
+        assert_eq!(step(&run, "K").output, "[\"a\",\"b\"]\nc");
+
+        // Nested: P1 -> A | P2 -> (B, C) -> Join2; every leaf sleeps 2 s, so
+        // three sequential nodes would take 6 s.
+        let wf = st.with(|s| {
+            let wf = s.create_workflow(None, "Nested", None).unwrap().id;
+            let t = node(s, wf, K::Trigger, "T", json!({"mode": "manual"}));
+            let p1 = node(s, wf, K::Parallel, "P1", json!({}));
+            let p2 = node(s, wf, K::Parallel, "P2", json!({}));
+            let a = node(s, wf, K::Cli, "A", cli("sleep 2; printf a"));
+            let b = node(s, wf, K::Cli, "B", cli("sleep 2; printf b"));
+            let c = node(s, wf, K::Cli, "C", cli("sleep 2; printf c"));
+            let j2 = node(s, wf, K::Join, "Join2", json!({}));
+            s.create_workflow_edge(wf, t, p1, None).unwrap();
+            s.create_workflow_edge(wf, p1, a, Some("1".into())).unwrap();
+            s.create_workflow_edge(wf, p1, p2, Some("2".into()))
+                .unwrap();
+            s.create_workflow_edge(wf, p2, b, Some("1".into())).unwrap();
+            s.create_workflow_edge(wf, p2, c, Some("2".into())).unwrap();
+            s.create_workflow_edge(wf, b, j2, None).unwrap();
+            s.create_workflow_edge(wf, c, j2, None).unwrap();
+            wf
+        });
+        let t0 = Instant::now();
+        let run = run_workflow(&st, wf, WorkflowTrigger::Manual, "").unwrap();
+        let wall = t0.elapsed();
+        eprintln!("nested 3 x sleep 2 wall clock: {wall:?}");
+        assert_eq!(run.status, WorkflowRunStatus::Succeeded, "{run:?}");
+        assert!(wall < Duration::from_secs(5), "{wall:?}");
+        assert_eq!(step(&run, "Join2").output, r#"["b","c"]"#);
+        assert!(step(&run, "P2").duration_ms >= 2000);
+        assert!(step(&run, "P1").duration_ms >= 2000);
+    }
+
+    #[test]
+    fn an_unhandled_branch_failure_stops_the_siblings_and_fails_the_parallel_node() {
+        use WorkflowNodeKind as K;
+        let (st, _d) = store();
+        // Branch 1: Bad fails at once, After never starts. Branch 2: Slow is
+        // in flight and finishes, After2 never starts.
+        let build = |s: &mut Store, name: &str, handle: bool| {
+            let (wf, p, ids) = fan_graph(
+                s,
+                name,
+                &["1", "2"],
+                &["echo boom >&2; exit 3", "sleep 1; printf slow"],
+            );
+            let after = node(s, wf, K::Cli, "After", cli("printf after"));
+            let after2 = node(s, wf, K::Cli, "After2", cli("printf after2"));
+            let j = node(s, wf, K::Join, "Join", json!({}));
+            s.create_workflow_edge(wf, ids[0], after, None).unwrap();
+            s.create_workflow_edge(wf, ids[1], after2, None).unwrap();
+            s.create_workflow_edge(wf, after, j, None).unwrap();
+            s.create_workflow_edge(wf, after2, j, None).unwrap();
+            if handle {
+                let h = node(s, wf, K::Cli, "Handler", cli("cat"));
+                s.create_workflow_edge(wf, p, h, Some(FAILURE_EXIT.into()))
+                    .unwrap();
+            }
+            (wf, p, ids)
+        };
+        let (wf, p, ids) = st.with(|s| build(s, "Unwired", false));
+        let run = run_workflow(&st, wf, WorkflowTrigger::Manual, "").unwrap();
+        assert_eq!(run.status, WorkflowRunStatus::Failed, "{run:?}");
+        let fan = step(&run, "Fan");
+        assert_eq!(fan.status, WorkflowStepStatus::Failed);
+        let want = format!("branch \"1\": node {} (B1) failed:", ids[0]);
+        assert!(fan.error.as_deref().unwrap().starts_with(&want), "{fan:?}");
+        assert_eq!(
+            run.error.as_deref().unwrap().split(": ").next().unwrap(),
+            format!("node {p} (Fan) failed")
+        );
+        assert!(run.error.as_deref().unwrap().contains("branch \"1\": node"));
+        assert_eq!(step(&run, "B1").status, WorkflowStepStatus::Failed);
+        // In flight, so it finishes; what follows it does not start.
+        assert_eq!(step(&run, "B2").status, WorkflowStepStatus::Ok);
+        for skipped in ["After", "After2", "Join"] {
+            assert_eq!(
+                step(&run, skipped).status,
+                WorkflowStepStatus::Skipped,
+                "{skipped}"
+            );
+        }
+
+        // Wired: the Parallel node's failure exit carries the error text and
+        // the run goes on; the Join is skipped since not every branch got there.
+        let (wf, _p, _ids) = st.with(|s| build(s, "Wired", true));
+        let run = run_workflow(&st, wf, WorkflowTrigger::Manual, "").unwrap();
+        assert_eq!(run.status, WorkflowRunStatus::Succeeded, "{run:?}");
+        assert_eq!(step(&run, "Fan").status, WorkflowStepStatus::Failed);
+        let h = step(&run, "Handler");
+        assert_eq!(h.status, WorkflowStepStatus::Ok, "{run:?}");
+        assert!(h.output.starts_with("branch \"1\": node"), "{h:?}");
+        assert_eq!(step(&run, "Join").status, WorkflowStepStatus::Skipped);
+        assert_eq!(step(&run, "After2").status, WorkflowStepStatus::Skipped);
+    }
+
+    #[test]
+    fn a_branch_node_with_its_own_failure_exit_is_handled_inside_the_branch() {
+        use WorkflowNodeKind as K;
+        let (st, _d) = store();
+        let wf = st.with(|s| {
+            let (wf, _p, ids) = fan_graph(s, "Handled", &["1", "2"], &["exit 4", "printf fine"]);
+            let h = node(s, wf, K::Cli, "H", cli("printf handled"));
+            s.create_workflow_edge(wf, ids[0], h, Some(FAILURE_EXIT.into()))
+                .unwrap();
+            wf
+        });
+        let run = run_workflow(&st, wf, WorkflowTrigger::Manual, "").unwrap();
+        assert_eq!(run.status, WorkflowRunStatus::Succeeded, "{run:?}");
+        assert_eq!(step(&run, "B1").status, WorkflowStepStatus::Failed);
+        assert_eq!(step(&run, "H").output, "handled");
+        assert_eq!(step(&run, "Fan").status, WorkflowStepStatus::Ok);
+        assert_eq!(step(&run, "B2").output, "fine");
+    }
+
+    #[test]
+    fn a_legacy_multi_edge_graph_still_runs_one_node_after_another() {
+        use WorkflowNodeKind as K;
+        let (st, _d) = store();
+        // Hand-edited db: several plain edges on one output, and a parallel
+        // node whose edges name no label. Both run sequentially, as before.
+        let (wf, wf2) = st.with(|s| {
+            let wf = s.create_workflow(None, "Legacy", None).unwrap().id;
+            let t = node(s, wf, K::Trigger, "T", json!({"mode": "manual"}));
+            let a = node(s, wf, K::Cli, "A", cli("sleep 1; printf a"));
+            let b = node(s, wf, K::Cli, "B", cli("sleep 1; printf b"));
+            s.create_workflow_edge(wf, t, a, None).unwrap();
+            s.force_workflow_edge_for_test(wf, t, b);
+            let wf2 = s.create_workflow(None, "LegacyPar", None).unwrap().id;
+            let t = node(s, wf2, K::Trigger, "T", json!({"mode": "manual"}));
+            let p = node(s, wf2, K::Parallel, "Fan", json!({}));
+            let a = node(s, wf2, K::Cli, "A", cli("sleep 1; printf a"));
+            let b = node(s, wf2, K::Cli, "B", cli("sleep 1; printf b"));
+            s.create_workflow_edge(wf2, t, p, None).unwrap();
+            s.force_workflow_edge_for_test(wf2, p, a);
+            s.force_workflow_edge_for_test(wf2, p, b);
+            (wf, wf2)
+        });
+        for (wf, wall_min) in [(wf, 2000), (wf2, 2000)] {
+            let t0 = Instant::now();
+            let run = run_workflow(&st, wf, WorkflowTrigger::Manual, "").unwrap();
+            assert_eq!(run.status, WorkflowRunStatus::Succeeded, "{run:?}");
+            assert!(t0.elapsed().as_millis() >= wall_min, "{:?}", t0.elapsed());
+            let (a, b) = (step(&run, "A"), step(&run, "B"));
+            assert_eq!((a.output.as_str(), b.output.as_str()), ("a", "b"));
+            // Never overlapping: B started after A ended.
+            assert!(b.started_at.unwrap() > a.started_at.unwrap(), "{run:?}");
+        }
+    }
+
+    #[test]
+    fn a_node_fed_by_the_parallel_failure_exit_never_runs_inside_a_branch() {
+        use WorkflowNodeKind as K;
+        let (st, _d) = store();
+        let wf = st.with(|s| {
+            let (wf, p, ids) = fan_graph(s, "FailH", &["1", "2"], &["exit 3", "printf ok"]);
+            // H is fed by the Parallel's failure exit and by branch 2's node.
+            let h = node(s, wf, K::Cli, "H", cli("cat"));
+            s.create_workflow_edge(wf, p, h, Some(FAILURE_EXIT.into()))
+                .unwrap();
+            s.create_workflow_edge(wf, ids[1], h, None).unwrap();
+            wf
+        });
+        let run = run_workflow(&st, wf, WorkflowTrigger::Manual, "").unwrap();
+        assert_eq!(run.status, WorkflowRunStatus::Succeeded, "{run:?}");
+        assert_eq!(step(&run, "Fan").status, WorkflowStepStatus::Failed);
+        let h = step(&run, "H");
+        assert_eq!(h.status, WorkflowStepStatus::Ok, "{run:?}");
+        // It ran after the fan-out and saw the error text.
+        assert!(h.output.contains("branch \"1\": node"), "{h:?}");
     }
 }

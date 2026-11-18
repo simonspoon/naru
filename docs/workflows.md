@@ -46,6 +46,15 @@ Graph rules (`Store`):
 - An edge's endpoints must both belong to the edge's workflow (`validation`).
 - A **self-edge** or an edge that would close a **cycle** is `cycle`.
 - An exact duplicate `(from, to, branch)` is `conflict`.
+- **An exec output carries one edge** (naru task 2868; `validation`, naming the
+  existing edge and saying to add a `parallel` node). An exec output is
+  `(from node, branch)` — the plain success exit (branch null), the `failure`
+  exit, or one labelled exit of a branch/decide/switch/gate/trycatch/parallel
+  node — except on a `break` node, whose pins are its handles, where it is
+  `(from node, from pin)`. Fanning out is only ever a `parallel` node's job
+  (below). **Data edges are never counted or refused**: any number may leave
+  one output pin. A graph written before the rule is rewritten by
+  `core::fanout` (see "Fan-out normalisation").
 - An edge leaving a `branch` node **needs** `branch` (`true`/`false`); an edge
   leaving a `decide` node **needs** one of that node's `options` or `fallback`
   (`validation`, naming the options); an edge leaving a `switch` node needs one
@@ -55,7 +64,8 @@ Graph rules (`Store`):
   `WorkflowEdge.branch` is a string; changing a decide node's config
   is refused (`validation`, naming the edge id and label, nothing written) while
   an edge leaves it on a label that is neither `fallback` nor one of the new
-  options. Options are stored trimmed, so one that is empty or a duplicate after
+  options. An edge leaving a `parallel` node needs one of its output labels (or
+  `failure`), with the same guard on a config change. Options are stored trimmed, so one that is empty or a duplicate after
   trimming is `validation`.
 - Deleting a node deletes its edges; the echo is `{node, edges}`. Deleting a
   workflow echoes the whole destroyed `{workflow, nodes, edges}` — the
@@ -293,17 +303,35 @@ body is one inline step, not a downstream subgraph. Drawn in the amber data
 group colour (`--amber`; board export `#ffb444`); the editor offers a body
 textarea and a per-item timeout field.
 
-**`parallel` and `join`** (naru task 1989) are the flow pair: a fan-out
-marker and a gather. Neither takes config (any key is `validation`). `parallel`
-passes its input through to every outgoing edge. `join` runs **only when every
-incoming edge is active**; its output is a JSON array of the incoming outputs
-in edge-id order (pins: `in: any` → `out: list<string>`). If any incoming
-branch was skipped (a branch's other verdict, a skipped upstream) the join is
-`skipped` and the run still succeeds; a failed upstream node fails the run as
-usual. **The engine is sequential**: branches run one after another in
-topological order, so `parallel` is a visual and structural fan-out, not
-concurrency. Drawn in the flow group colour (`--wf-flow`; board export
-`#fb923c`); neither node has a config form.
+**`parallel` and `join`** (naru task 1989, 2868) are the flow pair: a fan-out
+and a gather. `join` takes no config (any key is `validation`); it runs **only
+when every incoming edge is active**, and its output is a JSON array of the
+incoming outputs in edge-id order (pins: `in: any` → `out: list<string>`). If
+any incoming branch was skipped (a branch's other verdict, a skipped upstream,
+a branch stopped by a sibling's failure) the join is `skipped` and the run
+still succeeds; a failed upstream node fails the run as usual.
+
+`parallel` is **the only way to fan out, and its branches really run
+concurrently** (naru task 2868; the engine, below). Its config is
+`{"outputs": ["lint", "test", "build"]}`: 2 to 32 unique, trimmed, non-empty
+labels of at most 40 characters, none of them `failure`. A missing or empty
+`outputs` is stored as `["1", "2"]`; any other key is `validation`. Each exec
+edge leaving a `parallel` node carries `--branch <label>` (or `failure`, its
+failure exit); a missing or unknown label is `validation`, and so is a config
+change that drops a label an edge still uses. The node passes its input through
+to every branch, so its output is its input, and a data edge from its `out` pin
+is unaffected. Drawn in the flow group colour (`--wf-flow`; board export
+`#fb923c`).
+
+Build one with the existing commands:
+
+```bash
+naru workflow node create WF parallel Fan --config '{"outputs":["lint","test","build"]}'
+naru workflow edge create WF <trigger> <fan>
+naru workflow edge create WF <fan> <lint-node>  --branch lint
+naru workflow edge create WF <fan> <test-node>  --branch test
+naru workflow edge create WF <fan> <build-node> --branch build
+```
 
 **`retry`** (naru task 1991) wraps one `cli`, `script`, `prompt` or `agent`
 node held in its own `wrap` config (control kinds, including `retry`, are
@@ -450,6 +478,10 @@ Import (`Store::import_workflow`, one `BEGIN IMMEDIATE` transaction, an
   missing `version`, an unknown node kind, a dangling or self edge or a cycle
   is `validation`/`cycle` and writes nothing. Node configs are stored as
   exported (as `duplicate` does), not re-validated.
+- **A pre-rule graph is normalised** (naru task 2868): a file whose `parallel`
+  node has unlabelled edges, or that fans out from one exec output, is imported
+  with parallel nodes and labels added ("Fan-out normalisation", below), and a
+  `warnings` entry says so.
 - **Missing references are reported, never dropped or remapped**: `missing`
   lists `{node_id, node_title, kind, what, reference}` for an `agent` node's
   agent (library), a `script` node's script (id or name), a `subworkflow`
@@ -459,7 +491,8 @@ Import (`Store::import_workflow`, one `BEGIN IMMEDIATE` transaction, an
 ## Engine semantics
 
 1. **Order** is a topological sort (Kahn), the ready set a `BTreeSet`, so ties
-   break by **node id**.
+   break by **node id**. Nodes outside a `parallel` fan-out run one after
+   another in exactly that order; a fan-out is rule 7 below.
 2. The trigger runs first; its output is the run `--input` text (possibly empty).
 3. An **edge is active** when its source ran `ok` and — for an edge leaving a
    `branch` — its `branch` equals the source's verdict (`true`/`false`) — or
@@ -512,11 +545,55 @@ Import (`Store::import_workflow`, one `BEGIN IMMEDIATE` transaction, an
    `retry`/`trycatch` streams nothing. The log rides in every run read, so a
    run listing can carry up to 64 KiB more per such step.
 
+7. **Parallel fan-out** (naru task 2868). When a `parallel` node runs `ok`, its
+   edges are split into **branches**, one per output label that has an edge. A
+   branch holds the nodes reachable (by exec or data edges) from that label's
+   target and **not** reachable from any other label of the node, minus every
+   node that has an upstream source (any edge kind) that is not already done,
+   not the `parallel` node itself and not in the same branch — repeated until
+   nothing changes. Such nodes (a `join`, anything the branches merge into, a
+   node that also reads from outside) and `always` nodes are never in a branch:
+   they run afterwards in the normal sequence, which skips what is already
+   done. Each branch runs its nodes in topological order **on its own thread**
+   (`std::thread::scope`); a nested `parallel` node inside a branch fans out
+   again the same way. The `parallel` node waits for every branch, then the
+   outer sequence continues. While the branches run the node reads as `ok` to
+   them (they take their input from it), its step stays `running` and its
+   `duration_ms` covers the whole fan-out. A `parallel` node whose edges are
+   not all labelled (a hand-edited database) is not fanned out and runs as
+   before, and so does any non-`parallel` output with several exec edges:
+   sequentially, in order, as the engine always did.
+8. **A failure inside a branch** is handled as in rule 5 when the failing node
+   has its own `failure` edge wired (the edge fires inside the branch). An
+   **unhandled** one ends that branch (its remaining nodes are `skipped`); the
+   sibling branches stop at their next node boundary (a node already in flight
+   finishes — nothing is killed — and nodes not started are `skipped`, nested
+   fan-outs inside siblings included); and the `parallel` node's step ends
+   `failed` with the error `branch "<label>": node N (title) failed:
+   <message>`. From there the `parallel` node is an ordinary failed node: with
+   its `failure` exit wired the failure is **handled** (that edge fires
+   carrying the error text and the run goes on; a `join` after the fan-out is
+   skipped since not every branch reached it), and unwired the run fails with
+   the usual `node P (title) failed: …` (a nested `parallel` node's failure
+   reaches the outer one the same way). There is still no run cancellation.
+9. **Steps under concurrency.** A step is appended when its node starts, so
+   `steps` is in **start order** (branch nodes interleave by when they began,
+   not by id), and is updated in place when the node logs or ends; several
+   steps may be `running` at once, each with its own `started_at`, so a reader
+   must not assume at most one `running` step or that it is the last. Live-log
+   persistence (rule 6) is per node.
+
 **Locking.** The engine takes the store only through a `StoreAccess` closure,
 for the brief reads and writes around a node, and **never holds it while a
 node's process runs**. The CLI wraps the `Store` it owns in a `Mutex`; the API
 hands over its `Arc<Mutex<Store>>` on a `spawn_blocking` thread — one engine for
-both, so a long run never stalls another request.
+both, so a long run never stalls another request. `StoreAccess` is `Sync`: the
+branch threads of a fan-out share it. The run's shared state — the finished
+nodes (`done`), the step list and the `variable` values — each sit behind their
+own lock, taken for the length of a read or write and **never while a node's
+process runs** (a `variable` node locks its map only to read or write it, so a
+long node in one branch never blocks another); the step list's lock is held
+across its own brief persist so two branches' writes land in order.
 
 **Crashes.** A run row carries the pid of the process that owns it
 (`owner_pid`, store-only, not on `WorkflowRun`). `serve` reconciles before it
@@ -536,6 +613,39 @@ started it; read it with `workflow run-show <id>`. If the job dies, the row
 stays `running` until the next `serve` start reconciles it to `failed` as
 above. A job that cannot start fails the row and answers `unavailable`.
 Without `--detach` nothing changes.
+
+## Fan-out normalisation (naru task 2868)
+
+Before the one-edge rule a `parallel` node's edges carried no label and any
+node could have several edges on one exec output. `core::fanout::plan` is the
+one pure function that rewrites such a graph, and it is run (all three through
+`store::normalize_workflow_fanouts`, raw writes on a connection):
+
+- once for **every stored workflow, built-ins included**, when a database
+  crosses `user_version` 112 (the `MIGRATIONS` entry at index 111, whose SQL is
+  a no-op; `migrate` runs the Rust step in the same transaction right after
+  it, so it is atomic and idempotent). No revision is recorded for it;
+- by `workflow import` (a `warnings` entry when it changed something, and one
+  per output it could not fix);
+- when a snapshot is put back (`Store::apply_workflow_snapshot`: restoring a
+  revision, taking a built-in's update, reseeding).
+
+The rules: a `parallel` node's edges with no label get the node's unused labels
+in edge-id order, then `1`, `2`, … (the config becomes `outputs: ["1".."n"]`,
+n = max(2, edge count)). Any other node with several exec edges on one output
+gets a new `parallel` node titled "Parallel", placed halfway between the source
+and its targets; the source's output (keeping its branch label and source pin)
+is re-pointed to it and the old edges move to its outputs `1`, `2`, … in
+edge-id order, keeping each edge's `to_pin` and id. An output whose edges leave
+**different** source pins is **left as it is** (one pass-through input cannot
+serve them) and reported: the migration prints one stderr line per workflow
+output it could not normalise (`naru: migration left workflow <id> (<name>) as
+it was: node <n>: <reason>`), and `Store::workflow_fanout_violations()` lists
+what still breaks the rule at any time, read-only (workflow id and name, node
+id, reason; empty once everything is normalised). The same list in SQL, for the
+multi-edge case: `SELECT workflow_id, from_node, IFNULL(branch,''), COUNT(*)
+FROM workflow_edges WHERE kind = 'exec' GROUP BY 1, 2, 3 HAVING COUNT(*) > 1`.
+The engine still runs such a leftover graph sequentially (rule 7).
 
 ## Claude Code hooks (naru task 1639)
 
@@ -1219,7 +1329,20 @@ context kind `workflows`, with the workflow's id and name once one is open.
   dragged from; a **decide** node has one source handle per option plus a
   **fallback** handle (labels drawn on the card; the handles follow the saved
   options), and an edge takes the handle's label as its `branch`; only those two
-  kinds' edges carry one. A trigger has no input
+  kinds' edges carry one. A **parallel** node (naru task 2868) draws one labelled
+  source handle per `outputs` label (a config without the key reads as `1`, `2`;
+  `workflowConfig.ts::parallelOutputs`) and an edge dragged from one carries that
+  label as its `branch`. An **+ output** button on the card (`data-testid`
+  `wf-add-output`, aria-label `Add output`) appends the lowest unused positive
+  integer as a label (`nextOutputLabel`), and an output with no edge shows a **×**
+  (`wf-remove-output-<label>`, aria-label `Remove output <label>`) only while more
+  than two outputs remain (`canRemoveOutput`); both save with one node `PATCH`.
+  The inspector lists the labels with the same add/remove (no rename). **One
+  connection per exec output** (`workflowTypes.ts::execOutputTaken`): dropping a
+  second exec wire from a plain exit, a labelled exit, the failure exit or a break
+  pin that already has one is refused on the canvas with "This output already has
+  a connection. Add a Parallel node to fan out." before any request (the server
+  refuses it too, and its error is shown); data wires are never limited. A trigger has no input
   handle and an output node no output handle. **Failure exit** (naru task
   2536): every card but a comment and a break/make also has a red **failure**
   source handle — in a row at the card's foot, or as the last labelled row on
@@ -1258,7 +1381,10 @@ context kind `workflows`, with the workflow's id and name once one is open.
   refusal from the store (`cycle`, `validation`, `conflict`, a second trigger)
   is shown inline, on the canvas or in the inspector, never swallowed. **Auto
   layout** lays the graph out left to right (`layout.ts`) and PATCHes what
-  moved. Pan/zoom is remembered per workflow in `localStorage`
+  moved; the edges leaving a parallel node carry their output's position, so its
+  branches stack one row each in output order (the failure edge last), each chain
+  running left to right into the join, while a graph with no parallel node lays out
+  as before. Pan/zoom is remembered per workflow in `localStorage`
   (`boardView.ts`).
 - **Running**: the header's **▶ Run** (with an optional input) posts
   `/api/workflows/{id}/run`, then paints each node with its step's status (ring

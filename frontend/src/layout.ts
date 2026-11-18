@@ -16,7 +16,10 @@
 // returned: the caller only ever sees positions for real frames.
 
 export type LayoutNode = { id: number; w: number; h: number }
-export type LayoutEdge = { from: number; to: number }
+/** `order`, when set, ranks this edge among its source's out-edges (a
+ *  parallel node's output order): a layer breaks a barycenter tie by it, so
+ *  the branches stack in that order. Edges without one lay out as ever. */
+export type LayoutEdge = { from: number; to: number; order?: number }
 export type LayoutDirection = 'vertical' | 'horizontal'
 
 const GAP_LAYER = 80 // gap between layers, along the flow (primary) axis
@@ -97,6 +100,11 @@ export function layoutNodes(
     }
     return list
   }
+  // The lowest `order` of any edge into a node (dummies take their edge's).
+  const edgeOrder = new Map<number, number>()
+  const noteOrder = (id: number, order: number | undefined) => {
+    if (order !== undefined) edgeOrder.set(id, Math.min(edgeOrder.get(id) ?? order, order))
+  }
   let nextDummy = -1
   for (const e of edges) {
     if (e.from === e.to) continue
@@ -115,9 +123,11 @@ export function layoutNodes(
       // what actually places it — this only breaks ties.
       inputOrder.set(dummy, ids.length - nextDummy)
       predsOf(dummy).push(prev)
+      noteOrder(dummy, e.order)
       prev = dummy
     }
     predsOf(e.to).push(prev)
+    if (rv === ru + 1) noteOrder(e.to, e.order)
   }
 
   /** A dummy is a point: it consumes no cross-axis size of its own, so the
@@ -136,7 +146,10 @@ export function layoutNodes(
       return { id, key }
     })
     withKeys.sort(
-      (a, b) => a.key - b.key || inputOrder.get(a.id)! - inputOrder.get(b.id)!,
+      (a, b) =>
+        a.key - b.key ||
+        (edgeOrder.get(a.id) ?? Infinity) - (edgeOrder.get(b.id) ?? Infinity) ||
+        inputOrder.get(a.id)! - inputOrder.get(b.id)!,
     )
     withKeys.forEach(({ id }, i) => {
       layer[i] = id

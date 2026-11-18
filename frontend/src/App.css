@@ -17641,3 +17641,30 @@ button.projects-panel-caret:hover {
     animation: none;
   }
 }
+
+/* Parallel card (naru task 2868): remove control on an output's label, and
+   the add-output control under the last row. */
+.wf-branch-label .wf-out-btn {
+  pointer-events: auto;
+  margin-right: 0.3rem;
+  padding: 0 0.3rem;
+  font-size: 0.62rem;
+  line-height: 1.2;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.wf-out-add {
+  position: absolute;
+  right: 0.9rem;
+  transform: translateY(-50%);
+  padding: 0 0.5rem;
+  font-size: 0.62rem;
+  font-family: var(--font-mono);
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}

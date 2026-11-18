@@ -2624,7 +2624,8 @@ CONFIG BY KIND
   variable {\"op\":\"get|set\",\"name\":\"<identifier>\",\"type\":\"<type>\"}
   mapfilter {\"mode\":\"map|filter\",\"expr\":\"...\"}
   foreach  {\"body\":\"<bash script; item is $1>\",\"timeout_secs\":N (1-3600 per item)} (a failed item stops the rest)
-  parallel|join {} (no keys)
+  parallel {\"outputs\":[\"lint\",\"test\"]} (2-32 unique labels, default 1 and 2; the only way to fan out: each edge leaving it uses --branch <label>, and its branches run at once)
+  join     {} (no keys; waits for every incoming edge)
   retry    {\"wrap\":{\"kind\":\"cli|script|prompt|agent\",\"config\":{...}},\"attempts\":1-10 (3),\"backoff_ms\":0-60000 (0),\"backoff_factor\":1-10 (1),\"timeout_secs\":N}
   delay    {\"seconds\":0-3600} | {\"until\":\"HH:MM\" or \"YYYY-MM-DDTHH:MM:SSZ\" (UTC)}; exactly one
   trycatch {\"wrap\":{\"kind\":\"cli|script|prompt|agent|notify\",\"config\":{...}},\"timeout_secs\":N} (a failure is caught, not fatal; edges use --branch ok|caught)
@@ -2762,14 +2763,20 @@ enum WorkflowEdgeCmd {
     /// `--branch true|false` (the verdict it is active on), and one leaving a
     /// `decide` node needs `--branch <option>|fallback`, and one leaving a
     /// `switch` node needs `--branch <case label>|default`, and one leaving a
-    /// `gate` node needs `--branch approved|rejected`; any other edge
+    /// `gate` node needs `--branch approved|rejected`, and one leaving a
+    /// `parallel` node needs `--branch <one of its outputs>`; any other edge
     /// refuses one. `--branch failure` is every node's failure exit: active
     /// only when the source fails, carrying its error, and wiring one keeps
-    /// that failure from failing the run.
+    /// that failure from failing the run. An exec output carries one edge (a
+    /// second is `validation`; to fan out, route the output through a
+    /// `parallel` node, whose labelled outputs run concurrently); data edges
+    /// are not counted.
     #[command(after_help = "\
 EXAMPLES
   naru workflow edge create ambient 1 2
-  naru workflow edge create ambient 3 4 --branch true")]
+  naru workflow edge create ambient 3 4 --branch true
+  naru workflow node create ambient parallel Fan --config '{\"outputs\":[\"lint\",\"test\"]}'
+  naru workflow edge create ambient 5 6 --branch lint")]
     Create {
         /// Workflow id or name
         #[arg(value_name = "WORKFLOW", required_unless_present = "workflow")]
@@ -2791,7 +2798,8 @@ EXAMPLES
         to: Option<i64>,
         /// The label this edge leaves a branch node (true|false) or a decide
         /// node (one of its options, or fallback) or a switch node (a case
-        /// label, or default) on; failure on any node is its failure exit
+        /// label, or default) or a parallel node (one of its outputs) on;
+        /// failure on any node is its failure exit
         #[arg(long, value_name = "LABEL")]
         branch: Option<String>,
         /// The output pin the edge leaves (default: the source's first;
