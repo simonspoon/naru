@@ -173,7 +173,10 @@ impl Main {
     /// Points the board at the open screen's project (dropping what it held
     /// when that changed) and loads its tasks.
     pub(crate) fn load_board(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let want = route::project_id(&self.layout.screen);
+        // Only the board tab is the board: another tab of the project leaves
+        // it unloaded.
+        let want = route::project_id(&self.layout.screen)
+            .filter(|_| route::project_tab(&self.layout.screen) == Some(""));
         if self.board.project != want {
             self.board.project = want;
             self.board.tasks = None;
@@ -389,9 +392,11 @@ fn button(id: String, label: &str, on: bool, cx: &App) -> gpui::Stateful<gpui::D
 }
 
 /// The board of the open `projects/<id>` screen with its task panel, or
-/// `None` on any other screen.
+/// `None` on any other screen or tab.
 pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElement> {
-    route::project_id(&state.screen())?;
+    if route::project_tab(&state.screen()) != Some("") {
+        return None;
+    }
     let board = &state.board;
     let theme = cx.theme();
     let (border, muted) = (theme.border, theme.muted_foreground);

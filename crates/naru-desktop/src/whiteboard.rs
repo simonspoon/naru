@@ -168,13 +168,19 @@ impl Surface for Web {
 /// and nothing else (a board is a self-contained document under the render
 /// CSP, so nothing legitimate is lost).
 pub fn web_factory(base: &str) -> SurfaceFactory {
+    confined_factory(base, navigation_allowed)
+}
+
+/// A web view that may navigate only where `allowed(base, url)` says (the
+/// artifacts' view, task 2908, passes its own rule).
+pub(crate) fn confined_factory(base: &str, allowed: fn(&str, &str) -> bool) -> SurfaceFactory {
     use gpui::AppContext as _;
     let base = base.trim_end_matches('/').to_string();
     Rc::new(move |window, cx| {
         let base = base.clone();
         let builder = wry::WebViewBuilder::new()
             .with_url("about:blank")
-            .with_navigation_handler(move |url| navigation_allowed(&base, &url));
+            .with_navigation_handler(move |url| allowed(&base, &url));
         let web = gpui_webview::WebView::build(builder, window, cx).map_err(|e| e.to_string())?;
         Ok(Box::new(Web(cx.new(|_| web))) as Box<dyn Surface>)
     })

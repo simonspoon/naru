@@ -18,6 +18,10 @@ fn main() {
         main.update(cx, |m, cx| {
             let serve = naru_desktop::serve::Serve::from_env();
             m.set_board_surface(naru_desktop::whiteboard::web_factory(serve.base()));
+            m.set_artifact_surface(
+                serve.base(),
+                naru_desktop::artifacts::web_factory(serve.base()),
+            );
             m.attach_live(serve, cx);
         });
         if let Err(why) = naru_desktop::hotkey::register(cx, &main) {

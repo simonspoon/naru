@@ -24,7 +24,7 @@ Exempt: `#/templates` (hidden gallery), `#/projects` (phone-only page), the
 | `#/projects/<id>/dashboard` (project-scoped CC overview) | — | — | 2913 (gap) | [ ] |
 | `#/agent-watcher` | `watcher.rs`, `orbit_layout.rs` | `scripts/desktop-agent-watcher-live.sh` (pan/zoom, hover message history and tool bursts not ported) | 2906 | [x] |
 | `#/ambient` | `ambient.rs` | `scripts/desktop-ambient-live.sh` (Listening state checked headless only) | 2907 | [x] |
-| `#/projects/<id>/artifacts` | — | — | 2908 | [ ] |
+| `#/projects/<id>/artifacts` (+ the project tab row) | `artifacts.rs`, `route.rs` | `scripts/desktop-artifacts-live.sh` (live-context focus and delete confirmation not ported) | 2908 | [x] |
 | `#/projects/<id>/settings` | — | — | 2909 | [ ] |
 | `#/settings[/<tab>]` | — | — | 2910 | [ ] |
 | `#/library...` (Claude Code items, Scripts) | — | — | 2911 | [ ] |

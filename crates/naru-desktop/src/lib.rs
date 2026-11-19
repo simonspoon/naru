@@ -8,9 +8,12 @@
 //! `caption`, `resample`) and its whiteboard (`whiteboard`, a web view). Phase 7
 //! (task 2897): the CC Dashboard (`cc`) and a session's detail (`cc_session`);
 //! phase 8 (task 2906): the Agent watcher (`watcher`, `orbit_layout`); task 2907: Ambient
-//! (`ambient`); every other screen is still a placeholder. See `docs/desktop.md`.
+//! (`ambient`); task 2908: the project's Artifacts tab (`artifacts`, with a
+//! native tab row on every project screen); every other screen is still a
+//! placeholder. See `docs/desktop.md`.
 
 pub mod ambient;
+pub mod artifacts;
 pub mod audio;
 pub mod board;
 pub mod caption;
@@ -122,6 +125,7 @@ pub struct Main {
     live: live::Live,
     watcher: watcher::Watcher,
     ambient: ambient::Ambient,
+    artifacts: artifacts::Artifacts,
     dock: Entity<DockArea>,
     /// The nav's focus; `Shell` hands the same handle to the nav panel.
     nav_focus: FocusHandle,
@@ -203,6 +207,7 @@ impl Main {
             live: live::Live::new(window, cx),
             watcher: watcher::Watcher::default(),
             ambient: ambient::Ambient::default(),
+            artifacts: artifacts::Artifacts::new(),
             dock,
             nav_focus,
             cursor: None,
@@ -245,6 +250,7 @@ impl Main {
         self.load_inbox(window, cx);
         self.load_watcher(false, window, cx);
         self.load_ambient(cx);
+        self.load_artifacts(window, cx);
         let projects = self.data.call(|store| store.list_projects());
         let appearance = self
             .data
@@ -331,12 +337,14 @@ impl Main {
 
     /// The nav's rows (route, label), its cursor row and the open screen.
     pub(crate) fn nav(&self) -> (Vec<(String, String)>, String, String) {
-        let screen = self.screen();
+        // A project's tabs all sit on the project's row.
+        let screen = route::nav_route(&self.screen());
         let rows = route::entries(self.project_list());
         // A cursor on a row that is gone (an archived project) follows the screen.
         let cursor = self
             .cursor
-            .clone()
+            .as_deref()
+            .map(route::nav_route)
             .filter(|c| rows.iter().any(|(r, _)| r == c))
             .unwrap_or_else(|| screen.clone());
         (rows, cursor, screen)
@@ -361,6 +369,7 @@ impl Main {
         self.load_dashboard(window, cx);
         self.load_watcher(true, window, cx);
         self.load_ambient(cx);
+        self.load_artifacts(window, cx);
         cx.notify();
     }
 
@@ -524,6 +533,7 @@ impl Main {
 impl Render for Main {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_whiteboard(window, cx);
+        self.sync_artifacts(window, cx);
         let theme = cx.theme();
         let (bg, fg) = (theme.background, theme.foreground);
         let switcher = self.render_switcher(cx);

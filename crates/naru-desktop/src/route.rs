@@ -16,8 +16,29 @@ pub const GLOBALS: [(&str, &str); 9] = [
     ("settings", "Settings"),
 ];
 
+/// A project's tabs, in tab-row order: route suffix, label. The board is the
+/// bare route (`projects/<id>`); every other tab is `projects/<id>/<tab>`.
+pub const PROJECT_TABS: [(&str, &str); 2] = [("", "Board"), ("artifacts", "Artifacts")];
+
 pub fn project_route(id: i64) -> String {
     format!("projects/{id}")
+}
+
+/// The route of tab `tab` of project `id`; `""` is the board.
+pub fn project_tab_route(id: i64, tab: &str) -> String {
+    if tab.is_empty() {
+        project_route(id)
+    } else {
+        format!("projects/{id}/{tab}")
+    }
+}
+
+/// The nav row a route belongs to: a project's tabs all sit on its row.
+pub fn nav_route(route: &str) -> String {
+    match project_id(route) {
+        Some(id) => project_route(id),
+        None => route.to_string(),
+    }
 }
 
 /// The accessibility id of a route's nav row: `nav-<route>`, and
@@ -29,9 +50,27 @@ pub fn nav_id(route: &str) -> String {
     }
 }
 
-/// The id in a `projects/<id>` route.
+/// The id in a `projects/<id>` or `projects/<id>/<tab>` route.
 pub fn project_id(route: &str) -> Option<i64> {
-    route.strip_prefix("projects/")?.parse().ok()
+    let rest = route.strip_prefix("projects/")?;
+    rest.split('/').next()?.parse().ok()
+}
+
+/// The tab of a project route: `""` for the board, else one of
+/// [`PROJECT_TABS`]. `None` for a route that is no project's or names a tab
+/// this build does not have.
+pub fn project_tab(route: &str) -> Option<&str> {
+    let rest = route.strip_prefix("projects/")?;
+    let (id, tab) = match rest.split_once('/') {
+        Some((id, tab)) if !tab.is_empty() => (id, tab),
+        Some(_) => return None,
+        None => (rest, ""),
+    };
+    id.parse::<i64>().ok()?;
+    PROJECT_TABS
+        .iter()
+        .find(|(t, _)| *t == tab)
+        .map(|(t, _)| *t)
 }
 
 /// What the center shows for `route`: the global's label, or the project's
@@ -49,6 +88,7 @@ pub fn title(route: &str, projects: &[Project]) -> Option<String> {
 /// the projects have loaded (`None`) a saved project route is trusted.
 pub fn effective(saved: &str, projects: Option<&[Project]>) -> String {
     let known = match (project_id(saved), projects) {
+        (Some(_), _) if project_tab(saved).is_none() => false,
         (Some(id), Some(projects)) => projects.iter().any(|p| p.id == id),
         (Some(_), None) => true,
         (None, _) => GLOBALS.iter().any(|(r, _)| *r == saved),
@@ -107,6 +147,44 @@ mod tests {
         assert_eq!(title("projects/2", &projects).as_deref(), Some("Alpha"));
         assert_eq!(title("kb", &projects).as_deref(), Some("Knowledge base"));
         assert_eq!(title("projects/9", &projects), None);
+    }
+
+    #[test]
+    fn a_project_route_has_an_id_and_a_known_tab() {
+        assert_eq!(project_id("projects/2"), Some(2));
+        assert_eq!(project_id("projects/2/artifacts"), Some(2));
+        assert_eq!(project_id("projects/x/artifacts"), None);
+        assert_eq!(project_id("inbox"), None);
+        assert_eq!(project_tab("projects/2"), Some(""));
+        assert_eq!(project_tab("projects/2/artifacts"), Some("artifacts"));
+        assert_eq!(project_tab("projects/2/mystery"), None);
+        assert_eq!(project_tab("projects/2/"), None);
+        assert_eq!(project_tab("projects/x"), None);
+        assert_eq!(project_tab("inbox"), None);
+        assert_eq!(project_tab_route(2, ""), "projects/2");
+        assert_eq!(project_tab_route(2, "artifacts"), "projects/2/artifacts");
+        // A tab sits on its project's nav row.
+        assert_eq!(nav_id("projects/2/artifacts"), "nav-project-2");
+        assert_eq!(nav_route("projects/2/artifacts"), "projects/2");
+        assert_eq!(nav_route("kb"), "kb");
+    }
+
+    #[test]
+    fn a_known_tab_of_an_existing_project_is_kept_and_an_unknown_one_is_not() {
+        let projects = projects(&["Zero", "Alpha"]);
+        let at = |r| effective(r, Some(&projects));
+        assert_eq!(at("projects/2/artifacts"), "projects/2/artifacts");
+        assert_eq!(at("projects/2/mystery"), "dashboard");
+        assert_eq!(at("projects/9/artifacts"), "dashboard");
+        assert_eq!(
+            effective("projects/9/artifacts", None),
+            "projects/9/artifacts"
+        );
+        assert_eq!(effective("projects/9/mystery", None), "dashboard");
+        assert_eq!(
+            title("projects/2/artifacts", &projects).as_deref(),
+            Some("Alpha")
+        );
     }
 
     #[test]

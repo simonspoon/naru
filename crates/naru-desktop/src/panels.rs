@@ -4,12 +4,12 @@
 //! without either of them carrying any of it.
 
 use crate::{Main, NavDown, NavOpen, NavUp};
-use crate::{ambient, board, cc, cc_session, inbox, kb, live, route, watcher};
+use crate::{ambient, artifacts, board, cc, cc_session, inbox, kb, live, route, watcher};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, Context, Div, EventEmitter, FocusHandle, Focusable, Global, InteractiveElement,
-    IntoElement, ParentElement, Render, Role, SharedString, Stateful, StatefulInteractiveElement,
-    Styled, WeakEntity, Window, div, px,
+    AnyElement, App, Context, Div, EventEmitter, FocusHandle, Focusable, Global,
+    InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, WeakEntity, Window, div, px,
 };
 use gpui_component::ActiveTheme;
 use gpui_component::dock::{BasePanel, Panel, PanelEvent};
@@ -209,7 +209,9 @@ impl Render for ScreenPanel {
                 .or_else(|| cc::render(&self.main, state, cx))
                 .or_else(|| watcher::render(&self.main, state, cx))
                 .or_else(|| ambient::render(&self.main, state, cx))
+                .or_else(|| artifacts::render(&self.main, state, cx))
         });
+        let tabs = main_tabs(&self.main, cx);
         let theme = cx.theme();
         div()
             .size_full()
@@ -223,6 +225,7 @@ impl Render for ScreenPanel {
                     .text_xl()
                     .child(title),
             )
+            .children(tabs)
             .when_none(&board, |d| {
                 d.child(
                     div()
@@ -232,4 +235,41 @@ impl Render for ScreenPanel {
             })
             .children(board)
     }
+}
+
+/// The tab row of a project screen (task 2908): one button per
+/// `route::PROJECT_TABS`, the open one marked ` (selected)` in its label.
+/// `None` on any other screen.
+fn main_tabs(main: &WeakEntity<Main>, cx: &App) -> Option<AnyElement> {
+    let state = main.upgrade()?;
+    let screen = state.read(cx).screen();
+    let (id, current) = (route::project_id(&screen)?, route::project_tab(&screen)?);
+    let theme = cx.theme();
+    let (border, accent, hot) = (theme.border, theme.primary, theme.list_active);
+    let tabs = route::PROJECT_TABS.iter().map(|&(tab, label)| {
+        let on = tab == current;
+        let main = main.clone();
+        let slug = if tab.is_empty() { "board" } else { tab };
+        let aria = if on {
+            format!("{label} (selected)")
+        } else {
+            label.to_string()
+        };
+        tagged(format!("project-tab-{slug}"), aria)
+            .px_2()
+            .h(px(26.))
+            .flex()
+            .items_center()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(if on { accent } else { border })
+            .when(on, |d| d.bg(hot))
+            .hover(move |s| s.bg(hot))
+            .on_click(move |_, window, cx| {
+                let to = route::project_tab_route(id, tab);
+                main.update(cx, |m, cx| m.open(to, window, cx)).ok();
+            })
+            .child(label)
+    });
+    Some(div().flex().gap_1().children(tabs).into_any_element())
 }

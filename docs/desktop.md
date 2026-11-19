@@ -64,12 +64,21 @@ and, until its screen is built, "Not built yet"; a project shows its board,
 
 | Module | What |
 | --- | --- |
-| `route.rs` | The routes (`dashboard`, `inbox`, `kb`, `ambient`, `library`, `workflows`, `agent-watcher`, `settings`, `projects/<id>`, as the web UI names them), their labels, the saved-route fallback and the switcher's filter. Pure. |
+| `route.rs` | The routes (`dashboard`, `inbox`, `kb`, `ambient`, `library`, `workflows`, `agent-watcher`, `settings`, `projects/<id>[/<tab>]`, as the web UI names them), their labels, a project's tabs (`PROJECT_TABS`: the board is the bare route, `artifacts`), the saved-route fallback and the switcher's filter. Pure. |
 | `panels.rs` | `NavPanel` and `ScreenPanel`, registered with `register_panel` so a saved dock can rebuild them. They only draw what `Main` holds. |
 | `theme.rs` | `resolve` (the setting to a `naru::core::Theme`), `colors` (its nine slots and core's derived `--edge-rgb`, `--panel-raised`, `--on-accent` onto gpui-component's `ThemeColor`) and `apply`. Core derives; this only maps. |
 
 - **Nav**: the globals, then the projects from `Store::list_projects` (the call
   `naru project list` makes; archived ones hidden). Reloaded on every `Changes`.
+- **Project tabs** (task 2908): every project screen has a tab row above its
+  content, `project-tab-board` and `project-tab-artifacts` (label = the tab's
+  name, ` (selected)` appended on the open one, as the cc chips do). A click opens
+  `projects/<id>` or `projects/<id>/<tab>` through `Main::open`, so it is saved
+  like any screen. The nav row of a tab is still the project's
+  (`nav-project-<id>`, highlighted on any of its tabs; choosing the row opens the
+  board); a saved route with an unknown tab opens the dashboard. The board loads
+  and draws only on the board tab, and the Agent watcher's click-through opens
+  the bare board route.
 - **Screen**: choosing a row sets `layout.screen` and saves the layout. A
   launch opens the saved screen (`dashboard` when there is no layout file); a
   saved `projects/<id>` whose project is gone opens the dashboard, and the
@@ -667,6 +676,82 @@ checks real lines without a microphone; the `Listening` state was checked
 headless only (a live dev session with a host's ambient report drives it).
 Not part of `desktop-check.sh`.
 
+## Artifacts (phase 8, task 2908)
+
+`projects/<id>/artifacts` shows the project's artifacts (`artifacts.rs`; the web
+tab is `ArtifactsView.tsx`): the list on the left (`+ New artifact`, then a row
+per artifact, name and `<content type> · <task name, or "task N">`, in name
+order), the selected one on the right as its name, Edit and Delete, and the
+preview; creating or editing replaces the preview with the form.
+
+- **Data**, all through `core` on the data thread: the list is
+  `Store::list_artifacts(Some(project))` (what `naru artifact list` makes; it
+  carries the bodies, so no second read), the task picker
+  `Store::list_tasks(Some(project))`, create `create_artifact`, edit
+  `update_artifact` with the full form (`task_id`, `name`, `content_type`, `body`,
+  as the web sends it), delete `delete_artifact` (no confirmation, the contract
+  and the inbox's delete). These are what the API handlers call and have no side
+  effect outside the store.
+- **Reloads**: on opening the tab, after each write of its own (success or
+  failure) and on every `Changes`. A failed load keeps what was loaded and shows
+  the error; a failed write shows `<code>: <message>` (`board::describe`). Both
+  are in `artifacts-error`. The selection is screen state, reset when the project
+  changes; a selected artifact gone after a reload is deselected (and its edit
+  form closed). A create or edit that succeeds selects the saved artifact and
+  closes the form; a failure keeps the form open.
+- **Form** (`artifactDraft.ts`'s rules, ported and unit tested in `artifacts.rs`):
+  name (trimmed, at most 200 characters), content type buttons, a task button
+  list (`(none)` and the project's tasks by name) and a plain multi-line input
+  for the body (non-empty by `trim`, at most 2 MiB of UTF-8, stored verbatim).
+  The first error shows live in `artifact-draft-error`; Create / Save does
+  nothing unless there is none and the draft differs from what is stored.
+- **Preview**: `text/markdown` is `TextView::markdown` of the body, natively.
+  `text/html` and `image/svg+xml` are documents that must run under the render
+  route's CSP (`sandbox allow-scripts`, no same origin), so they go in a second
+  web view (not the whiteboard's) that loads
+  `<serve>/api/projects/<project>/artifacts/<id>/render`; the body is never
+  loaded as a string. It loads when the selected artifact changes, after the
+  app saves it, and when a `Changes` reload shows its `updated_at` moved.
+  `Main::set_artifact_surface(base, factory)` (called by `main.rs` with serve's
+  base and `artifacts::web_factory`) turns it on; headless tests use a recording
+  `Surface`. A load the view refuses is shown in `artifacts-error` and retried.
+- **Navigation is confined** (`artifacts::navigation_allowed`, unit tested with
+  the whiteboard's adversarial cases): only `about:blank`, `about:srcdoc` and
+  `<serve>/api/projects/<digits>/artifacts/<digits>/render` (a query or fragment
+  is fine; no dot segments, `%` or `\`).
+- **Visibility** (`artifacts::web_visible`, applied in `Main`'s render): shown
+  only on the Artifacts tab with an html or svg artifact selected, no form open
+  and no overlay (the switcher) open; hidden otherwise, because a native view
+  covers GPUI content.
+- **Not ported**: syntax highlighting in the body (a plain `Textarea`, not the
+  code editor), the delete confirmation (none, as above), and reporting the
+  tab's focus to the live context (`useLiveContext`).
+
+| Id | Element |
+| --- | --- |
+| `artifacts` | The tab |
+| `artifacts-new` | `+ New artifact` |
+| `artifact-item-<id>` | A row; label = the name |
+| `artifacts-empty` | `No artifacts yet.` |
+| `artifact-detail-name` | The selected name; label = the name |
+| `artifact-edit`, `artifact-delete` | The selected artifact's actions |
+| `artifact-markdown` | The markdown preview (group) |
+| `artifact-web` | The web view's area; label = the render URL |
+| `artifact-form` | The form |
+| `artifact-name`, `artifact-body` | The inputs |
+| `artifact-type-html`, `artifact-type-svg`, `artifact-type-markdown` | Content type; ` (selected)` on the chosen |
+| `artifact-task` | The task picker; its buttons are `artifact-task-none` and `artifact-task-<task id>` |
+| `artifact-save`, `artifact-cancel` | Create / Save, Cancel |
+| `artifact-draft-error` | The first error of the draft |
+| `artifacts-error` | A failed load, write or web view load |
+| `project-tab-board`, `project-tab-artifacts` | The project tab row (every project screen) |
+
+`tests/artifacts.rs` checks the tab row, name order, the markdown preview, create
+/ edit / delete (and a duplicate name's `conflict`) landing in the db, another
+connection's artifact and delete following, and, with a recording `Surface`,
+the html artifact loading its render route and the view hidden while the form is
+open or off the tab.
+
 ## Tests
 
 Headless tests use GPUI's `TestAppContext`; because the data thread is a real
@@ -676,6 +761,6 @@ is the only test in its binary because it sets `NARU_DB` for the process.
 `tests/kb.rs` is alone in its binary too (it sets `NARU_KB_DIR`), `tests/watcher.rs` sets `NARU_CLAUDE_BIN` for its binary and drives its 5 s poll with `advance_clock`, and the
 inbox tests drive the dwell with `advance_clock`. `tests/live.rs` runs against one loopback stub that is both serve (HTTP) and
 naru-audio (a WebSocket), and drives the 1.5 s poll (and Ambient's 1 s one) with `advance_clock`.
-`tests/shell.rs`, `tests/board.rs`,
+`tests/shell.rs`, `tests/board.rs`, `tests/artifacts.rs`,
 `tests/inbox.rs`, `tests/kb.rs`, `tests/live.rs` and `tests/watcher.rs` find elements by the ids above (as GPUI debug selectors, set
 beside each AX id) and clicks and types through the test platform.
