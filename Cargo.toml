@@ -1,3 +1,13 @@
+# A workspace since task 2891: the native desktop app (crates/naru-desktop,
+# GPUI) is a second member. `default-members` keeps every plain `cargo
+# build/test/clippy` at the root, and so every release workflow, on the naru
+# package alone: none of them compiles GPUI. The lockfile is shared, so adding
+# or bumping a desktop dependency must leave `cargo tree -p naru -e
+# normal,build --target all` unchanged.
+[workspace]
+members = [".", "crates/naru-desktop"]
+default-members = ["."]
+
 [package]
 name = "naru"
 version = "2.32.0"
