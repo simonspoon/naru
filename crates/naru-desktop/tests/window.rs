@@ -57,7 +57,10 @@ fn reopens_where_the_saved_layout_left_the_window(cx: &mut TestAppContext) {
     assert_eq!(bounds.origin.y, px(80.));
     assert_eq!(bounds.size.width, px(900.));
     assert_eq!(bounds.size.height, px(600.));
-    assert_eq!(main.read_with(cx, |m, _| m.layout().clone()), saved);
+    // The shell adds its dock state to the layout; the rest is as saved.
+    let layout = main.read_with(cx, |m, _| m.layout().clone());
+    assert_eq!(layout.screen, saved.screen);
+    assert_eq!(layout.window, saved.window);
 }
 
 #[gpui::test]

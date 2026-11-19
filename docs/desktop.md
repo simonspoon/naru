@@ -10,6 +10,7 @@ macOS only.
 scripts/dev-desktop.sh            # build (debug) and run on the dev env: ~/.naru-dev, serve :7771
 cargo test -p naru-desktop        # headless; needs `cargo build --bin naru` first
 scripts/desktop-check.sh          # the gate (docs/gates.md)
+scripts/desktop-live.sh           # loki check of the running app (see Shell below)
 ```
 
 ## Rules
@@ -43,9 +44,68 @@ scripts/desktop-check.sh          # the gate (docs/gates.md)
 | `serve.rs` | `Serve::get` / `Serve::post`: blocking `ureq` (no default features, as `core::audio`), JSON in and out, serve's `error.message` in the error. Call it off the main thread. |
 | `layout.rs` | `<naru home>/desktop/layout.json`: the screen to reopen (`dashboard` on the first launch ever), the window bounds, and a free-form `panels` map each screen fills. Missing or damaged = first-launch layout; saved by temp file + rename. The window's position and content size are saved whenever they change while it is windowed (not maximized or fullscreen) and used at the next launch, unless the saved rect is under 200 pt a side or touches no display, which opens it centered. |
 
+## Shell (phase 3, task 2893)
+
+`Main` is the app shell: a gpui-component `DockArea` (left dock = the nav,
+center = the current screen), the project switcher over it, and the person's
+theme. No real screen exists yet: the center shows the route's name (the
+project's name for `projects/<id>`) and "Not built yet".
+
+| Module | What |
+| --- | --- |
+| `route.rs` | The routes (`dashboard`, `inbox`, `kb`, `library`, `workflows`, `agent-watcher`, `settings`, `projects/<id>`, as the web UI names them), their labels, the saved-route fallback and the switcher's filter. Pure. |
+| `panels.rs` | `NavPanel` and `ScreenPanel`, registered with `register_panel` so a saved dock can rebuild them. They only draw what `Main` holds. |
+| `theme.rs` | `resolve` (the setting to a `naru::core::Theme`), `colors` (its nine slots and core's derived `--edge-rgb`, `--panel-raised`, `--on-accent` onto gpui-component's `ThemeColor`) and `apply`. Core derives; this only maps. |
+
+- **Nav**: the globals, then the projects from `Store::list_projects` (the call
+  `naru project list` makes; archived ones hidden). Reloaded on every `Changes`.
+- **Screen**: choosing a row sets `layout.screen` and saves the layout. A
+  launch opens the saved screen (`dashboard` when there is no layout file); a
+  saved `projects/<id>` whose project is gone opens the dashboard, and the
+  saved value is left alone so the project is where it was if it returns.
+- **Theme**: read on the data thread with `naru::core::theme::appearance`, at
+  startup and on every `Changes`. `custom-<n>` is that theme, a built-in id is
+  `Theme::builtin`, `system`, nothing or an unknown id is the built-in dark or
+  light following the window (and re-follows when the window's appearance
+  changes).
+- **Layout**: the dock's `DockAreaState` (serde) is stored at
+  `layout.panels["dock"]` and written whenever the dock reports `LayoutChanged`
+  (a resize, a moved panel) and no value changed. A missing dock state, one that does not
+  parse, is of another `DOCK_VERSION` or lacks either panel opens the default
+  layout (nav 240 pt on the left). The panels cannot be closed.
+
+Accessibility ids (`.accessibility_id`, plus `.aria_label` = the visible text;
+GPUI builds its AX tree only after the first query, so the live script makes
+one throwaway `loki tree` first):
+
+| Id | Element |
+| --- | --- |
+| `nav-<route>` | A global nav row (`nav-dashboard`, `nav-kb`, …) |
+| `nav-project-<id>` | A project's nav row |
+| `screen-title` | The center's heading |
+| `switcher`, `switcher-input`, `switcher-row-<id>` | The cmd-k overlay, its text input, a matching project |
+
+Keys (GPUI actions bound in `lib.rs::init`, key contexts `Shell` and `Nav`):
+
+| Key | Does |
+| --- | --- |
+| cmd-k | Open the switcher (again: close it) |
+| in the switcher | type to filter by case-insensitive substring of the name; up / down moves the highlight, enter opens the project, escape closes (a capture-phase action on the overlay, since the text input swallows these keys) |
+| up / down (nav focused) | Move the nav's selected row through the globals and the projects as one list |
+| enter (nav focused) | Open the selected row |
+
+`scripts/desktop-live.sh` (macOS, loki; one UI verifier at a time) expects the
+app already running via `scripts/dev-desktop.sh`. It finds the window titled
+`Naru`, makes one throwaway `loki tree` query, asserts the number of
+`nav-project-*` ids equals the length of `naru project list` on the dev db,
+clicks one project row and asserts `screen-title` shows its name; exit 1 on a
+mismatch. It is not part of `desktop-check.sh` (it needs a display and the app).
+
 ## Tests
 
 Headless tests use GPUI's `TestAppContext`; because the data thread is a real
 thread, each calls `cx.executor().allow_parking()` first, and a test that
 waits for data polls `run_until_parked` against a deadline. `tests/data.rs`
 is the only test in its binary because it sets `NARU_DB` for the process.
+`tests/shell.rs` finds elements by the ids above (as GPUI debug selectors, set
+beside each AX id) and clicks and types through the test platform.

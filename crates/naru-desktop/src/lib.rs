@@ -1,21 +1,35 @@
 //! Naru's native desktop app. Phase 2 (task 2892): the dev guard, the data
-//! layer, the serve client and layout storage, behind a window that only
-//! reports what the data layer loaded. The shell and screens come next.
+//! layer, the serve client and layout storage. Phase 3 (task 2893): the app
+//! shell, a dock with the nav on the left and the current screen in the
+//! center, the project switcher, keyboard navigation and the person's theme;
+//! every screen is still a placeholder. See `docs/desktop.md`.
 
 pub mod data;
 pub mod guard;
 pub mod layout;
+mod panels;
+pub mod route;
 pub mod serve;
+pub mod theme;
 
 use data::{Changes, Data};
 use futures::StreamExt;
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, AppContext, Bounds, Context, Entity, IntoElement, ParentElement, Render, Styled, Window,
-    WindowBounds, WindowHandle, WindowOptions, div, point, px, size,
+    App, AppContext, Bounds, Context, Entity, FocusHandle, Global, InteractiveElement, IntoElement,
+    KeyBinding, MouseButton, ParentElement, Render, StatefulInteractiveElement, Styled,
+    Subscription, Window, WindowAppearance, WindowBounds, WindowHandle, WindowOptions, actions,
+    div, point, px, size,
 };
-use gpui_component::Root;
+use gpui_component::dock::{
+    DockArea, DockAreaState, DockEvent, DockPlacement, DockSkin, PanelState, panel_handle,
+    register_panel,
+};
+use gpui_component::input::{Enter, Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
+use gpui_component::{ActiveTheme, Root};
 use layout::Layout;
 use naru::core::Project;
+use panels::{NAV, NavPanel, SCREEN, ScreenPanel, Shell, tagged};
 use std::path::PathBuf;
 
 pub const TITLE: &str = "Naru";
@@ -23,13 +37,68 @@ pub const TITLE: &str = "Naru";
 /// A saved window narrower or shorter than this is not restored.
 const MIN_WINDOW: f32 = 200.;
 
+/// Bumped when the panels or their arrangement change in a way an older
+/// saved dock cannot express; a dock saved at another version is not loaded.
+const DOCK_VERSION: usize = 1;
+
+/// Where the dock state lives in `Layout::panels`.
+pub const DOCK_KEY: &str = "dock";
+
+/// The nav's width the first time.
+pub const NAV_WIDTH: f32 = 240.;
+
+actions!(naru_desktop, [OpenSwitcher, NavUp, NavDown, NavOpen]);
+
+/// Marks that `init` ran on this app.
+struct Ready;
+
+impl Global for Ready {}
+
+/// Key bindings and the dock's panel builders, once per app.
+fn init(cx: &mut App) {
+    if cx.has_global::<Ready>() {
+        return;
+    }
+    cx.set_global(Ready);
+    cx.bind_keys([
+        KeyBinding::new("cmd-k", OpenSwitcher, Some("Shell")),
+        KeyBinding::new("up", NavUp, Some("Nav")),
+        KeyBinding::new("down", NavDown, Some("Nav")),
+        KeyBinding::new("enter", NavOpen, Some("Nav")),
+    ]);
+    register_panel(cx, NAV, |_, _, cx| panel_handle(cx.new(NavPanel::new)));
+    register_panel(cx, SCREEN, |_, _, cx| {
+        panel_handle(cx.new(ScreenPanel::new))
+    });
+}
+
+/// The project switcher overlay (cmd-k).
+struct Switcher {
+    input: Entity<InputState>,
+    query: String,
+    highlight: usize,
+    _subs: Vec<Subscription>,
+}
+
 /// The main window's content.
 pub struct Main {
     data: Data,
     /// `None` while the first load is in flight.
     projects: Option<Result<Vec<Project>, String>>,
+    /// The `theme` setting and the active custom theme, as last loaded.
+    theme_setting: Option<String>,
+    theme_custom: Option<naru::core::Theme>,
+    /// The theme last applied, so an unchanged one is not applied again.
+    applied: Option<naru::core::Theme>,
     layout: Layout,
     layout_path: PathBuf,
+    dock: Entity<DockArea>,
+    /// The nav's focus; `Shell` hands the same handle to the nav panel.
+    nav_focus: FocusHandle,
+    /// The nav row up/down moved to (a route); `None` follows the screen.
+    cursor: Option<String>,
+    switcher: Option<Switcher>,
+    _subs: Vec<Subscription>,
 }
 
 impl Main {
@@ -42,56 +111,132 @@ impl Main {
         cx: &mut Context<Self>,
     ) -> Self {
         // Another process committed: load again.
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             while changes.next().await.is_some() {
-                if this.update(cx, |this, cx| this.reload(cx)).is_err() {
+                if this
+                    .update_in(cx, |this, window, cx| this.reload(window, cx))
+                    .is_err()
+                {
                     break;
                 }
             }
         })
         .detach();
-        cx.observe_window_bounds(window, |this, window, _| {
-            // A maximized or fullscreen window keeps the last windowed rect.
-            let WindowBounds::Windowed(frame) = window.window_bounds() else {
-                return;
-            };
-            let content = window.viewport_size();
-            let rect = layout::Rect {
-                x: frame.origin.x.into(),
-                y: frame.origin.y.into(),
-                w: content.width.into(),
-                h: content.height.into(),
-            };
-            if this.layout.window != Some(rect) {
-                this.layout.window = Some(rect);
-                if let Err(e) = this.layout.save(&this.layout_path) {
-                    eprintln!("naru-desktop: layout not saved: {e}");
+        let mut subs = vec![
+            cx.observe_window_bounds(window, |this, window, _| {
+                // A maximized or fullscreen window keeps the last windowed rect.
+                let WindowBounds::Windowed(frame) = window.window_bounds() else {
+                    return;
+                };
+                let content = window.viewport_size();
+                let rect = layout::Rect {
+                    x: frame.origin.x.into(),
+                    y: frame.origin.y.into(),
+                    w: content.width.into(),
+                    h: content.height.into(),
+                };
+                if this.layout.window != Some(rect) {
+                    this.layout.window = Some(rect);
+                    this.save();
                 }
+            }),
+            // `system` follows the window.
+            cx.observe_window_appearance(window, |this, window, cx| this.apply_theme(window, cx)),
+        ];
+        // The panels the dock builds (now, or from the saved layout) find
+        // this shell here.
+        let nav_focus = cx.focus_handle();
+        let main = cx.weak_entity();
+        cx.set_global(Shell {
+            main,
+            nav_focus: nav_focus.clone(),
+        });
+        let dock = build_dock(&layout, window, cx);
+        subs.push(cx.subscribe(&dock, |this, _, event: &DockEvent, cx| {
+            if matches!(event, DockEvent::LayoutChanged) {
+                this.store_dock(cx);
             }
-        })
-        .detach();
+        }));
         let mut this = Main {
             data,
             projects: None,
+            theme_setting: None,
+            theme_custom: None,
+            applied: None,
             layout,
             layout_path,
+            dock,
+            nav_focus,
+            cursor: None,
+            switcher: None,
+            _subs: subs,
         };
-        this.reload(cx);
+        // The dock the person sees is the one saved, first launch included.
+        this.store_dock(cx);
+        // No flash of the wrong theme while the first load is in flight.
+        this.apply_theme(window, cx);
+        window.focus(&this.nav_focus, cx);
+        this.reload(window, cx);
         this
     }
 
-    fn reload(&mut self, cx: &mut Context<Self>) {
-        // The list `naru project list` prints.
-        let load = self.data.call(|store| store.list_projects());
-        cx.spawn(async move |this, cx| {
-            let loaded = load.await.map_err(|e| e.to_string());
-            this.update(cx, |this, cx| {
-                this.projects = Some(loaded);
+    fn save(&self) {
+        if let Err(e) = self.layout.save(&self.layout_path) {
+            eprintln!("naru-desktop: layout not saved: {e}");
+        }
+    }
+
+    /// Writes the dock's state into the layout file when it changed.
+    fn store_dock(&mut self, cx: &mut Context<Self>) {
+        let Ok(state) = serde_json::to_value(self.dock.read(cx).dump(cx)) else {
+            return;
+        };
+        if self.layout.panels.get(DOCK_KEY) != Some(&state) {
+            self.layout.panels.insert(DOCK_KEY.to_string(), state);
+            self.save();
+        }
+    }
+
+    fn reload(&mut self, window: &Window, cx: &mut Context<Self>) {
+        // The list `naru project list` prints, and the appearance the
+        // settings page edits.
+        let projects = self.data.call(|store| store.list_projects());
+        let appearance = self
+            .data
+            .call(|store| Ok(naru::core::theme::appearance(store)));
+        cx.spawn_in(window, async move |this, cx| {
+            let projects = projects.await.map_err(|e| e.to_string());
+            let appearance = appearance.await;
+            this.update_in(cx, |this, window, cx| {
+                this.projects = Some(keep_loaded(this.projects.take(), projects));
+                // A failed read keeps the theme the app already has.
+                if let Ok(Ok(a)) = appearance {
+                    this.theme_setting = a.theme;
+                    this.theme_custom = a.custom;
+                }
+                this.apply_theme(window, cx);
                 cx.notify();
             })
             .ok();
         })
         .detach();
+    }
+
+    fn apply_theme(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let system_dark = matches!(
+            window.appearance(),
+            WindowAppearance::Dark | WindowAppearance::VibrantDark
+        );
+        let theme = theme::resolve(
+            self.theme_setting.as_deref(),
+            self.theme_custom.as_ref(),
+            system_dark,
+        );
+        if self.applied.as_ref() != Some(&theme) {
+            theme::apply(cx, &theme);
+            self.applied = Some(theme);
+            cx.notify();
+        }
     }
 
     /// How many projects the data layer loaded; `None` while loading or
@@ -104,19 +249,301 @@ impl Main {
         &self.layout
     }
 
-    fn status(&self) -> String {
+    pub fn dock(&self) -> &Entity<DockArea> {
+        &self.dock
+    }
+
+    fn project_list(&self) -> &[Project] {
         match &self.projects {
-            None => "Loading…".to_string(),
-            Some(Ok(projects)) => format!("{} projects", projects.len()),
-            Some(Err(e)) => format!("Load failed: {e}"),
+            Some(Ok(projects)) => projects,
+            _ => &[],
         }
+    }
+
+    /// The route the center shows: the saved screen, or the dashboard when
+    /// that is a project that no longer exists. The saved screen itself is
+    /// left alone, so a project that comes back is where the person left it.
+    pub fn screen(&self) -> String {
+        let loaded = self.projects.as_ref().and_then(|p| p.as_ref().ok());
+        route::effective(&self.layout.screen, loaded.map(Vec::as_slice))
+    }
+
+    /// What the center's heading says.
+    pub fn screen_title(&self) -> String {
+        let screen = self.screen();
+        match route::title(&screen, self.project_list()) {
+            Some(title) => title,
+            None if self.projects.is_none() => "Loading…".to_string(),
+            // A project route while the list failed to load: not a raw route.
+            None => route::GLOBALS[0].1.to_string(),
+        }
+    }
+
+    /// The nav's rows (route, label), its cursor row and the open screen.
+    pub(crate) fn nav(&self) -> (Vec<(String, String)>, String, String) {
+        let screen = self.screen();
+        let rows = route::entries(self.project_list());
+        // A cursor on a row that is gone (an archived project) follows the screen.
+        let cursor = self
+            .cursor
+            .clone()
+            .filter(|c| rows.iter().any(|(r, _)| r == c))
+            .unwrap_or_else(|| screen.clone());
+        (rows, cursor, screen)
+    }
+
+    /// Opens `route` in the center and remembers it for the next launch.
+    pub(crate) fn open(&mut self, route: String, cx: &mut Context<Self>) {
+        if self.layout.screen != route {
+            self.layout.screen = route.clone();
+            self.save();
+        }
+        self.cursor = Some(route);
+        cx.notify();
+    }
+
+    pub(crate) fn nav_move(&mut self, by: isize, cx: &mut Context<Self>) {
+        let (rows, cursor, _) = self.nav();
+        let at = rows.iter().position(|(r, _)| *r == cursor).unwrap_or(0);
+        let to = at.saturating_add_signed(by).min(rows.len() - 1);
+        self.cursor = Some(rows[to].0.clone());
+        cx.notify();
+    }
+
+    pub(crate) fn nav_open(&mut self, cx: &mut Context<Self>) {
+        let (_, cursor, _) = self.nav();
+        self.open(cursor, cx);
+    }
+
+    /// The highlighted switcher row, kept inside a list that shrank.
+    fn highlight(&self) -> usize {
+        let last = self.switcher_rows().len().saturating_sub(1);
+        self.switcher.as_ref().map_or(0, |s| s.highlight.min(last))
+    }
+
+    /// The switcher's rows: the projects matching what is typed.
+    fn switcher_rows(&self) -> Vec<&Project> {
+        match &self.switcher {
+            Some(s) => route::matching(self.project_list(), &s.query),
+            None => Vec::new(),
+        }
+    }
+
+    fn toggle_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.switcher.is_some() {
+            return self.close_switcher(window, cx);
+        }
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Switch project…"));
+        let typed = cx.subscribe(&input, |this, input, event: &InputEvent, cx| {
+            if let (InputEvent::Change, Some(s)) = (event, this.switcher.as_mut()) {
+                s.query = input.read(cx).value().to_string();
+                s.highlight = 0;
+                cx.notify();
+            }
+        });
+        input.update(cx, |input, cx| input.focus(window, cx));
+        self.switcher = Some(Switcher {
+            input,
+            query: String::new(),
+            highlight: 0,
+            _subs: vec![typed],
+        });
+        cx.notify();
+    }
+
+    fn close_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.switcher = None;
+        window.focus(&self.nav_focus, cx);
+        cx.notify();
+    }
+
+    fn switcher_move(&mut self, by: isize, cx: &mut Context<Self>) {
+        let (at, rows) = (self.highlight(), self.switcher_rows().len());
+        if let Some(s) = self.switcher.as_mut() {
+            s.highlight = at.saturating_add_signed(by).min(rows.saturating_sub(1));
+            cx.notify();
+        }
+    }
+
+    /// Opens the project the switcher highlights, if any match.
+    fn switcher_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let at = self.highlight();
+        let Some(id) = self.switcher_rows().get(at).map(|p| p.id) else {
+            return;
+        };
+        self.open(route::project_route(id), cx);
+        self.close_switcher(window, cx);
+    }
+
+    fn render_switcher(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let switcher = self.switcher.as_ref()?;
+        let highlight = self.highlight();
+        let theme = cx.theme();
+        let (hot, border, popover) = (theme.list_active, theme.border, theme.popover);
+        let rows = self.switcher_rows().into_iter().enumerate().map(|(at, p)| {
+            let id = p.id;
+            tagged(format!("switcher-row-{id}"), p.name.clone())
+                .h(px(28.))
+                .px_2()
+                .flex()
+                .items_center()
+                .rounded(theme.radius)
+                .when(at == highlight, |d| d.bg(hot))
+                .hover(move |s| s.bg(hot))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open(route::project_route(id), cx);
+                    this.close_switcher(window, cx);
+                }))
+                .child(p.name.clone())
+        });
+        // The input swallows up, down, enter and escape, so they are taken
+        // here first, before it sees them.
+        Some(
+            div()
+                .id("switcher")
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| this.close_switcher(window, cx)),
+                )
+                .absolute()
+                .inset_0()
+                .flex()
+                .justify_center()
+                .pt(px(80.))
+                .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
+                    this.switcher_move(-1, cx);
+                    cx.stop_propagation();
+                }))
+                .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
+                    this.switcher_move(1, cx);
+                    cx.stop_propagation();
+                }))
+                .capture_action(cx.listener(|this, _: &Enter, window, cx| {
+                    this.switcher_open(window, cx);
+                    cx.stop_propagation();
+                }))
+                .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                    this.close_switcher(window, cx);
+                    cx.stop_propagation();
+                }))
+                .child(
+                    div()
+                        .debug_selector(|| "switcher-panel".to_string())
+                        // A click inside is not a click on the backdrop.
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .w(px(420.))
+                        .max_h(px(400.))
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .p_2()
+                        .rounded(theme.radius_lg)
+                        .border_1()
+                        .border_color(border)
+                        .bg(popover)
+                        .child(
+                            Input::new(&switcher.input)
+                                .accessibility_id("switcher-input")
+                                .aria_label("Switch project"),
+                        )
+                        .child(
+                            div()
+                                .id("switcher-rows")
+                                .overflow_y_scroll()
+                                .flex()
+                                .flex_col()
+                                .children(rows),
+                        ),
+                ),
+        )
     }
 }
 
 impl Render for Main {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div().p_4().child(self.status())
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let (bg, fg) = (theme.background, theme.foreground);
+        let switcher = self.render_switcher(cx);
+        div()
+            .id("shell")
+            .key_context("Shell")
+            .on_action(
+                cx.listener(|this, _: &OpenSwitcher, window, cx| this.toggle_switcher(window, cx)),
+            )
+            .relative()
+            .size_full()
+            .bg(bg)
+            .text_color(fg)
+            .child(self.dock.clone())
+            .children(switcher)
     }
+}
+
+/// The project list after a reload: a failed read keeps the list already
+/// loaded (and says so), and is kept itself only when nothing loaded yet.
+fn keep_loaded(
+    previous: Option<Result<Vec<Project>, String>>,
+    reloaded: Result<Vec<Project>, String>,
+) -> Result<Vec<Project>, String> {
+    match (reloaded, previous) {
+        (Err(e), Some(Ok(good))) => {
+            eprintln!("naru-desktop: project reload failed: {e}");
+            Ok(good)
+        }
+        (reloaded, _) => reloaded,
+    }
+}
+
+/// The saved dock state, if the layout has one this build can use: it parses,
+/// is of this version, and still holds both panels.
+fn saved_dock(layout: &Layout) -> Option<DockAreaState> {
+    fn holds(state: &PanelState, name: &str) -> bool {
+        state.panel_name == name || state.children.iter().any(|c| holds(c, name))
+    }
+    let state: DockAreaState = serde_json::from_value(layout.panels.get(DOCK_KEY)?.clone()).ok()?;
+    let roots: Vec<&PanelState> = std::iter::once(&state.center)
+        .chain(
+            [&state.left_dock, &state.right_dock, &state.bottom_dock]
+                .into_iter()
+                .flatten()
+                .map(|d| d.panel()),
+        )
+        .collect();
+    let whole = [NAV, SCREEN]
+        .iter()
+        .all(|name| roots.iter().any(|root| holds(root, name)));
+    (state.version == Some(DOCK_VERSION) && whole).then_some(state)
+}
+
+/// The dock the person left, or the default one: the nav on the left, the
+/// screen in the center.
+fn build_dock(layout: &Layout, window: &mut Window, cx: &mut Context<Main>) -> Entity<DockArea> {
+    let (dock, _skin) = DockSkin::dock_area("naru", Some(DOCK_VERSION), window, cx);
+    let loaded = saved_dock(layout)
+        .is_some_and(|state| dock.update(cx, |d, cx| d.load(state, window, cx)).is_ok());
+    if loaded {
+        // A dock saved closed would hide the nav for good.
+        dock.update(cx, |d, cx| {
+            for at in [
+                DockPlacement::Left,
+                DockPlacement::Right,
+                DockPlacement::Bottom,
+            ] {
+                if d.has_dock(at) && !d.is_dock_open(at) {
+                    d.toggle_dock(at, window, cx);
+                }
+            }
+        });
+    }
+    if !loaded {
+        let nav = panel_handle(cx.new(NavPanel::new));
+        let screen = panel_handle(cx.new(ScreenPanel::new));
+        dock.update(cx, |d, cx| {
+            d.add_panel_view(nav, DockPlacement::Left, Some(px(NAV_WIDTH)), window, cx);
+            d.add_panel_view(screen, DockPlacement::Center, None, window, cx);
+        });
+    }
+    dock
 }
 
 /// Opens the main window where the saved layout left it (centered the first
@@ -126,6 +553,7 @@ pub fn open_main(
     (data, changes): (Data, Changes),
     layout_path: PathBuf,
 ) -> gpui::Result<(WindowHandle<Root>, Entity<Main>)> {
+    init(cx);
     let layout = Layout::load(&layout_path);
     // The saved rect, unless it is degenerate or on a display that is gone.
     let bounds = layout
@@ -152,4 +580,19 @@ pub fn open_main(
         cx.new(|cx| Root::new(view, window, cx))
     })?;
     Ok((window, main.expect("the window built its view")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_reload_keeps_the_list_already_loaded() {
+        let list = || Ok(Vec::new());
+        let err = || Err("boom".to_string());
+        assert_eq!(keep_loaded(Some(list()), err()), list());
+        assert_eq!(keep_loaded(None, err()), err());
+        assert_eq!(keep_loaded(Some(err()), err()), err());
+        assert_eq!(keep_loaded(Some(err()), list()), list());
+    }
 }
