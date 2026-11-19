@@ -1,0 +1,12 @@
+# The Rust toolchain every build uses, locally and in CI. Pinned so a stable
+# bump between runs cannot break a release with no code change (task 2888;
+# 1.99.1 -> 1.100.0 broke the arm64 mac release, #2860).
+#
+# To bump deliberately: change `channel` here AND the `dtolnay/rust-toolchain@<version>`
+# refs in .github/workflows/{ci,release,windows-release}.yml to the same version
+# (grep -rn "rust-toolchain@" .github), then run `cargo fmt`,
+# `cargo clippy --all-targets -- -D warnings` and `scripts/build.sh` on it
+# and fix what the new compiler flags, in the same commit.
+[toolchain]
+channel = "1.99.1"
+components = ["rustfmt", "clippy"]
