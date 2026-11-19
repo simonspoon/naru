@@ -23,7 +23,7 @@ Exempt: `#/templates` (hidden gallery), `#/projects` (phone-only page), the
 | `#/cc/sessions/<id>[/timeline]` | `cc_session.rs` | `scripts/desktop-cc-live.sh` | 2897 | [x] |
 | `#/projects/<id>/dashboard` (project-scoped CC overview) | — | — | 2913 (gap) | [ ] |
 | `#/agent-watcher` | `watcher.rs`, `orbit_layout.rs` | `scripts/desktop-agent-watcher-live.sh` (pan/zoom, hover message history and tool bursts not ported) | 2906 | [x] |
-| `#/ambient` | — | — | 2907 | [ ] |
+| `#/ambient` | `ambient.rs` | `scripts/desktop-ambient-live.sh` (Listening state checked headless only) | 2907 | [x] |
 | `#/projects/<id>/artifacts` | — | — | 2908 | [ ] |
 | `#/projects/<id>/settings` | — | — | 2909 | [ ] |
 | `#/settings[/<tab>]` | — | — | 2910 | [ ] |

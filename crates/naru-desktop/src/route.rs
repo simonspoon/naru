@@ -4,11 +4,12 @@
 use naru::core::Project;
 
 /// The global screens, in nav order: route, label.
-pub const GLOBALS: [(&str, &str); 8] = [
+pub const GLOBALS: [(&str, &str); 9] = [
     ("dashboard", "Dashboard"),
     ("inbox", "Inbox"),
     ("kb", "Knowledge base"),
     ("live", "Live"),
+    ("ambient", "Ambient"),
     ("library", "Library"),
     ("workflows", "Workflows"),
     ("agent-watcher", "Agent watcher"),

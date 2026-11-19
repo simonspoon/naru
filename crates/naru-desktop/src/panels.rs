@@ -4,7 +4,7 @@
 //! without either of them carrying any of it.
 
 use crate::{Main, NavDown, NavOpen, NavUp};
-use crate::{board, cc, cc_session, inbox, kb, live, route, watcher};
+use crate::{ambient, board, cc, cc_session, inbox, kb, live, route, watcher};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, Context, Div, EventEmitter, FocusHandle, Focusable, Global, InteractiveElement,
@@ -208,6 +208,7 @@ impl Render for ScreenPanel {
                 .or_else(|| cc_session::render(&self.main, state, cx))
                 .or_else(|| cc::render(&self.main, state, cx))
                 .or_else(|| watcher::render(&self.main, state, cx))
+                .or_else(|| ambient::render(&self.main, state, cx))
         });
         let theme = cx.theme();
         div()

@@ -18,6 +18,7 @@ scripts/desktop-live-audio-live.sh  # loki check of native live audio, BlackHole
 scripts/desktop-live-board-live.sh  # loki check of the live whiteboard (see Whiteboard below)
 scripts/desktop-cc-live.sh        # loki check: dashboard totals equal `naru cc summary` (see CC Dashboard below)
 scripts/desktop-agent-watcher-live.sh  # loki check: the watcher's jobs and queue equal dev serve's feed (see Agent watcher below)
+scripts/desktop-ambient-live.sh   # loki check: the Ambient rows equal dev serve's ambient log (see Ambient below)
 ```
 
 ## Rules
@@ -63,7 +64,7 @@ and, until its screen is built, "Not built yet"; a project shows its board,
 
 | Module | What |
 | --- | --- |
-| `route.rs` | The routes (`dashboard`, `inbox`, `kb`, `library`, `workflows`, `agent-watcher`, `settings`, `projects/<id>`, as the web UI names them), their labels, the saved-route fallback and the switcher's filter. Pure. |
+| `route.rs` | The routes (`dashboard`, `inbox`, `kb`, `ambient`, `library`, `workflows`, `agent-watcher`, `settings`, `projects/<id>`, as the web UI names them), their labels, the saved-route fallback and the switcher's filter. Pure. |
 | `panels.rs` | `NavPanel` and `ScreenPanel`, registered with `register_panel` so a saved dock can rebuild them. They only draw what `Main` holds. |
 | `theme.rs` | `resolve` (the setting to a `naru::core::Theme`), `colors` (its nine slots and core's derived `--edge-rgb`, `--panel-raised`, `--on-accent` onto gpui-component's `ThemeColor`) and `apply`. Core derives; this only maps. |
 
@@ -622,6 +623,50 @@ the click step fails (`NARU_DEV_DIR` / `NARU_DEV_SERVE_URL` point it at a clean
 dev env). A Claude Code session running it must unset `CLAUDE_CODE_SESSION_ID`,
 or the close guard refuses the `--status done` step while its own subagents run.
 
+## Ambient (phase 8, task 2907)
+
+`ambient` is a port of the web page `AmbientView.tsx` (`docs/live.md`, "The
+Ambient view"), a global nav row after Live (the web reaches it from the nav's
+Listening badge): what naru-audio's ambient listener heard in the last two
+minutes, oldest first, newest at the bottom. `src/ambient.rs` loads and draws;
+its `lines` / `speaker_label` are a port of `frontend/src/ambientLog.ts` (same
+skip rules, speaker names and markers), unit tested.
+
+- **Data**: the log lives only in naru-audio's in-memory ring, so this is audio
+  and stays in serve: `GET /api/live/ambient/log` through `serve.rs`, read on
+  opening the screen and every 1 s while it is open (one poller per visit,
+  checked before each read, so leaving sends no more; a new visit starts empty,
+  as the page mounts). Nothing is stored. A failed read keeps the lines shown and
+  says why in `ambient-error`: muted while not listening (no naru-audio is
+  expected news then), the danger colour while listening.
+- **Listening**: the live session's `ambient` from the live poll the app already
+  makes (`GET /api/live`, `live::Session::ambient`); `null` (no host report) or
+  no session is Not listening.
+- **Follow**: a new newest line scrolls to the bottom unless the reader has
+  scrolled more than 40 px up, as on the web.
+
+| Id | Element |
+| --- | --- |
+| `ambient` | The screen |
+| `ambient-status` | Label `Listening` or `Not listening` |
+| `ambient-line-<n>` | The n-th line (from 0, oldest first); label `<speaker>: <text>` |
+| `ambient-empty`, `ambient-loading` | Nothing heard in 2 minutes; before the first read |
+| `ambient-error` | The last read's failure (only while there is one) |
+
+`tests/live.rs` (its stub serve answers `/api/live/ambient/log`, or 503) checks
+the lines oldest first with the session's `ambient: true`, a new line on the next
+1 s read, the error and the empty note, and that leaving the screen stops the reads.
+
+`scripts/desktop-ambient-live.sh` (macOS, loki, jq, curl; the running dev app and
+dev serve :7771) opens Ambient and asserts the app's `ambient-line-*` labels equal
+dev serve's own `GET /api/live/ambient/log` read the same way (or `ambient-empty`
+for no lines, `ambient-error` when the relay fails, as with no dev naru-audio on
+:7871), and that `ambient-status` matches dev serve's `session.ambient`. It writes
+nothing. Run with a stub naru-audio on :7871 serving a fixed `/ambient/log` it
+checks real lines without a microphone; the `Listening` state was checked
+headless only (a live dev session with a host's ambient report drives it).
+Not part of `desktop-check.sh`.
+
 ## Tests
 
 Headless tests use GPUI's `TestAppContext`; because the data thread is a real
@@ -630,7 +675,7 @@ waits for data polls `run_until_parked` against a deadline. `tests/data.rs`
 is the only test in its binary because it sets `NARU_DB` for the process.
 `tests/kb.rs` is alone in its binary too (it sets `NARU_KB_DIR`), `tests/watcher.rs` sets `NARU_CLAUDE_BIN` for its binary and drives its 5 s poll with `advance_clock`, and the
 inbox tests drive the dwell with `advance_clock`. `tests/live.rs` runs against one loopback stub that is both serve (HTTP) and
-naru-audio (a WebSocket), and drives the 1.5 s poll with `advance_clock`.
+naru-audio (a WebSocket), and drives the 1.5 s poll (and Ambient's 1 s one) with `advance_clock`.
 `tests/shell.rs`, `tests/board.rs`,
 `tests/inbox.rs`, `tests/kb.rs`, `tests/live.rs` and `tests/watcher.rs` find elements by the ids above (as GPUI debug selectors, set
 beside each AX id) and clicks and types through the test platform.

@@ -64,6 +64,9 @@ pub struct Session {
     /// The client id holding the speaker claim, if any (serve nulls a stale one).
     #[serde(default)]
     pub speaker: Option<String>,
+    /// The host's ambient verdict (`null` until a host has reported).
+    #[serde(default)]
+    pub ambient: Option<bool>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -467,7 +470,7 @@ pub struct Speaking {
 pub struct Live {
     /// Set by [`Main::attach_live`]; without it nothing polls (the headless
     /// tests of the other screens never reach serve).
-    serve: Option<Serve>,
+    pub(crate) serve: Option<Serve>,
     /// `None` until the first poll answers.
     session: Option<Option<Session>>,
     turns: Vec<Turn>,
@@ -554,6 +557,11 @@ impl Live {
             _poll: None,
             _typed: typed,
         }
+    }
+
+    /// The session's `ambient`, while serve reports a session.
+    pub fn ambient(&self) -> Option<bool> {
+        self.session.as_ref()?.as_ref()?.ambient
     }
 
     /// The live session's id, while there is one.
@@ -694,6 +702,7 @@ impl Main {
                 }
             }
         }));
+        self.load_ambient(cx);
     }
 
     /// What the next poll asks: the client, the session `turns` belong to and

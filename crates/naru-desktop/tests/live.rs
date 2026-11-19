@@ -64,6 +64,10 @@ struct S {
     utterance_out: Option<String>,
     /// Bumped to drop every open socket.
     drop_gen: u64,
+    /// The session's `ambient`.
+    ambient: Option<bool>,
+    /// What `GET /api/live/ambient/log` answers; `None` is serve's 503.
+    ambient_log: Option<Value>,
 }
 
 #[derive(Clone)]
@@ -161,7 +165,7 @@ fn serve_one(mut stream: TcpStream, s: Arc<Mutex<S>>) {
                     .collect();
                 let session = s
                     .session
-                    .map(|id| json!({"id": id, "status": "live", "speaker": s.speaker}));
+                    .map(|id| json!({"id": id, "status": "live", "speaker": s.speaker, "ambient": s.ambient}));
                 (
                     "200 OK",
                     json!({"session": session, "turns": turns, "boards": s.boards}),
@@ -175,6 +179,13 @@ fn serve_one(mut stream: TcpStream, s: Arc<Mutex<S>>) {
                 s.session = None;
                 ("200 OK", json!({"ok": true}))
             }
+            ("GET", "/api/live/ambient/log") => match &s.ambient_log {
+                Some(log) => ("200 OK", log.clone()),
+                None => (
+                    "503 Service Unavailable",
+                    json!({"error": {"code": "unavailable", "message": "naru-audio is not running"}}),
+                ),
+            },
             ("POST", "/api/live/speaker" | "/api/live/leave") => ("200 OK", json!({})),
             ("POST", p) if p.starts_with("/api/live/turns/") => ("200 OK", json!({})),
             ("POST", "/api/live/utterance") => {
@@ -308,12 +319,16 @@ struct Shell {
 }
 
 fn open(cx: &mut TestAppContext, stub: &Stub, dir: &Path) -> Shell {
+    open_on(cx, stub, dir, "live")
+}
+
+fn open_on(cx: &mut TestAppContext, stub: &Stub, dir: &Path, screen: &str) -> Shell {
     cx.executor().allow_parking();
     let db = dir.join("naru.db");
     Store::open(&db).unwrap();
     let layout = dir.join("layout.json");
     Layout {
-        screen: "live".into(),
+        screen: screen.into(),
         ..Layout::default()
     }
     .save(&layout)
@@ -1163,4 +1178,113 @@ fn a_load_the_web_view_refuses_is_reported_and_retried(cx: &mut TestAppContext) 
     shell.wait(cx, "the load", |_, _| rec.borrow().loads.len() == 1);
     shell.wait(cx, "the error to clear", |s, cx| error(s, cx).is_none());
     assert!(rec.borrow().attempts >= 2);
+}
+
+fn heard(id: i64, text: &str) -> Value {
+    json!({"type": "utterance", "id": id, "text": text, "speaker": {"reason": "scored", "is_him": true}})
+}
+
+fn ambient_label(shell: &Shell, cx: &mut TestAppContext, id: &str) -> bool {
+    shell.find(cx, id).is_some()
+}
+
+#[gpui::test]
+fn ambient_shows_the_log_oldest_first_and_follows_new_lines(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = Stub::start();
+    stub.with(|s| {
+        s.session = Some(5);
+        s.ambient = Some(true);
+        s.ambient_log = Some(json!({"events": [
+            heard(1, "first"),
+            {"type": "wake", "at_ms": 9, "text": "hey naru"},
+        ]}));
+    });
+    let shell = open_on(cx, &stub, tmp.path(), "ambient");
+    shell.wait(cx, "the lines and the status", |s, cx| {
+        ambient_label(s, cx, "ambient-line-1") && s.main.read_with(cx, |m, _| m.ambient_on())
+    });
+    let (one, two) = (
+        shell.find(cx, "ambient-line-0").unwrap(),
+        shell.find(cx, "ambient-line-1").unwrap(),
+    );
+    assert!(one.origin.y < two.origin.y, "oldest first");
+    let got: Vec<(String, String)> = shell.main.read_with(cx, |m, _| {
+        m.ambient()
+            .lines()
+            .unwrap()
+            .iter()
+            .map(|l| (l.speaker.clone(), l.text.clone()))
+            .collect()
+    });
+    assert_eq!(
+        got,
+        [
+            ("You".into(), "first".into()),
+            ("Wake word".into(), "hey naru".into())
+        ]
+    );
+    assert!(shell.find(cx, "ambient-status").is_some());
+
+    // The next 1 s read brings a new line.
+    stub.with(|s| {
+        s.ambient_log.as_mut().unwrap()["events"]
+            .as_array_mut()
+            .unwrap()
+            .push(heard(3, "second"))
+    });
+    cx.executor()
+        .advance_clock(naru_desktop::ambient::TICK + Duration::from_millis(100));
+    shell.wait(cx, "the new line", |s, cx| {
+        ambient_label(s, cx, "ambient-line-2")
+    });
+}
+
+#[gpui::test]
+fn ambient_shows_an_unreachable_log_and_stops_polling_off_the_screen(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = Stub::start();
+    let shell = open_on(cx, &stub, tmp.path(), "ambient");
+    shell.wait(cx, "the error", |s, cx| {
+        ambient_label(s, cx, "ambient-error")
+    });
+    // Serve's message, behind the URL and status the serve client adds.
+    let error = shell
+        .main
+        .read_with(cx, |m, _| m.ambient().error().map(str::to_string));
+    assert!(
+        error
+            .as_deref()
+            .is_some_and(|e| e.ends_with("HTTP 503: naru-audio is not running")),
+        "{error:?}"
+    );
+    assert!(
+        !shell.main.read_with(cx, |m, _| m.ambient_on()),
+        "no session: not listening"
+    );
+
+    // An empty log once it answers.
+    stub.with(|s| s.ambient_log = Some(json!({"events": []})));
+    cx.executor()
+        .advance_clock(naru_desktop::ambient::TICK + Duration::from_millis(100));
+    shell.wait(cx, "the empty note", |s, cx| {
+        ambient_label(s, cx, "ambient-empty")
+    });
+    assert!(shell.find(cx, "ambient-error").is_none());
+
+    // Leaving the screen stops the reads.
+    shell.click(cx, "nav-inbox");
+    shell.wait(cx, "the inbox", |s, cx| s.find(cx, "ambient").is_none());
+    for _ in 0..2 {
+        cx.executor()
+            .advance_clock(naru_desktop::ambient::TICK + Duration::from_millis(100));
+        cx.run_until_parked();
+    }
+    let reads = stub.requests("GET", "/api/live/ambient/log").len();
+    for _ in 0..3 {
+        cx.executor()
+            .advance_clock(naru_desktop::ambient::TICK + Duration::from_millis(100));
+        cx.run_until_parked();
+    }
+    assert_eq!(stub.requests("GET", "/api/live/ambient/log").len(), reads);
 }

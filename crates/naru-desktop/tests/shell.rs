@@ -213,14 +213,14 @@ fn down_and_enter_in_the_nav_open_the_next_screen(cx: &mut TestAppContext) {
     shell.keys(cx, "down enter");
     assert_eq!(shell.screen(cx), "inbox");
     assert_eq!(shell.saved(cx), "inbox");
-    // Globals and projects are one list: eight more downs reach the second
+    // Globals and projects are one list: nine more downs reach the second
     // project, and up goes back.
-    shell.keys(cx, "down down down down down down down down enter");
+    shell.keys(cx, "down down down down down down down down down enter");
     assert_eq!(shell.screen(cx), format!("projects/{}", ids[1]));
     shell.keys(cx, "up enter");
     assert_eq!(shell.screen(cx), format!("projects/{}", ids[0]));
     // Past either end it stays on the end.
-    shell.keys(cx, "up up up up up up up up up up up enter");
+    shell.keys(cx, "up up up up up up up up up up up up enter");
     assert_eq!(shell.screen(cx), "dashboard");
 }
 
@@ -383,8 +383,8 @@ fn a_cursor_on_an_archived_project_never_saves_its_route(cx: &mut TestAppContext
     let ids = seed(&db, &["Alpha", "Beta"], &[]);
     let shell = open(cx, &db, &tmp.path().join("layout.json"));
     shell.ready(cx, 2);
-    // Eight downs from the dashboard reach the first project.
-    shell.keys(cx, "down down down down down down down down");
+    // Nine downs from the dashboard reach the first project.
+    shell.keys(cx, "down down down down down down down down down");
     archive_and_wait(cx, &shell, &db, ids[0], 1);
     shell.keys(cx, "enter");
     assert_eq!(shell.saved(cx), "dashboard");
