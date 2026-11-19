@@ -19,6 +19,7 @@ use crate::caption;
 use crate::inbox::button;
 use crate::panels::tagged;
 use crate::serve::Serve;
+use crate::whiteboard::{self, Board, Surface, SurfaceFactory};
 use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures::{FutureExt as _, select_biased};
@@ -83,6 +84,9 @@ pub struct Snapshot {
     pub session: Option<Session>,
     #[serde(default)]
     pub turns: Vec<Turn>,
+    /// The session's boards, bodiless, oldest first.
+    #[serde(default)]
+    pub boards: Vec<Board>,
 }
 
 // ---- pure logic ---------------------------------------------------------
@@ -476,6 +480,15 @@ pub struct Live {
     client: Option<String>,
     /// The last poll's failure, cleared by the next good one.
     poll_error: Option<String>,
+    /// The whiteboard: the session's boards, which one shows, and the web
+    /// view (made on the first render that needs it; none in headless tests).
+    boards: Vec<Board>,
+    board_view: whiteboard::View,
+    surface: Option<Box<dyn Surface>>,
+    surface_factory: Option<SurfaceFactory>,
+    surface_url: Option<String>,
+    surface_visible: bool,
+    board_error: Option<String>,
     /// naru-audio's last `error` event, cleared by its next `state`.
     mic_error: Option<String>,
     /// A typed line is on its way to serve; a second send waits for it.
@@ -520,6 +533,13 @@ impl Live {
             poll_error: None,
             mic_error: None,
             sending: false,
+            boards: Vec::new(),
+            board_view: Default::default(),
+            surface: None,
+            surface_factory: None,
+            surface_url: None,
+            surface_visible: false,
+            board_error: None,
             audio: None,
             joined: false,
             join_cut: 0,
@@ -553,6 +573,21 @@ impl Live {
     /// Whether this client has joined the conversation's audio.
     pub fn joined(&self) -> bool {
         self.joined
+    }
+
+    /// The whiteboard's label (`2/3: Plan`, or `No board`).
+    pub fn board_label(&self) -> String {
+        whiteboard::label(&self.boards, &self.board_view)
+    }
+
+    /// The board showing.
+    pub fn shown_board(&self) -> Option<&Board> {
+        whiteboard::shown(&self.boards, &self.board_view)
+    }
+
+    /// Whether the web view is up and showing.
+    pub fn board_web_visible(&self) -> bool {
+        self.surface.is_some() && self.surface_visible
     }
 
     /// This client's id for the speaker claim, once joined or tried.
@@ -620,6 +655,7 @@ impl Live {
             .as_deref()
             .or(self.poll_error.as_deref())
             .or(self.mic_error.as_deref())
+            .or(self.board_error.as_deref())
     }
 }
 
@@ -699,6 +735,8 @@ impl Main {
                 if !stale && merge_turns(&mut live.turns, snapshot.turns) {
                     live.scroll.scroll_to_bottom();
                 }
+                live.board_view = whiteboard::view_for(&live.board_view, &snapshot.boards);
+                live.boards = snapshot.boards;
                 live.session = Some(snapshot.session);
                 self.sync_mic_link(cx);
                 self.sync_audio(cx);
@@ -760,6 +798,67 @@ impl Main {
             MicEvent::Error(why) => self.live.mic_error = Some(why),
         }
         cx.notify();
+    }
+
+    /// Turns the whiteboard's web view on: `factory` makes it on the first
+    /// render that shows a board (`main.rs` passes `whiteboard::web_factory()`;
+    /// without one the board area stays an empty box).
+    pub fn set_board_surface(&mut self, factory: SurfaceFactory) {
+        self.live.surface_factory = Some(factory);
+    }
+
+    /// Steps the whiteboard back (-1) or forward (1).
+    pub fn step_board(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let live = &mut self.live;
+        live.board_view.index = whiteboard::step(live.board_view.index, delta, live.boards.len());
+        cx.notify();
+    }
+
+    /// Makes the web view when it is first needed, points it at the board
+    /// showing and shows or hides it. Called from `Main`'s render, which has
+    /// the window: a native view stays where it was put unless it is hidden,
+    /// so it is hidden the moment the Live screen is left, there is no board,
+    /// or an overlay (the project switcher) is open.
+    pub(crate) fn sync_whiteboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let on_live = self.screen() == ROUTE;
+        let overlay = self.switcher.is_some();
+        let board = self.live.shown_board().map(|b| b.id);
+        let want = whiteboard::web_visible(on_live, board.is_some(), overlay);
+        if want
+            && self.live.surface.is_none()
+            && let Some(factory) = self.live.surface_factory.clone()
+        {
+            match factory(window, cx) {
+                Ok(surface) => self.live.surface = Some(surface),
+                Err(why) => {
+                    eprintln!("naru-desktop: whiteboard: {why}");
+                    self.live.board_error = Some(format!("The whiteboard is unavailable: {why}"));
+                    self.live.surface_factory = None;
+                }
+            }
+        }
+        let url = board
+            .zip(self.live.serve.as_ref())
+            .map(|(id, s)| whiteboard::render_url(s.base(), id));
+        let live = &mut self.live;
+        if let Some(surface) = live.surface.as_mut() {
+            if want && live.surface_url != url {
+                // Recorded only once the view took it, so a refusal retries.
+                match url.as_deref().map_or(Ok(()), |u| surface.load(u, cx)) {
+                    Ok(()) => {
+                        live.surface_url = url;
+                        live.board_error = None;
+                    }
+                    Err(why) => {
+                        live.board_error = Some(format!("The whiteboard could not load: {why}"))
+                    }
+                }
+            }
+            if live.surface_visible != want {
+                surface.set_visible(want, cx);
+                live.surface_visible = want;
+            }
+        }
     }
 
     /// Replaces how the devices are opened (the tests': no real audio).
@@ -1191,6 +1290,107 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
             )
             .child(div().flex_1().min_w(px(0.)).child(shown))
     });
+    let (prev, next) = (main.clone(), main.clone());
+    let board_label = live.board_label();
+    let board_area = live.surface.as_ref().and_then(|s| s.element());
+    let left = div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .flex_1()
+        .min_w(px(0.))
+        .child(
+            div()
+                .id("live-turns")
+                .track_scroll(&live.scroll)
+                .flex_1()
+                .min_h(px(0.))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_2()
+                .rounded(theme.radius)
+                .border_1()
+                .border_color(border)
+                .children(turns),
+        )
+        .when_some(
+            live.caption().filter(|_| session.is_some()),
+            |d, caption| {
+                d.child(
+                    tagged("live-caption".to_string(), caption.clone())
+                        .role(Role::Label)
+                        .px_2()
+                        .text_color(theme.foreground)
+                        .child(caption),
+                )
+            },
+        )
+        .when(session.is_some(), |d| {
+            d.child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .debug_selector(|| "live-input".to_string())
+                            .child(
+                                Input::new(&live.input)
+                                    .accessibility_id("live-input")
+                                    .aria_label("Message to Naru"),
+                            ),
+                    )
+                    .child(button("live-send".to_string(), "Send", cx).on_click(
+                        move |_, window, cx| {
+                            send.update(cx, |m, cx| m.send_live(window, cx)).ok();
+                        },
+                    )),
+            )
+        });
+    // The whiteboard: step buttons and a native label above the web view's
+    // area (the view itself is a native overlay positioned over that area).
+    let right = div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .flex_1()
+        .min_w(px(0.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    button("live-board-prev".to_string(), "‹", cx).on_click(move |_, _, cx| {
+                        prev.update(cx, |m, cx| m.step_board(-1, cx)).ok();
+                    }),
+                )
+                .child(
+                    tagged("live-board".to_string(), board_label.clone())
+                        .role(Role::Label)
+                        .flex_1()
+                        .truncate()
+                        .child(board_label),
+                )
+                .child(
+                    button("live-board-next".to_string(), "›", cx).on_click(move |_, _, cx| {
+                        next.update(cx, |m, cx| m.step_board(1, cx)).ok();
+                    }),
+                ),
+        )
+        .child(
+            div()
+                .debug_selector(|| "live-board-web".to_string())
+                .relative()
+                .flex_1()
+                .min_h(px(0.))
+                .rounded(theme.radius)
+                .border_1()
+                .border_color(border)
+                .children(board_area),
+        );
     Some(
         tagged("live".to_string(), "Live")
             .role(Role::Group)
@@ -1210,54 +1410,13 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
             })
             .child(
                 div()
-                    .id("live-turns")
-                    .track_scroll(&live.scroll)
+                    .flex()
                     .flex_1()
                     .min_h(px(0.))
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .p_2()
-                    .rounded(theme.radius)
-                    .border_1()
-                    .border_color(border)
-                    .children(turns),
+                    .gap_3()
+                    .child(left)
+                    .when(session.is_some(), |d| d.child(right)),
             )
-            .when_some(
-                live.caption().filter(|_| session.is_some()),
-                |d, caption| {
-                    d.child(
-                        tagged("live-caption".to_string(), caption.clone())
-                            .role(Role::Label)
-                            .px_2()
-                            .text_color(theme.foreground)
-                            .child(caption),
-                    )
-                },
-            )
-            .when(session.is_some(), |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex_1()
-                                .debug_selector(|| "live-input".to_string())
-                                .child(
-                                    Input::new(&live.input)
-                                        .accessibility_id("live-input")
-                                        .aria_label("Message to Naru"),
-                                ),
-                        )
-                        .child(button("live-send".to_string(), "Send", cx).on_click(
-                            move |_, window, cx| {
-                                send.update(cx, |m, cx| m.send_live(window, cx)).ok();
-                            },
-                        )),
-                )
-            })
             .into_any_element(),
     )
 }

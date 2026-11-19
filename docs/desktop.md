@@ -15,6 +15,7 @@ scripts/desktop-board-live.sh     # loki check of the board and task panel (see 
 scripts/desktop-inbox-live.sh     # loki check of the inbox and the kb (see Inbox and Knowledge base below)
 scripts/desktop-live-hub-live.sh  # loki check of the live hub and the mic shortcut (see Live hub below)
 scripts/desktop-live-audio-live.sh  # loki check of native live audio, BlackHole 2ch only (see Live audio below)
+scripts/desktop-live-board-live.sh  # loki check of the live whiteboard (see Whiteboard below)
 ```
 
 ## Rules
@@ -380,6 +381,63 @@ needs a `speech` section with a non-cloning model (e.g. `kokoro-v1.0`,
 `unknown_voice`. BlackHole is a loopback, so the app's own speech also reaches its
 microphone (the echo reference and `agent_speaking` exist for that). Not part of
 `desktop-check.sh`.
+
+### Whiteboard (part C)
+
+Boards are what an agent pushes with `naru live board push` (markdown, html, an
+image, a template, ...). The Live screen shows them beside the conversation:
+`GET /api/live`'s bodiless `boards` (oldest first, up to the newest twenty) and
+the one showing loaded from `GET <serve>/api/live/boards/<id>/render`, a document
+under the render CSP, in a web view.
+
+- **Which board shows** (`whiteboard.rs`, a port of `frontend/src/liveBoard.ts`,
+  unit tested): each push replaces what is showing. A board id the view has not
+  seen jumps to the newest, even from a step back; a poll with nothing new keeps
+  the step (clamped, as the window slides); an empty list (the session ended,
+  boards cleared) resets the view. Prev / next step one board and stop at the
+  ends (no wrap).
+- **Native parts**: `live-board-prev`, `live-board-next` and the label
+  `live-board`, `<n>/<total>: <title, else kind>` (`2/3: Plan`) or `No board`.
+  They are drawn by the app and stay observable through the accessibility tree.
+- **The web view** is `gpui-webview` 0.10.0 (wry's WKWebView), a native view
+  attached to the GPUI window and positioned over the `live-board-web` area
+  (it follows the area's bounds on every layout). It is made on the first render
+  that needs it (`Main::set_board_surface`, called by `main.rs` with
+  `whiteboard::web_factory()`; headless tests never call it, and use a recording
+  `Surface` instead). If it cannot be made, `live-error` says so and the rest of
+  the screen works.
+- **Visibility** (`whiteboard::web_visible`, applied in `Main`'s render): shown
+  only on the Live screen with a board and with no overlay open. Leaving the
+  screen, the session ending (no board) or opening the cmd-k switcher hides it,
+  because a native view stays where it was put and, on gpui-pre, covers GPUI
+  content in its bounds, popovers included.
+- **Navigation is confined** (`whiteboard::navigation_allowed`, unit tested with
+  prefix and dot-segment tricks): an agent-pushed html board is arbitrary markup,
+  so the web view's navigation handler allows only `about:blank`, `about:srcdoc`
+  and `<serve>/api/live/boards/<digits>/...` (no `..` or escapes). wry gives the
+  handler only the URL, so this covers subframes as well as the main frame: a
+  board's own iframes may load blank pages and other board routes, nothing else.
+  A load the view refuses is shown in `live-error` and retried on the next render.
+- **Limitations**: the native view is not clipped by GPUI (only the area's own
+  bounds); it covers GPUI tooltips and menus inside its area (none are used there
+  today); the board's content is not in the app's accessibility tree (WKWebView
+  does not expose it to loki), so the live check compares screenshot crops.
+  `gpui-webview` pulls wry and platform crates into `Cargo.lock` only; naru's
+  own tree is unchanged (checked with `cargo tree -p naru -e normal,build
+  --target all`).
+
+| Id | Element |
+| --- | --- |
+| `live-board-prev`, `live-board-next` | Step back / forward |
+| `live-board` | The label `2/3: Plan` or `No board` |
+
+`scripts/desktop-live-board-live.sh` (macOS, loki, sips, the running dev app and
+dev serve) starts a throwaway session, pushes a markdown and an html board, and
+asserts the label follows (`2/2: Page`, stepping to `1/2: Notes`, no wrap, a third
+push jumping to `3/3: Third` from a step back), that the board area of a window
+screenshot holds real content for each board and a different picture per board,
+and that the area no longer holds the picture on the Inbox and holds it again on
+return. Not part of `desktop-check.sh`.
 
 ## Tests
 

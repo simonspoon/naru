@@ -5,8 +5,8 @@
 //! Phase 4 (task 2894): the project board and its task panel. Phase 5 (task
 //! 2895): the inbox and the knowledge base. Phase 6 (task 2896): the live hub
 //! over serve (`live`, `hotkey`) and native live audio (`audio`, `devices`,
-//! `caption`, `resample`); every other screen is still a placeholder.
-//! See `docs/desktop.md`.
+//! `caption`, `resample`) and its whiteboard (`whiteboard`, a web view); every
+//! other screen is still a placeholder. See `docs/desktop.md`.
 
 pub mod audio;
 pub mod board;
@@ -24,6 +24,7 @@ pub mod resample;
 pub mod route;
 pub mod serve;
 pub mod theme;
+pub mod whiteboard;
 
 use data::{Changes, Data};
 use futures::StreamExt;
@@ -492,7 +493,8 @@ impl Main {
 }
 
 impl Render for Main {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_whiteboard(window, cx);
         let theme = cx.theme();
         let (bg, fg) = (theme.background, theme.foreground);
         let switcher = self.render_switcher(cx);

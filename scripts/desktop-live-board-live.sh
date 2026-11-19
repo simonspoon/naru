@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+# Live check of the native desktop app's live whiteboard (naru task 2896 part
+# C, docs/desktop.md). macOS only, needs loki, sips and a display. Expects the
+# app already running via scripts/dev-desktop.sh (the dev env, ~/.naru-dev) and
+# the dev serve on :7771. One UI verifier at a time. Never the real install.
+#
+# Starts a throwaway session (`naru live start --no-agent`), pushes a markdown
+# board "Notes" and an html board "Page", opens Live and asserts:
+#   - the native label `live-board` reads "2/2: Page" (a push shows the newest),
+#     and `live-board-prev` / `live-board-next` step it ("1/2: Notes", no wrap);
+#   - the web view really shows each board: WKWebView content is not in the
+#     accessibility tree, so the board area is cropped out of a window
+#     screenshot and must hold real content (many distinct colours: drawn text
+#     on the board's background), a different picture for each board, and the
+#     picture follows a third board pushed while stepped back;
+#   - leaving the Live screen takes the web view off the window (the area no
+#     longer holds the board's picture).
+# The session (and its boards) end on exit.
+set -euo pipefail
+
+if [ "$(uname)" != Darwin ]; then echo "desktop-live-board-live: skipped (macOS only)"; exit 0; fi
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+DEV="${NARU_DEV_DIR:-$HOME/.naru-dev}"
+PORT="${NARU_DEV_PORT:-7771}"
+[ "$((10#$PORT))" != 7777 ] || fail "refusing port 7777 (the real install's)"
+case "$DEV" in
+  "$HOME/.naru"|"$HOME/.naru/"*|"$HOME/.mesa"|"$HOME/.mesa/"*|"$HOME/Library/Application Support/naru"*|"$HOME/Library/Application Support/Naru"*|"$HOME/Library/Application Support/mesa"*)
+    echo "FAIL: refusing NARU_DEV_DIR=$DEV (the real install's data)" >&2; exit 1 ;;
+esac
+naru_dev() { NARU_HOME="$DEV" NARU_DB="$DEV/naru.db" naru "$@"; }
+
+PID="${NARU_DESKTOP_PID:-$(pgrep -f '[t]arget/debug/naru-desktop' | head -1)}"
+[ -n "$PID" ] || fail "naru-desktop is not running (scripts/dev-desktop.sh)"
+W=$(loki windows --title Naru --pid "$PID" -f json | jq -r '.[0].window_id // empty')
+[ -n "$W" ] || fail "no window titled Naru for pid $PID"
+
+tmp=""
+started=""
+cleanup() {
+  [ -n "$started" ] && naru_dev live stop >/dev/null 2>&1
+  [ -n "$tmp" ] && rm -rf "${tmp:?}"
+  true
+}
+trap cleanup EXIT
+tmp=$(mktemp -d)
+[ "$(naru_dev live status | jq -r '.id // empty')" = "" ] || fail "a live session is already running on the dev db; end it first"
+# Set first: stopping when nothing started is harmless, a leaked session is not.
+started=1
+sid=$(naru_dev live start --no-agent | jq -r '.id')
+[ -n "$sid" ] || fail "could not start the throwaway live session"
+echo "ok: started live session $sid"
+naru_dev live board push --title Notes "Markdown board text, ZEBRA-MD." >/dev/null
+naru_dev live board push --kind html --title Page '<html><body style="background:#fff"><h1>HELLO-HTML-ZEBRA</h1><p>second board</p></body></html>' >/dev/null
+
+loki tree "$W" --depth 1 -f json >/dev/null   # the throwaway query
+sleep 1
+
+label() { loki find "$W" --id "$1" -f json | jq -r '.[0].title // empty'; }
+wait_for() {
+  local secs=$1 what=$2; shift 2
+  for _ in $(seq 1 $((secs * 2))); do "$@" && return 0; sleep 0.5; done
+  fail "timed out after ${secs}s waiting for $what"
+}
+has_element() { [ -n "$(loki find "$W" --id "$1" -f json | jq -r '.[0].identifier // empty')" ]; }
+click() { wait_for 10 "$1" has_element "$1"; loki click-element "$W" --id "$1" >/dev/null; }
+board_is() { [ "$(label live-board)" = "$1" ]; }
+
+click nav-live
+wait_for 15 "live-board to read 2/2: Page" board_is "2/2: Page"
+echo "ok: live-board reads 2/2: Page (the newest push)"
+
+# The board area, in points relative to the window: below the step buttons,
+# as wide as they are apart. Measured once, while the Live screen is open.
+frame=$(loki windows --title Naru --pid "$PID" -f json | jq -r '.[0].frame | "\(.x) \(.y)"')
+prev=$(loki find "$W" --id live-board-prev -f json | jq -r '.[0].frame | "\(.x) \(.y) \(.height)"')
+next=$(loki find "$W" --id live-board-next -f json | jq -r '.[0].frame | "\(.x) \(.width)"')
+AREA=$(python3 - "$frame" "$prev" "$next" <<'PY'
+import sys
+wx, wy = [float(v) for v in sys.argv[1].split()]
+px, py, ph = [float(v) for v in sys.argv[2].split()]
+nx, nw = [float(v) for v in sys.argv[3].split()]
+print(px - wx, py + ph + 12 - wy, nx + nw - px, 300)
+PY
+)
+# area <name>: crops that area out of a window screenshot into $tmp/<name>.bmp.
+area() {
+  loki screenshot --window "$W" -o "$tmp/$1.png" >/dev/null
+  python3 - "$tmp/$1.png" "$tmp/$1.bmp" "$AREA" <<'PY'
+import subprocess, sys
+png, bmp, area = sys.argv[1:4]
+x0, y0, w, h = [float(v) for v in area.split()]
+width_px = int(subprocess.check_output(["sips", "-g", "pixelWidth", png]).split()[-1])
+# The window is 1000 points wide: the screenshot is 2x on a retina display.
+scale = round(width_px / 1000.0) or 1
+subprocess.check_call(["sips", "-c", str(int(h * scale)), str(int(w * scale)),
+                       "--cropOffset", str(int(y0 * scale)), str(int(x0 * scale)),
+                       "-s", "format", "bmp", png, "--out", bmp],
+                      stdout=subprocess.DEVNULL)
+PY
+}
+# colours <name>: how many distinct colours the crop holds.
+colours() {
+  python3 - "$tmp/$1.bmp" <<'PY'
+import struct, sys
+d = open(sys.argv[1], "rb").read()
+off = struct.unpack_from("<I", d, 10)[0]
+w, h = struct.unpack_from("<ii", d, 18)
+bpp = struct.unpack_from("<H", d, 28)[0] // 8
+h = abs(h)
+row = (w * bpp + 3) // 4 * 4
+seen = set()
+for y in range(h):
+    base = off + y * row
+    for x in range(w):
+        seen.add(d[base + x * bpp: base + x * bpp + 3])
+print(len(seen))
+PY
+}
+same() { [ "$(shasum < "$tmp/$1.bmp")" = "$(shasum < "$tmp/$2.bmp")" ]; }
+
+sleep 1
+area page
+n=$(colours page)
+[ "$n" -ge 12 ] || fail "the board area holds $n colours: the html board is not drawn"
+echo "ok: the html board is drawn in the web view ($n colours)"
+
+click live-board-prev
+wait_for 5 "live-board to read 1/2: Notes" board_is "1/2: Notes"
+sleep 1.5
+area notes
+[ "$(colours notes)" -ge 12 ] || fail "the markdown board is not drawn"
+same page notes && fail "the web view shows the same picture for both boards"
+echo "ok: stepping back shows the markdown board (a different picture)"
+click live-board-prev
+sleep 0.5
+board_is "1/2: Notes" || fail "stepping back past the first board wrapped"
+click live-board-next
+wait_for 5 "live-board to read 2/2: Page" board_is "2/2: Page"
+echo "ok: prev/next step without wrapping"
+
+# A push replaces what is showing, even from a step back.
+click live-board-prev
+wait_for 5 "live-board to read 1/2: Notes" board_is "1/2: Notes"
+naru_dev live board push --kind html --title Third '<html><body style="background:#fff"><h1>THIRD-BOARD-ZEBRA</h1></body></html>' >/dev/null
+wait_for 10 "live-board to follow the push to 3/3: Third" board_is "3/3: Third"
+sleep 1.5
+area third
+same third page && fail "the web view still shows the previous board after the push"
+echo "ok: the new board replaced what was showing"
+
+# Leaving the screen takes the web view away: the area must not still hold
+# the board's picture (a native view stays put unless it is hidden).
+click nav-inbox
+sleep 1
+area off
+same third off && fail "the web view still floats over the Inbox"
+click nav-live
+wait_for 5 live-board has_element live-board
+sleep 1.5
+area back
+[ "$(colours back)" -ge 12 ] || fail "the board is not drawn after returning to Live"
+same off back && fail "the area is unchanged after returning to Live"
+echo "ok: the web view leaves with the Live screen and returns with it"
+# A board cannot send the web view elsewhere: this one tries, by script and by
+# meta refresh, to navigate to another site. The view must keep showing it.
+naru_dev live board push --kind html --title Escape '<html><head><meta http-equiv="refresh" content="1;url=https://example.com/"></head><body style="background:#fff"><h1>STAY-PUT-ZEBRA</h1><script>setTimeout(function(){location.href="https://example.com/"},500)</script></body></html>' >/dev/null
+wait_for 10 "live-board to read 4/4: Escape" board_is "4/4: Escape"
+sleep 1
+area esc1
+[ "$(colours esc1)" -ge 12 ] || fail "the Escape board is not drawn"
+sleep 4
+area esc2
+same esc1 esc2 || fail "the Escape board navigated the web view away"
+echo "ok: a board that tries to navigate away stays put"
+echo "desktop-live-board-live: PASS"

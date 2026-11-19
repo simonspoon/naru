@@ -19,10 +19,13 @@ use naru_desktop::data::Data;
 use naru_desktop::layout::Layout;
 use naru_desktop::live::POLL;
 use naru_desktop::serve::Serve;
+use naru_desktop::whiteboard::{Surface, SurfaceFactory};
 use serde_json::{Value, json};
+use std::cell::RefCell;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tungstenite::Message;
@@ -51,6 +54,8 @@ struct S {
     speak_mode: String,
     /// An `error` event for the next socket loop to send.
     error: Option<(String, String)>,
+    /// The session's boards, bodiless.
+    boards: Vec<Value>,
     /// Every binary frame a socket sent.
     binary: Vec<Vec<u8>>,
     /// The `speaker` the session reports.
@@ -157,7 +162,10 @@ fn serve_one(mut stream: TcpStream, s: Arc<Mutex<S>>) {
                 let session = s
                     .session
                     .map(|id| json!({"id": id, "status": "live", "speaker": s.speaker}));
-                ("200 OK", json!({"session": session, "turns": turns}))
+                (
+                    "200 OK",
+                    json!({"session": session, "turns": turns, "boards": s.boards}),
+                )
             }
             ("POST", "/api/live") => {
                 s.session = Some(5);
@@ -968,4 +976,191 @@ fn joining_waits_for_naru_audios_mode_rather_than_guess(cx: &mut TestAppContext)
     std::thread::sleep(Duration::from_millis(150));
     assert!(stub.with(|s| s.frames.iter().all(|f| f["role"] != "audio")));
     assert!(!shell.main.read_with(cx, |m, _| m.live().joined()));
+}
+
+/// A web view that only records what it is told.
+#[derive(Default)]
+struct Rec {
+    made: usize,
+    attempts: usize,
+    /// How many loads still fail.
+    refuse: usize,
+    loads: Vec<String>,
+    visible: Vec<bool>,
+}
+
+struct Recorder(Rc<RefCell<Rec>>);
+
+impl Surface for Recorder {
+    fn load(&mut self, url: &str, _: &mut gpui::App) -> Result<(), String> {
+        let mut rec = self.0.borrow_mut();
+        rec.attempts += 1;
+        if rec.refuse > 0 {
+            rec.refuse -= 1;
+            return Err("refused".into());
+        }
+        rec.loads.push(url.to_string());
+        Ok(())
+    }
+    fn set_visible(&mut self, visible: bool, _: &mut gpui::App) {
+        self.0.borrow_mut().visible.push(visible);
+    }
+    fn element(&self) -> Option<gpui::AnyElement> {
+        None
+    }
+}
+
+fn recorder(cx: &mut TestAppContext, shell: &Shell) -> Rc<RefCell<Rec>> {
+    let rec = Rc::new(RefCell::new(Rec::default()));
+    let made = rec.clone();
+    let factory: SurfaceFactory = Rc::new(move |_, _| {
+        made.borrow_mut().made += 1;
+        Ok(Box::new(Recorder(made.clone())) as Box<dyn Surface>)
+    });
+    shell.main.update(cx, |m, _| m.set_board_surface(factory));
+    rec
+}
+
+fn board(id: i64, kind: &str, title: &str) -> Value {
+    json!({"id": id, "session_id": 5, "kind": kind, "title": title, "created_at": "now", "pinned_at": null})
+}
+
+fn board_label(shell: &Shell, cx: &mut TestAppContext) -> String {
+    shell.main.read_with(cx, |m, _| m.live().board_label())
+}
+
+#[gpui::test]
+fn the_whiteboard_follows_pushes_steps_and_loads_the_render_route(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = Stub::start();
+    stub.with(|s| {
+        s.session = Some(5);
+        s.boards = vec![board(3, "markdown", "Notes"), board(8, "html", "Plan")];
+    });
+    let shell = open(cx, &stub, tmp.path());
+    let rec = recorder(cx, &shell);
+    shell.wait(cx, "the label", |s, cx| board_label(s, cx) == "2/2: Plan");
+    assert!(shell.find(cx, "live-board").is_some());
+    assert!(shell.find(cx, "live-board-web").is_some());
+    shell.wait(cx, "the web view", |_, _| rec.borrow().made == 1);
+    assert_eq!(
+        rec.borrow().loads.last().unwrap(),
+        &format!("{}/api/live/boards/8/render", stub.base)
+    );
+    assert_eq!(rec.borrow().visible.last(), Some(&true));
+
+    // Step back, then to the end (which does not wrap).
+    shell.click(cx, "live-board-prev");
+    shell.wait(cx, "board 1", |s, cx| board_label(s, cx) == "1/2: Notes");
+    shell.wait(cx, "its load", |_, _| {
+        rec.borrow()
+            .loads
+            .last()
+            .unwrap()
+            .ends_with("/api/live/boards/3/render")
+    });
+    shell.click(cx, "live-board-prev");
+    shell.wait(cx, "no wrap", |s, cx| board_label(s, cx) == "1/2: Notes");
+    shell.click(cx, "live-board-next");
+    shell.wait(cx, "board 2", |s, cx| board_label(s, cx) == "2/2: Plan");
+    shell.click(cx, "live-board-prev");
+    shell.wait(cx, "board 1 again", |s, cx| {
+        board_label(s, cx) == "1/2: Notes"
+    });
+
+    // A push replaces what is showing, even from a step back.
+    stub.with(|s| s.boards.push(board(12, "markdown", "Fresh")));
+    cx.executor()
+        .advance_clock(POLL + Duration::from_millis(100));
+    shell.wait(cx, "the new board", |s, cx| {
+        board_label(s, cx) == "3/3: Fresh"
+    });
+    shell.wait(cx, "its load", |_, _| {
+        rec.borrow()
+            .loads
+            .last()
+            .unwrap()
+            .ends_with("/api/live/boards/12/render")
+    });
+
+    // The session ends: no board, the view is hidden.
+    stub.with(|s| {
+        s.session = None;
+        s.boards.clear();
+    });
+    cx.executor()
+        .advance_clock(POLL + Duration::from_millis(100));
+    shell.wait(cx, "no board", |s, cx| board_label(s, cx) == "No board");
+    shell.wait(cx, "hidden", |_, _| {
+        rec.borrow().visible.last() == Some(&false)
+    });
+}
+
+#[gpui::test]
+fn the_web_view_is_hidden_off_the_live_screen(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = Stub::start();
+    stub.with(|s| {
+        s.session = Some(5);
+        s.boards = vec![board(3, "markdown", "Notes")];
+    });
+    let shell = open(cx, &stub, tmp.path());
+    let rec = recorder(cx, &shell);
+    shell.wait(cx, "shown", |_, _| {
+        rec.borrow().visible.last() == Some(&true)
+    });
+
+    shell.click(cx, "nav-inbox");
+    shell.wait(cx, "hidden on the inbox", |_, _| {
+        rec.borrow().visible.last() == Some(&false)
+    });
+    shell.click(cx, "nav-live");
+    shell.wait(cx, "shown again", |_, _| {
+        rec.borrow().visible.last() == Some(&true)
+    });
+    assert_eq!(rec.borrow().made, 1, "one web view, reused");
+
+    // Without a surface factory (the headless default) nothing is made.
+    let plain = Stub::start();
+    plain.with(|s| {
+        s.session = Some(5);
+        s.boards = vec![board(3, "markdown", "Notes")];
+    });
+    let tmp2 = tempfile::tempdir().unwrap();
+    let other = open(cx, &plain, tmp2.path());
+    other.wait(cx, "the label", |s, cx| board_label(s, cx) == "1/1: Notes");
+    assert!(
+        !other
+            .main
+            .read_with(cx, |m, _| m.live().board_web_visible())
+    );
+}
+
+#[gpui::test]
+fn a_load_the_web_view_refuses_is_reported_and_retried(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = Stub::start();
+    stub.with(|s| {
+        s.session = Some(5);
+        s.boards = vec![board(3, "markdown", "Notes")];
+    });
+    let shell = open(cx, &stub, tmp.path());
+    let rec = recorder(cx, &shell);
+    rec.borrow_mut().refuse = usize::MAX;
+    let error = |s: &Shell, cx: &mut TestAppContext| {
+        s.main
+            .read_with(cx, |m, _| m.live().error().map(str::to_string))
+    };
+    shell.wait(cx, "the error", |s, cx| {
+        error(s, cx).is_some_and(|e| e.contains("could not load"))
+    });
+    assert!(
+        rec.borrow().loads.is_empty(),
+        "a refused load is not recorded as loaded"
+    );
+    // Every render asks again; once the view accepts, it is loaded.
+    rec.borrow_mut().refuse = 0;
+    shell.wait(cx, "the load", |_, _| rec.borrow().loads.len() == 1);
+    shell.wait(cx, "the error to clear", |s, cx| error(s, cx).is_none());
+    assert!(rec.borrow().attempts >= 2);
 }

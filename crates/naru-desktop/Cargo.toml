@@ -33,6 +33,10 @@ global-hotkey = "0.10.0"
 # depends on it; base64 is naru's own 0.22.
 cpal = "0.15.3"
 base64 = "0.22.1"
+# The whiteboard (task 2896 part C): a wry web view inside the GPUI window.
+gpui-webview = "=0.10.0"
+# gpui-webview's own wry (its `lb-wry` fork, same version) for the builder.
+wry = { package = "lb-wry", version = "0.53.3" }
 
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] }

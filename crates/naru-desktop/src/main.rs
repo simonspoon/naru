@@ -16,7 +16,9 @@ fn main() {
         // Live (task 2896): poll serve, hold the mic socket, and the global
         // shortcut. A shortcut that cannot register leaves the app without it.
         main.update(cx, |m, cx| {
-            m.attach_live(naru_desktop::serve::Serve::from_env(), cx)
+            let serve = naru_desktop::serve::Serve::from_env();
+            m.set_board_surface(naru_desktop::whiteboard::web_factory(serve.base()));
+            m.attach_live(serve, cx);
         });
         if let Err(why) = naru_desktop::hotkey::register(cx, &main) {
             eprintln!("naru-desktop: Ctrl-Opt-Cmd-M not registered: {why}");
