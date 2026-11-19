@@ -19,6 +19,8 @@ scripts/desktop-live-board-live.sh  # loki check of the live whiteboard (see Whi
 scripts/desktop-cc-live.sh        # loki check: dashboard totals equal `naru cc summary` (see CC Dashboard below)
 scripts/desktop-agent-watcher-live.sh  # loki check: the watcher's jobs and queue equal dev serve's feed (see Agent watcher below)
 scripts/desktop-ambient-live.sh   # loki check: the Ambient rows equal dev serve's ambient log (see Ambient below)
+scripts/desktop-artifacts-live.sh # loki check of the project Artifacts tab (see Artifacts below)
+scripts/desktop-settings-live.sh  # loki check: the project Settings tab's writes reach `naru project show` (see Project settings below)
 ```
 
 ## Rules
@@ -744,13 +746,75 @@ preview; creating or editing replaces the preview with the form.
 | `artifact-save`, `artifact-cancel` | Create / Save, Cancel |
 | `artifact-draft-error` | The first error of the draft |
 | `artifacts-error` | A failed load, write or web view load |
-| `project-tab-board`, `project-tab-artifacts` | The project tab row (every project screen) |
+| `project-tab-board`, `project-tab-artifacts`, `project-tab-settings` | The project tab row (every project screen) |
 
 `tests/artifacts.rs` checks the tab row, name order, the markdown preview, create
 / edit / delete (and a duplicate name's `conflict`) landing in the db, another
 connection's artifact and delete following, and, with a recording `Surface`,
 the html artifact loading its render route and the view hidden while the form is
 open or off the tab.
+
+## Project settings (phase 8, task 2909)
+
+`projects/<id>/settings` (`settings.rs`; the web tab is `ProjectSettingsView.tsx`,
+its folder picker `DirBrowser.tsx`) is the tab row's third tab: four sections,
+Project folder, Shared notebook, Parent project and Archive.
+
+- **Data**, all through `core`: the project is `Store::get_project` (a scoped
+  read, as `naru project show`), the parent picker's list
+  `Store::list_projects_all` (archived included, as the web's
+  `listProjects(true)`, so a current archived parent never drops out). Every
+  write is what `naru project update` / `archive` call: `update_project` with a
+  one-field `ProjectPatch` (`local_path`, `shared_notebook` or `parent_id`) and
+  `archive_project`. The API handlers add only the agent-access gate on
+  `local_path`, no side effect. One write at a time; its error shows under its
+  section (`settings-error`, `<code>: <message>`). Each write reloads the shell
+  (the nav shows names and the tree), which reloads the tab; another process's
+  commit arrives as a `Changes` and does the same.
+- **Folder browser** (`DirBrowser.tsx`): `core::files::list_dir` /
+  `create_dir` (the functions behind `/api/fs/dirs`) on the background
+  executor. Unlike the web (last folder, else `$HOME`) it opens at the
+  project's own folder first, else the folder last confirmed here
+  (`layout.json` `panels["settings-last-folder"]`, the app's own equivalent of
+  the web's `mesa-last-folder` localStorage key; forgotten once it no longer
+  lists), else `$HOME`. A listing or create that answers after the browser
+  moved, closed or reopened is dropped; while a create is on its way the
+  browser does not move. Up,
+  a subfolder row, New folder (Enter or Create; a taken name is
+  `conflict: already exists: <name>` as the API answers), Use this folder
+  (saves it and remembers it) and Cancel. Paths are canonical
+  (`/private/var/...`). Clear sets `local_path` to null.
+- **Parent picker**: `— top level —` and every project but this one and those
+  under it (`settings::eligible_parents`, `projectTree.ts`'s `descendantIds`
+  ported and unit tested), the current one ` (selected)`.
+- **Archive** archives and, if the tab is still open, opens the Dashboard (the project leaves the nav).
+- **Not ported**: Unarchive and the archived badge. The native nav lists no
+  archived projects, so the tab cannot be opened on one; it stays open (with
+  Archive offered) only when another process archives the project while it is
+  shown. `naru project unarchive` restores;
+  and reporting the tab to the live context (`useLiveContext`).
+
+| Id | Element |
+| --- | --- |
+| `settings` | The tab |
+| `settings-folder` | The folder; label = the path or `no folder linked` |
+| `settings-folder-choose`, `settings-folder-clear` | Choose folder…, Clear (only with a folder) |
+| `settings-browser` | The folder browser |
+| `settings-browser-path` | The folder it shows; label = the path |
+| `settings-browser-up`, `settings-browser-new`, `settings-browser-use`, `settings-browser-cancel` | Its actions |
+| `settings-dir-<n>` | The n-th subfolder (by name); label = its name |
+| `settings-browser-name`, `settings-browser-create`, `settings-browser-close` | The new-folder field, Create, its Cancel |
+| `settings-browser-error` | A failed listing or create |
+| `settings-shared` | The shared notebook switch; label ends `: on` / `: off` |
+| `settings-parent-top`, `settings-parent-<id>` | The parent options; ` (selected)` on the current |
+| `settings-archive` | Archive project |
+| `settings-error` | A failed write (under its section) or load |
+| `project-tab-settings` | Its tab in the project tab row |
+
+`tests/settings.rs` drives the browser (start at the folder, up, into, new
+folder and its conflict, use, last folder remembered), Clear, the shared toggle,
+the parent picker's exclusions and moves, another connection's edit and
+archiving, each checked in the db.
 
 ## Tests
 
@@ -761,6 +825,6 @@ is the only test in its binary because it sets `NARU_DB` for the process.
 `tests/kb.rs` is alone in its binary too (it sets `NARU_KB_DIR`), `tests/watcher.rs` sets `NARU_CLAUDE_BIN` for its binary and drives its 5 s poll with `advance_clock`, and the
 inbox tests drive the dwell with `advance_clock`. `tests/live.rs` runs against one loopback stub that is both serve (HTTP) and
 naru-audio (a WebSocket), and drives the 1.5 s poll (and Ambient's 1 s one) with `advance_clock`.
-`tests/shell.rs`, `tests/board.rs`, `tests/artifacts.rs`,
+`tests/shell.rs`, `tests/board.rs`, `tests/artifacts.rs`, `tests/settings.rs`,
 `tests/inbox.rs`, `tests/kb.rs`, `tests/live.rs` and `tests/watcher.rs` find elements by the ids above (as GPUI debug selectors, set
 beside each AX id) and clicks and types through the test platform.

@@ -9,8 +9,8 @@
 //! (task 2897): the CC Dashboard (`cc`) and a session's detail (`cc_session`);
 //! phase 8 (task 2906): the Agent watcher (`watcher`, `orbit_layout`); task 2907: Ambient
 //! (`ambient`); task 2908: the project's Artifacts tab (`artifacts`, with a
-//! native tab row on every project screen); every other screen is still a
-//! placeholder. See `docs/desktop.md`.
+//! native tab row on every project screen); task 2909: the project's Settings
+//! tab (`settings`); every other screen is still a placeholder. See `docs/desktop.md`.
 
 pub mod ambient;
 pub mod artifacts;
@@ -32,6 +32,7 @@ mod panels;
 pub mod resample;
 pub mod route;
 pub mod serve;
+pub mod settings;
 pub mod theme;
 pub mod watcher;
 pub mod whiteboard;
@@ -126,6 +127,7 @@ pub struct Main {
     watcher: watcher::Watcher,
     ambient: ambient::Ambient,
     artifacts: artifacts::Artifacts,
+    settings: settings::Settings,
     dock: Entity<DockArea>,
     /// The nav's focus; `Shell` hands the same handle to the nav panel.
     nav_focus: FocusHandle,
@@ -208,6 +210,7 @@ impl Main {
             watcher: watcher::Watcher::default(),
             ambient: ambient::Ambient::default(),
             artifacts: artifacts::Artifacts::new(),
+            settings: settings::Settings::default(),
             dock,
             nav_focus,
             cursor: None,
@@ -251,6 +254,7 @@ impl Main {
         self.load_watcher(false, window, cx);
         self.load_ambient(cx);
         self.load_artifacts(window, cx);
+        self.load_settings(window, cx);
         let projects = self.data.call(|store| store.list_projects());
         let appearance = self
             .data
@@ -370,6 +374,7 @@ impl Main {
         self.load_watcher(true, window, cx);
         self.load_ambient(cx);
         self.load_artifacts(window, cx);
+        self.load_settings(window, cx);
         cx.notify();
     }
 

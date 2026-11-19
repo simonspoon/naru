@@ -18,7 +18,11 @@ pub const GLOBALS: [(&str, &str); 9] = [
 
 /// A project's tabs, in tab-row order: route suffix, label. The board is the
 /// bare route (`projects/<id>`); every other tab is `projects/<id>/<tab>`.
-pub const PROJECT_TABS: [(&str, &str); 2] = [("", "Board"), ("artifacts", "Artifacts")];
+pub const PROJECT_TABS: [(&str, &str); 3] = [
+    ("", "Board"),
+    ("artifacts", "Artifacts"),
+    ("settings", "Settings"),
+];
 
 pub fn project_route(id: i64) -> String {
     format!("projects/{id}")
