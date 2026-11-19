@@ -88,7 +88,7 @@ pub fn parse_tags(input: &str) -> Vec<String> {
 }
 
 /// A failed write as the panel shows it: the error code, then the message.
-fn describe(e: &crate::data::Error) -> String {
+pub(crate) fn describe(e: &crate::data::Error) -> String {
     use crate::data::Error::Store;
     use naru::core::Error as E;
     let code = match e {

@@ -12,6 +12,7 @@ cargo test -p naru-desktop        # headless; needs `cargo build --bin naru` fir
 scripts/desktop-check.sh          # the gate (docs/gates.md)
 scripts/desktop-live.sh           # loki check of the running app (see Shell below)
 scripts/desktop-board-live.sh     # loki check of the board and task panel (see Board below)
+scripts/desktop-inbox-live.sh     # loki check of the inbox and the kb (see Inbox and Knowledge base below)
 ```
 
 ## Rules
@@ -50,7 +51,8 @@ scripts/desktop-board-live.sh     # loki check of the board and task panel (see 
 `Main` is the app shell: a gpui-component `DockArea` (left dock = the nav,
 center = the current screen), the project switcher over it, and the person's
 theme. The center shows the route's name (the project's name for `projects/<id>`)
-and, until its screen is built, "Not built yet"; a project shows its board.
+and, until its screen is built, "Not built yet"; a project shows its board,
+`inbox` and `kb` their screens.
 
 | Module | What |
 | --- | --- |
@@ -153,11 +155,88 @@ runs `naru task update --status backlog` and asserts `task-panel-status`
 follows within 2 s (timed); it deletes the project (and task) on exit. Not part of
 `desktop-check.sh`.
 
+## Inbox (phase 5, task 2895)
+
+`inbox` shows `Store::list_inbox_items(None)` (the call `naru inbox list`
+makes; newest first) in three views, **New**, **Read** and **Archived**, as
+the web page slices it (`inbox.rs::view_of`: archived outranks read). The
+view is screen state, not a route, and not saved. A row is the item's origin
+(`#<task> <task name> · <project>`), its meta line (`#id`, kind, sent,
+author, `unread`), an archived line in the Archived view (outcome, the task
+it became, the reason) and a 240-character preview of the raw body; unread
+rows carry an accent bar.
+
+Clicking a row opens it (again: closes it) to its body (gpui-component's
+markdown view) and the actions; the open item stays on the view it was opened
+from until it is closed, as on the web. Changing view or leaving the screen
+closes it.
+
+- **Read**: an unread item still open after `READ_DWELL` (3 s, the web's
+  `READ_DWELL_MS`) is marked with `Store::mark_inbox_item_read`. Every open
+  and close starts a new opening, so the timer of an earlier one never
+  counts. A failed mark is only logged (ambient, as on the web).
+- **Archive / Put back**: `Store::set_inbox_item_archived(id, bool, None,
+  None)` (no reason or outcome; those stay on the CLI). **Assign to…** shows
+  one button per project; a click is `Store::assign_inbox_item` (the item
+  becomes a backlog task there and is archived as converted; hidden once
+  converted). **Delete**: `Store::delete_inbox_item`, no confirmation (the
+  contract). These are exactly the CLI's calls, none with a side effect
+  outside the store. A success closes the item; a failure shows `<code>:
+  <message>` in `inbox-error`. Either way the list reloads; another
+  process's commit reloads it within the 500 ms poll.
+- Not ported: read aloud (`/api/inbox/{id}/speak`, audio over serve) and the
+  unread badge on the nav row.
+
+| Id | Element |
+| --- | --- |
+| `inbox` | The screen |
+| `inbox-tab-<new\|read\|archived>` | A view; label "New (3)" |
+| `inbox-item-<id>` | A row's header (click to open or close); label = the preview |
+| `inbox-body` | The open item's markdown |
+| `inbox-archive`, `inbox-assign`, `inbox-delete` | The open item's actions (archive's label is "Put back" when archived) |
+| `inbox-assign-<project id>` | A project in the assign picker |
+| `inbox-error` | The last write's error |
+
+## Knowledge base (phase 5, task 2895)
+
+`kb` lists every note (`core::kb::list` over `core::kb::kb_dir()`, the call
+`naru kb list` makes; read off the main thread), newest `updated` first,
+ties by path, with a chip per topic (and All) that filters it. Clicking a
+note opens its page (`core::kb::show`, as `naru kb show`): title, topic,
+updated, tags, path, sessions and the body; Back returns to the list. The kb
+is files, so a `Changes` does not reload it: opening the screen or Refresh
+does (and re-reads an open note). Read only: ask, merge, dupes and the front
+page's stats and bubble map stay on the CLI and the web page.
+
+The body is cut at its ATX headings (`kb.rs::blocks`; a `#` line inside a
+CommonMark code fence is not one, setext headings are left to the markdown
+view). Each heading is drawn by the screen as its own element, role heading,
+labelled with its text (code and emphasis markers dropped), so a live check
+can read it; the text between them is gpui-component's markdown view.
+
+| Id | Element |
+| --- | --- |
+| `kb` | The list screen |
+| `kb-topic-all`, `kb-topic-<topic>`, `kb-refresh` | The chips; label "gpui (4)" |
+| `kb-note-<path>` | A note row (`kb-note-topics/t/s.md`); label = its title |
+| `kb-note`, `kb-note-title`, `kb-back` | The note page, its title, Back |
+| `kb-heading-<n>` | The note's n-th heading (from 1); label = its text |
+
+`scripts/desktop-inbox-live.sh` (macOS, loki, the running dev app) files a
+throwaway item, opens Inbox and the item, clicks `inbox-archive` and asserts
+`naru inbox list` reads it archived within 2 s and the Archived view shows it;
+then writes a throwaway note under the dev kb, opens it and asserts
+`kb-heading-1` / `kb-heading-2` carry its two headings and a fenced `#` line is
+no `kb-heading-3`. It removes what it made on exit. Not part of
+`desktop-check.sh`.
+
 ## Tests
 
 Headless tests use GPUI's `TestAppContext`; because the data thread is a real
 thread, each calls `cx.executor().allow_parking()` first, and a test that
 waits for data polls `run_until_parked` against a deadline. `tests/data.rs`
 is the only test in its binary because it sets `NARU_DB` for the process.
-`tests/shell.rs` and `tests/board.rs` find elements by the ids above (as GPUI debug selectors, set
+`tests/kb.rs` is alone in its binary too (it sets `NARU_KB_DIR`), and the
+inbox tests drive the dwell with `advance_clock`. `tests/shell.rs`, `tests/board.rs`,
+`tests/inbox.rs` and `tests/kb.rs` find elements by the ids above (as GPUI debug selectors, set
 beside each AX id) and clicks and types through the test platform.

@@ -2,12 +2,15 @@
 //! layer, the serve client and layout storage. Phase 3 (task 2893): the app
 //! shell, a dock with the nav on the left and the current screen in the
 //! center, the project switcher, keyboard navigation and the person's theme.
-//! Phase 4 (task 2894): the project board and its task panel; every other
-//! screen is still a placeholder. See `docs/desktop.md`.
+//! Phase 4 (task 2894): the project board and its task panel. Phase 5 (task
+//! 2895): the inbox and the knowledge base; every other screen is still a
+//! placeholder. See `docs/desktop.md`.
 
 pub mod board;
 pub mod data;
 pub mod guard;
+pub mod inbox;
+pub mod kb;
 pub mod layout;
 mod panels;
 pub mod route;
@@ -96,6 +99,8 @@ pub struct Main {
     layout: Layout,
     layout_path: PathBuf,
     board: board::Board,
+    inbox: inbox::Inbox,
+    kb: kb::Kb,
     dock: Entity<DockArea>,
     /// The nav's focus; `Shell` hands the same handle to the nav panel.
     nav_focus: FocusHandle,
@@ -170,6 +175,8 @@ impl Main {
             layout,
             layout_path,
             board: board::Board::new(cx),
+            inbox: inbox::Inbox::new(),
+            kb: kb::Kb::new(),
             dock,
             nav_focus,
             cursor: None,
@@ -182,6 +189,8 @@ impl Main {
         this.apply_theme(window, cx);
         window.focus(&this.nav_focus, cx);
         this.reload(window, cx);
+        // The kb is files, not the db: `reload` leaves it alone.
+        this.load_kb(window, cx);
         this
     }
 
@@ -206,6 +215,7 @@ impl Main {
         // The list `naru project list` prints, and the appearance the
         // settings page edits.
         self.load_board(window, cx);
+        self.load_inbox(window, cx);
         let projects = self.data.call(|store| store.list_projects());
         let appearance = self
             .data
@@ -259,7 +269,7 @@ impl Main {
         &self.dock
     }
 
-    fn project_list(&self) -> &[Project] {
+    pub(crate) fn project_list(&self) -> &[Project] {
         match &self.projects {
             Some(Ok(projects)) => projects,
             _ => &[],
@@ -304,8 +314,13 @@ impl Main {
             self.layout.screen = route.clone();
             self.save();
         }
+        if route != inbox::ROUTE {
+            self.inbox.close();
+        }
         self.cursor = Some(route);
         self.load_board(window, cx);
+        self.load_inbox(window, cx);
+        self.load_kb(window, cx);
         cx.notify();
     }
 

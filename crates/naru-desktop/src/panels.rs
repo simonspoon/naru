@@ -4,7 +4,7 @@
 //! without either of them carrying any of it.
 
 use crate::{Main, NavDown, NavOpen, NavUp};
-use crate::{board, route};
+use crate::{board, inbox, kb, route};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, Context, Div, EventEmitter, FocusHandle, Focusable, Global, InteractiveElement,
@@ -178,15 +178,20 @@ impl Focusable for ScreenPanel {
 }
 
 impl Render for ScreenPanel {
-    // A project shows its board; every other route shows its name and says
-    // it is not built yet.
+    // A project shows its board, the inbox and the kb their screens; every
+    // other route shows its name and says it is not built yet.
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let main = self.main.upgrade();
         let title = match &main {
             Some(main) => main.read(cx).screen_title(),
             None => String::new(),
         };
-        let board = main.and_then(|main| board::render(&self.main, main.read(cx), cx));
+        let board = main.and_then(|main| {
+            let state = main.read(cx);
+            board::render(&self.main, state, cx)
+                .or_else(|| inbox::render(&self.main, state, cx))
+                .or_else(|| kb::render(&self.main, state, cx))
+        });
         let theme = cx.theme();
         div()
             .size_full()
