@@ -14,6 +14,7 @@ scripts/desktop-live.sh           # loki check of the running app (see Shell bel
 scripts/desktop-board-live.sh     # loki check of the board and task panel (see Board below)
 scripts/desktop-inbox-live.sh     # loki check of the inbox and the kb (see Inbox and Knowledge base below)
 scripts/desktop-live-hub-live.sh  # loki check of the live hub and the mic shortcut (see Live hub below)
+scripts/desktop-live-audio-live.sh  # loki check of native live audio, BlackHole 2ch only (see Live audio below)
 ```
 
 ## Rules
@@ -237,8 +238,8 @@ no `kb-heading-3`. It removes what it made on exit. Not part of
 
 `live` (a global route, "Live", after the kb) is the live conversation over
 serve (`live.rs`). Everything goes through `serve::Serve` off the main thread,
-as the web Live page does; nothing here opens a microphone or a speaker (native
-capture, playback, captions and the whiteboard are later parts of the task).
+as the web Live page does; no audio device is opened until Join (native
+capture, playback and captions are Live audio below; the whiteboard is a later part).
 
 - **Poll**: `GET /api/live` every 1.5 s (and at once after Start, End or Send),
   with the turn cursor (`?after=<last turn id>`) once a session's turns are
@@ -305,6 +306,80 @@ helper reads the other mode within 2 s, Finder is still frontmost, and
 `live-mic` and `live-mic-indicator` read it; a second press must put it back.
 It ends the session on exit. The chord is global: do not run it while naru-mac
 or another app binds Ctrl-Opt-Cmd-M. Not part of `desktop-check.sh`.
+
+### Live audio (part B)
+
+The app is the audio client the web page and naru-mac are: it joins the live
+conversation's audio, captures the microphone, speaks Naru's turns and shows
+them as captions. All the mechanics are naru-audio's (`live-protocol.md`).
+
+- **Devices (a hard rule, `devices.rs::choose`).** A debug build opens only the
+  device named exactly `BlackHole 2ch`, for input and for output. When either
+  is missing, joining fails with `live-error` ("no input device named
+  \"BlackHole 2ch\": a debug build opens only that device ...") and nothing is
+  opened or dialled: there is no fallback to the default microphone or
+  speakers. A release build uses the system defaults. Both devices are decided
+  before either is opened, and each opened device is logged to stderr (name,
+  rate, channels). cpal (`CpalIo`) captures (any channel count and
+  sample format, averaged to mono, linear-resampled to 16 kHz s16) and plays
+  (mono, resampled to the device rate); `resample.rs` is the one resampler.
+- **Join / Leave (`live-join`, label `joined` / `not joined`).** Join opens the
+  devices and a `role: "audio"` socket (`audio.rs`) on `<serve>/v1/audio/live`:
+  the session's conversation, `typed_frames: true`, 16 kHz s16le, `mode` = the
+  mic's current mode (naru-audio's own, from the control socket; with it unknown Join
+  waits, showing an error in `live-error` to press again, rather than guess `live`
+  and open a muted conversation); serve fills the listen model. `joined` turns
+  true on naru-audio's `ready`, and then the app claims the speaker:
+  `POST /api/live/speaker {client}`, `client` = a stable `desktop-<128 random
+  bits>` kept in the layout file (key `liveClient` in `panels`). The claim is
+  re-sent on `ready`, whenever the mic's state goes `live` (un-muting), and on a
+  poll once the last one is `SPEAKER_REFRESH` (4 s) old while serve names this
+  client as the speaker. Leave is `POST /api/live/leave {client}` and closes the
+  socket and the devices; the session ending does the same. A device or socket
+  failure ends the join with the error shown, gives the voice back (a leave), Join again to retry (the audio
+  socket does not reconnect by itself; the mic control socket does).
+- **Capture**: microphone frames go out as `0x00` + samples, 100 ms each, once
+  `ready`. naru-audio's `utterance` events are posted as
+  `POST /api/live/utterance {text}` (no `client`, so no 409).
+- **Voice**: the due Naru turn is the oldest one with words that is not played,
+  not already taken in hand, newer than the page at join (history is never
+  spoken) and whose speaker is null or this client (`next_speak`, `may_speak`).
+  One at a time: `speak` (id = the turn id; serve fills voice and model), then
+  the `speak_audio` chunks are queued to the output device at their rate,
+  `agent_speaking` true at the first and false when the device has played all
+  of it, the played audio streamed back as `0x01` speaker reference at
+  playback pace, then `POST /api/live/turns/<id>/played`. Leaving, the session
+  ending, a `cancelled` chunk, or an `error` for the current speak (one for any
+  other speak is ignored) stops the playback and sends `agent_speaking: false`,
+  so the mic reopens. A cancelled speak is not marked played and the next due
+  turn goes on; a speak that ends with no audio at all is marked played (it has
+  nothing to say); a refused speak (`unknown_voice`, ...) shows in `live-error`,
+  is not retried and its turn shows in full.
+- **Captions** (`caption.rs`, a port of `frontend/src/liveCaption.ts`): the turn
+  being spoken reveals word by word, the share shown being the samples the
+  device has played over the total (the total once the last chunk is in, else
+  estimated from the text at 14 characters a second, capped at 95%); a turn this
+  client is about to speak is held at nothing; every other turn (history, played,
+  another speaker's, not joined) is shown whole, and a finished one in full.
+  The transcript rows and `live-caption` (the newest Naru turn with words) both
+  show the caption text, so their labels read it.
+
+| Id | Element |
+| --- | --- |
+| `live-join` | Join / Leave; label `joined` or `not joined` |
+| `live-caption` | The newest Naru turn as captioned (label = the text shown so far) |
+
+`scripts/desktop-live-audio-live.sh` (macOS, loki, the running dev app, dev serve
+and dev naru-audio, **BlackHole 2ch present** or it FAILs) starts a throwaway
+session, presses Join (`live-join` reads `joined`), `naru live say`s a turn and
+asserts it gets `played_at` within 40 s and `live-caption` reads its full text,
+speaks a sentence into `say -a "BlackHole 2ch"` and asserts a user turn with one
+of its words lands, then presses Leave. The dev config (`~/.naru-dev/config.json`)
+needs a `speech` section with a non-cloning model (e.g. `kokoro-v1.0`,
+`bm_george`): naru-audio's default model has no voices and `speak` fails with
+`unknown_voice`. BlackHole is a loopback, so the app's own speech also reaches its
+microphone (the echo reference and `agent_speaking` exist for that). Not part of
+`desktop-check.sh`.
 
 ## Tests
 

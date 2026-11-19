@@ -29,6 +29,10 @@ ureq = { version = "3.4.2", default-features = false }
 tungstenite = { version = "0.29.0", default-features = false, features = ["handshake"] }
 # The Ctrl-Opt-Cmd-M mic shortcut (task 2896). Only this crate depends on it.
 global-hotkey = "0.10.0"
+# Native live audio (task 2896 part B): capture and playback. Only this crate
+# depends on it; base64 is naru's own 0.22.
+cpal = "0.15.3"
+base64 = "0.22.1"
 
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] }

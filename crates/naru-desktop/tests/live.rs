@@ -6,6 +6,7 @@
 //! by the ids `scripts/desktop-live-hub-live.sh` reads from the accessibility
 //! tree.
 
+use base64::Engine as _;
 use gpui::{
     AppContext as _, Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext,
     WindowHandle,
@@ -13,6 +14,7 @@ use gpui::{
 use gpui_component::Root;
 use naru::core::Store;
 use naru_desktop::Main;
+use naru_desktop::audio::{Io, IoFactory};
 use naru_desktop::data::Data;
 use naru_desktop::layout::Layout;
 use naru_desktop::live::POLL;
@@ -43,8 +45,18 @@ struct S {
     sockets_ever: usize,
     /// How long an utterance POST takes to answer.
     utterance_ms: u64,
+    /// What a `speak` is answered with: "" (audio then final), "cancelled",
+    /// "empty" (only a final, no audio), "error" (audio, then an error for it
+    /// preceded by one for another speak).
+    speak_mode: String,
     /// An `error` event for the next socket loop to send.
     error: Option<(String, String)>,
+    /// Every binary frame a socket sent.
+    binary: Vec<Vec<u8>>,
+    /// The `speaker` the session reports.
+    speaker: Option<String>,
+    /// An `utterance` event for the next audio socket loop to send.
+    utterance_out: Option<String>,
     /// Bumped to drop every open socket.
     drop_gen: u64,
 }
@@ -142,7 +154,9 @@ fn serve_one(mut stream: TcpStream, s: Arc<Mutex<S>>) {
                     .iter()
                     .filter(|t| t["id"].as_i64().unwrap() > after)
                     .collect();
-                let session = s.session.map(|id| json!({"id": id, "status": "live"}));
+                let session = s
+                    .session
+                    .map(|id| json!({"id": id, "status": "live", "speaker": s.speaker}));
                 ("200 OK", json!({"session": session, "turns": turns}))
             }
             ("POST", "/api/live") => {
@@ -153,6 +167,8 @@ fn serve_one(mut stream: TcpStream, s: Arc<Mutex<S>>) {
                 s.session = None;
                 ("200 OK", json!({"ok": true}))
             }
+            ("POST", "/api/live/speaker" | "/api/live/leave") => ("200 OK", json!({})),
+            ("POST", p) if p.starts_with("/api/live/turns/") => ("200 OK", json!({})),
             ("POST", "/api/live/utterance") => {
                 let wait = s.utterance_ms;
                 drop(s);
@@ -190,6 +206,7 @@ fn socket(stream: TcpStream, s: Arc<Mutex<S>>) {
         s.drop_gen
     };
     let (mut started, mut ready, mut sent_seq) = (false, false, 0u64);
+    let mut is_audio = false;
     loop {
         let (gen_now, hold, mode, seq) = {
             let s = s.lock().unwrap();
@@ -204,6 +221,10 @@ fn socket(stream: TcpStream, s: Arc<Mutex<S>>) {
             ready = true;
             sent_seq = 0;
         }
+        if is_audio && let Some(text) = s.lock().unwrap().utterance_out.take() {
+            let event = json!({"type": "utterance", "id": 0, "text": text});
+            let _ = ws.send(Message::text(event.to_string()));
+        }
         if let Some((code, message)) = s.lock().unwrap().error.take() {
             let event = json!({"type": "error", "code": code, "message": message, "fatal": true});
             let _ = ws.send(Message::text(event.to_string()));
@@ -214,13 +235,36 @@ fn socket(stream: TcpStream, s: Arc<Mutex<S>>) {
             sent_seq = seq;
         }
         match ws.read() {
+            Ok(Message::Binary(bytes)) => s.lock().unwrap().binary.push(bytes.to_vec()),
             Ok(Message::Text(text)) => {
                 let v: Value = serde_json::from_str(text.as_str()).unwrap();
+                let mut replies = Vec::new();
                 let mut s = s.lock().unwrap();
                 s.frames.push(v.clone());
                 match v["type"].as_str() {
+                    Some("speak") => {
+                        let id = v["id"].as_str().unwrap();
+                        let pcm: Vec<u8> = (0..1600).flat_map(|_| 1000i16.to_le_bytes()).collect();
+                        let data = base64::engine::general_purpose::STANDARD.encode(pcm);
+                        let chunk = json!({"type":"speak_audio","id":id,"seq":0,"rate":16000,"final":false,"data":data});
+                        let last = json!({"type":"speak_audio","id":id,"seq":1,"rate":16000,"final":true,"data":""});
+                        match s.speak_mode.as_str() {
+                            "cancelled" => replies.push(json!({"type":"speak_audio","id":id,"seq":0,"rate":16000,"final":true,"cancelled":true,"data":""})),
+                            "empty" => replies.push(last),
+                            "error" => {
+                                replies.push(chunk);
+                                replies.push(json!({"type":"error","code":"stale","message":"not this one","fatal":false,"id":"999"}));
+                                replies.push(json!({"type":"error","code":"synth_failed","message":"boom","fatal":false,"id":id}));
+                            }
+                            _ => {
+                                replies.push(chunk);
+                                replies.push(last);
+                            }
+                        }
+                    }
                     Some("start") => {
                         started = true;
+                        is_audio = v["role"] == "audio";
                         if s.seq == 0 {
                             s.mode = v["mode"].as_str().unwrap().to_string();
                             s.seq = 1;
@@ -231,6 +275,10 @@ fn socket(stream: TcpStream, s: Arc<Mutex<S>>) {
                         s.seq += 1;
                     }
                     _ => {}
+                }
+                drop(s);
+                for reply in replies {
+                    let _ = ws.send(Message::text(reply.to_string()));
                 }
             }
             Ok(Message::Close(_)) => break,
@@ -577,4 +625,347 @@ fn an_error_from_naru_audio_shows_in_live_error_until_the_next_state(cx: &mut Te
     shell.wait(cx, "a state", |s, cx| {
         s.mic(cx) == "live" && s.find(cx, "live-error").is_none()
     });
+}
+
+/// Audio devices in memory: 800 samples captured per call, playback is
+/// instant, and what was played is the reference.
+struct MemIo {
+    played: u64,
+    reference: Vec<i16>,
+}
+
+impl Io for MemIo {
+    fn captured(&mut self) -> Vec<i16> {
+        std::thread::sleep(Duration::from_millis(5));
+        vec![7; 800]
+    }
+    fn play(&mut self, pcm: &[i16], _rate: u32) {
+        self.played += pcm.len() as u64;
+        self.reference.extend_from_slice(pcm);
+    }
+    fn played_reference(&mut self) -> Vec<i16> {
+        std::mem::take(&mut self.reference)
+    }
+    fn queued(&self) -> usize {
+        0
+    }
+    fn played_secs(&self) -> f64 {
+        self.played as f64 / 16000.0
+    }
+    fn reset(&mut self) {
+        self.played = 0;
+    }
+}
+
+fn mem_io() -> IoFactory {
+    Arc::new(|| {
+        Ok(Box::new(MemIo {
+            played: 0,
+            reference: Vec::new(),
+        }) as Box<dyn Io>)
+    })
+}
+
+fn open_audio(cx: &mut TestAppContext, stub: &Stub, dir: &Path, io: IoFactory) -> Shell {
+    let shell = open(cx, stub, dir);
+    shell.main.update(cx, |m, _| m.set_audio_io(io));
+    shell
+}
+
+fn audio_frames(stub: &Stub, kind: &str) -> Vec<Value> {
+    stub.with(|s| {
+        s.frames
+            .iter()
+            .filter(|f| f["type"] == kind)
+            .cloned()
+            .collect()
+    })
+}
+
+#[gpui::test]
+fn joining_streams_audio_posts_utterances_and_speaks_new_turns_with_captions(
+    cx: &mut TestAppContext,
+) {
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = Stub::start();
+    stub.with(|s| {
+        s.session = Some(5);
+        s.turns = vec![turn(1, "naru", "old history")];
+    });
+    let shell = open_audio(cx, &stub, tmp.path(), mem_io());
+    shell.wait(cx, "the join button", |s, cx| {
+        s.find(cx, "live-join").is_some()
+            && s.main.read_with(cx, |m, _| m.live().turns().len()) == 1
+    });
+    assert!(!shell.main.read_with(cx, |m, _| m.live().joined()));
+    shell.wait(cx, "the mic state", |s, cx| s.mic(cx) == "live");
+    shell.click(cx, "live-join");
+    shell.wait(cx, "joined", |s, cx| {
+        s.main.read_with(cx, |m, _| m.live().joined())
+    });
+
+    // The claim, with a stable `desktop-` id.
+    shell.wait(cx, "the claim", |_, _| {
+        !stub.requests("POST", "/api/live/speaker").is_empty()
+    });
+    let claim: Value =
+        serde_json::from_str(&stub.requests("POST", "/api/live/speaker")[0]).unwrap();
+    let client = claim["client"].as_str().unwrap().to_string();
+    assert!(client.starts_with("desktop-"), "{client}");
+    assert_eq!(
+        shell
+            .main
+            .read_with(cx, |m, _| m.live().client().map(str::to_string)),
+        Some(client.clone())
+    );
+
+    // The audio socket: role audio, typed frames, the session's conversation.
+    let start = stub
+        .with(|s| s.frames.iter().find(|f| f["role"] == "audio").cloned())
+        .expect("an audio start frame");
+    assert_eq!(start["conversation"], "5");
+    assert_eq!(start["typed_frames"], true);
+    assert_eq!(start["rate"], 16000);
+    shell.wait(cx, "mic frames", |_, _| {
+        stub.with(|s| {
+            s.binary
+                .iter()
+                .filter(|b| b[0] == 0x00 && b.len() == 3201)
+                .count()
+        }) >= 2
+    });
+
+    // What naru-audio heard is posted as the person's turn.
+    stub.with(|s| s.utterance_out = Some("hello naru".into()));
+    shell.wait(cx, "the utterance", |_, _| {
+        !stub.requests("POST", "/api/live/utterance").is_empty()
+    });
+    assert_eq!(
+        serde_json::from_str::<Value>(&stub.requests("POST", "/api/live/utterance")[0]).unwrap(),
+        json!({"text": "hello naru"})
+    );
+
+    // A new turn is spoken and marked played; the history turn never is.
+    stub.with(|s| s.turns.push(turn(2, "naru", "this is spoken aloud")));
+    cx.executor()
+        .advance_clock(POLL + Duration::from_millis(100));
+    shell.wait(cx, "played", |_, _| {
+        !stub.requests("POST", "/api/live/turns/2/played").is_empty()
+    });
+    let speaks = audio_frames(&stub, "speak");
+    assert_eq!(speaks.len(), 1, "{speaks:?}");
+    assert_eq!(speaks[0]["id"], "2");
+    assert_eq!(speaks[0]["text"], "this is spoken aloud");
+    let flags: Vec<bool> = audio_frames(&stub, "agent_speaking")
+        .iter()
+        .map(|f| f["value"].as_bool().unwrap())
+        .collect();
+    assert_eq!(flags, [true, false]);
+    assert!(
+        stub.with(|s| s.binary.iter().any(|b| b[0] == 0x01)),
+        "the played audio goes back as the speaker reference"
+    );
+    shell.wait(cx, "the full caption", |s, cx| {
+        s.main.read_with(cx, |m, _| {
+            m.live().speaking().is_none()
+                && m.live().caption().as_deref() == Some("this is spoken aloud")
+        }) && s.find(cx, "live-caption").is_some()
+    });
+
+    // Leaving gives the voice back and closes the audio socket.
+    shell.click(cx, "live-join");
+    shell.wait(cx, "left", |s, cx| {
+        !s.main.read_with(cx, |m, _| m.live().joined())
+            && !stub.requests("POST", "/api/live/leave").is_empty()
+    });
+    assert_eq!(
+        serde_json::from_str::<Value>(&stub.requests("POST", "/api/live/leave")[0]).unwrap(),
+        json!({"client": client})
+    );
+    shell.wait(cx, "the audio socket to close", |_, _| {
+        stub.with(|s| s.open_sockets) == 1
+    });
+}
+
+#[gpui::test]
+fn a_device_that_cannot_be_opened_shows_an_error_and_opens_nothing(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = Stub::start();
+    stub.with(|s| s.session = Some(5));
+    let refuse: IoFactory = Arc::new(|| Err("no input device named \"BlackHole 2ch\"".to_string()));
+    let shell = open_audio(cx, &stub, tmp.path(), refuse);
+    shell.wait(cx, "the join button", |s, cx| {
+        s.find(cx, "live-join").is_some()
+    });
+    shell.wait(cx, "the mic state", |s, cx| s.mic(cx) == "live");
+    shell.click(cx, "live-join");
+    shell.wait(cx, "the error", |s, cx| s.find(cx, "live-error").is_some());
+    let error = shell
+        .main
+        .read_with(cx, |m, _| m.live().error().map(str::to_string));
+    assert_eq!(
+        error.as_deref(),
+        Some("no input device named \"BlackHole 2ch\"")
+    );
+    assert!(!shell.main.read_with(cx, |m, _| m.live().joined()));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(
+        stub.with(|s| s.frames.iter().all(|f| f["role"] != "audio")),
+        "no audio socket was dialled"
+    );
+    assert!(stub.requests("POST", "/api/live/speaker").is_empty());
+    // A failed join leaves nothing claimed: the voice is given back.
+    shell.wait(cx, "the leave", |_, _| {
+        !stub.requests("POST", "/api/live/leave").is_empty()
+    });
+}
+
+#[gpui::test]
+fn the_claim_is_sent_again_while_serve_names_this_client(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = Stub::start();
+    stub.with(|s| s.session = Some(5));
+    let shell = open_audio(cx, &stub, tmp.path(), mem_io());
+    shell.wait(cx, "the join button", |s, cx| {
+        s.find(cx, "live-join").is_some()
+    });
+    shell.wait(cx, "the mic state", |s, cx| s.mic(cx) == "live");
+    shell.click(cx, "live-join");
+    shell.wait(cx, "the first claim", |_, _| {
+        stub.requests("POST", "/api/live/speaker").len() == 1
+    });
+    let client = shell
+        .main
+        .read_with(cx, |m, _| m.live().client().unwrap().to_string());
+    // Held by someone else: nothing is re-sent, however many polls pass.
+    stub.with(|s| s.speaker = Some("desktop-other".into()));
+    for _ in 0..3 {
+        cx.executor()
+            .advance_clock(POLL + Duration::from_millis(100));
+        shell.wait(cx, "a poll", |_, _| true);
+    }
+    assert_eq!(stub.requests("POST", "/api/live/speaker").len(), 1);
+    // Held by this client: re-sent once the last claim is SPEAKER_REFRESH old.
+    stub.with(|s| s.speaker = Some(client));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while stub.requests("POST", "/api/live/speaker").len() < 2 {
+        assert!(Instant::now() < deadline, "the claim was never refreshed");
+        cx.executor()
+            .advance_clock(POLL + Duration::from_millis(100));
+        shell.wait(cx, "a poll", |_, _| true);
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// Joins on a stub in `speak_mode`.
+fn joined(cx: &mut TestAppContext, stub: &Stub, dir: &Path, mode: &str) -> Shell {
+    stub.with(|s| {
+        s.session = Some(5);
+        s.speak_mode = mode.into();
+    });
+    let shell = open_audio(cx, stub, dir, mem_io());
+    shell.wait(cx, "the mic state", |s, cx| {
+        s.mic(cx) == "live" && s.find(cx, "live-join").is_some()
+    });
+    shell.click(cx, "live-join");
+    shell.wait(cx, "joined", |s, cx| {
+        s.main.read_with(cx, |m, _| m.live().joined())
+    });
+    shell
+}
+
+/// Adds Naru turn `id` and waits for the app to ask for it to be spoken.
+fn say(cx: &mut TestAppContext, shell: &Shell, stub: &Stub, id: i64) {
+    stub.with(|s| s.turns.push(turn(id, "naru", &format!("turn number {id}"))));
+    cx.executor()
+        .advance_clock(POLL + Duration::from_millis(100));
+    shell.wait(cx, "the speak", |_, _| {
+        audio_frames(stub, "speak")
+            .iter()
+            .any(|f| f["id"].as_str().and_then(|s| s.parse::<i64>().ok()) == Some(id))
+    });
+}
+
+fn played(stub: &Stub, id: i64) -> bool {
+    !stub
+        .requests("POST", &format!("/api/live/turns/{id}/played"))
+        .is_empty()
+}
+
+fn idle(shell: &Shell, cx: &mut TestAppContext) {
+    shell.wait(cx, "the queue to move on", |s, cx| {
+        s.main.read_with(cx, |m, _| m.live().speaking().is_none())
+    });
+}
+
+#[gpui::test]
+fn a_cancelled_speak_is_not_played_and_the_next_turn_is_still_spoken(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = Stub::start();
+    let shell = joined(cx, &stub, tmp.path(), "cancelled");
+    say(cx, &shell, &stub, 2);
+    idle(&shell, cx);
+    assert!(!played(&stub, 2));
+    stub.with(|s| s.speak_mode = String::new());
+    say(cx, &shell, &stub, 3);
+    shell.wait(cx, "turn 3 played", |_, _| played(&stub, 3));
+    assert!(!played(&stub, 2));
+}
+
+#[gpui::test]
+fn an_error_for_the_current_speak_releases_the_mic_and_a_stale_one_is_ignored(
+    cx: &mut TestAppContext,
+) {
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = Stub::start();
+    let shell = joined(cx, &stub, tmp.path(), "error");
+    say(cx, &shell, &stub, 2);
+    shell.wait(cx, "the error", |s, cx| s.find(cx, "live-error").is_some());
+    let error = shell
+        .main
+        .read_with(cx, |m, _| m.live().error().map(str::to_string));
+    assert_eq!(
+        error.as_deref(),
+        Some("synth_failed: boom"),
+        "the id-999 error is ignored"
+    );
+    // `agent_speaking: true` shut the mic; the error opens it again.
+    shell.wait(cx, "agent_speaking false", |_, _| {
+        audio_frames(&stub, "agent_speaking")
+            .iter()
+            .map(|f| f["value"].as_bool().unwrap())
+            .collect::<Vec<_>>()
+            == [true, false]
+    });
+    assert!(!played(&stub, 2));
+    idle(&shell, cx);
+}
+
+#[gpui::test]
+fn a_speak_with_no_audio_finishes_and_is_marked_played(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = Stub::start();
+    let shell = joined(cx, &stub, tmp.path(), "empty");
+    say(cx, &shell, &stub, 2);
+    shell.wait(cx, "turn 2 marked played", |_, _| played(&stub, 2));
+    idle(&shell, cx);
+}
+
+#[gpui::test]
+fn joining_waits_for_naru_audios_mode_rather_than_guess(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = Stub::start();
+    stub.with(|s| {
+        s.session = Some(5);
+        s.hold_ready = true; // the control socket never reports a state
+    });
+    let shell = open_audio(cx, &stub, tmp.path(), mem_io());
+    shell.wait(cx, "the join button", |s, cx| {
+        s.find(cx, "live-join").is_some()
+    });
+    shell.click(cx, "live-join");
+    shell.wait(cx, "the error", |s, cx| s.find(cx, "live-error").is_some());
+    std::thread::sleep(Duration::from_millis(150));
+    assert!(stub.with(|s| s.frames.iter().all(|f| f["role"] != "audio")));
+    assert!(!shell.main.read_with(cx, |m, _| m.live().joined()));
 }

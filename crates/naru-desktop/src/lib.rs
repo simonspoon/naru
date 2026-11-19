@@ -4,11 +4,15 @@
 //! center, the project switcher, keyboard navigation and the person's theme.
 //! Phase 4 (task 2894): the project board and its task panel. Phase 5 (task
 //! 2895): the inbox and the knowledge base. Phase 6 (task 2896): the live hub
-//! over serve (`live`, `hotkey`); every other screen is still a placeholder.
+//! over serve (`live`, `hotkey`) and native live audio (`audio`, `devices`,
+//! `caption`, `resample`); every other screen is still a placeholder.
 //! See `docs/desktop.md`.
 
+pub mod audio;
 pub mod board;
+pub mod caption;
 pub mod data;
+pub mod devices;
 pub mod guard;
 pub mod hotkey;
 pub mod inbox;
@@ -16,6 +20,7 @@ pub mod kb;
 pub mod layout;
 pub mod live;
 mod panels;
+pub mod resample;
 pub mod route;
 pub mod serve;
 pub mod theme;

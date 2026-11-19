@@ -14,6 +14,8 @@
 //! intent. Nothing here touches a microphone or a speaker.
 
 use crate::Main;
+use crate::audio::{AudioEvent, AudioLink, IoFactory};
+use crate::caption;
 use crate::inbox::button;
 use crate::panels::tagged;
 use crate::serve::Serve;
@@ -31,13 +33,15 @@ use gpui_component::ActiveTheme;
 use gpui_component::input::{Input, InputEvent, InputState};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
 pub const ROUTE: &str = "live";
+
+/// Where the client id lives in `Layout::panels`.
+const CLIENT_KEY: &str = "liveClient";
 
 /// How often `GET /api/live` is polled (the web page polls every 2 s).
 pub const POLL: Duration = Duration::from_millis(1500);
@@ -56,6 +60,9 @@ pub struct Session {
     pub id: i64,
     #[serde(default)]
     pub status: String,
+    /// The client id holding the speaker claim, if any (serve nulls a stale one).
+    #[serde(default)]
+    pub speaker: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -65,6 +72,8 @@ pub struct Turn {
     pub role: String,
     #[serde(default)]
     pub text: String,
+    #[serde(default)]
+    pub played_at: Option<String>,
 }
 
 /// The part of `GET /api/live` the screen uses.
@@ -200,6 +209,63 @@ impl SeqGate {
     }
 }
 
+/// How old this client's claim may get before it is sent again (the web's
+/// `SPEAKER_REFRESH_MS`).
+pub const SPEAKER_REFRESH: Duration = Duration::from_secs(4);
+
+/// Whether this client may say a turn: the conversation is unclaimed, or this
+/// client holds the claim (`liveSpeaker.ts::maySpeak`).
+pub fn may_speak(speaker: Option<&str>, client: &str) -> bool {
+    speaker.is_none_or(|s| s == client)
+}
+
+/// Whether the claim is re-sent now: only while serve names this client as
+/// the speaker, once its last claim is [`SPEAKER_REFRESH`] old.
+pub fn needs_refresh(speaker: Option<&str>, client: &str, since_claim: Option<Duration>) -> bool {
+    speaker == Some(client) && since_claim.is_none_or(|d| d >= SPEAKER_REFRESH)
+}
+
+/// Whether `turn` is one this client would speak now: Naru's, with words, not
+/// yet played, newer than what was on the page when it joined (`cut`), and
+/// while this client may speak.
+pub fn speakable(turn: &Turn, speaker: Option<&str>, client: &str, cut: i64) -> bool {
+    turn.role != "user"
+        && !turn.text.trim().is_empty()
+        && turn.played_at.is_none()
+        && turn.id > cut
+        && may_speak(speaker, client)
+}
+
+/// The next turn to speak: the oldest [`speakable`] one not already `handled`
+/// (taken in hand, now or earlier).
+pub fn next_speak<'a>(
+    turns: &'a [Turn],
+    speaker: Option<&str>,
+    client: &str,
+    cut: i64,
+    handled: &std::collections::HashSet<i64>,
+) -> Option<&'a Turn> {
+    turns
+        .iter()
+        .find(|t| !handled.contains(&t.id) && speakable(t, speaker, client, cut))
+}
+
+/// A fresh client id: `desktop-` and 128 random bits (std's per-process random
+/// hasher keys, so no extra crate).
+pub fn new_client_id() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let part = || {
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u128(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos()),
+        );
+        h.finish()
+    };
+    format!("desktop-{:016x}{:016x}", part(), part())
+}
+
 /// The mic as the app knows it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Mic {
@@ -319,24 +385,7 @@ fn connected(
     stop: &AtomicBool,
 ) -> Result<(), String> {
     use tungstenite::{Error, Message};
-    let host = url
-        .split_once("://")
-        .map_or(url, |(_, rest)| rest)
-        .split('/')
-        .next()
-        .unwrap_or_default();
-    let addr = host
-        .to_socket_addrs()
-        .map_err(|e| format!("{host}: {e}"))?
-        .next()
-        .ok_or_else(|| format!("{host}: no address"))?;
-    let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(3))
-        .map_err(|e| format!("{host}: {e}"))?;
-    stream
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .and_then(|()| stream.set_write_timeout(Some(Duration::from_secs(5))))
-        .map_err(|e| e.to_string())?;
-    let (mut ws, _) = tungstenite::client(url, stream).map_err(|e| e.to_string())?;
+    let mut ws = crate::audio::dial(url)?;
     // Short reads, so intents and `stop` are noticed between frames.
     ws.get_ref()
         .set_read_timeout(Some(Duration::from_millis(100)))
@@ -397,6 +446,20 @@ struct Link {
     _events: Task<()>,
 }
 
+/// The open audio socket and what drains its events.
+struct Audio {
+    session: i64,
+    link: AudioLink,
+    _events: Task<()>,
+}
+
+/// The turn being spoken, as the playback clock reports it.
+pub struct Speaking {
+    pub turn: i64,
+    pub elapsed: f64,
+    pub duration: Option<f64>,
+}
+
 pub struct Live {
     /// Set by [`Main::attach_live`]; without it nothing polls (the headless
     /// tests of the other screens never reach serve).
@@ -408,12 +471,26 @@ pub struct Live {
     turns_session: Option<i64>,
     mic: Mic,
     link: Option<Link>,
+    /// This client's id for the speaker claim (`desktop-<random>`), loaded or
+    /// made on the first join and kept in the layout file.
+    client: Option<String>,
     /// The last poll's failure, cleared by the next good one.
     poll_error: Option<String>,
     /// naru-audio's last `error` event, cleared by its next `state`.
     mic_error: Option<String>,
     /// A typed line is on its way to serve; a second send waits for it.
     sending: bool,
+    /// Joined: capturing and speaking through naru-audio (part B).
+    audio: Option<Audio>,
+    joined: bool,
+    /// Turns up to this id were on the page at join: history, never spoken.
+    join_cut: i64,
+    /// Turns taken in hand to speak (now or earlier).
+    handled: std::collections::HashSet<i64>,
+    /// The turn sounding now, with the playback clock.
+    speaking: Option<Speaking>,
+    last_claim: Option<std::time::Instant>,
+    io_factory: IoFactory,
     /// The last action's failure.
     action_error: Option<String>,
     input: Entity<InputState>,
@@ -439,9 +516,17 @@ impl Live {
             turns_session: None,
             mic: Mic::Connecting,
             link: None,
+            client: None,
             poll_error: None,
             mic_error: None,
             sending: false,
+            audio: None,
+            joined: false,
+            join_cut: 0,
+            handled: Default::default(),
+            speaking: None,
+            last_claim: None,
+            io_factory: Arc::new(crate::devices::open_default),
             action_error: None,
             input,
             scroll: ScrollHandle::new(),
@@ -463,6 +548,56 @@ impl Live {
     /// The turns shown, oldest first.
     pub fn turns(&self) -> &[Turn] {
         &self.turns
+    }
+
+    /// Whether this client has joined the conversation's audio.
+    pub fn joined(&self) -> bool {
+        self.joined
+    }
+
+    /// This client's id for the speaker claim, once joined or tried.
+    pub fn client(&self) -> Option<&str> {
+        self.client.as_deref()
+    }
+
+    /// The turn sounding now.
+    pub fn speaking(&self) -> Option<&Speaking> {
+        self.speaking.as_ref()
+    }
+
+    /// The text of `turn` as the transcript shows it: the words the voice has
+    /// reached while it is sounding, nothing while it waits to be taken in
+    /// hand, all of it otherwise.
+    pub fn shown(&self, turn: &Turn) -> String {
+        if let Some(s) = self.speaking.as_ref().filter(|s| s.turn == turn.id) {
+            let f = caption::fraction(Some(s.elapsed), s.duration, &turn.text);
+            return caption::prefix(&turn.text, caption::length(&turn.text, f));
+        }
+        let speaker = self.live_session().and_then(|s| s.speaker.as_deref());
+        let will_speak = self
+            .client
+            .as_deref()
+            .is_some_and(|c| speakable(turn, speaker, c, self.join_cut));
+        if caption::held(
+            will_speak,
+            self.joined,
+            false,
+            self.handled.contains(&turn.id),
+            false,
+        ) {
+            return String::new();
+        }
+        turn.text.clone()
+    }
+
+    /// The caption line: the newest Naru turn with words, as shown.
+    pub fn caption(&self) -> Option<String> {
+        let turn = self
+            .turns
+            .iter()
+            .rev()
+            .find(|t| t.role != "user" && !t.text.trim().is_empty())?;
+        Some(self.shown(turn))
     }
 
     /// Whether a typed line is awaiting serve's answer.
@@ -566,6 +701,7 @@ impl Main {
                 }
                 live.session = Some(snapshot.session);
                 self.sync_mic_link(cx);
+                self.sync_audio(cx);
                 if stale {
                     self.live_poll_now();
                 }
@@ -614,9 +750,268 @@ impl Main {
             MicEvent::Down => self.live.mic = Mic::Connecting,
             MicEvent::State(mode) => {
                 self.live.mic_error = None;
+                // Un-muting is a press that means "talk to me here".
+                let live = mode == "live";
                 self.live.mic = Mic::Mode(mode);
+                if live && self.live.joined {
+                    self.claim_speaker(cx);
+                }
             }
             MicEvent::Error(why) => self.live.mic_error = Some(why),
+        }
+        cx.notify();
+    }
+
+    /// Replaces how the devices are opened (the tests': no real audio).
+    pub fn set_audio_io(&mut self, factory: IoFactory) {
+        self.live.io_factory = factory;
+    }
+
+    /// This client's id, from the layout file or made now and saved there.
+    fn client_id(&mut self) -> String {
+        if let Some(id) = &self.live.client {
+            return id.clone();
+        }
+        let saved = self
+            .layout
+            .panels
+            .get(CLIENT_KEY)
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let id = saved.unwrap_or_else(|| {
+            let id = new_client_id();
+            self.layout
+                .panels
+                .insert(CLIENT_KEY.to_string(), Value::String(id.clone()));
+            self.save();
+            id
+        });
+        self.live.client = Some(id.clone());
+        id
+    }
+
+    /// Posts `body` to `path` in the background; a failure shows in
+    /// `live-error`, and a poll follows.
+    fn live_fire(&mut self, path: String, body: Value, cx: &mut Context<Self>) {
+        let Some(serve) = self.live.serve.clone() else {
+            return;
+        };
+        let call = cx
+            .background_executor()
+            .spawn(async move { serve.post(&path, &body) });
+        cx.spawn(async move |this, cx| {
+            let answer = call.await;
+            this.update(cx, |m, cx| {
+                if let Err(e) = answer {
+                    m.live.action_error = Some(e);
+                }
+                m.live_poll_now();
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Claims the speaker for this client (`POST /api/live/speaker`).
+    fn claim_speaker(&mut self, cx: &mut Context<Self>) {
+        let client = self.client_id();
+        self.live.last_claim = Some(std::time::Instant::now());
+        self.live_fire("/api/live/speaker".into(), json!({"client": client}), cx);
+    }
+
+    /// Joins the conversation's audio: opens the devices and an audio socket.
+    /// `joined` turns true on naru-audio's `ready`; a device or socket failure
+    /// shows in `live-error` and opens nothing further.
+    pub fn join_live(&mut self, cx: &mut Context<Self>) {
+        let (Some(session), Some(serve)) = (self.live.session_id(), self.live.serve.clone()) else {
+            return;
+        };
+        if self.live.audio.is_some() {
+            return;
+        }
+        self.live.action_error = None;
+        self.client_id();
+        self.live.join_cut = self.live.turns.last().map_or(0, |t| t.id);
+        self.live.handled.clear();
+        // The audio socket's `start` carries a mode, and joining an existing
+        // conversation takes its mode whatever that says. A first socket
+        // without one is `invalid_request`, so with the mode unknown (the
+        // control socket has not reported yet, so the conversation may not
+        // exist) joining waits rather than guess "live" and risk opening a
+        // muted microphone.
+        let Mic::Mode(mode) = self.live.mic.clone() else {
+            self.live.action_error =
+                Some("Not connected to naru-audio yet: try Join again in a moment".to_string());
+            cx.notify();
+            return;
+        };
+        let (tx, mut events) = unbounded::<AudioEvent>();
+        let link = AudioLink::open(
+            ws_url(serve.base()),
+            conversation(session),
+            mode,
+            self.live.io_factory.clone(),
+            tx,
+        );
+        let drain = cx.spawn(async move |this, cx| {
+            while let Some(event) = events.next().await {
+                if this
+                    .update(cx, |m, cx| m.audio_event(session, event, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        self.live.audio = Some(Audio {
+            session,
+            link,
+            _events: drain,
+        });
+        cx.notify();
+    }
+
+    /// Stops the audio and gives the voice back (`POST /api/live/leave`).
+    pub fn leave_live(&mut self, cx: &mut Context<Self>) {
+        if self.live.audio.is_none() {
+            return;
+        }
+        self.stop_audio();
+        self.release_speaker(cx);
+        cx.notify();
+    }
+
+    /// Gives the voice back (`POST /api/live/leave`); harmless when this
+    /// client holds no claim or the session is gone.
+    fn release_speaker(&mut self, cx: &mut Context<Self>) {
+        let client = self.client_id();
+        self.live_fire("/api/live/leave".into(), json!({"client": client}), cx);
+    }
+
+    fn toggle_join(&mut self, cx: &mut Context<Self>) {
+        if self.live.audio.is_some() {
+            self.leave_live(cx);
+        } else {
+            self.join_live(cx);
+        }
+    }
+
+    /// Drops the socket (which cancels any speak and frees the devices).
+    fn stop_audio(&mut self) {
+        self.live.audio = None;
+        self.live.joined = false;
+        self.live.speaking = None;
+    }
+
+    /// Ends the audio when its session is over; while joined keeps the claim
+    /// fresh and speaks what is due.
+    fn sync_audio(&mut self, cx: &mut Context<Self>) {
+        let current = self.live.session_id();
+        if self
+            .live
+            .audio
+            .as_ref()
+            .is_some_and(|a| Some(a.session) != current)
+        {
+            self.stop_audio();
+            // A session that is still there (another one) holds our claim.
+            if current.is_some() {
+                self.release_speaker(cx);
+            }
+        }
+        if !self.live.joined {
+            return;
+        }
+        let client = self.client_id();
+        let speaker = self.live.live_session().and_then(|s| s.speaker.clone());
+        let since = self.live.last_claim.map(|t| t.elapsed());
+        if needs_refresh(speaker.as_deref(), &client, since) {
+            self.claim_speaker(cx);
+        }
+        self.maybe_speak();
+    }
+
+    /// Hands the next due turn to the audio socket, one at a time.
+    fn maybe_speak(&mut self) {
+        let live = &mut self.live;
+        if !live.joined || live.speaking.is_some() {
+            return;
+        }
+        let (Some(audio), Some(client)) = (&live.audio, live.client.clone()) else {
+            return;
+        };
+        let speaker = live
+            .session
+            .as_ref()
+            .and_then(Option::as_ref)
+            .and_then(|s| s.speaker.clone());
+        let Some(turn) = next_speak(
+            &live.turns,
+            speaker.as_deref(),
+            &client,
+            live.join_cut,
+            &live.handled,
+        )
+        .cloned() else {
+            return;
+        };
+        live.handled.insert(turn.id);
+        live.speaking = Some(Speaking {
+            turn: turn.id,
+            elapsed: 0.0,
+            duration: None,
+        });
+        audio.link.speak(turn.id, &turn.text);
+    }
+
+    fn audio_event(&mut self, session: i64, event: AudioEvent, cx: &mut Context<Self>) {
+        if self.live.audio.as_ref().map(|a| a.session) != Some(session) {
+            return;
+        }
+        match event {
+            AudioEvent::Ready => {
+                self.live.joined = true;
+                self.claim_speaker(cx);
+                self.maybe_speak();
+            }
+            AudioEvent::Failed(why) => {
+                self.live.action_error = Some(why);
+                self.stop_audio();
+                self.release_speaker(cx);
+            }
+            AudioEvent::Cancelled(_) => {
+                // Cut short: not marked played; the next due turn goes on.
+                self.live.speaking = None;
+                self.maybe_speak();
+            }
+            AudioEvent::Utterance(text) => {
+                if !text.trim().is_empty() {
+                    self.live_fire("/api/live/utterance".into(), json!({"text": text}), cx);
+                }
+            }
+            AudioEvent::Progress {
+                turn,
+                elapsed,
+                duration,
+            } => {
+                if self.live.speaking.as_ref().is_some_and(|s| s.turn == turn) {
+                    self.live.speaking = Some(Speaking {
+                        turn,
+                        elapsed,
+                        duration,
+                    });
+                }
+            }
+            AudioEvent::Played(turn) => {
+                self.live.speaking = None;
+                self.live_fire(format!("/api/live/turns/{turn}/played"), json!({}), cx);
+                self.maybe_speak();
+            }
+            AudioEvent::Error(why) => {
+                self.live.action_error = Some(why);
+                self.live.speaking = None;
+            }
         }
         cx.notify();
     }
@@ -776,11 +1171,13 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
                     end.update(cx, |m, cx| m.end_live(window, cx)).ok();
                 }),
             )
+            .child(join_switch(main, live, cx))
             .child(mic_switch(main, &live.mic, cx))
         });
     let turns = live.turns.iter().map(|turn| {
         let who = speaker(&turn.role);
-        let label = format!("{who}: {}", turn.text);
+        let shown = live.shown(turn);
+        let label = format!("{who}: {shown}");
         tagged(format!("live-turn-{}", turn.id), label)
             .role(Role::Label)
             .flex()
@@ -792,7 +1189,7 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
                     .text_color(muted)
                     .child(who.to_string()),
             )
-            .child(div().flex_1().min_w(px(0.)).child(turn.text.clone()))
+            .child(div().flex_1().min_w(px(0.)).child(shown))
     });
     Some(
         tagged("live".to_string(), "Live")
@@ -827,6 +1224,18 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
                     .border_color(border)
                     .children(turns),
             )
+            .when_some(
+                live.caption().filter(|_| session.is_some()),
+                |d, caption| {
+                    d.child(
+                        tagged("live-caption".to_string(), caption.clone())
+                            .role(Role::Label)
+                            .px_2()
+                            .text_color(theme.foreground)
+                            .child(caption),
+                    )
+                },
+            )
             .when(session.is_some(), |d| {
                 d.child(
                     div()
@@ -851,6 +1260,34 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
             })
             .into_any_element(),
     )
+}
+
+/// Join / Leave: label `joined` once audio is flowing, else `not joined`.
+fn join_switch(main: &WeakEntity<Main>, live: &Live, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let (hot, border) = (theme.list_active, theme.border);
+    let main = main.clone();
+    let label = if live.joined { "joined" } else { "not joined" };
+    let text = match (live.audio.is_some(), live.joined) {
+        (false, _) => "Join",
+        (true, false) => "Joining… (press to cancel)",
+        (true, true) => "Leave",
+    };
+    tagged("live-join".to_string(), label.to_string())
+        .role(Role::Switch)
+        .px_2()
+        .h(px(24.))
+        .flex()
+        .items_center()
+        .rounded(theme.radius)
+        .border_1()
+        .border_color(border)
+        .hover(move |s| s.bg(hot))
+        .on_click(move |_, _, cx| {
+            main.update(cx, |m, cx| m.toggle_join(cx)).ok();
+        })
+        .child(text)
+        .into_any_element()
 }
 
 /// The mic switch: disabled until naru-audio's first `state`.
@@ -889,6 +1326,7 @@ mod tests {
             id,
             role: "user".into(),
             text: format!("t{id}"),
+            played_at: None,
         }
     }
 
@@ -970,5 +1408,63 @@ mod tests {
         assert_eq!(Mic::Mode("muted".into()).label(), "muted");
         assert_eq!(speaker("user"), "You");
         assert_eq!(speaker("naru"), "Naru");
+    }
+
+    fn said(id: i64, role: &str, text: &str, played: bool) -> Turn {
+        Turn {
+            id,
+            role: role.into(),
+            text: text.into(),
+            played_at: played.then(|| "2026-01-01 00:00:00".into()),
+        }
+    }
+
+    #[test]
+    fn an_unclaimed_conversation_or_ours_may_be_spoken() {
+        assert!(may_speak(None, "me"));
+        assert!(may_speak(Some("me"), "me"));
+        assert!(!may_speak(Some("other"), "me"));
+    }
+
+    #[test]
+    fn the_claim_is_refreshed_only_while_serve_names_this_client_and_it_is_old() {
+        let old = Some(SPEAKER_REFRESH);
+        let fresh = Some(Duration::from_secs(1));
+        assert!(needs_refresh(Some("me"), "me", old));
+        assert!(needs_refresh(Some("me"), "me", None));
+        assert!(!needs_refresh(Some("me"), "me", fresh));
+        assert!(!needs_refresh(Some("other"), "me", old));
+        assert!(!needs_refresh(None, "me", old));
+    }
+
+    #[test]
+    fn speech_picks_the_oldest_due_naru_turn_in_order() {
+        let turns = vec![
+            said(1, "naru", "history", false), // on the page at join
+            said(2, "user", "me talking", false),
+            said(3, "naru", "", false), // a pure action
+            said(4, "naru", "already heard", true),
+            said(5, "naru", "first due", false),
+            said(6, "naru", "second due", false),
+        ];
+        let mut handled = std::collections::HashSet::new();
+        let next = |h: &std::collections::HashSet<i64>, speaker: Option<&str>| {
+            next_speak(&turns, speaker, "me", 1, h).map(|t| t.id)
+        };
+        assert_eq!(next(&handled, None), Some(5));
+        handled.insert(5);
+        assert_eq!(next(&handled, Some("me")), Some(6));
+        handled.insert(6);
+        assert_eq!(next(&handled, None), None);
+        // Another client holds the voice: nothing is due.
+        assert_eq!(next(&Default::default(), Some("other")), None);
+    }
+
+    #[test]
+    fn a_client_id_is_desktop_and_hex_and_differs_each_time() {
+        let (a, b) = (new_client_id(), new_client_id());
+        assert!(a.starts_with("desktop-") && a.len() == 8 + 32, "{a}");
+        assert!(a[8..].chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(a, b);
     }
 }
