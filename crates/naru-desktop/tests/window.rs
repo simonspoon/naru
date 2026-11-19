@@ -1,13 +1,91 @@
-//! Headless (GPUI TestPlatform) check that the main window opens.
+//! Headless (GPUI TestPlatform) checks of the main window.
 
-use gpui::TestAppContext;
+use gpui::{TestAppContext, px};
+use naru_desktop::data::Data;
+use naru_desktop::layout::{FIRST_SCREEN, Layout, Rect};
 
 #[gpui::test]
-fn opens_one_main_window(cx: &mut TestAppContext) {
-    cx.update(|cx| {
+fn opens_one_main_window_on_the_first_screen(cx: &mut TestAppContext) {
+    // The data thread is a real one, outside the test scheduler.
+    cx.executor().allow_parking();
+    let tmp = tempfile::tempdir().unwrap();
+    let (_, main) = cx.update(|cx| {
         gpui_component::init(cx);
-        naru_desktop::open_main(cx).expect("open the main window");
+        naru_desktop::open_main(
+            cx,
+            Data::open(tmp.path().join("naru.db")),
+            tmp.path().join("layout.json"),
+        )
+        .expect("open the main window")
     });
     cx.run_until_parked();
     assert_eq!(cx.windows().len(), 1);
+    // No layout file yet: the first launch ever opens the dashboard.
+    assert_eq!(
+        main.read_with(cx, |m, _| m.layout().screen.clone()),
+        FIRST_SCREEN
+    );
+}
+
+#[gpui::test]
+fn reopens_where_the_saved_layout_left_the_window(cx: &mut TestAppContext) {
+    // The data thread is a real one, outside the test scheduler.
+    cx.executor().allow_parking();
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("desktop").join("layout.json");
+    let saved = Layout {
+        screen: "projects/2".into(),
+        window: Some(Rect {
+            x: 120.,
+            y: 80.,
+            w: 900.,
+            h: 600.,
+        }),
+        ..Layout::default()
+    };
+    saved.save(&path).unwrap();
+    let (window, main) = cx.update(|cx| {
+        gpui_component::init(cx);
+        naru_desktop::open_main(cx, Data::open(tmp.path().join("naru.db")), path.clone())
+            .expect("open the main window")
+    });
+    cx.run_until_parked();
+    let bounds = window
+        .update(cx, |_, window, _| window.window_bounds().get_bounds())
+        .unwrap();
+    assert_eq!(bounds.origin.x, px(120.));
+    assert_eq!(bounds.origin.y, px(80.));
+    assert_eq!(bounds.size.width, px(900.));
+    assert_eq!(bounds.size.height, px(600.));
+    assert_eq!(main.read_with(cx, |m, _| m.layout().clone()), saved);
+}
+
+#[gpui::test]
+fn a_saved_window_that_is_off_every_display_or_tiny_opens_centered(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    cx.update(gpui_component::init);
+    for (x, w) in [(900_000., 900.), (120., 10.)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("layout.json");
+        let saved = Layout {
+            window: Some(Rect {
+                x,
+                y: 80.,
+                w,
+                h: 600.,
+            }),
+            ..Layout::default()
+        };
+        saved.save(&path).unwrap();
+        let (window, _) = cx.update(|cx| {
+            naru_desktop::open_main(cx, Data::open(tmp.path().join("naru.db")), path.clone())
+                .expect("open the main window")
+        });
+        cx.run_until_parked();
+        let bounds = window
+            .update(cx, |_, window, _| window.window_bounds().get_bounds())
+            .unwrap();
+        assert_eq!(bounds.size.width, px(1000.), "x {x} w {w}");
+        assert_ne!(bounds.origin.x, px(x), "x {x} w {w}");
+    }
 }

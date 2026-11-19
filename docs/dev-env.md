@@ -22,6 +22,7 @@ So: no `scripts/install.sh`, no `cargo install`, no `launchctl` on a
 | naru serve | **:7771** | `scripts/dev-env.sh` (after `scripts/build.sh`; naru task 2091) |
 | naru-audio daemon | **:7871** | `scripts/dev-audio.sh` in this repo (naru task 2092); state in `~/.naru-audio-dev` |
 | Mac app | **Naru Beta**, bundle id `com.naru.mac.beta` | naru-mac `build.sh --beta` (naru task 2093), pointed at :7771 |
+| Native desktop app | debug build, serve **:7771** | `scripts/dev-desktop.sh` (naru task 2892, `docs/desktop.md`): the same variables as `dev-env.sh` plus `NARU_SERVE_URL`; a debug build refuses the real data and :7777 by itself |
 | State | `~/.naru-dev` | all of the variables below |
 
 `scripts/dev-env.sh` exports `NARU_HOME`, `NARU_DB`, `NARU_CONFIG_FILE`,

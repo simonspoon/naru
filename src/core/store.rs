@@ -3925,6 +3925,16 @@ impl Store {
             .map(PathBuf::from)
     }
 
+    /// SQLite's `PRAGMA data_version`: a number that changes whenever
+    /// **another** connection commits to this db, and never for this
+    /// connection's own writes. The native app polls it to learn that the
+    /// CLI, the server or an agent changed something (naru task 2892).
+    pub fn data_version(&self) -> Result<i64> {
+        Ok(self
+            .conn
+            .query_row("PRAGMA data_version", [], |r| r.get(0))?)
+    }
+
     // ---- projects ----
 
     pub fn create_project(

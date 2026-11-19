@@ -4052,10 +4052,15 @@ dependencies = [
 name = "naru-desktop"
 version = "0.0.1"
 dependencies = [
+ "futures",
  "gpui-component",
  "gpui-pre",
  "gpui-pre-platform",
  "naru",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "ureq",
 ]
 
 [[package]]

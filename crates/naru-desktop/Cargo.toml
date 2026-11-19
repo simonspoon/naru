@@ -18,6 +18,13 @@ gpui ={ package = "gpui-pre", version = "=0.3.12" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["font-kit", "runtime_shaders"] }
 gpui-component = "=0.10.0"
 naru = { path = "../.." }
+# The rest are already in naru's own tree (or GPUI's) at these versions, with
+# the same features, so the shared lockfile and naru's build do not move.
+futures = "0.3.34"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.150"
+ureq = { version = "3.4.2", default-features = false }
 
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] }
+tempfile = "3.27.0"
