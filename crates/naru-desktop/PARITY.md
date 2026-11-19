@@ -1,0 +1,34 @@
+# Native app parity ledger
+
+One row per web UI route (`frontend/src/App.tsx`, project tabs in
+`frontend/src/lastView.ts`), minus the exemptions below. A row is ticked
+(`[x]`) only when a named live loki check (`scripts/desktop-*-live.sh`) passes
+against the real window on the dev env (docs/desktop.md). **Parity** = every
+row ticked. Plan: `~/.naru/workspace/reports/naru-gpui-native-plan.md`.
+
+Exempt: `#/templates` (hidden gallery), `#/projects` (phone-only page), the
+`custom` project tab (pane layouts, replaced by native movable panels).
+
+| Route | Native screen | Loki check | Task | Status |
+| --- | --- | --- | --- | --- |
+| shell (nav, switcher, theme) | `lib.rs`, `route.rs`, `panels.rs` | `scripts/desktop-live.sh` | 2893 | [x] |
+| `#/projects/<id>` (board) | `board.rs` | `scripts/desktop-board-live.sh` | 2894 | [x] |
+| `#/projects/<id>/tasks/<id>` (task panel) | `board.rs` | `scripts/desktop-board-live.sh` | 2894 | [x] |
+| `#/projects/<id>/create-task` | — | — | 2913 (gap) | [ ] |
+| `#/inbox[/read\|archived]` | `inbox.rs` | `scripts/desktop-inbox-live.sh` (New view + archive; Read/Archived views not driven) | 2895 | [x] |
+| `#/kb[/<note>]` | `kb.rs` | `scripts/desktop-inbox-live.sh` | 2895 | [x] |
+| LiveHub (header, not a route) | `live.rs`, `audio.rs`, `caption.rs` | `scripts/desktop-live-hub-live.sh`, `scripts/desktop-live-audio-live.sh` | 2896 | [x] |
+| live whiteboard | `whiteboard.rs` | `scripts/desktop-live-board-live.sh` | 2896 | [x] |
+| `#/` and `#/cc[/skills-agents\|projects\|sessions]` | `cc.rs` | `scripts/desktop-cc-live.sh` (overview + sessions tabs; skills-agents/projects tabs not driven) | 2897 | [x] |
+| `#/cc/sessions/<id>[/timeline]` | `cc_session.rs` | `scripts/desktop-cc-live.sh` | 2897 | [x] |
+| `#/projects/<id>/dashboard` (project-scoped CC overview) | — | — | 2913 (gap) | [ ] |
+| `#/agent-watcher` | — | — | 2906 | [ ] |
+| `#/ambient` | — | — | 2907 | [ ] |
+| `#/projects/<id>/artifacts` | — | — | 2908 | [ ] |
+| `#/projects/<id>/settings` | — | — | 2909 | [ ] |
+| `#/settings[/<tab>]` | — | — | 2910 | [ ] |
+| `#/library...` (Claude Code items, Scripts) | — | — | 2911 | [ ] |
+| `#/workflows[/<id>]`, `#/projects/<id>/workflows[/<id>]` (list + builder canvas) | — | — | 2912 | [ ] |
+| `#/projects/<id>/files` | — | — | 2899 | [ ] |
+| `#/projects/<id>/git` | — | — | 2899 | [ ] |
+| `#/projects/<id>/terminal`, `#/terminal` | — | — | 2899 | [ ] |
