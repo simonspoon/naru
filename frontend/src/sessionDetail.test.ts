@@ -134,6 +134,7 @@ const thread = (p: Partial<CcSessionThreadStat> = {}): CcSessionThreadStat => ({
   skill: null,
   description: null,
   spawn_depth: null,
+  assigned_project_id: null,
   model: null,
   messages: 0,
   tool_calls: 0,

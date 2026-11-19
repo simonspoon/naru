@@ -4661,6 +4661,13 @@ fn router(state: AppState) -> Router {
         // Model pricing), never something a read can trigger — so it is a
         // POST, on its own route, carrying `require_agent_access`.
         .route("/api/cc/reset", post(reset_cc_index))
+        // Manual project attribution of a session / one subagent run
+        // (naru task 2890). The PUT is a mutation, so it sits inside the
+        // Content-Type gate; both caches key off `cc_stamp`, which it moves.
+        .route(
+            "/api/cc/assignments",
+            get(get_cc_assignments).put(put_cc_assignment),
+        )
         // Project-scoped CC Dashboard: same telemetry, filtered to sessions
         // whose cwd matches this project's local_path. Reads the store only
         // for the project's local_path (like the git tab), so the standard
@@ -16741,6 +16748,45 @@ async fn reset_cc_index(
     Ok(Json(report).into_response())
 }
 
+/// `GET /api/cc/assignments` — every manual project assignment.
+async fn get_cc_assignments(State(state): State<AppState>) -> ApiResult<Response> {
+    let store = state.store.lock().unwrap();
+    Ok(Json(store.cc_assignments(None)?).into_response())
+}
+
+#[derive(Deserialize)]
+struct CcAssignmentBody {
+    session_id: String,
+    /// `None` / `""` = the whole session; otherwise one subagent run.
+    #[serde(default)]
+    agent_id: Option<String>,
+    /// Required, `null` removes the assignment: a missing key must not read
+    /// as a removal.
+    #[serde(deserialize_with = "Option::deserialize")]
+    project_id: Option<i64>,
+}
+
+/// `PUT /api/cc/assignments` — set (or, with a null `project_id`, remove) the
+/// assignment of one session / run; echoes the rows written or removed.
+async fn put_cc_assignment(
+    State(state): State<AppState>,
+    Json(body): Json<CcAssignmentBody>,
+) -> ApiResult<Response> {
+    let agent_id = body.agent_id.unwrap_or_default();
+    let mut store = state.store.lock().unwrap();
+    let rows = match body.project_id {
+        Some(pid) => crate::core::cc::assign_one(&mut store, pid, &body.session_id, &agent_id)?,
+        None => {
+            let removed = store.cc_unassign(Some(&body.session_id), Some(&agent_id), None)?;
+            if removed.is_empty() {
+                return Err(Error::NotFound("no matching assignment".into()).into());
+            }
+            removed
+        }
+    };
+    Ok(Json(rows).into_response())
+}
+
 #[derive(Deserialize)]
 struct CcGraphQuery {
     /// Cap on tool nodes; defaults to `cc::GRAPH_NODE_LIMIT`.
@@ -17293,6 +17339,23 @@ mod tests {
         assert!(require_lan_page_access(&lan_peer(), &remote, 7770, &[]).is_ok());
         let dev = hdrs(Some("127.0.0.1:7770"), Some("http://localhost:5173"));
         assert!(require_lan_page_access(&loopback(), &dev, 7770, &[]).is_ok());
+    }
+
+    /// Task 2890: a PUT without `project_id` is malformed, not a removal; an
+    /// explicit null removes, and removing nothing is `not_found`.
+    #[tokio::test]
+    async fn cc_assignment_put_needs_project_id_and_empty_removal_is_not_found() {
+        assert!(
+            serde_json::from_str::<CcAssignmentBody>(r#"{"session_id":"s"}"#).is_err(),
+            "a missing project_id must not deserialize"
+        );
+        let body: CcAssignmentBody =
+            serde_json::from_str(r#"{"session_id":"s","project_id":null}"#).unwrap();
+        let (_dir, state) = test_state();
+        let err = put_cc_assignment(State(state), Json(body))
+            .await
+            .unwrap_err();
+        assert_eq!(err.status, StatusCode::NOT_FOUND);
     }
 
     // --- Files tab: GET /files and /files/content (mesa task 279) ---------

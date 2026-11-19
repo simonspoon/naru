@@ -3129,6 +3129,16 @@ main {
   }
 }
 
+/* The manual project override on the session detail page. Capped so the
+   longest project name cannot widen a threads-table cell or push the control
+   off a phone-width row (same reasoning as `.inbox-actions select`). */
+.cc-assign-select {
+  max-width: 14rem;
+  font: inherit;
+  font-family: var(--font-sans);
+  padding: 0.1rem 0.3rem;
+}
+
 .cc-hint {
   margin: -0.2rem 0 0.7rem;
   font-size: 0.8rem;

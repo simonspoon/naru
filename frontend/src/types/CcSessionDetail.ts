@@ -22,6 +22,11 @@ export type CcSessionDetail = { session_id: string, cwd: string | null,
  */
 project: string | null, git_branch: string | null, entrypoint: string | null, 
 /**
+ * The project this whole session is manually assigned to
+ * (`cc_session_projects`), `None` = attributed by `cwd`.
+ */
+assigned_project_id: number | null, 
+/**
  * Session span (ISO-8601 UTC), when known.
  */
 start: string | null, end: string | null, duration_minutes: number, used_subagent: boolean, 

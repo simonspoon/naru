@@ -1,5 +1,12 @@
 import { useState } from 'react'
-import { getCcSessionDetail, getLiveSessionBoardHistory, liveTurnInkUrl } from '../api'
+import {
+  getCcSessionDetail,
+  getLiveSessionBoardHistory,
+  listProjects,
+  liveTurnInkUrl,
+  putCcAssignment,
+} from '../api'
+import { AUTO, assignableProjects, assignmentValue, parseAssignmentValue } from '../ccAssign'
 import { ccBackLink, ccTimelineHref, type CcOrigin } from '../ccOrigin'
 import { Donut, Sparkbars } from '../components/charts'
 import { DataTable, Kpi } from '../components/ccTable'
@@ -38,6 +45,7 @@ import {
 import type { CcSessionDetail } from '../types/CcSessionDetail'
 import type { CcSessionThreadStat } from '../types/CcSessionThreadStat'
 import type { LiveBoardHistoryEntry } from '../types/LiveBoardHistoryEntry'
+import type { Project } from '../types/Project'
 import { useLiveContext } from '../liveContext'
 import { useFetch } from '../useFetch'
 
@@ -68,10 +76,11 @@ export function CCSessionDetailView({
   sessionId: string
   origin: CcOrigin
 }) {
-  const { data, error } = useFetch(
+  const { data, error, refetch } = useFetch(
     () => getCcSessionDetail(sessionId),
     `cc-detail:${sessionId}`,
   )
+  const { data: projects } = useFetch(() => listProjects(), 'cc-detail-projects')
   // What the person is looking at (mesa task 888). The whole session id is the
   // identity; the label is what the heading says out loud — the project it ran
   // in, once that has landed, and the short id nobody would read a UUID for.
@@ -112,12 +121,22 @@ export function CCSessionDetailView({
 
       {error && <p className="error">{error}</p>}
       {!data && !error && <p className="muted">Loading…</p>}
-      {data && <Body d={data} origin={origin} />}
+      {data && <Body d={data} origin={origin} projects={projects ?? []} onChanged={refetch} />}
     </div>
   )
 }
 
-function Body({ d, origin }: { d: CcSessionDetail; origin: CcOrigin }) {
+function Body({
+  d,
+  origin,
+  projects,
+  onChanged,
+}: {
+  d: CcSessionDetail
+  origin: CcOrigin
+  projects: Project[]
+  onChanged: () => Promise<void>
+}) {
   const slices = tokenSlices(d.tokens)
   const perMin = tokensPerMinute(d.total_tokens, d.duration_minutes)
   const tools = topTools(d.tools, TOP_TOOLS)
@@ -324,6 +343,22 @@ function Body({ d, origin }: { d: CcSessionDetail; origin: CcOrigin }) {
               render: (t) => <span title={t.description ?? undefined}>{t.description ?? '—'}</span>,
             },
             {
+              key: 'project',
+              label: 'Project',
+              render: (t) =>
+                t.agent_id == null ? (
+                  '—'
+                ) : (
+                  <ProjectSelect
+                    sessionId={d.session_id}
+                    agentId={t.agent_id}
+                    value={t.assigned_project_id}
+                    projects={projects}
+                    onChanged={onChanged}
+                  />
+                ),
+            },
+            {
               key: 'depth',
               label: 'Depth',
               numeric: true,
@@ -374,6 +409,16 @@ function Body({ d, origin }: { d: CcSessionDetail; origin: CcOrigin }) {
           <dd>{d.session_id}</dd>
           <dt>Working dir</dt>
           <dd>{d.cwd ?? '—'}</dd>
+          <dt>Project</dt>
+          <dd>
+            <ProjectSelect
+              sessionId={d.session_id}
+              agentId={null}
+              value={d.assigned_project_id}
+              projects={projects}
+              onChanged={onChanged}
+            />
+          </dd>
           <dt>Branch</dt>
           <dd>{d.git_branch ?? '—'}</dd>
           <dt>Entrypoint</dt>
@@ -389,6 +434,58 @@ function Body({ d, origin }: { d: CcSessionDetail; origin: CcOrigin }) {
           </a>
         </p>
       </section>
+    </>
+  )
+}
+
+// The manual project override for the whole session (`agentId` null) or one
+// subagent run — `PUT /api/cc/assignments`. "auto" removes it, leaving the
+// session attributed by cwd. Project names are person-authored but still go in
+// as text children.
+function ProjectSelect({
+  sessionId,
+  agentId,
+  value,
+  projects,
+  onChanged,
+}: {
+  sessionId: string
+  agentId: string | null
+  value: number | null
+  projects: Project[]
+  onChanged: () => Promise<void>
+}) {
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  const change = async (v: string) => {
+    setBusy(true)
+    setErr(null)
+    try {
+      await putCcAssignment(sessionId, agentId, parseAssignmentValue(v))
+      await onChanged()
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <>
+      <select
+        className="cc-assign-select"
+        aria-label={agentId == null ? 'Project for this session' : 'Project for this subagent run'}
+        value={assignmentValue(value)}
+        disabled={busy}
+        onChange={(e) => void change(e.target.value)}
+      >
+        <option value={AUTO}>auto (cwd)</option>
+        {assignableProjects(projects, value).map((p) => (
+          <option key={p.id} value={String(p.id)}>
+            {p.name}
+          </option>
+        ))}
+      </select>
+      {err && <span className="error">{err}</span>}
     </>
   )
 }

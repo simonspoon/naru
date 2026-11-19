@@ -60,8 +60,8 @@ use super::store::{
     Store,
 };
 use super::types::{
-    CcAgentStat, CcChatAsk, CcChatOption, CcChatQuestion, CcChatTurn, CcChatTurnKind, CcDashboard,
-    CcDayPoint, CcDenialKind, CcErrorCommandStat, CcErrorDenial, CcErrorMessageStat,
+    CcAgentStat, CcAssignment, CcChatAsk, CcChatOption, CcChatQuestion, CcChatTurn, CcChatTurnKind,
+    CcDashboard, CcDayPoint, CcDenialKind, CcErrorCommandStat, CcErrorDenial, CcErrorMessageStat,
     CcErrorToolStat, CcErrorTotals, CcErrors, CcGraphEdge, CcGraphNode, CcGraphNodeKind,
     CcInterval, CcLive, CcLiveSession, CcLiveSubagent, CcModelChange, CcModelStat, CcNodeText,
     CcNodeTextFormat, CcOverview, CcProjectStat, CcRepeat, CcScorecard, CcScorecardRow,
@@ -1845,6 +1845,32 @@ fn collect_inner(
     // Ledger sessions have no cwd; the source label (`headless:<source>` in
     // git_branch) names a project, whose local_path they are attributed to.
     let mut source_paths: HashMap<String, String> = HashMap::new();
+    // Manual assignments (task 2890): each project resolves to its local_path,
+    // which then stands in for the cwd — whole sessions replace `rec.cwd`, a
+    // run replaces its own messages' cwd. A project with no path is ignored.
+    let mut session_paths: HashMap<String, String> = HashMap::new();
+    let mut run_paths: HashMap<(String, String), String> = HashMap::new();
+    let assignments = store.cc_assignments(None)?;
+    if !assignments.is_empty() {
+        let project_paths: HashMap<i64, String> = store
+            .list_projects_all()?
+            .into_iter()
+            .filter_map(|p| Some((p.id, p.local_path?)))
+            .collect();
+        for a in assignments {
+            let Some(path) = project_paths.get(&a.project_id) else {
+                continue;
+            };
+            if a.agent_id.is_empty() {
+                session_paths.insert(a.session_id, path.clone());
+            } else {
+                run_paths.insert((a.session_id, a.agent_id), path.clone());
+            }
+        }
+    }
+    // Sessions kept only because an assigned run matches the project filter:
+    // their rollups and span come from the matching messages alone.
+    let mut run_only: HashSet<String> = HashSet::new();
     for mut rec in store.cc_read_sessions(cutoff)? {
         let ledger = rec.entrypoint.as_deref() == Some(HEADLESS_ENTRYPOINT);
         if ledger && rec.cwd.is_none() {
@@ -1877,10 +1903,26 @@ fn collect_inner(
             });
             rec.cwd = Some(path.clone());
         }
-        if cwd_filter
-            .is_some_and(|paths| !rec.cwd.as_deref().is_some_and(|cwd| paths.contains(&cwd)))
+        if let Some(path) = session_paths.get(&rec.session_id) {
+            rec.cwd = Some(path.clone());
+        }
+        let mut via_run = false;
+        if let Some(paths) = cwd_filter
+            && !rec.cwd.as_deref().is_some_and(|cwd| paths.contains(&cwd))
         {
-            continue;
+            via_run = run_paths
+                .iter()
+                .any(|((sid, _), p)| *sid == rec.session_id && paths.contains(&p.as_str()));
+            if !via_run {
+                continue;
+            }
+        }
+        // Any assigned run under a project filter: some of the session's
+        // messages are excluded or included on their own, so its span is the
+        // included messages' too.
+        via_run |= cwd_filter.is_some() && run_paths.keys().any(|(sid, _)| *sid == rec.session_id);
+        if via_run {
+            run_only.insert(rec.session_id.clone());
         }
         let headless = ledger && !transcript_sessions.contains(&rec.session_id);
         let s = agg.sessions.entry(rec.session_id).or_default();
@@ -1890,7 +1932,9 @@ fn collect_inner(
         s.entrypoint = rec.entrypoint;
         s.main_agent = rec.main_agent;
         s.sidechain = rec.used_subagent;
-        if let (Some(start), Some(end)) = (rec.start_ts, rec.end_ts) {
+        if via_run {
+            // Span comes from the included messages (message loop below).
+        } else if let (Some(start), Some(end)) = (rec.start_ts, rec.end_ts) {
             // Windowed duration = the stored span clamped to the window
             // (`max(start, cutoff) .. end`); `all` = the full span.
             let start = cutoff.map_or(start, |c| start.max(c));
@@ -1935,6 +1979,32 @@ fn collect_inner(
         let Some(s) = agg.sessions.get_mut(&m.session_id) else {
             continue;
         };
+        // A run assigned to a project carries that project's path instead of
+        // the session's cwd.
+        let cwd = match m.agent_id.as_ref() {
+            Some(a) => run_paths
+                .get(&(m.session_id.clone(), a.clone()))
+                .cloned()
+                .or_else(|| s.cwd.clone()),
+            None => s.cwd.clone(),
+        };
+        if let Some(paths) = cwd_filter
+            && !cwd.as_deref().is_some_and(|c| paths.contains(&c))
+        {
+            continue;
+        }
+        if run_only.contains(&m.session_id) {
+            if s.has_ts {
+                s.start_ts = s.start_ts.min(m.ts);
+                s.end_ts = s.end_ts.max(m.ts);
+            } else {
+                s.has_ts = true;
+                s.start_ts = m.ts;
+                s.end_ts = m.ts;
+            }
+            s.start_str = fmt_ts(s.start_ts);
+            s.end_str = fmt_ts(s.end_ts);
+        }
         // A row with tokens but no price row and no reported cost counted
         // $0: name its model rather than under-report silently.
         let tokens =
@@ -1946,7 +2016,6 @@ fn collect_inner(
         s.messages += 1;
         s.tokens.add(&usage);
         s.cost += cost;
-        let cwd = s.cwd.clone();
         let headless = s.headless;
 
         let d = agg.days.entry(fmt_date(m.ts)).or_default();
@@ -1988,9 +2057,25 @@ fn collect_inner(
         }
     }
 
+    if cwd_filter.is_some() {
+        // A session kept only through its runs with none in the window.
+        agg.sessions
+            .retain(|id, s| !run_only.contains(id) || s.messages > 0);
+    }
     for t in store.cc_read_tool_calls(cutoff)? {
-        if cwd_filter.is_some() && !agg.sessions.contains_key(&t.session_id) {
-            continue;
+        if let Some(paths) = cwd_filter {
+            let Some(s) = agg.sessions.get(&t.session_id) else {
+                continue;
+            };
+            let cwd = t
+                .agent_id
+                .as_ref()
+                .and_then(|a| run_paths.get(&(t.session_id.clone(), a.clone())))
+                .map(String::as_str)
+                .or(s.cwd.as_deref());
+            if !cwd.is_some_and(|c| paths.contains(&c)) {
+                continue;
+            }
         }
         let g = agg.tools.entry((t.name, t.caller)).or_default();
         g.calls += 1;
@@ -3477,9 +3562,15 @@ pub fn session_graph(
         cost += t.cost;
     }
 
+    let assigned = store
+        .cc_session_assignments(session_id)?
+        .into_iter()
+        .find(|a| a.agent_id.is_empty())
+        .map(|a| a.project_id);
     Ok(Some(CcSessionGraph {
         session_id: session_id.to_string(),
-        project: sess.cwd.as_deref().map(short_project),
+        project: assigned_project_label(store, assigned)
+            .or_else(|| sess.cwd.as_deref().map(short_project)),
         cwd: sess.cwd,
         git_branch: sess.git_branch,
         start: sess.start_ts.map(fmt_ts),
@@ -3494,6 +3585,77 @@ pub fn session_graph(
         omitted_responses,
         omitted_prompts,
     }))
+}
+
+/// The short label of the project a session is manually assigned to — its
+/// `local_path`'s last component, like [`short_project`] of a cwd. `None` when
+/// unassigned or the project has no path.
+fn assigned_project_label(store: &Store, project_id: Option<i64>) -> Option<String> {
+    let p = store.get_project(project_id?).ok()?;
+    p.local_path.as_deref().map(short_project)
+}
+
+// ---- manual project assignment (`naru cc assign`, task 2890) ----
+
+/// Assigns one session (`agent_id = ""`) or one subagent run to `project_id`.
+/// An unknown session / run is `not_found`.
+pub fn assign_one(
+    store: &mut Store,
+    project_id: i64,
+    session_id: &str,
+    agent_id: &str,
+) -> Result<Vec<CcAssignment>> {
+    if !store.cc_target_exists(session_id, agent_id)? {
+        return Err(Error::NotFound(if agent_id.is_empty() {
+            format!("no ingested session {session_id}")
+        } else {
+            format!("no subagent run {agent_id} in session {session_id}")
+        }));
+    }
+    store.cc_assign(
+        project_id,
+        &[(session_id.to_string(), agent_id.to_string())],
+    )
+}
+
+/// Assigns, in one transaction, every subagent run whose description contains
+/// `text` and every session whose first prompt does (both ASCII
+/// case-insensitive), bounded by `since`/`until` on the run's / session's
+/// start (the scorecard's bound syntax). No match is `not_found`.
+pub fn assign_matching(
+    store: &mut Store,
+    project_id: i64,
+    text: &str,
+    since: Option<&str>,
+    until: Option<&str>,
+) -> Result<Vec<CcAssignment>> {
+    if text.trim().is_empty() {
+        return Err(Error::Validation("--match text must not be empty".into()));
+    }
+    let since_ts = since
+        .map(|s| parse_scorecard_bound("since", s))
+        .transpose()?;
+    let until_ts = until
+        .map(|s| parse_scorecard_bound("until", s))
+        .transpose()?;
+    let targets: Vec<(String, String)> = store
+        .cc_match_candidates(text)?
+        .into_iter()
+        .filter(|c| {
+            if since_ts.is_none() && until_ts.is_none() {
+                return true;
+            }
+            c.start_ts
+                .is_some_and(|t| since_ts.is_none_or(|s| t >= s) && until_ts.is_none_or(|u| t < u))
+        })
+        .map(|c| (c.session_id, c.agent_id))
+        .collect();
+    if targets.is_empty() {
+        return Err(Error::NotFound(format!(
+            "no subagent run description or session prompt matches {text:?}"
+        )));
+    }
+    store.cc_assign(project_id, &targets)
 }
 
 // ---- session detail (`mesa cc session`, `GET /api/cc/sessions/{id}`) ----
@@ -3576,6 +3738,11 @@ pub fn session_detail(store: &Store, session_id: &str) -> Result<Option<CcSessio
     let tool_calls = store.cc_session_tool_calls(session_id)?;
     let runs = store.cc_session_agent_runs(session_id)?;
     let live_session_id = store.cc_live_session_link(session_id)?;
+    let assignments = store.cc_session_assignments(session_id)?;
+    let assigned_project_id = assignments
+        .iter()
+        .find(|a| a.agent_id.is_empty())
+        .map(|a| a.project_id);
     let live_board_count = match live_session_id {
         Some(id) => Some(store.count_live_boards(id)?),
         None => None,
@@ -3672,6 +3839,12 @@ pub fn session_detail(store: &Store, session_id: &str) -> Result<Option<CcSessio
             skill: run.and_then(|r| r.skill.clone()),
             description: run.and_then(|r| r.description.clone()),
             spawn_depth: run.and_then(|r| r.spawn_depth),
+            assigned_project_id: agent_id.and_then(|a| {
+                assignments
+                    .iter()
+                    .find(|x| x.agent_id == a)
+                    .map(|x| x.project_id)
+            }),
             model: t.and_then(|t| top_model(&t.models)),
             messages: t.map_or(0, |t| t.messages),
             tool_calls: t.map_or(0, |t| t.tool_calls),
@@ -3752,7 +3925,9 @@ pub fn session_detail(store: &Store, session_id: &str) -> Result<Option<CcSessio
 
     Ok(Some(CcSessionDetail {
         session_id: session_id.to_string(),
-        project: sess.cwd.as_deref().map(short_project),
+        project: assigned_project_label(store, assigned_project_id)
+            .or_else(|| sess.cwd.as_deref().map(short_project)),
+        assigned_project_id,
         cwd: sess.cwd,
         git_branch: sess.git_branch,
         entrypoint: sess.entrypoint,
@@ -6228,6 +6403,182 @@ mod tests {
         let no_match = collect_for_project(&store, "all", &["/nope"]).unwrap();
         assert_eq!(no_match.overview.sessions, 0);
         assert!(no_match.sessions.is_empty());
+    }
+
+    /// Task 2890 fixture: session `s1` in `/w/live` (main thread 100 input,
+    /// run `ag1` 10 input + a Read call) and `s2` in `/w/other` (1 input),
+    /// plus projects `game` (`/w/game`) and `pathless`.
+    fn assignment_fixture() -> (Store, i64, i64, tempfile::TempDir) {
+        use crate::core::store::CcFileBatch;
+        let tmp = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&tmp.path().join("mesa.db")).unwrap();
+        let game = store
+            .create_project("game", None, None, Some("/w/game"), None)
+            .unwrap();
+        let pathless = store
+            .create_project("pathless", None, None, None, None)
+            .unwrap();
+        let sess = |id: &str, cwd: &str| CcSessionUpsert {
+            session_id: id.into(),
+            cwd: Some(cwd.into()),
+            git_branch: None,
+            entrypoint: None,
+            used_subagent: false,
+            start_ts: Some(1_000),
+            end_ts: Some(9_000),
+            main_agent: None,
+        };
+        let msg = |uuid: &str, sid: &str, agent: Option<&str>, ts: i64, input: i64| CcMessageRow {
+            uuid: uuid.into(),
+            message_id: None,
+            session_id: sid.into(),
+            agent_id: agent.map(str::to_string),
+            ts,
+            model: "claude-opus-4-8".into(),
+            input_tokens: input,
+            output_tokens: 0,
+            cache_read_tokens: 0,
+            cache_creation_tokens: 0,
+            cache_creation_1h_tokens: None,
+            skill: None,
+            agent: None,
+            preview: None,
+            cost_micro_usd: None,
+        };
+        let batch = CcFileBatch {
+            sessions: vec![sess("s1", "/w/live"), sess("s2", "/w/other")],
+            agent_runs: vec![CcAgentRunUpsert {
+                session_id: "s1".into(),
+                agent_id: "ag1".into(),
+                agent: None,
+                skill: None,
+                tool_use_id: None,
+                description: Some("Game stint 1 overnight".into()),
+                spawn_depth: None,
+                parent_agent_id: None,
+            }],
+            messages: vec![
+                msg("m1", "s1", None, 1_000, 100),
+                msg("m2", "s1", Some("ag1"), 5_000, 10),
+                msg("m3", "s1", Some("ag1"), 6_000, 20),
+                msg("m4", "s2", None, 2_000, 1),
+            ],
+            tool_calls: vec![CcToolCallRow {
+                tool_use_id: "t1".into(),
+                message_uuid: "m2".into(),
+                session_id: "s1".into(),
+                agent_id: Some("ag1".into()),
+                name: "Read".into(),
+                caller: None,
+                ts: 5_000,
+                target: None,
+            }],
+            ..Default::default()
+        };
+        let cursor = CcFileCursor {
+            mtime: 1,
+            size: 1,
+            byte_offset: 1,
+        };
+        store.cc_ingest_file("/t/a.jsonl", &cursor, &batch).unwrap();
+        (store, game.id, pathless.id, tmp)
+    }
+
+    #[test]
+    fn a_run_assignment_moves_only_that_runs_usage_to_the_project() {
+        let (mut store, game, _, _tmp) = assignment_fixture();
+        let before = collect(&store, "all").unwrap();
+        store
+            .cc_assign(game, &[("s1".into(), "ag1".into())])
+            .unwrap();
+        let after = collect(&store, "all").unwrap();
+        // Global totals are untouched; only the projects breakdown moves.
+        assert_eq!(after.overview.total_tokens, before.overview.total_tokens);
+        assert_eq!(after.overview.messages, before.overview.messages);
+        assert_eq!(after.overview.est_cost_usd, before.overview.est_cost_usd);
+        assert_eq!(after.overview.sessions, before.overview.sessions);
+        assert_eq!(after.tools[0].calls, 1);
+        let tokens_of = |d: &CcDashboard, path: &str| {
+            d.projects
+                .iter()
+                .find(|p| p.path == path)
+                .map_or(0, |p| p.total_tokens)
+        };
+        assert_eq!(tokens_of(&after, "/w/game"), 30);
+        assert_eq!(tokens_of(&after, "/w/live"), 100);
+
+        // The assigned project sees exactly the run, with a span from it.
+        let g = collect_for_project(&store, "all", &["/w/game"]).unwrap();
+        assert_eq!(g.overview.total_tokens, 30);
+        assert_eq!(g.overview.messages, 2);
+        assert_eq!(g.sessions.len(), 1);
+        assert_eq!(g.sessions[0].session_id, "s1");
+        assert_eq!(g.sessions[0].start, fmt_ts(5_000));
+        assert_eq!(g.sessions[0].end, fmt_ts(6_000));
+        assert_eq!(g.sessions[0].tool_calls, 1);
+        assert_eq!(g.tools[0].calls, 1);
+
+        // The session's own project loses exactly that run, and its span
+        // shrinks to the messages it kept (only m1, at 1000).
+        let l = collect_for_project(&store, "all", &["/w/live"]).unwrap();
+        assert_eq!(l.overview.total_tokens, 100);
+        assert_eq!(l.overview.messages, 1);
+        assert!(l.tools.is_empty());
+        assert_eq!(l.sessions[0].start, fmt_ts(1_000));
+        assert_eq!(l.sessions[0].end, fmt_ts(1_000));
+    }
+
+    #[test]
+    fn a_whole_session_assignment_replaces_its_cwd() {
+        let (mut store, game, _, _tmp) = assignment_fixture();
+        store
+            .cc_assign(game, &[("s1".into(), String::new())])
+            .unwrap();
+        let g = collect_for_project(&store, "all", &["/w/game"]).unwrap();
+        assert_eq!(g.overview.total_tokens, 130);
+        assert_eq!(g.sessions[0].project.as_deref(), Some("game"));
+        let l = collect_for_project(&store, "all", &["/w/live"]).unwrap();
+        assert_eq!(l.overview.sessions, 0);
+        assert_eq!(collect(&store, "all").unwrap().overview.total_tokens, 131);
+        let d = session_detail(&store, "s1").unwrap().unwrap();
+        assert_eq!(d.assigned_project_id, Some(game));
+        assert_eq!(d.project.as_deref(), Some("game"));
+        assert!(d.agents[0].assigned_project_id.is_none());
+    }
+
+    #[test]
+    fn an_assignment_to_a_project_without_a_path_is_ignored() {
+        let (mut store, _, pathless, _tmp) = assignment_fixture();
+        store
+            .cc_assign(pathless, &[("s1".into(), "ag1".into())])
+            .unwrap();
+        let l = collect_for_project(&store, "all", &["/w/live"]).unwrap();
+        assert_eq!(l.overview.total_tokens, 130);
+        let d = session_detail(&store, "s1").unwrap().unwrap();
+        assert_eq!(d.agents[0].assigned_project_id, Some(pathless));
+    }
+
+    #[test]
+    fn assign_matching_picks_runs_by_description_and_bounds_by_start() {
+        let (mut store, game, _, _tmp) = assignment_fixture();
+        assert!(matches!(
+            assign_matching(&mut store, game, "  ", None, None),
+            Err(Error::Validation(_))
+        ));
+        let hit = assign_matching(&mut store, game, "GAME STINT", None, None).unwrap();
+        assert_eq!(hit.len(), 1);
+        assert_eq!(hit[0].agent_id, "ag1");
+        assert_eq!(
+            hit[0].description.as_deref(),
+            Some("Game stint 1 overnight")
+        );
+        // The run starts at unix 5000 (1970-01-01): bounded out by --since.
+        let err = assign_matching(&mut store, game, "game stint", Some("1971-01-01"), None);
+        assert!(matches!(err, Err(Error::NotFound(_))));
+        assert!(matches!(
+            assign_one(&mut store, game, "nope", ""),
+            Err(Error::NotFound(_))
+        ));
     }
 
     #[test]

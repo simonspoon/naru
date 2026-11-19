@@ -1132,6 +1132,46 @@ project's current `local_path` is `validation`; removing a path it does not
 hold is `not_found`. There is deliberately **no HTTP route** — the field is
 already visible on both surfaces, and nothing in the web UI edits it.
 
+### Manual project assignment (naru task 2890)
+
+A session that ran somewhere else (the live agent works in `~/.naru/workspace`)
+cannot match any project by `cwd`, and the subagent runs *inside* it are the
+usual thing worth counting. A person can override the rule by hand, at the
+granularity `(session_id, agent_id)`: `agent_id = ''` is the whole session,
+anything else one subagent run. The table is `cc_session_projects`
+(migration index 113, `user_version` 114), with no foreign key to `cc_sessions`
+and **not cleared by `cc reset`**: it is a decision, not telemetry, so a
+re-ingest re-attaches it. `Store::cc_stamp` folds in its count, newest rowid
+and project ids, so every add, replace and removal re-keys the dashboard caches.
+
+```bash
+naru cc assign <PROJECT> <SESSION_ID> [--agent <AGENT_ID>]
+naru cc assign <PROJECT> --match <TEXT> [--since <T>] [--until <T>]
+naru cc unassign <SESSION_ID> [--agent <AGENT_ID>]   # or: --project <P>
+naru cc assignments [--project <P>]                  # bare array
+```
+
+`--match` takes every run whose `description` contains the text and every
+session whose first prompt does (ASCII case-insensitive), bounded by the
+scorecard's `--since`/`--until` on the run's start (its earliest message) or
+the session's start; one transaction. `assign` prints the rows written
+`{session_id, agent_id, project_id, assigned_at, description?}`; an unknown
+session or run, or no match, is `not_found`. `GET /api/cc/assignments` lists
+them and `PUT /api/cc/assignments` takes `{session_id, agent_id?, project_id}`
+(a null `project_id` removes). The session detail page has a Project select for
+the session and one per subagent row.
+
+At read time (`collect_inner`) an assignment's project resolves to its
+`local_path` (an assignment to a project with none is ignored) and stands in
+for the cwd, like the headless ledger's source: a whole-session assignment
+replaces the session's cwd; a run assignment gives that run's messages and
+tool calls the project's path. The `projects` breakdown buckets each message by
+that effective cwd, and a project-scoped view keeps a session if its own cwd
+matches **or** any assigned run does, then filters each message and tool call
+by its own effective cwd. A session kept only through runs takes its span from
+those messages. Unfiltered totals never change; only the project breakdown
+moves.
+
 ## Subscription usage (the one network read)
 
 `mesa cc usage` / `GET /api/cc/usage` shows live **plan-limit utilization** (the

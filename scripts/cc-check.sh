@@ -1680,4 +1680,45 @@ MESA_CC_PROJECTS_DIR="$TMP/hl-empty" MESA_DB="$HL_DB" "$BIN" cc reset >/dev/null
 hl_check || fail "headless totals changed across cc reset"
 echo "cc ledger ok"
 
+# Manual project assignment (naru task 2890): assign a run and a session by id
+# and by --match, list, survive `cc reset`, unassign, and the error shapes.
+AS_DB="$TMP/assign.db"
+mkdir -p "$TMP/assign-proj" "$TMP/as-tree/-as/q/subagents"
+cat > "$TMP/as-tree/-as/q.jsonl" <<'JSONL'
+{"type":"user","uuid":"p1","sessionId":"aq","timestamp":"2026-06-15T01:00:00.000Z","cwd":"/home/me/elsewhere","message":{"role":"user","content":"hi there"}}
+{"type":"assistant","uuid":"a1","sessionId":"aq","timestamp":"2026-06-15T01:05:00.000Z","cwd":"/home/me/elsewhere","message":{"model":"claude-opus-4-8","usage":{"input_tokens":1,"output_tokens":2,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}
+JSONL
+cat > "$TMP/as-tree/-as/q/subagents/x.jsonl" <<'JSONL'
+{"type":"assistant","uuid":"a2","isSidechain":true,"sessionId":"aq","agentId":"x1","timestamp":"2026-06-15T01:10:00.000Z","message":{"model":"claude-haiku-4-5","usage":{"input_tokens":10,"output_tokens":20,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}
+JSONL
+echo '{"agentType":"Explore","description":"look around","spawnDepth":1}' > "$TMP/as-tree/-as/q/subagents/x.meta.json"
+export MESA_CC_PROJECTS_DIR="$TMP/as-tree"
+MESA_DB="$AS_DB" "$BIN" project create assignproj --no-git --path "$TMP/assign-proj" >/dev/null
+MESA_DB="$AS_DB" "$BIN" cc assign assignproj aq --agent x1 | python3 -c '
+import json,sys
+r=json.load(sys.stdin)
+assert len(r)==1 and r[0]["session_id"]=="aq" and r[0]["agent_id"]=="x1", r
+assert r[0]["description"]=="look around", r
+' || fail "cc assign run"
+MESA_DB="$AS_DB" "$BIN" cc assign assignproj --match 'HI' | python3 -c '
+import json,sys
+r=json.load(sys.stdin)
+assert [(x["session_id"],x["agent_id"]) for x in r]==[("aq","")], r
+' || fail "cc assign --match"
+MESA_DB="$AS_DB" "$BIN" cc assign assignproj nope >/dev/null 2>"$TMP/as.err" && fail "assign unknown session should fail"
+grep -q '"not_found"' "$TMP/as.err" || fail "assign unknown session expected not_found"
+MESA_DB="$AS_DB" "$BIN" cc assign assignproj >/dev/null 2>"$TMP/as.err" && fail "assign without session or --match should fail"
+MESA_DB="$AS_DB" "$BIN" cc reset >/dev/null
+MESA_DB="$AS_DB" "$BIN" cc assignments --project assignproj | python3 -c '
+import json,sys
+assert len(json.load(sys.stdin))==2
+' || fail "assignments should survive cc reset"
+MESA_DB="$AS_DB" "$BIN" cc unassign aq --agent x1 | python3 -c '
+import json,sys
+assert len(json.load(sys.stdin))==1
+' || fail "cc unassign"
+MESA_DB="$AS_DB" "$BIN" cc unassign aq --agent x1 >/dev/null 2>"$TMP/as.err" && fail "second unassign should fail"
+grep -q '"not_found"' "$TMP/as.err" || fail "second unassign expected not_found"
+echo "cc assign ok"
+
 echo "ok: cc-check passed"

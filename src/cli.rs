@@ -5083,6 +5083,65 @@ EXAMPLES
         #[arg(long, value_name = "NAME")]
         agent: Option<String>,
     },
+    /// Attribute a session, or one subagent run, to a project by hand
+    ///
+    /// By default a session counts toward the project whose `local_path` (or
+    /// `previous_paths`) equals its cwd. This overrides that, for a whole
+    /// session (`SESSION_ID`), one subagent run inside it (`SESSION_ID
+    /// --agent <ID>`), or in bulk (`--match <TEXT>`: every run whose
+    /// description, and every session whose first prompt, contains the text,
+    /// case-insensitively). Prints the assignments written. Survives
+    /// `cc reset`. See docs/cc-dashboard.md "Manual project assignment".
+    #[command(after_help = "\
+EXAMPLES
+  naru cc assign 71 0d00b524-1234 --agent a1b2c3
+  naru cc assign mygame --match 'Game stint' --since 2026-11-01")]
+    Assign {
+        /// Project id or name
+        project: String,
+        /// The session to assign (omit with --match)
+        #[arg(conflicts_with = "match_text", required_unless_present = "match_text")]
+        session_id: Option<String>,
+        /// One subagent run of that session (default: the whole session)
+        #[arg(long, value_name = "AGENT_ID", requires = "session_id")]
+        agent: Option<String>,
+        /// Assign every run description / session first prompt containing this
+        #[arg(long = "match", value_name = "TEXT")]
+        match_text: Option<String>,
+        /// With --match: only runs/sessions that started on/after this
+        /// (YYYY-MM-DD or a full timestamp, UTC)
+        #[arg(long, value_name = "DATE", requires = "match_text")]
+        since: Option<String>,
+        /// With --match: only runs/sessions that started before this
+        #[arg(long, value_name = "DATE", requires = "match_text")]
+        until: Option<String>,
+    },
+    /// Remove manual project assignments; echoes the removed rows
+    ///
+    /// `SESSION_ID` alone removes that session's assignments (whole session and
+    /// runs); `--agent <ID>` narrows to one run (`--agent ''` = the whole-session
+    /// one only); `--project` removes every assignment to that project.
+    #[command(after_help = "\
+EXAMPLES
+  naru cc unassign 0d00b524-1234 --agent a1b2c3
+  naru cc unassign --project 71")]
+    Unassign {
+        /// The session (omit with --project)
+        #[arg(required_unless_present = "project")]
+        session_id: Option<String>,
+        /// One run of that session
+        #[arg(long, value_name = "AGENT_ID", requires = "session_id")]
+        agent: Option<String>,
+        /// Every assignment to this project (id or name)
+        #[arg(long, value_name = "PROJECT")]
+        project: Option<String>,
+    },
+    /// List manual project assignments (a bare array)
+    Assignments {
+        /// Only this project (id or name)
+        #[arg(long, value_name = "PROJECT")]
+        project: Option<String>,
+    },
     /// Print one row per model-router decision, joined to the session it started
     ///
     /// One JSON object `{rows, decisions, joined, since, until}`. Each row is a
@@ -7472,6 +7531,54 @@ fn run_cc(cmd: CcCmd) -> Result<()> {
                 until.as_deref(),
                 agent.as_deref(),
             )?)
+        }
+        CcCmd::Assign {
+            project,
+            session_id,
+            agent,
+            match_text,
+            since,
+            until,
+        } => {
+            let mut store = Store::open_default()?;
+            crate::core::cc::sync(&mut store, false)?;
+            let pid = resolve_project(&store, &project)?;
+            let written = match (match_text, session_id) {
+                (Some(text), _) => crate::core::cc::assign_matching(
+                    &mut store,
+                    pid,
+                    &text,
+                    since.as_deref(),
+                    until.as_deref(),
+                )?,
+                (None, Some(sid)) => crate::core::cc::assign_one(
+                    &mut store,
+                    pid,
+                    &sid,
+                    agent.as_deref().unwrap_or(""),
+                )?,
+                // clap guarantees one of the two.
+                (None, None) => unreachable!("clap requires a session id or --match"),
+            };
+            print_json(&written)
+        }
+        CcCmd::Unassign {
+            session_id,
+            agent,
+            project,
+        } => {
+            let mut store = Store::open_default()?;
+            let pid = resolve_project_opt(&store, project.as_deref())?;
+            let removed = store.cc_unassign(session_id.as_deref(), agent.as_deref(), pid)?;
+            if removed.is_empty() {
+                return Err(Error::NotFound("no matching assignment".into()));
+            }
+            print_json(&removed)
+        }
+        CcCmd::Assignments { project } => {
+            let store = Store::open_default()?;
+            let pid = resolve_project_opt(&store, project.as_deref())?;
+            print_json(&store.cc_assignments(pid)?)
         }
         CcCmd::Router { since, until } => {
             let mut store = Store::open_default()?;

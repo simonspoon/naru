@@ -10,16 +10,16 @@ use super::files;
 use super::live;
 use super::phone::PhonePrompt;
 use super::types::{
-    AgentQuestion, ArchiveOutcome, Artifact, Attachment, DiffStat, GitCommit, InboxItem, InboxKind,
-    LibraryItem, LibraryKind, LibraryScope, LibraryVersion, LiveAction, LiveBoard, LiveBoardKind,
-    LiveBoardSummary, LiveContext, LiveMemoryHit, LiveNotebookEntry, LiveNotice, LiveResult,
-    LiveRole, LiveSession, LiveStatus, LiveSummary, LiveTurn, LiveWindow, Priority, Project,
-    ProjectCounts, RetroFinding, RetroRun, RetroStatus, RunProfile, Script, ScriptArg,
-    ScriptArgKind, ScriptRunRecord, ScriptRunStatus, Status, Task, TaskDigestEntry, TaskEvent,
-    TaskNote, TaskReceipt, Workflow, WorkflowBranch, WorkflowEdge, WorkflowEdgeKind, WorkflowGate,
-    WorkflowGateStatus, WorkflowLogEntry, WorkflowNode, WorkflowNodeKind, WorkflowRun,
-    WorkflowRunStatus, WorkflowStep, WorkflowStepStatus, WorkflowTrigger, WorkflowType,
-    WorkflowView, is_valid_artifact_content_type, task_name,
+    AgentQuestion, ArchiveOutcome, Artifact, Attachment, CcAssignment, DiffStat, GitCommit,
+    InboxItem, InboxKind, LibraryItem, LibraryKind, LibraryScope, LibraryVersion, LiveAction,
+    LiveBoard, LiveBoardKind, LiveBoardSummary, LiveContext, LiveMemoryHit, LiveNotebookEntry,
+    LiveNotice, LiveResult, LiveRole, LiveSession, LiveStatus, LiveSummary, LiveTurn, LiveWindow,
+    Priority, Project, ProjectCounts, RetroFinding, RetroRun, RetroStatus, RunProfile, Script,
+    ScriptArg, ScriptArgKind, ScriptRunRecord, ScriptRunStatus, Status, Task, TaskDigestEntry,
+    TaskEvent, TaskNote, TaskReceipt, Workflow, WorkflowBranch, WorkflowEdge, WorkflowEdgeKind,
+    WorkflowGate, WorkflowGateStatus, WorkflowLogEntry, WorkflowNode, WorkflowNodeKind,
+    WorkflowRun, WorkflowRunStatus, WorkflowStep, WorkflowStepStatus, WorkflowTrigger,
+    WorkflowType, WorkflowView, is_valid_artifact_content_type, task_name,
 };
 use super::types::{
     WorkflowBuiltinAction, WorkflowBuiltinUpdate, WorkflowRevision, WorkflowSnapEdge,
@@ -1655,6 +1655,20 @@ const MIGRATIONS: &[&str] = &[
     // `normalize_all_workflow_join_inputs`, run by `migrate` right after this
     // entry (each join's incoming edges named an input, in edge-id order).
     "SELECT 'task 2882: join input normalisation';",
+    // Naru task 2890: a person's manual attribution of Claude Code telemetry
+    // to a project (`cc_session_projects`). `agent_id = ''` is the whole
+    // session; otherwise one subagent run. No FK to `cc_sessions`: it is a
+    // decision, so `cc_reset` leaves it alone and a re-ingest re-attaches it.
+    // `id` is AUTOINCREMENT so every write takes a never-reused id, which
+    // `cc_stamp` reads off `sqlite_sequence`.
+    "CREATE TABLE cc_session_projects ( \
+       id INTEGER PRIMARY KEY AUTOINCREMENT, \
+       session_id TEXT NOT NULL, \
+       agent_id TEXT NOT NULL DEFAULT '', \
+       project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, \
+       assigned_at TEXT NOT NULL DEFAULT (datetime('now')), \
+       UNIQUE (session_id, agent_id) \
+     );",
 ];
 
 /// Selects full task rows including the derived `blocked` flag.
@@ -3822,6 +3836,16 @@ pub struct CcSessionRecord {
     pub start_ts: Option<i64>,
     pub end_ts: Option<i64>,
     pub main_agent: Option<String>,
+}
+
+/// One candidate of `Store::cc_match_candidates`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CcMatchCandidate {
+    pub session_id: String,
+    /// `""` = a whole session.
+    pub agent_id: String,
+    pub label: Option<String>,
+    pub start_ts: Option<i64>,
 }
 
 /// Rows actually inserted by one `cc_ingest_file` call (conflict-no-ops
@@ -13772,16 +13796,188 @@ impl Store {
     /// *down*. It stays a usable cache key either way: a purge + re-ingest
     /// landing on exactly the same total across three tables is not reachable
     /// in practice. The API uses it as the dashboard cache key (a change by any
-    /// process — CLI sync, cron — moves it, while transcript-file deletion,
+    /// process — CLI sync, cron — moves it (so does a manual project
+    /// assignment, `cc_session_projects`: its count and AUTOINCREMENT high-water
+    /// mark are folded in, and a replace is a delete + insert), while transcript-file deletion,
     /// which must not invalidate the history-inclusive view, does not).
     pub fn cc_stamp(&self) -> Result<i64> {
         Ok(self.conn.query_row(
             "SELECT (SELECT COUNT(*) FROM cc_messages)
                   + (SELECT COUNT(*) FROM cc_tool_calls)
-                  + (SELECT COUNT(*) FROM cc_sessions)",
+                  + (SELECT COUNT(*) FROM cc_sessions)
+                  + COALESCE((SELECT seq FROM sqlite_sequence
+                               WHERE name = 'cc_session_projects'), 0) * 1000000
+                  + (SELECT COUNT(*) FROM cc_session_projects)",
             [],
             |r| r.get(0),
         )?)
+    }
+
+    // ---- manual project assignments (`cc_session_projects`, task 2890) ----
+
+    /// Upserts assignments to `project_id` in one transaction. Each is a
+    /// delete + insert, so a replace gets a fresh rowid and moves
+    /// [`Store::cc_stamp`]. `agent_id = ""` is the whole session. Returns the
+    /// rows as stored. An unknown project is `not_found`.
+    pub fn cc_assign(
+        &mut self,
+        project_id: i64,
+        targets: &[(String, String)],
+    ) -> Result<Vec<CcAssignment>> {
+        self.get_project(project_id)?;
+        let tx = self.conn.transaction()?;
+        for (session_id, agent_id) in targets {
+            tx.execute(
+                "DELETE FROM cc_session_projects WHERE session_id = ?1 AND agent_id = ?2",
+                (session_id, agent_id),
+            )?;
+            tx.execute(
+                "INSERT INTO cc_session_projects (session_id, agent_id, project_id) \
+                 VALUES (?1, ?2, ?3)",
+                (session_id, agent_id, project_id),
+            )?;
+        }
+        tx.commit()?;
+        let mut out = Vec::new();
+        for (session_id, agent_id) in targets {
+            out.extend(
+                self.cc_assignments(None)?
+                    .into_iter()
+                    .filter(|a| &a.session_id == session_id && &a.agent_id == agent_id),
+            );
+        }
+        Ok(out)
+    }
+
+    /// Removes the assignments of one `(session, agent)` pair (`agent_id = ""`
+    /// for the whole-session one), or, with `project_id`, every assignment to
+    /// that project (narrowed to `session_id` when given). Returns the removed
+    /// rows.
+    pub fn cc_unassign(
+        &mut self,
+        session_id: Option<&str>,
+        agent_id: Option<&str>,
+        project_id: Option<i64>,
+    ) -> Result<Vec<CcAssignment>> {
+        let doomed: Vec<CcAssignment> = self
+            .cc_assignments(project_id)?
+            .into_iter()
+            .filter(|a| session_id.is_none_or(|s| a.session_id == s))
+            .filter(|a| agent_id.is_none_or(|g| a.agent_id == g))
+            .collect();
+        let tx = self.conn.transaction()?;
+        for a in &doomed {
+            tx.execute(
+                "DELETE FROM cc_session_projects WHERE session_id = ?1 AND agent_id = ?2",
+                (&a.session_id, &a.agent_id),
+            )?;
+        }
+        tx.commit()?;
+        Ok(doomed)
+    }
+
+    /// Every assignment (of one project when given), oldest first. The
+    /// `description` is derived on read: the run's spawn description, or the
+    /// session's first prompt; `None` once reset has dropped them.
+    pub fn cc_assignments(&self, project_id: Option<i64>) -> Result<Vec<CcAssignment>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT a.session_id, a.agent_id, a.project_id, a.assigned_at, \
+                    CASE WHEN a.agent_id = '' \
+                      THEN (SELECT preview FROM cc_prompts p WHERE p.session_id = a.session_id \
+                            ORDER BY p.ts, p.uuid LIMIT 1) \
+                      ELSE (SELECT description FROM cc_agent_runs r \
+                            WHERE r.session_id = a.session_id AND r.agent_id = a.agent_id) END \
+             FROM cc_session_projects a \
+             WHERE ?1 IS NULL OR a.project_id = ?1 ORDER BY a.id",
+        )?;
+        let rows = stmt.query_map([project_id], |r| {
+            Ok(CcAssignment {
+                session_id: r.get(0)?,
+                agent_id: r.get(1)?,
+                project_id: r.get(2)?,
+                assigned_at: r.get(3)?,
+                description: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// The assignments of one session (its whole-session one and any run's).
+    pub fn cc_session_assignments(&self, session_id: &str) -> Result<Vec<CcAssignment>> {
+        Ok(self
+            .cc_assignments(None)?
+            .into_iter()
+            .filter(|a| a.session_id == session_id)
+            .collect())
+    }
+
+    /// Whether a session or one of its runs exists in the cc tables.
+    pub fn cc_target_exists(&self, session_id: &str, agent_id: &str) -> Result<bool> {
+        let n: i64 = if agent_id.is_empty() {
+            self.conn.query_row(
+                "SELECT COUNT(*) FROM cc_sessions WHERE session_id = ?1",
+                [session_id],
+                |r| r.get(0),
+            )?
+        } else {
+            self.conn.query_row(
+                "SELECT COUNT(*) FROM cc_agent_runs WHERE session_id = ?1 AND agent_id = ?2",
+                (session_id, agent_id),
+                |r| r.get(0),
+            )?
+        };
+        Ok(n > 0)
+    }
+
+    /// What `naru cc assign --match` can pick: subagent runs whose
+    /// `description` contains `text` (ASCII case-insensitive), start = the
+    /// run's earliest message; and sessions whose first prompt preview does,
+    /// start = the session's. `(session_id, agent_id, label, start_ts)`, with
+    /// `agent_id = ""` for a session.
+    pub fn cc_match_candidates(&self, text: &str) -> Result<Vec<CcMatchCandidate>> {
+        let like = format!(
+            "%{}%",
+            text.replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_")
+        );
+        let mut out = Vec::new();
+        let mut stmt = self.conn.prepare(
+            "SELECT r.session_id, r.agent_id, r.description, \
+                    (SELECT MIN(m.ts) FROM cc_messages m \
+                      WHERE m.session_id = r.session_id AND m.agent_id = r.agent_id) \
+             FROM cc_agent_runs r WHERE r.description LIKE ?1 ESCAPE '\\' \
+             ORDER BY r.session_id, r.agent_id",
+        )?;
+        let rows = stmt.query_map([&like], |r| {
+            Ok(CcMatchCandidate {
+                session_id: r.get(0)?,
+                agent_id: r.get(1)?,
+                label: r.get(2)?,
+                start_ts: r.get(3)?,
+            })
+        })?;
+        for row in rows {
+            out.push(row?);
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT s.session_id, f.preview, s.start_ts FROM cc_sessions s \
+             JOIN cc_prompts f ON f.uuid = (SELECT p.uuid FROM cc_prompts p \
+                    WHERE p.session_id = s.session_id ORDER BY p.ts, p.uuid LIMIT 1) \
+             WHERE f.preview LIKE ?1 ESCAPE '\\' ORDER BY s.session_id",
+        )?;
+        let rows = stmt.query_map([&like], |r| {
+            Ok(CcMatchCandidate {
+                session_id: r.get(0)?,
+                agent_id: String::new(),
+                label: r.get(1)?,
+                start_ts: r.get(2)?,
+            })
+        })?;
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
     }
 
     // ---- backup ----
@@ -14578,6 +14774,10 @@ mod tests {
 
     /// Reopens the db as one that has not yet crossed the fan-out migration.
     fn reopen_before_fanout_migration(s: Store, path: &std::path::Path) -> Store {
+        // Undo the later migration that creates a table, so it re-runs.
+        s.conn
+            .execute_batch("DROP TABLE cc_session_projects")
+            .unwrap();
         s.conn
             .pragma_update(None, "user_version", FANOUT_MIGRATION as i64)
             .unwrap();
@@ -14819,6 +15019,10 @@ mod tests {
     }
 
     fn reopen_before_join_migration(s: Store, path: &std::path::Path) -> Store {
+        // Undo the later migration that creates a table, so it re-runs.
+        s.conn
+            .execute_batch("DROP TABLE cc_session_projects")
+            .unwrap();
         s.conn
             .pragma_update(None, "user_version", JOIN_INPUTS_MIGRATION as i64)
             .unwrap();
@@ -20701,15 +20905,15 @@ mod tests {
         );
         assert_eq!(
             MIGRATIONS.len(),
-            113,
-            "a fresh db should report user_version 113"
+            114,
+            "a fresh db should report user_version 114"
         );
         let (store, _dir) = temp_store();
         let version: i64 = store
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 113);
+        assert_eq!(version, 114);
     }
 
     /// Naru task 2651: legacy loop reports stored as questions become
@@ -20858,7 +21062,7 @@ mod tests {
             store
                 .conn
                 .execute_batch(
-                    "DROP TABLE phone_prompts; \
+                    "DROP TABLE cc_session_projects; DROP TABLE phone_prompts; \
                      ALTER TABLE agent_questions DROP COLUMN choices;",
                 )
                 .unwrap();
@@ -20937,7 +21141,7 @@ mod tests {
             .conn
             // Undo what later migrations added, so they re-run cleanly.
             .execute_batch(&format!(
-                "DROP TABLE phone_prompts; ALTER TABLE agent_questions DROP COLUMN choices; ALTER TABLE live_results DROP COLUMN report_file; ALTER TABLE live_results DROP COLUMN artifact_id; ALTER TABLE workflow_edges DROP COLUMN kind; ALTER TABLE cc_messages DROP COLUMN cache_creation_1h_tokens; ALTER TABLE projects DROP COLUMN run_restart; ALTER TABLE projects DROP COLUMN run_dir; ALTER TABLE projects DROP COLUMN run_health; DROP TABLE live_board_clips; PRAGMA user_version = {DROP_LOOP}"
+                "DROP TABLE cc_session_projects; DROP TABLE phone_prompts; ALTER TABLE agent_questions DROP COLUMN choices; ALTER TABLE live_results DROP COLUMN report_file; ALTER TABLE live_results DROP COLUMN artifact_id; ALTER TABLE workflow_edges DROP COLUMN kind; ALTER TABLE cc_messages DROP COLUMN cache_creation_1h_tokens; ALTER TABLE projects DROP COLUMN run_restart; ALTER TABLE projects DROP COLUMN run_dir; ALTER TABLE projects DROP COLUMN run_health; DROP TABLE live_board_clips; PRAGMA user_version = {DROP_LOOP}"
             ))
             .unwrap();
         drop(store);
@@ -20994,7 +21198,7 @@ mod tests {
         store
             .conn
             .execute_batch(
-                "DROP TABLE phone_prompts; ALTER TABLE live_results DROP COLUMN report_file; ALTER TABLE live_results DROP COLUMN artifact_id; DROP TABLE live_board_clips; ALTER TABLE projects DROP COLUMN run_restart; ALTER TABLE projects DROP COLUMN run_dir; ALTER TABLE projects DROP COLUMN run_health; ALTER TABLE cc_messages DROP COLUMN cache_creation_1h_tokens; DROP TABLE workflow_builtin_copies; DROP TABLE mark_skins; ALTER TABLE live_sessions DROP COLUMN listen_gen; DROP TABLE agent_questions; DROP TABLE custom_themes; DROP TABLE task_notes; ALTER TABLE live_sessions DROP COLUMN ambient_request_seq; ALTER TABLE live_sessions DROP COLUMN ambient_request; ALTER TABLE live_sessions DROP COLUMN host_seen_at; ALTER TABLE live_sessions DROP COLUMN host_ambient; ALTER TABLE live_notebook DROP COLUMN category; ALTER TABLE cc_messages DROP COLUMN cost_micro_usd; ALTER TABLE cc_sessions DROP COLUMN main_agent; ALTER TABLE live_boards DROP COLUMN pinned_at; DROP TABLE workflow_builtins; DROP TABLE workflow_revisions; DROP TABLE workflow_log; DROP TABLE workflow_gates; DROP TABLE workflow_runs; DROP TABLE workflow_edges; \
+                "DROP TABLE cc_session_projects; DROP TABLE phone_prompts; ALTER TABLE live_results DROP COLUMN report_file; ALTER TABLE live_results DROP COLUMN artifact_id; DROP TABLE live_board_clips; ALTER TABLE projects DROP COLUMN run_restart; ALTER TABLE projects DROP COLUMN run_dir; ALTER TABLE projects DROP COLUMN run_health; ALTER TABLE cc_messages DROP COLUMN cache_creation_1h_tokens; DROP TABLE workflow_builtin_copies; DROP TABLE mark_skins; ALTER TABLE live_sessions DROP COLUMN listen_gen; DROP TABLE agent_questions; DROP TABLE custom_themes; DROP TABLE task_notes; ALTER TABLE live_sessions DROP COLUMN ambient_request_seq; ALTER TABLE live_sessions DROP COLUMN ambient_request; ALTER TABLE live_sessions DROP COLUMN host_seen_at; ALTER TABLE live_sessions DROP COLUMN host_ambient; ALTER TABLE live_notebook DROP COLUMN category; ALTER TABLE cc_messages DROP COLUMN cost_micro_usd; ALTER TABLE cc_sessions DROP COLUMN main_agent; ALTER TABLE live_boards DROP COLUMN pinned_at; DROP TABLE workflow_builtins; DROP TABLE workflow_revisions; DROP TABLE workflow_log; DROP TABLE workflow_gates; DROP TABLE workflow_runs; DROP TABLE workflow_edges; \
                  DROP TABLE workflow_nodes; DROP TABLE workflows; \
                  CREATE TABLE diagrams (id INTEGER PRIMARY KEY, title TEXT); \
                  INSERT INTO diagrams (title) VALUES ('stale'); \
@@ -26635,6 +26839,50 @@ mod tests {
         );
         assert!(store.cc_session_prompts("sess-1").unwrap().is_empty());
         assert_eq!(store.cc_node_file("sess-1", "").unwrap(), None);
+    }
+
+    /// Task 2890: an assignment is a person's decision, so a reset keeps it,
+    /// and every add / replace / remove moves the stamp.
+    #[test]
+    fn cc_assignments_survive_reset_and_move_the_stamp() {
+        let (mut store, _dir) = temp_store();
+        let a = store.create_project("A", None, None, None, None).unwrap();
+        let b = store.create_project("B", None, None, None, None).unwrap();
+        let t = vec![("s1".to_string(), "ag".to_string())];
+        let s0 = store.cc_stamp().unwrap();
+        store.cc_assign(a.id, &t).unwrap();
+        let s1 = store.cc_stamp().unwrap();
+        assert_ne!(s0, s1);
+        store.cc_assign(b.id, &t).unwrap();
+        let s2 = store.cc_stamp().unwrap();
+        assert_ne!(s1, s2);
+        assert_eq!(store.cc_assignments(Some(b.id)).unwrap().len(), 1);
+        // Unassign then assign another key to the same project: the rowid
+        // would be reused, the stamp must still move. Swapping the project of
+        // a key must move it too.
+        let mut seen = vec![s0, s1, s2];
+        let mut step = |store: &Store| {
+            let v = store.cc_stamp().unwrap();
+            assert!(!seen.contains(&v), "stamp repeated: {v}");
+            seen.push(v);
+        };
+        store.cc_unassign(Some("s1"), Some("ag"), None).unwrap();
+        step(&store);
+        store
+            .cc_assign(a.id, &[("s2".to_string(), "ag".to_string())])
+            .unwrap();
+        step(&store);
+        store
+            .cc_assign(b.id, &[("s2".to_string(), "ag".to_string())])
+            .unwrap();
+        step(&store);
+        let before_reset = store.cc_stamp().unwrap();
+        store.cc_reset().unwrap();
+        assert_eq!(store.cc_assignments(None).unwrap().len(), 1);
+        let removed = store.cc_unassign(Some("s2"), Some("ag"), None).unwrap();
+        assert_eq!(removed.len(), 1);
+        assert_ne!(store.cc_stamp().unwrap(), before_reset);
+        assert!(store.cc_assignments(None).unwrap().is_empty());
     }
 
     #[test]

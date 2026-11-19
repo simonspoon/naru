@@ -18,6 +18,12 @@ agent_id: string | null,
  */
 agent: string | null, skill: string | null, description: string | null, spawn_depth: number | null, 
 /**
+ * The project this run is manually assigned to, `None` = follows the
+ * session. Always `None` for the main thread (its assignment is
+ * [`CcSessionDetail::assigned_project_id`]).
+ */
+assigned_project_id: number | null, 
+/**
  * The thread's most-used model.
  */
 model: string | null, messages: number, tool_calls: number, tokens: CcTokens, total_tokens: number, est_cost_usd: number, 

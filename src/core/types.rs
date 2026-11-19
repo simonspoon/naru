@@ -3658,6 +3658,26 @@ pub struct CcToolStat {
     pub sessions: i64,
 }
 
+/// A person's manual attribution of a Claude Code session, or of one subagent
+/// run inside it, to a project (`cc_session_projects`, naru task 2890).
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../frontend/src/types/")]
+pub struct CcAssignment {
+    pub session_id: String,
+    /// `""` = the whole session; otherwise one subagent run's id.
+    pub agent_id: String,
+    #[ts(type = "number")]
+    pub project_id: i64,
+    pub assigned_at: String,
+    /// The run's spawn description, or the session's first prompt. Derived on
+    /// read; absent once a reset has dropped the row it comes from.
+    ///
+    /// Untrusted transcript text — render as data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub description: Option<String>,
+}
+
 /// One session row for the sessions table.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../frontend/src/types/")]
@@ -4019,6 +4039,10 @@ pub struct CcSessionDetail {
     pub project: Option<String>,
     pub git_branch: Option<String>,
     pub entrypoint: Option<String>,
+    /// The project this whole session is manually assigned to
+    /// (`cc_session_projects`), `None` = attributed by `cwd`.
+    #[ts(type = "number | null")]
+    pub assigned_project_id: Option<i64>,
     /// Session span (ISO-8601 UTC), when known.
     pub start: Option<String>,
     pub end: Option<String>,
@@ -4071,6 +4095,11 @@ pub struct CcSessionThreadStat {
     pub description: Option<String>,
     #[ts(type = "number | null")]
     pub spawn_depth: Option<i64>,
+    /// The project this run is manually assigned to, `None` = follows the
+    /// session. Always `None` for the main thread (its assignment is
+    /// [`CcSessionDetail::assigned_project_id`]).
+    #[ts(type = "number | null")]
+    pub assigned_project_id: Option<i64>,
     /// The thread's most-used model.
     pub model: Option<String>,
     #[ts(type = "number")]

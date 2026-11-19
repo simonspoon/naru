@@ -22,6 +22,7 @@ import type { AgentSession } from './types/AgentSession'
 import type { Artifact } from './types/Artifact'
 import type { ArtifactSummary } from './types/ArtifactSummary'
 import type { Attachment } from './types/Attachment'
+import type { CcAssignment } from './types/CcAssignment'
 import type { CcDashboard } from './types/CcDashboard'
 import type { AgentOrbit } from './types/AgentOrbit'
 import type { CcLive } from './types/CcLive'
@@ -1818,6 +1819,22 @@ export function getCcSubagentChat(
  */
 export function getCcSessionDetail(sessionId: string): Promise<CcSessionDetail> {
   return request(`/api/cc/sessions/${encodeURIComponent(sessionId)}`)
+}
+
+/**
+ * Assigns one session (`agentId` null) or one of its subagent runs to a
+ * project by hand, or with a null `projectId` removes that assignment (naru
+ * task 2890). Answers the rows written or removed.
+ */
+export function putCcAssignment(
+  sessionId: string,
+  agentId: string | null,
+  projectId: number | null,
+): Promise<CcAssignment[]> {
+  return request(
+    '/api/cc/assignments',
+    jsonInit('PUT', { session_id: sessionId, agent_id: agentId, project_id: projectId }),
+  )
 }
 
 /** Live subscription usage (plan limits + reset times), fetched from Anthropic. */
