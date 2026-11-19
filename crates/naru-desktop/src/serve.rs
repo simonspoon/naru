@@ -45,6 +45,11 @@ impl Serve {
         Serve::new(&base_url())
     }
 
+    /// The base URL, without a trailing slash.
+    pub fn base(&self) -> &str {
+        &self.base
+    }
+
     /// `GET <base><path>`, parsed as JSON. `path` starts with `/`.
     pub fn get(&self, path: &str) -> Result<Value, String> {
         let url = format!("{}{path}", self.base);
@@ -61,6 +66,19 @@ impl Serve {
                 .post(&url)
                 .header("Content-Type", "application/json")
                 .send(body.to_string()),
+        )
+    }
+
+    /// `DELETE <base><path>`, parsed as JSON (serve's Content-Type gate
+    /// covers every mutating method, so it is sent with no body too).
+    pub fn delete(&self, path: &str) -> Result<Value, String> {
+        let url = format!("{}{path}", self.base);
+        answer(
+            &url,
+            self.agent
+                .delete(&url)
+                .header("Content-Type", "application/json")
+                .call(),
         )
     }
 }

@@ -11,8 +11,16 @@ fn main() {
     gpui_platform::application().run(|cx| {
         gpui_component::init(cx);
         let data = naru_desktop::data::Data::open_default();
-        let (window, _main) =
+        let (window, main) =
             naru_desktop::open_main(cx, data, layout_path).expect("open the main window");
+        // Live (task 2896): poll serve, hold the mic socket, and the global
+        // shortcut. A shortcut that cannot register leaves the app without it.
+        main.update(cx, |m, cx| {
+            m.attach_live(naru_desktop::serve::Serve::from_env(), cx)
+        });
+        if let Err(why) = naru_desktop::hotkey::register(cx, &main) {
+            eprintln!("naru-desktop: Ctrl-Opt-Cmd-M not registered: {why}");
+        }
         window
             .update(cx, |_, window, cx| {
                 window.on_window_should_close(cx, |_, cx| {

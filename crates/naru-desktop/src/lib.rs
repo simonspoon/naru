@@ -3,15 +3,18 @@
 //! shell, a dock with the nav on the left and the current screen in the
 //! center, the project switcher, keyboard navigation and the person's theme.
 //! Phase 4 (task 2894): the project board and its task panel. Phase 5 (task
-//! 2895): the inbox and the knowledge base; every other screen is still a
-//! placeholder. See `docs/desktop.md`.
+//! 2895): the inbox and the knowledge base. Phase 6 (task 2896): the live hub
+//! over serve (`live`, `hotkey`); every other screen is still a placeholder.
+//! See `docs/desktop.md`.
 
 pub mod board;
 pub mod data;
 pub mod guard;
+pub mod hotkey;
 pub mod inbox;
 pub mod kb;
 pub mod layout;
+pub mod live;
 mod panels;
 pub mod route;
 pub mod serve;
@@ -101,6 +104,7 @@ pub struct Main {
     board: board::Board,
     inbox: inbox::Inbox,
     kb: kb::Kb,
+    live: live::Live,
     dock: Entity<DockArea>,
     /// The nav's focus; `Shell` hands the same handle to the nav panel.
     nav_focus: FocusHandle,
@@ -177,6 +181,7 @@ impl Main {
             board: board::Board::new(cx),
             inbox: inbox::Inbox::new(),
             kb: kb::Kb::new(),
+            live: live::Live::new(window, cx),
             dock,
             nav_focus,
             cursor: None,

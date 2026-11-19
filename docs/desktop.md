@@ -13,6 +13,7 @@ scripts/desktop-check.sh          # the gate (docs/gates.md)
 scripts/desktop-live.sh           # loki check of the running app (see Shell below)
 scripts/desktop-board-live.sh     # loki check of the board and task panel (see Board below)
 scripts/desktop-inbox-live.sh     # loki check of the inbox and the kb (see Inbox and Knowledge base below)
+scripts/desktop-live-hub-live.sh  # loki check of the live hub and the mic shortcut (see Live hub below)
 ```
 
 ## Rules
@@ -35,7 +36,9 @@ scripts/desktop-inbox-live.sh     # loki check of the inbox and the kb (see Inbo
   is the real app and is not guarded.
 - **Dependencies must not move naru's tree**: the lockfile is shared, so a
   new desktop dependency keeps `cargo tree -p naru -e normal,build --target
-  all` byte-identical (use versions and features naru already has).
+  all` byte-identical (use versions and features naru already has). A
+  crate naru's tree does not hold (`global-hotkey`, task 2896) is fine when
+  only this crate depends on it: it adds lockfile entries, not naru edges.
 
 ## Pieces (phase 2, naru task 2892)
 
@@ -230,6 +233,79 @@ then writes a throwaway note under the dev kb, opens it and asserts
 no `kb-heading-3`. It removes what it made on exit. Not part of
 `desktop-check.sh`.
 
+## Live hub (phase 6, task 2896)
+
+`live` (a global route, "Live", after the kb) is the live conversation over
+serve (`live.rs`). Everything goes through `serve::Serve` off the main thread,
+as the web Live page does; nothing here opens a microphone or a speaker (native
+capture, playback, captions and the whiteboard are later parts of the task).
+
+- **Poll**: `GET /api/live` every 1.5 s (and at once after Start, End or Send),
+  with the turn cursor (`?after=<last turn id>`) once a session's turns are
+  held; a cursor taken for another session is dropped and the poll repeats from
+  the start. Polling starts only when `Main::attach_live(Serve, cx)` is called
+  (`main.rs` does, with `Serve::from_env()`), so the headless tests of the other
+  screens never reach serve. Serve being unreachable shows in `live-error`
+  and clears with the next good poll.
+- **Screen**: the session (`Session #5 · live`, or `No live conversation`),
+  Start (`POST /api/live`, `{}`: no project, and it spawns the live agent like
+  the web page's button) when there is none, End (`DELETE /api/live`) when there
+  is one, the turns oldest first (who and text; scrolls and follows the
+  bottom; the transcript clears when the session ends) and a typed line with Send (enter sends too): `POST
+  /api/live/utterance` with only `{"text"}` (no `client`: a differing client
+  id gets a 409 while another browser holds the speaker claim). The last
+  failed action shows in `live-error`.
+- **Mic switch**: naru-audio owns the mute (`docs/live.md`, "The mic control
+  client"). While a session is live the app holds one `role: "control"` socket
+  on `<serve>/v1/audio/live`, `conversation` = the session id as a decimal
+  string, on its own thread (`MicLink`, tungstenite over a std `TcpStream`),
+  reconnecting with 0.5 s..5 s backoff and closed when the session ends. Its
+  `start` asks for `live` the first time (joining opens the microphone, as the
+  page does), later the last mode the server told. A press sends only
+  `{"type":"mode","mode":"muted"|"live"}` (live mutes; any other mode goes
+  live); the shown mode changes only on the server's `state`, and a `state`
+  whose `seq` is not above the last since `ready` is ignored (`SeqGate`). Until
+  the first `state`, and while the socket is down, the switch reads
+  "Connecting to naru-audio…", its label is `connecting` and it does nothing.
+  An `error` event from naru-audio (a refused join, say) is logged and shown in
+  `live-error` until the next `state`. A typed line already on its way blocks a
+  second send until serve answers.
+- **App-wide indicator**: `live-mic-indicator`, a small chip at the foot of
+  the nav (so on every screen, covering no content), shown while a session has a socket, with the same
+  label as the switch.
+- **Shortcut**: Ctrl-Opt-Cmd-M (naru-mac's), registered with `global-hotkey`
+  in `main.rs` on the main thread (a macOS requirement; never in headless
+  tests), works while another app is frontmost and does not activate the
+  window. It calls `Main::toggle_mic`, the switch's path: with no live session
+  or no connected socket it logs a line and does nothing. A chord that cannot
+  register (another app holds it) is logged and the app runs without it.
+
+| Id | Element |
+| --- | --- |
+| `live` | The screen |
+| `live-session` | The session line; label = its text |
+| `live-start`, `live-end` | Start (no session) / End (a live one) |
+| `live-turn-<id>` | A turn; label = `You: <text>` or `Naru: <text>` |
+| `live-input`, `live-send` | The typed line and its Send (only while live) |
+| `live-mic` | The mic switch; label = `connecting`, `live` or `muted` (the mode name for any other) |
+| `live-mic-indicator` | The app-wide chip; same label |
+| `live-error` | The last poll's or action's error (only while there is one) |
+
+`cargo run -p naru-desktop --example live-mode` (a dev helper) reads the mode
+from outside the app: it joins the live session's conversation on
+`$NARU_SERVE_URL/v1/audio/live` as a second control socket and prints
+`{"session":N,"mode":"muted"}`, exit 1 when there is no live session or no
+`state` within 5 s; it refuses the real install's port.
+
+`scripts/desktop-live-hub-live.sh` (macOS, loki, the running dev app, dev serve
+:7771 and dev naru-audio :7871) starts a throwaway session with `naru live
+start --no-agent`, opens Live, asserts `live-mic` agrees with the helper, brings
+Finder to the front, presses Ctrl-Opt-Cmd-M with `loki key` and asserts the
+helper reads the other mode within 2 s, Finder is still frontmost, and
+`live-mic` and `live-mic-indicator` read it; a second press must put it back.
+It ends the session on exit. The chord is global: do not run it while naru-mac
+or another app binds Ctrl-Opt-Cmd-M. Not part of `desktop-check.sh`.
+
 ## Tests
 
 Headless tests use GPUI's `TestAppContext`; because the data thread is a real
@@ -237,6 +313,8 @@ thread, each calls `cx.executor().allow_parking()` first, and a test that
 waits for data polls `run_until_parked` against a deadline. `tests/data.rs`
 is the only test in its binary because it sets `NARU_DB` for the process.
 `tests/kb.rs` is alone in its binary too (it sets `NARU_KB_DIR`), and the
-inbox tests drive the dwell with `advance_clock`. `tests/shell.rs`, `tests/board.rs`,
-`tests/inbox.rs` and `tests/kb.rs` find elements by the ids above (as GPUI debug selectors, set
+inbox tests drive the dwell with `advance_clock`. `tests/live.rs` runs against one loopback stub that is both serve (HTTP) and
+naru-audio (a WebSocket), and drives the 1.5 s poll with `advance_clock`.
+`tests/shell.rs`, `tests/board.rs`,
+`tests/inbox.rs`, `tests/kb.rs` and `tests/live.rs` find elements by the ids above (as GPUI debug selectors, set
 beside each AX id) and clicks and types through the test platform.

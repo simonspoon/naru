@@ -326,7 +326,7 @@ impl Main {
 }
 
 /// A small tagged button.
-fn button(id: String, label: &str, cx: &App) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn button(id: String, label: &str, cx: &App) -> gpui::Stateful<gpui::Div> {
     let theme = cx.theme();
     let (hot, border) = (theme.list_active, theme.border);
     tagged(id, label.to_string())

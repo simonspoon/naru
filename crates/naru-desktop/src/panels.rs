@@ -4,7 +4,7 @@
 //! without either of them carrying any of it.
 
 use crate::{Main, NavDown, NavOpen, NavUp};
-use crate::{board, inbox, kb, route};
+use crate::{board, inbox, kb, live, route};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, Context, Div, EventEmitter, FocusHandle, Focusable, Global, InteractiveElement,
@@ -87,6 +87,10 @@ impl Render for NavPanel {
             Some(main) => main.read(cx).nav(),
             None => Default::default(),
         };
+        let indicator = self
+            .main
+            .upgrade()
+            .and_then(|main| live::indicator(main.read(cx), cx));
         let theme = cx.theme();
         let (hot, accent, muted) = (theme.list_active, theme.primary, theme.muted_foreground);
         let rows = rows.into_iter().map(|(target, label)| {
@@ -126,10 +130,19 @@ impl Render for NavPanel {
                 this.main.update(cx, |m, cx| m.nav_open(window, cx)).ok();
             }))
             .size_full()
-            .overflow_y_scroll()
-            .p_1()
+            .flex()
+            .flex_col()
             .text_color(muted)
-            .children(rows)
+            .child(
+                div()
+                    .id("nav-rows")
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_y_scroll()
+                    .p_1()
+                    .children(rows),
+            )
+            .children(indicator)
     }
 }
 
@@ -178,7 +191,7 @@ impl Focusable for ScreenPanel {
 }
 
 impl Render for ScreenPanel {
-    // A project shows its board, the inbox and the kb their screens; every
+    // A project shows its board, the inbox, the kb and live their screens; every
     // other route shows its name and says it is not built yet.
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let main = self.main.upgrade();
@@ -191,6 +204,7 @@ impl Render for ScreenPanel {
             board::render(&self.main, state, cx)
                 .or_else(|| inbox::render(&self.main, state, cx))
                 .or_else(|| kb::render(&self.main, state, cx))
+                .or_else(|| live::render(&self.main, state, cx))
         });
         let theme = cx.theme();
         div()
