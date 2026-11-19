@@ -123,6 +123,9 @@ pub struct Board {
     error: Option<String>,
     /// Focus for the panel, so escape reaches it right after opening.
     focus: FocusHandle,
+    /// A task to open the panel on once the tasks load (the Agent watcher's
+    /// click, task 2906).
+    pending: Option<i64>,
 }
 
 impl Board {
@@ -133,7 +136,13 @@ impl Board {
             selected: None,
             error: None,
             focus: cx.focus_handle(),
+            pending: None,
         }
+    }
+
+    /// Opens the panel on task `id` as soon as the board's tasks are loaded.
+    pub(crate) fn open_task_on_load(&mut self, id: i64) {
+        self.pending = Some(id);
     }
 
     fn loaded(&self) -> &[Task] {
@@ -234,6 +243,9 @@ impl Main {
                 }
                 None => {}
             }
+        }
+        if let Some(id) = self.board.pending.take() {
+            self.select_task(id, window, cx);
         }
         cx.notify();
     }

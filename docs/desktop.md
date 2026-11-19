@@ -17,6 +17,7 @@ scripts/desktop-live-hub-live.sh  # loki check of the live hub and the mic short
 scripts/desktop-live-audio-live.sh  # loki check of native live audio, BlackHole 2ch only (see Live audio below)
 scripts/desktop-live-board-live.sh  # loki check of the live whiteboard (see Whiteboard below)
 scripts/desktop-cc-live.sh        # loki check: dashboard totals equal `naru cc summary` (see CC Dashboard below)
+scripts/desktop-agent-watcher-live.sh  # loki check: the watcher's jobs and queue equal dev serve's feed (see Agent watcher below)
 ```
 
 ## Rules
@@ -534,15 +535,102 @@ Not ported: the timeline's model-colour legend (`timelineLegend`), whiteboards h
 
 `scripts/desktop-cc-live.sh` (macOS, loki, jq, sqlite3) is the acceptance check: it launches its own debug app on a frozen `.backup` copy of the dev db with an empty `NARU_CC_PROJECTS_DIR` (so the sync the app and the CLI both run ingests nothing and the totals cannot move between the two reads), asserts the first launch opens the dashboard, and for 30d, 7d and all that every `cc-kpi-*` equals `naru cc summary --window`; then it opens the newest session, compares `cc-session-kpi-tokens` with `naru cc session`, opens its Timeline and goes Back. Not part of `desktop-check.sh`.
 
+## Agent watcher (phase 8, task 2906)
+
+`agent-watcher` is a port of the web page `AgentWatcherView.tsx`
+(`docs/agent-watcher.md`): `src/watcher.rs` loads and draws, `src/orbit_layout.rs`
+is the geometry (a pure port of `frontend/src/agentOrbit.ts`: `ageRadius`, slot
+angles, `layoutOrbit` with its relax-until-no-clash loop, `maxDots`, `titleChars`,
+dot placement on `DOT_RING`, label side, `orbitBoxes` / `fitView`, `groupQueue`;
+unit tested, with the web's no-overlap case for 1 to 8 slots over four age mixes).
+`AgentOrbit`'s job, agent, queue and project types are not exported from `core`,
+so `orbit_layout::Feed` mirrors the fields the map reads and `watcher::feed_of`
+fills it.
+
+- **Data**: the calls `GET /api/agents/orbit` makes, with no HTTP and no core
+  change. `agents::list_panel` then `agents::watch(sessions, 60)` (a `claude agents`
+  call and transcript reads) run under `background_spawn`: not on the main thread
+  and not on the data thread. `agents::attach_tasks` and `orbit::from_store` run
+  on the data thread (`Data::call`) over what the first step captured. A failed
+  `list_panel` is `agentsAvailable: false`: jobs still listed, no sub-agents, a
+  muted line says so. Host stats are `core::system::stats()` off the main thread.
+- **Reloads**: on opening the screen, and every 5 s while it is open (one poller
+  per visit; it stops at its next tick once the screen is left) a full read
+  (sessions included) plus a stats read. A `Changes` rebuilds the feed from the
+  last read's sessions (no new `claude` call), so a `naru task update` shows
+  within the 500 ms poll. A load carries a sequence number: an older answer never
+  replaces a newer one; at most one full read is in flight. A failed load keeps the
+  data shown and puts the error in `watcher-error`.
+- **Map**: the 1000 x 1000 map scaled to fit the area (auto-fit only: the view is
+  `fit_view` of every painted box, centred, aspect kept), the ring, spokes Naru to
+  each job and twigs job to dots (and Naru to its own agents) drawn on a GPUI
+  `canvas`, Naru's disc at the centre with its state (`Naru: <state>`, `idle`
+  with no live session), job discs ringed in the job colour (heavier ring and a
+  tint while working, dimmed while idle), the title and `project · stage` (amber
+  `needs you` while waiting), dots coloured as on the web (working = the job
+  colour, waiting = dashed grey, done = grey, ticked in its label) and labelled by
+  role (a workflow step by its node title). Colours come from the app theme
+  (`info` for Naru's own agents, `warning` for waiting).
+- **Hover** over Naru, a job or a dot shows a small block beside it: name, detail
+  line, state.
+- **Click** a task job or a queued task: the project's board opens with the task
+  panel on that task (`Main::open_target`; the board holds the id as `pending`
+  until its tasks load). A workflow job or queued workflow opens `workflows`.
+- **Queue** (top-right over the map, `Queue (n)`): grouped per project in the
+  project list's order with a project-coloured heading bar, blocked items dimmed,
+  then a grey `Workflows` group; scrolls. **Stats** strip under the map: CPU, MEM,
+  GPU sparklines over the history with the newest percent (GPU says `unavailable`
+  when the host cannot report it) and a disk meter. Both collapse from their
+  heading; the state is screen state, not saved.
+- **Not ported**: pan and zoom (and the Fit button), the hover block's message
+  history (and its transcript reads), tool-call bursts, the animated live mark in
+  Naru's disc, the small-tab label boost (labels are scaled with the map, never
+  under 9 px), the persisted collapse state, and `stalled`: serve's `mark_stalled`
+  watchdog is in-memory in the serve process, so the app never has it and a job
+  is never `stalled` here.
+
+| Id | Element |
+| --- | --- |
+| `watcher` | The screen |
+| `watcher-error` | The last load's error (only while there is one) |
+| `watcher-generated` | Label = the loaded feed's `now` (Unix seconds); changes on every landed load |
+| `watcher-naru` | Naru's disc; label `Naru: <state>` |
+| `watcher-job-task-<id>`, `watcher-job-workflow-<run id>` | A running job; label = its title (click opens it) |
+| `watcher-agent-<kind>-<id>-<n>`, `watcher-agent-naru-<n>` | The n-th (from 0) sub-agent dot of a job, or of Naru; label = the dot's text (role or step title, ` ✓` when done) |
+| `watcher-queue`, `watcher-queue-toggle` | The queue panel, label `Queue (n)`; its heading (collapse) |
+| `watcher-queue-task-<id>`, `watcher-queue-workflow-<id>` | A queued item; label = its title |
+| `watcher-stat-<cpu\|mem\|gpu\|disk>` | A stats row; label = the newest percent (`23%`) or `unavailable` |
+| `watcher-stats-toggle` | The stats heading (collapse) |
+
+`tests/watcher.rs` points `NARU_CLAUDE_BIN` at a path that does not exist (so
+`list_panel` fails, the `agentsAvailable: false` path, and no real session is ever
+read) and seeds a project with an in-progress task and two todos (one blocked): the
+job, queue and stats ids appear, a click on the job or on a queued task opens the
+board with the task panel on it, another connection's close removes the job, the
+5 s poll lands a later read, and the queue collapses.
+
+`scripts/desktop-agent-watcher-live.sh` (macOS, loki, jq, curl; the running dev
+app and dev serve :7771) seeds a throwaway project (running, queued and blocked
+tasks), opens Agent watcher and asserts the job and queue ids, that the app's queue
+ids for the project equal the ones in dev serve's `GET /api/agents/orbit`, that
+`naru task update --status done` removes the job node within 7 s, and that a click on
+a queued task shows the project's board (`screen-title` = its name) with
+`task-panel`. It deletes the project on exit. Not part of `desktop-check.sh`.
+The click needs the throwaway project's queue rows on screen: a dev db holding
+hundreds of other todo/in_progress tasks scrolls them out of the queue panel and
+the click step fails (`NARU_DEV_DIR` / `NARU_DEV_SERVE_URL` point it at a clean
+dev env). A Claude Code session running it must unset `CLAUDE_CODE_SESSION_ID`,
+or the close guard refuses the `--status done` step while its own subagents run.
+
 ## Tests
 
 Headless tests use GPUI's `TestAppContext`; because the data thread is a real
 thread, each calls `cx.executor().allow_parking()` first, and a test that
 waits for data polls `run_until_parked` against a deadline. `tests/data.rs`
 is the only test in its binary because it sets `NARU_DB` for the process.
-`tests/kb.rs` is alone in its binary too (it sets `NARU_KB_DIR`), and the
+`tests/kb.rs` is alone in its binary too (it sets `NARU_KB_DIR`), `tests/watcher.rs` sets `NARU_CLAUDE_BIN` for its binary and drives its 5 s poll with `advance_clock`, and the
 inbox tests drive the dwell with `advance_clock`. `tests/live.rs` runs against one loopback stub that is both serve (HTTP) and
 naru-audio (a WebSocket), and drives the 1.5 s poll with `advance_clock`.
 `tests/shell.rs`, `tests/board.rs`,
-`tests/inbox.rs`, `tests/kb.rs` and `tests/live.rs` find elements by the ids above (as GPUI debug selectors, set
+`tests/inbox.rs`, `tests/kb.rs`, `tests/live.rs` and `tests/watcher.rs` find elements by the ids above (as GPUI debug selectors, set
 beside each AX id) and clicks and types through the test platform.

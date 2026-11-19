@@ -7,7 +7,8 @@
 //! over serve (`live`, `hotkey`) and native live audio (`audio`, `devices`,
 //! `caption`, `resample`) and its whiteboard (`whiteboard`, a web view). Phase 7
 //! (task 2897): the CC Dashboard (`cc`) and a session's detail (`cc_session`);
-//! every other screen is still a placeholder. See `docs/desktop.md`.
+//! phase 8 (task 2906): the Agent watcher (`watcher`, `orbit_layout`); every other screen is still a
+//! placeholder. See `docs/desktop.md`.
 
 pub mod audio;
 pub mod board;
@@ -22,11 +23,13 @@ pub mod inbox;
 pub mod kb;
 pub mod layout;
 pub mod live;
+pub mod orbit_layout;
 mod panels;
 pub mod resample;
 pub mod route;
 pub mod serve;
 pub mod theme;
+pub mod watcher;
 pub mod whiteboard;
 
 use data::{Changes, Data};
@@ -116,6 +119,7 @@ pub struct Main {
     inbox: inbox::Inbox,
     kb: kb::Kb,
     live: live::Live,
+    watcher: watcher::Watcher,
     dock: Entity<DockArea>,
     /// The nav's focus; `Shell` hands the same handle to the nav panel.
     nav_focus: FocusHandle,
@@ -195,6 +199,7 @@ impl Main {
             inbox: inbox::Inbox::new(),
             kb: kb::Kb::new(),
             live: live::Live::new(window, cx),
+            watcher: watcher::Watcher::default(),
             dock,
             nav_focus,
             cursor: None,
@@ -235,6 +240,7 @@ impl Main {
         // settings page edits.
         self.load_board(window, cx);
         self.load_inbox(window, cx);
+        self.load_watcher(false, window, cx);
         let projects = self.data.call(|store| store.list_projects());
         let appearance = self
             .data
@@ -349,6 +355,7 @@ impl Main {
         self.load_inbox(window, cx);
         self.load_kb(window, cx);
         self.load_dashboard(window, cx);
+        self.load_watcher(true, window, cx);
         cx.notify();
     }
 
