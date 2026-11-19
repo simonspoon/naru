@@ -3,8 +3,8 @@
 //! the person chose, so the layout can be rebuilt from the saved dock state
 //! without either of them carrying any of it.
 
-use crate::route;
 use crate::{Main, NavDown, NavOpen, NavUp};
+use crate::{board, route};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, Context, Div, EventEmitter, FocusHandle, Focusable, Global, InteractiveElement,
@@ -106,7 +106,9 @@ impl Render for NavPanel {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     window.focus(&this.focus, cx);
                     let target = target.clone();
-                    this.main.update(cx, |m, cx| m.open(target, cx)).ok();
+                    this.main
+                        .update(cx, |m, cx| m.open(target, window, cx))
+                        .ok();
                 }))
                 .child(label)
         });
@@ -120,8 +122,8 @@ impl Render for NavPanel {
             .on_action(cx.listener(|this, _: &NavDown, _, cx| {
                 this.main.update(cx, |m, cx| m.nav_move(1, cx)).ok();
             }))
-            .on_action(cx.listener(|this, _: &NavOpen, _, cx| {
-                this.main.update(cx, |m, cx| m.nav_open(cx)).ok();
+            .on_action(cx.listener(|this, _: &NavOpen, window, cx| {
+                this.main.update(cx, |m, cx| m.nav_open(window, cx)).ok();
             }))
             .size_full()
             .overflow_y_scroll()
@@ -176,12 +178,16 @@ impl Focusable for ScreenPanel {
 }
 
 impl Render for ScreenPanel {
-    // No real screens yet: every route shows its name and says so.
+    // A project shows its board; every other route shows its name and says
+    // it is not built yet.
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let title = match self.main.upgrade() {
+        let main = self.main.upgrade();
+        let title = match &main {
             Some(main) => main.read(cx).screen_title(),
             None => String::new(),
         };
+        let board = main.and_then(|main| board::render(&self.main, main.read(cx), cx));
+        let theme = cx.theme();
         div()
             .size_full()
             .p_4()
@@ -194,10 +200,13 @@ impl Render for ScreenPanel {
                     .text_xl()
                     .child(title),
             )
-            .child(
-                div()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Not built yet"),
-            )
+            .when_none(&board, |d| {
+                d.child(
+                    div()
+                        .text_color(theme.muted_foreground)
+                        .child("Not built yet"),
+                )
+            })
+            .children(board)
     }
 }

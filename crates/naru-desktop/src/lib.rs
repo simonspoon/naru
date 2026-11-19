@@ -1,9 +1,11 @@
 //! Naru's native desktop app. Phase 2 (task 2892): the dev guard, the data
 //! layer, the serve client and layout storage. Phase 3 (task 2893): the app
 //! shell, a dock with the nav on the left and the current screen in the
-//! center, the project switcher, keyboard navigation and the person's theme;
-//! every screen is still a placeholder. See `docs/desktop.md`.
+//! center, the project switcher, keyboard navigation and the person's theme.
+//! Phase 4 (task 2894): the project board and its task panel; every other
+//! screen is still a placeholder. See `docs/desktop.md`.
 
+pub mod board;
 pub mod data;
 pub mod guard;
 pub mod layout;
@@ -65,6 +67,7 @@ fn init(cx: &mut App) {
         KeyBinding::new("up", NavUp, Some("Nav")),
         KeyBinding::new("down", NavDown, Some("Nav")),
         KeyBinding::new("enter", NavOpen, Some("Nav")),
+        KeyBinding::new("escape", Escape, Some("TaskPanel")),
     ]);
     register_panel(cx, NAV, |_, _, cx| panel_handle(cx.new(NavPanel::new)));
     register_panel(cx, SCREEN, |_, _, cx| {
@@ -92,6 +95,7 @@ pub struct Main {
     applied: Option<naru::core::Theme>,
     layout: Layout,
     layout_path: PathBuf,
+    board: board::Board,
     dock: Entity<DockArea>,
     /// The nav's focus; `Shell` hands the same handle to the nav panel.
     nav_focus: FocusHandle,
@@ -165,6 +169,7 @@ impl Main {
             applied: None,
             layout,
             layout_path,
+            board: board::Board::new(cx),
             dock,
             nav_focus,
             cursor: None,
@@ -200,6 +205,7 @@ impl Main {
     fn reload(&mut self, window: &Window, cx: &mut Context<Self>) {
         // The list `naru project list` prints, and the appearance the
         // settings page edits.
+        self.load_board(window, cx);
         let projects = self.data.call(|store| store.list_projects());
         let appearance = self
             .data
@@ -293,12 +299,13 @@ impl Main {
     }
 
     /// Opens `route` in the center and remembers it for the next launch.
-    pub(crate) fn open(&mut self, route: String, cx: &mut Context<Self>) {
+    pub(crate) fn open(&mut self, route: String, window: &Window, cx: &mut Context<Self>) {
         if self.layout.screen != route {
             self.layout.screen = route.clone();
             self.save();
         }
         self.cursor = Some(route);
+        self.load_board(window, cx);
         cx.notify();
     }
 
@@ -310,9 +317,9 @@ impl Main {
         cx.notify();
     }
 
-    pub(crate) fn nav_open(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn nav_open(&mut self, window: &Window, cx: &mut Context<Self>) {
         let (_, cursor, _) = self.nav();
-        self.open(cursor, cx);
+        self.open(cursor, window, cx);
     }
 
     /// The highlighted switcher row, kept inside a list that shrank.
@@ -371,7 +378,7 @@ impl Main {
         let Some(id) = self.switcher_rows().get(at).map(|p| p.id) else {
             return;
         };
-        self.open(route::project_route(id), cx);
+        self.open(route::project_route(id), window, cx);
         self.close_switcher(window, cx);
     }
 
@@ -391,7 +398,7 @@ impl Main {
                 .when(at == highlight, |d| d.bg(hot))
                 .hover(move |s| s.bg(hot))
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open(route::project_route(id), cx);
+                    this.open(route::project_route(id), window, cx);
                     this.close_switcher(window, cx);
                 }))
                 .child(p.name.clone())

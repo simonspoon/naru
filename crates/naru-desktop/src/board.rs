@@ -1,0 +1,671 @@
+//! The project board and its task panel (task 2894): the `projects/<id>`
+//! screen. Four columns of the project's tasks and, beside them, the selected
+//! task to edit.
+//!
+//! Reads are `Store::list_tasks` (the call `naru task list --project` makes);
+//! every edit is `receipt::update_task` (the chokepoint the CLI and the API
+//! both call), plus the dream pass a close triggers, as `src/cli.rs` does. The
+//! data thread does not report the app's own commits, so a write reloads the
+//! board itself; another process's commit arrives as a `Changes` and reloads
+//! it too.
+
+use crate::panels::tagged;
+use crate::{Main, route};
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement,
+    IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled, WeakEntity, Window, div,
+    px,
+};
+use gpui_component::ActiveTheme;
+use gpui_component::input::{Escape, Input, InputState, Textarea, TextareaState};
+use naru::core::{Priority, Status, Task, TaskPatch};
+
+/// The columns, left to right. `cancelled` has none, as on the web board.
+pub const COLUMNS: [Status; 4] = [
+    Status::Backlog,
+    Status::Todo,
+    Status::InProgress,
+    Status::Done,
+];
+
+/// Every status the panel offers a button for.
+const STATUSES: [Status; 5] = [
+    Status::Backlog,
+    Status::Todo,
+    Status::InProgress,
+    Status::Done,
+    Status::Cancelled,
+];
+
+const PRIORITIES: [Priority; 3] = [Priority::Low, Priority::Medium, Priority::High];
+
+/// How many `done` cards the board draws (`DONE_INITIAL` in
+/// `frontend/src/boardView.ts`); the header still counts them all.
+pub const DONE_SHOWN: usize = 20;
+
+/// One board column: the cards drawn and how many tasks the status has.
+#[derive(Debug, PartialEq)]
+pub struct Column<'a> {
+    pub status: Status,
+    pub cards: Vec<&'a Task>,
+    pub total: usize,
+}
+
+/// `tasks` (in the store's order: sort_order, id) split into the four
+/// columns. `done` is newest-updated first and capped at [`DONE_SHOWN`];
+/// cancelled tasks are in no column.
+pub fn columns(tasks: &[Task]) -> Vec<Column<'_>> {
+    COLUMNS
+        .iter()
+        .map(|&status| {
+            let mut cards: Vec<&Task> = tasks.iter().filter(|t| t.status == status).collect();
+            let total = cards.len();
+            if status == Status::Done {
+                // `updated_at` is SQLite `datetime` text, so it sorts as text;
+                // the sort is stable, so ties keep the store's order.
+                cards.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+                cards.truncate(DONE_SHOWN);
+            }
+            Column {
+                status,
+                cards,
+                total,
+            }
+        })
+        .collect()
+}
+
+/// "a, b , c" to `["a", "b", "c"]`; `""` to `[]` (`parseTags` in
+/// `frontend/src/tags.ts`).
+pub fn parse_tags(input: &str) -> Vec<String> {
+    input
+        .split(',')
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+/// A failed write as the panel shows it: the error code, then the message.
+fn describe(e: &crate::data::Error) -> String {
+    use crate::data::Error::Store;
+    use naru::core::Error as E;
+    let code = match e {
+        Store(E::NotFound(_)) => "not_found",
+        Store(E::Validation(_)) => "validation",
+        Store(E::Cycle(_)) => "cycle",
+        Store(E::Conflict(_)) => "conflict",
+        Store(E::Unavailable(_)) => "unavailable",
+        _ => return e.to_string(),
+    };
+    format!("{code}: {e}")
+}
+
+/// The panel's two text fields and what they were last seeded with, so a
+/// reload can tell an outside edit from the person's own typing.
+struct Editor {
+    id: i64,
+    description: Entity<TextareaState>,
+    tags: Entity<InputState>,
+    seed_description: String,
+    seed_tags: String,
+}
+
+/// What `Main` holds for the open project screen.
+pub struct Board {
+    /// The project the state below belongs to.
+    project: Option<i64>,
+    /// `None` until the first load answers.
+    tasks: Option<Result<Vec<Task>, String>>,
+    selected: Option<Editor>,
+    /// The last write's error, shown in the panel.
+    error: Option<String>,
+    /// Focus for the panel, so escape reaches it right after opening.
+    focus: FocusHandle,
+}
+
+impl Board {
+    pub fn new(cx: &mut Context<Main>) -> Self {
+        Board {
+            project: None,
+            tasks: None,
+            selected: None,
+            error: None,
+            focus: cx.focus_handle(),
+        }
+    }
+
+    fn loaded(&self) -> &[Task] {
+        match &self.tasks {
+            Some(Ok(tasks)) => tasks,
+            _ => &[],
+        }
+    }
+
+    /// How many tasks the board holds; `None` while loading or after a
+    /// failed load.
+    pub fn task_count(&self) -> Option<usize> {
+        self.tasks.as_ref()?.as_ref().ok().map(Vec::len)
+    }
+
+    /// The task the panel shows, if one is open.
+    pub fn selected(&self) -> Option<i64> {
+        self.selected.as_ref().map(|e| e.id)
+    }
+
+    /// The last write's error, if any.
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+}
+
+impl Main {
+    /// Points the board at the open screen's project (dropping what it held
+    /// when that changed) and loads its tasks.
+    pub(crate) fn load_board(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let want = route::project_id(&self.layout.screen);
+        if self.board.project != want {
+            self.board.project = want;
+            self.board.tasks = None;
+            self.board.selected = None;
+            self.board.error = None;
+        }
+        let Some(project) = want else { return };
+        let tasks = self.data.call(move |store| store.list_tasks(Some(project)));
+        cx.spawn_in(window, async move |this, cx| {
+            let tasks = tasks.await.map_err(|e| e.to_string());
+            this.update_in(cx, |this, window, cx| {
+                if this.board.project == Some(project) {
+                    this.board_loaded(tasks, window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn board_loaded(
+        &mut self,
+        tasks: Result<Vec<Task>, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A failed read keeps the board already loaded (and logs it).
+        self.board.tasks = Some(match (tasks, self.board.tasks.take()) {
+            (Err(e), Some(Ok(good))) => {
+                eprintln!("naru-desktop: task reload failed: {e}");
+                Ok(good)
+            }
+            (tasks, _) => tasks,
+        });
+        if let Some(editor) = self.board.selected.as_mut() {
+            match self.board.tasks.as_ref().and_then(|t| t.as_ref().ok()) {
+                // The task is gone: close its panel.
+                Some(all) if !all.iter().any(|t| t.id == editor.id) => {
+                    self.board.selected = None;
+                    self.board.error = None;
+                }
+                Some(all) => {
+                    let task = all.iter().find(|t| t.id == editor.id).expect("found above");
+                    // An outside edit shows unless the person is typing over
+                    // the old value.
+                    let tags = task.tags.join(", ");
+                    if task.description != editor.seed_description {
+                        let untouched =
+                            editor.description.read(cx).value() == editor.seed_description;
+                        if untouched {
+                            let text = task.description.clone();
+                            editor
+                                .description
+                                .update(cx, |s, cx| s.set_value(text, window, cx));
+                        }
+                        editor.seed_description = task.description.clone();
+                    }
+                    if tags != editor.seed_tags {
+                        if editor.tags.read(cx).value() == editor.seed_tags {
+                            let text = tags.clone();
+                            editor
+                                .tags
+                                .update(cx, |s, cx| s.set_value(text, window, cx));
+                        }
+                        editor.seed_tags = tags;
+                    }
+                }
+                None => {}
+            }
+        }
+        cx.notify();
+    }
+
+    /// Opens the panel on task `id`.
+    pub(crate) fn select_task(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(task) = self.board.loaded().iter().find(|t| t.id == id).cloned() else {
+            return;
+        };
+        let tags = task.tags.join(", ");
+        let description = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(4, 14)
+                .default_value(task.description.clone())
+        });
+        let tags_input = cx.new(|cx| InputState::new(window, cx).default_value(tags.clone()));
+        self.board.selected = Some(Editor {
+            id,
+            description,
+            tags: tags_input,
+            seed_description: task.description,
+            seed_tags: tags,
+        });
+        self.board.error = None;
+        window.focus(&self.board.focus, cx);
+        cx.notify();
+    }
+
+    /// Closes the panel.
+    pub(crate) fn close_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.board.selected.take().is_some() {
+            self.board.error = None;
+            window.focus(&self.nav_focus, cx);
+            cx.notify();
+        }
+    }
+
+    /// Applies `patch` to the open task through the chokepoint, then reloads.
+    fn patch_task(&mut self, patch: TaskPatch, window: &Window, cx: &mut Context<Self>) {
+        let Some(id) = self.board.selected() else {
+            return;
+        };
+        let written = self.data.call(move |store| {
+            let was_done = store.get_task(id)?.status == Status::Done;
+            let task = naru::core::receipt::update_task(store, id, &patch)?;
+            // A close is when an over-budget project notebook gets its dream
+            // (as `naru task update` does): best-effort, never an error here.
+            if !was_done
+                && task.status == Status::Done
+                && let Err(e) = naru::core::project_memory::dream_after_close(
+                    &std::sync::Mutex::new(&mut *store),
+                    task.project_id,
+                )
+            {
+                eprintln!("project {}: no automatic dream pass: {e}", task.project_id);
+            }
+            Ok(task)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let written = written.await;
+            this.update_in(cx, |this, window, cx| {
+                // Reload either way: the board shows what the db holds.
+                this.board.error = written.err().map(|e| describe(&e));
+                this.load_board(window, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn set_status(&mut self, status: Status, window: &Window, cx: &mut Context<Self>) {
+        let patch = TaskPatch {
+            status: Some(status),
+            ..Default::default()
+        };
+        self.patch_task(patch, window, cx);
+    }
+
+    fn set_priority(&mut self, priority: Priority, window: &Window, cx: &mut Context<Self>) {
+        let patch = TaskPatch {
+            priority: Some(priority),
+            ..Default::default()
+        };
+        self.patch_task(patch, window, cx);
+    }
+
+    fn save_description(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(editor) = &self.board.selected else {
+            return;
+        };
+        let patch = TaskPatch {
+            description: Some(editor.description.read(cx).value().to_string()),
+            ..Default::default()
+        };
+        self.patch_task(patch, window, cx);
+    }
+
+    fn save_tags(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(editor) = &self.board.selected else {
+            return;
+        };
+        let patch = TaskPatch {
+            tags: Some(parse_tags(&editor.tags.read(cx).value())),
+            ..Default::default()
+        };
+        self.patch_task(patch, window, cx);
+    }
+
+    /// The open project board's state.
+    pub fn board(&self) -> &Board {
+        &self.board
+    }
+}
+
+fn status_label(status: Status) -> &'static str {
+    match status {
+        Status::Backlog => "Backlog",
+        Status::Todo => "Todo",
+        Status::InProgress => "In progress",
+        Status::Done => "Done",
+        Status::Cancelled => "Cancelled",
+    }
+}
+
+/// A small tagged button.
+fn button(id: String, label: &str, on: bool, cx: &App) -> gpui::Stateful<gpui::Div> {
+    let theme = cx.theme();
+    let (hot, border, accent) = (theme.list_active, theme.border, theme.primary);
+    tagged(id, label.to_string())
+        .px_2()
+        .h(px(24.))
+        .flex()
+        .items_center()
+        .rounded(theme.radius)
+        .border_1()
+        .border_color(if on { accent } else { border })
+        .when(on, |d| d.bg(hot))
+        .hover(move |s| s.bg(hot))
+        .child(label.to_string())
+}
+
+/// The board of the open `projects/<id>` screen with its task panel, or
+/// `None` on any other screen.
+pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElement> {
+    route::project_id(&state.screen())?;
+    let board = &state.board;
+    let theme = cx.theme();
+    let (border, muted) = (theme.border, theme.muted_foreground);
+    let body = match &board.tasks {
+        None => div().child("Loading…").into_any_element(),
+        Some(Err(e)) => div()
+            .child(format!("Could not load tasks: {e}"))
+            .into_any_element(),
+        Some(Ok(tasks)) => {
+            let columns = columns(tasks).into_iter().map(|column| {
+                let label = format!("{} ({})", status_label(column.status), column.total);
+                let cards = column.cards.into_iter().map(|task| {
+                    let id = task.id;
+                    let main = main.clone();
+                    let open = board.selected() == Some(id);
+                    tagged(format!("task-card-{id}"), task.name.clone())
+                        .p_2()
+                        .gap_1()
+                        .flex()
+                        .flex_col()
+                        .rounded(theme.radius)
+                        .border_1()
+                        .border_color(if open { theme.primary } else { border })
+                        .hover(|s| s.bg(theme.list_active))
+                        .on_click(move |_, window, cx| {
+                            main.update(cx, |m, cx| m.select_task(id, window, cx)).ok();
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .text_color(muted)
+                                .child(format!("#{id}"))
+                                .child(task.priority.as_str())
+                                .when(task.blocked, |d| {
+                                    d.child(div().text_color(theme.danger).child("blocked"))
+                                }),
+                        )
+                        .child(task.name.clone())
+                });
+                tagged(
+                    format!("board-column-{}", column.status.as_str()),
+                    label.clone(),
+                )
+                .role(Role::Group)
+                .flex_1()
+                .min_w(px(0.))
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(div().text_color(muted).child(label))
+                .child(
+                    div()
+                        .id(format!("board-list-{}", column.status.as_str()))
+                        .flex_1()
+                        .min_h(px(0.))
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .children(cards),
+                )
+            });
+            tagged("board".to_string(), "Board")
+                .role(Role::Group)
+                .flex_1()
+                .min_w(px(0.))
+                .flex()
+                .gap_3()
+                .children(columns)
+                .into_any_element()
+        }
+    };
+    let panel = board.selected.as_ref().and_then(|editor| {
+        let task = board.loaded().iter().find(|t| t.id == editor.id)?;
+        Some(task_panel(main, board, editor, task, cx))
+    });
+    Some(
+        div()
+            .flex_1()
+            .min_h(px(0.))
+            .flex()
+            .gap_3()
+            .child(body)
+            .children(panel)
+            .into_any_element(),
+    )
+}
+
+fn task_panel(
+    main: &WeakEntity<Main>,
+    board: &Board,
+    editor: &Editor,
+    task: &Task,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let (border, muted, popover) = (theme.border, theme.muted_foreground, theme.popover);
+    let statuses = STATUSES.iter().map(|&status| {
+        let main = main.clone();
+        button(
+            format!("task-status-{}", status.as_str()),
+            status.as_str(),
+            task.status == status,
+            cx,
+        )
+        .on_click(move |_, window, cx| {
+            main.update(cx, |m, cx| m.set_status(status, window, cx))
+                .ok();
+        })
+    });
+    let priorities = PRIORITIES.iter().map(|&priority| {
+        let main = main.clone();
+        button(
+            format!("task-priority-{}", priority.as_str()),
+            priority.as_str(),
+            task.priority == priority,
+            cx,
+        )
+        .on_click(move |_, window, cx| {
+            main.update(cx, |m, cx| m.set_priority(priority, window, cx))
+                .ok();
+        })
+    });
+    let (save_description, save_tags, close) = (main.clone(), main.clone(), main.clone());
+    let escape = main.clone();
+    div()
+        .id("task-panel-frame")
+        .key_context("TaskPanel")
+        .track_focus(&board.focus)
+        // Escape reaches here before a focused text field swallows it.
+        .capture_action(move |_: &Escape, window, cx| {
+            escape.update(cx, |m, cx| m.close_task(window, cx)).ok();
+            cx.stop_propagation();
+        })
+        .child(
+            tagged("task-panel".to_string(), format!("Task {}", task.id))
+                .role(Role::Group)
+                .w(px(360.))
+                .h_full()
+                .overflow_y_scroll()
+                .p_3()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .rounded(theme.radius_lg)
+                .border_1()
+                .border_color(border)
+                .bg(popover)
+                .child(
+                    div()
+                        .flex()
+                        .justify_between()
+                        .child(div().text_color(muted).child(format!("#{}", task.id)))
+                        .child(
+                            button("task-panel-close".to_string(), "Close", false, cx).on_click(
+                                move |_, window, cx| {
+                                    close.update(cx, |m, cx| m.close_task(window, cx)).ok();
+                                },
+                            ),
+                        ),
+                )
+                .when_some(board.error.clone(), |d, error| {
+                    d.child(
+                        tagged("task-panel-error".to_string(), error.clone())
+                            .role(Role::Label)
+                            .text_color(theme.danger)
+                            .child(error),
+                    )
+                })
+                .child(div().text_color(muted).child("Description"))
+                .child(
+                    div()
+                        .debug_selector(|| "task-description".to_string())
+                        .child(
+                            Textarea::new(&editor.description)
+                                .accessibility_id("task-description")
+                                .aria_label("Description"),
+                        ),
+                )
+                .child(
+                    button("task-description-save".to_string(), "Save", false, cx).on_click(
+                        move |_, window, cx| {
+                            save_description
+                                .update(cx, |m, cx| m.save_description(window, cx))
+                                .ok();
+                        },
+                    ),
+                )
+                .child(div().text_color(muted).child("Status"))
+                .child(
+                    tagged("task-panel-status".to_string(), task.status.as_str())
+                        .role(Role::Group)
+                        .flex()
+                        .flex_wrap()
+                        .gap_1()
+                        .children(statuses),
+                )
+                .child(div().text_color(muted).child("Priority"))
+                .child(div().flex().flex_wrap().gap_1().children(priorities))
+                .child(div().text_color(muted).child("Tags (comma separated)"))
+                .child(
+                    div().debug_selector(|| "task-tags".to_string()).child(
+                        Input::new(&editor.tags)
+                            .accessibility_id("task-tags")
+                            .aria_label("Tags"),
+                    ),
+                )
+                .child(
+                    button("task-tags-save".to_string(), "Save", false, cx).on_click(
+                        move |_, window, cx| {
+                            save_tags.update(cx, |m, cx| m.save_tags(window, cx)).ok();
+                        },
+                    ),
+                ),
+        )
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn task(id: i64, status: Status, updated_at: &str) -> Task {
+        Task {
+            id,
+            project_id: 1,
+            parent_id: None,
+            name: format!("task {id}"),
+            description: format!("task {id}"),
+            status,
+            priority: Priority::Medium,
+            tags: Vec::new(),
+            acceptance: None,
+            artifact: None,
+            result: None,
+            created_at: "2026-01-01 00:00:00".into(),
+            updated_at: updated_at.into(),
+            sort_order: id as f64,
+            owner: None,
+            claimed_at: None,
+            blocked: false,
+        }
+    }
+
+    fn ids(column: &Column) -> Vec<i64> {
+        column.cards.iter().map(|t| t.id).collect()
+    }
+
+    #[test]
+    fn tasks_land_in_their_columns_in_the_stores_order_and_cancelled_is_dropped() {
+        let at = "2026-01-01 00:00:00";
+        let tasks = vec![
+            task(1, Status::Todo, at),
+            task(2, Status::Backlog, at),
+            task(3, Status::Cancelled, at),
+            task(4, Status::Todo, at),
+            task(5, Status::InProgress, at),
+        ];
+        let cols = columns(&tasks);
+        let order: Vec<Status> = cols.iter().map(|c| c.status).collect();
+        assert_eq!(order, COLUMNS);
+        assert_eq!(ids(&cols[0]), [2]);
+        assert_eq!(ids(&cols[1]), [1, 4]);
+        assert_eq!(ids(&cols[2]), [5]);
+        assert!(cols[3].cards.is_empty());
+        assert_eq!(cols[1].total, 2);
+    }
+
+    #[test]
+    fn done_is_newest_updated_first_and_capped_with_the_full_count() {
+        let tasks: Vec<Task> = (1..=25)
+            .map(|n| task(n, Status::Done, &format!("2026-01-01 00:00:{n:02}")))
+            .collect();
+        let done = &columns(&tasks)[3];
+        assert_eq!(done.total, 25);
+        assert_eq!(done.cards.len(), DONE_SHOWN);
+        assert_eq!(done.cards[0].id, 25);
+        assert_eq!(done.cards[DONE_SHOWN - 1].id, 6);
+    }
+
+    #[test]
+    fn tags_split_on_commas_trim_and_drop_empties() {
+        assert_eq!(parse_tags("a, b , c"), ["a", "b", "c"]);
+        assert_eq!(parse_tags(" ,, a,, "), ["a"]);
+        assert!(parse_tags("").is_empty());
+        assert!(parse_tags(" , ").is_empty());
+    }
+}

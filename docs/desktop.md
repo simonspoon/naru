@@ -11,6 +11,7 @@ scripts/dev-desktop.sh            # build (debug) and run on the dev env: ~/.nar
 cargo test -p naru-desktop        # headless; needs `cargo build --bin naru` first
 scripts/desktop-check.sh          # the gate (docs/gates.md)
 scripts/desktop-live.sh           # loki check of the running app (see Shell below)
+scripts/desktop-board-live.sh     # loki check of the board and task panel (see Board below)
 ```
 
 ## Rules
@@ -48,8 +49,8 @@ scripts/desktop-live.sh           # loki check of the running app (see Shell bel
 
 `Main` is the app shell: a gpui-component `DockArea` (left dock = the nav,
 center = the current screen), the project switcher over it, and the person's
-theme. No real screen exists yet: the center shows the route's name (the
-project's name for `projects/<id>`) and "Not built yet".
+theme. The center shows the route's name (the project's name for `projects/<id>`)
+and, until its screen is built, "Not built yet"; a project shows its board.
 
 | Module | What |
 | --- | --- |
@@ -101,11 +102,62 @@ app already running via `scripts/dev-desktop.sh`. It finds the window titled
 clicks one project row and asserts `screen-title` shows its name; exit 1 on a
 mismatch. It is not part of `desktop-check.sh` (it needs a display and the app).
 
+## Board (phase 4, task 2894)
+
+`projects/<id>` shows the project's board (`board.rs`); every other route keeps
+its placeholder. The board holds `Store::list_tasks(Some(id))` (the call
+`naru task list --project` makes) in four columns, backlog / todo /
+in_progress / done, in the store's order (`sort_order`, id). `done` is
+newest-`updated_at` first, capped at 20 cards with the full count in its
+header; cancelled tasks are in no column (as on the web). A card is `#id`, the
+task's `name`, its priority and a `blocked` marker. Columns scroll. The pure
+parts (`columns`, `parse_tags`) are unit tested.
+
+Clicking a card opens the task panel beside the board: the description (a
+multi-line input, Save), one button per status and per priority (each saves on
+click), the tags (a comma-separated input, Save; split, trimmed, empties
+dropped, as `parseTags` in `frontend/src/tags.ts`), a close button (escape
+closes too, also from inside a field) and the last write's error.
+
+- **Writes**: every edit runs on the data thread as
+  `core::receipt::update_task(store, id, &TaskPatch{..})`, the chokepoint the
+  CLI and the API call. When it moved the task into `done` from another
+  status, `core::project_memory::dream_after_close` follows, best-effort,
+  exactly as `naru task update` does (it was already in `core`; nothing
+  moved). A failed write shows `<code>: <message>` (e.g. `conflict: task 3 is
+  blocked by open task(s) 4; ...`) in the panel.
+- **Refresh**: the app's own commits do not move `data_version`, so a write
+  reloads the board itself (also on failure, so the board shows what the db
+  holds); another process's commit arrives as a `Changes` and reloads the open
+  project's tasks, so a `naru task update` shows within the 500 ms poll. A
+  reload that fails keeps the board already loaded. A selected task that is
+  gone closes the panel; an outside edit to the selected task's description or
+  tags shows in its field unless the person has typed over it.
+
+| Id | Element |
+| --- | --- |
+| `board` | The four columns |
+| `board-column-<status>` | A column; label "Todo (3)" |
+| `task-card-<id>` | A card; label = the task's name |
+| `task-panel` | The open panel |
+| `task-panel-status` | Row of status buttons; label = the current status (`in_progress`) |
+| `task-status-<status>`, `task-priority-<priority>` | The buttons |
+| `task-description`, `task-description-save` | The description field, its Save |
+| `task-tags`, `task-tags-save` | The tags field, its Save |
+| `task-panel-close`, `task-panel-error` | Close; the last write's error (only while there is one) |
+
+`scripts/desktop-board-live.sh` (macOS, loki, the running dev app) creates a
+throwaway project with one task, opens the project and its card, clicks
+`task-status-in_progress` and asserts `naru task show` reads it within 2 s, then
+runs `naru task update --status backlog` and asserts `task-panel-status`
+follows within 2 s (timed); it deletes the project (and task) on exit. Not part of
+`desktop-check.sh`.
+
 ## Tests
 
 Headless tests use GPUI's `TestAppContext`; because the data thread is a real
 thread, each calls `cx.executor().allow_parking()` first, and a test that
 waits for data polls `run_until_parked` against a deadline. `tests/data.rs`
 is the only test in its binary because it sets `NARU_DB` for the process.
-`tests/shell.rs` finds elements by the ids above (as GPUI debug selectors, set
+`tests/shell.rs` and `tests/board.rs` find elements by the ids above (as GPUI debug selectors, set
 beside each AX id) and clicks and types through the test platform.
