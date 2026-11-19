@@ -16,6 +16,7 @@ scripts/desktop-inbox-live.sh     # loki check of the inbox and the kb (see Inbo
 scripts/desktop-live-hub-live.sh  # loki check of the live hub and the mic shortcut (see Live hub below)
 scripts/desktop-live-audio-live.sh  # loki check of native live audio, BlackHole 2ch only (see Live audio below)
 scripts/desktop-live-board-live.sh  # loki check of the live whiteboard (see Whiteboard below)
+scripts/desktop-cc-live.sh        # loki check: dashboard totals equal `naru cc summary` (see CC Dashboard below)
 ```
 
 ## Rules
@@ -438,6 +439,100 @@ push jumping to `3/3: Third` from a step back), that the board area of a window
 screenshot holds real content for each board and a different picture per board,
 and that the area no longer holds the picture on the Inbox and holds it again on
 return. Not part of `desktop-check.sh`.
+
+## CC Dashboard (phase 7, task 2897)
+
+`dashboard` (the first-launch screen) is a port of the web CC Dashboard
+(`CCDashboardView.tsx`), `crates/naru-desktop/src/cc.rs`. It reads exactly what
+the CLI reads, on the data thread: `cc::sync(&mut store, false)`, then
+`cc::collect(store, window)`, or for `cc-5h` / `cc-7d` `usage::fetch()` +
+`cc::usage_window_start` + `cc::collect_since` (no open window or no usage
+endpoint is shown in `cc-error`, as the CLI's `unavailable`); beside it
+`cc::scorecard(store, None, None, None)` (unbounded). Totals come from
+`overview`; only the displayed `sessions` rows are cut to
+`cc::MAX_SESSION_ROWS` ("Showing N of M"). No HTTP, no core change.
+
+- **Window** (screen state, not saved; default `30d`): 7 days, 30 days, 90
+  days, All time, Current 5H / 7D CC session. **Tabs**: Overview, Skills &
+  Agents, Projects, Sessions.
+- **Reloads**: on opening the screen, on a window change, on Refresh, and every
+  20 s while the screen is open (and no session detail is open). Not on a
+  `Changes` (collecting is expensive; transcripts are not the db). One poller
+  per visit ticks every 5 s: the live card every tick and the usage card every
+  60 s while the overview shows, the dashboard every 4th. A load carries a
+  generation: an older answer never replaces a newer one, and one for a
+  window no longer selected is dropped. A failed load keeps the data already
+  shown and puts the error in `cc-error`.
+- **Overview**: the six KPI cards (the web's value and sub text), Live Sessions
+  (`cc::live(15|60)` off the main thread, via `background_spawn`; counts,
+  tokens/min, cost, a card per session with branch, models, ago, per-minute
+  spark bars and subagents), Subscription Limits (`usage::fetch()` off the main
+  thread: bars with the 70 % / 90 % bands, reset text, extra credits; an error
+  reads "Usage unavailable — ..."), the Models donut (top 6 by tokens plus
+  `other`, gpui-component's `PieChart`) and the Daily token usage diverging
+  bars (cache read + write up, input + output down, independent scales, drawn
+  with divs; first and last date under it). The KPIs come first (the web has
+  the live and subscription cards first).
+- **Tables** sort as the web's `DataTable`: click a header to sort, the same
+  key again flips; a new key starts descending; the initial sorts are the
+  web's (tokens for skills, agents and projects, `start` for sessions, agent
+  ascending for the scorecard). The sort is screen state per table. A Sessions
+  row opens the session detail (`open_cc_session`); other rows are not links.
+- **Formatters** are ports of `sessionDetail.ts` / `ccScorecard.ts` with JS
+  semantics (`to_fixed` breaks a tie upward like `toFixed`; Rust's `{:.N}`
+  rounds to even), unit tested in `cc.rs`.
+- **Not ported**: the scorecard's since / until date inputs (unbounded here, as
+  `naru cc scorecard` with no flags), the `useLiveContext` report, the
+  project-scoped dashboard, the session rows as links (a click opens the
+  detail instead).
+- **Ids**: a chip's accessibility label gets ` (selected)` appended while it is
+  the selected window or tab.
+
+| Id | Element |
+| --- | --- |
+| `cc` | The screen |
+| `cc-error` | The last load's error |
+| `cc-window-<7d\|30d\|90d\|all\|cc-5h\|cc-7d>`, `cc-refresh` | Window selector, Refresh |
+| `cc-tab-<overview\|skills-agents\|projects\|sessions>` | Tabs |
+| `cc-generated` | Label `<window> <generated_at_unix>` of the loaded dashboard; changes on every landed load |
+| `cc-kpi-<sessions\|messages\|tokens\|cost\|cache-hit\|avg-session>` | KPI card; the **label is the raw overview value**: integer for sessions / messages / `total_tokens`, `est_cost_usd` `{:.2}`, `cache_hit_ratio` `{:.4}`, `avg_session_minutes` `{:.2}`; the visible text is the web's formatted value |
+| `cc-live-15`, `cc-live-60`, `cc-live-session-<id>` | Live card window and its session cards |
+| `cc-usage-error` | The subscription card's error |
+| `cc-sessions-count` | "Showing N of M (most recent)." or "N sessions." |
+| `cc-skill-<skill>`, `cc-agent-<agent>`, `cc-project-<path>`, `cc-session-<session id>` | Table rows (the session row's label is its start and project) |
+| `cc-sort-<skills\|agents\|scorecard\|projects\|sessions>-<key>` | A sortable header |
+
+Headless tests (`tests/cc.rs`) point `NARU_CC_PROJECTS_DIR` and `NARU_CC_LEDGER`
+at a synthetic tree (the real ledger holds thousands of headless rows) and
+`NARU_CC_TOKEN` + `NARU_CC_USAGE_URL` at nothing, so the usage card never
+reaches the network or the keychain.
+
+### Session detail and timeline (task 2897)
+
+A session opens over the dashboard from its Sessions row (`Main::open_cc_session`) and closes with Back or on leaving the `dashboard` route (`src/cc_session.rs`). Every read is the `core::cc` call the CLI makes, on the data thread, after the `cc::sync` those verbs run first: `session_detail` (`naru cc session`) for Detail, `session_graph` with limit 5000 (`naru cc graph`) for Timeline, `node_text` (`naru cc text`) for a row's body. The project select is `cc::assign_one` (`naru cc assign --session`) or `Store::cc_unassign` for the session itself (`naru cc unassign`), followed by a detail reload. Loads happen on open, on Refresh and on switching Detail/Timeline. A failed load shows in `cc-session-error` and keeps what was loaded. Details (with the project select) sits under the KPIs rather than at the end as on the web, so re-assigning needs no scroll.
+
+The pure half is a port of `frontend/src/sessionDetail.ts` and `sessionTimeline.ts` (formatters, the timeline-by-agent geometry in the web's viewBox units, thread order, note and waiting-label placement, `timeline_rows`, `node_text_target`), unit-tested in the module. The timeline list is a virtualized `uniform_list` of fixed-height rows; a row with text opens the node text panel, which replaces the list while open.
+
+Not ported: the timeline's model-colour legend (`timelineLegend`), whiteboards history (a muted line when `live_session_id` is set), the timeline's search/kind/thread filters, per-subagent project assignment, sortable tables, and the hatch pattern, donut and sparkline (drawn as a translucent whole-span bar, a stacked bar and bar rows).
+
+| Id | Element |
+| --- | --- |
+| `cc-session` | The session screen (a group) |
+| `cc-session-back`, `cc-session-refresh` | Back to the dashboard, reload |
+| `cc-session-title` | `Session <short id> · <project>` |
+| `cc-session-view-detail`, `cc-session-view-timeline` | The mode toggle |
+| `cc-session-error` | The last load or write error |
+| `cc-session-kpi-<name>` | A KPI card; `<name>` is tokens, cost, duration, messages, tool-calls, agent-runs, cache-hit or tokens-per-min. The label is the raw value (`total_tokens` as an integer, cost `{:.2}`, duration minutes `{:.1}`, cache-hit as a percentage) |
+| `cc-session-gantt-<n>` | Row n of Timeline by agent (main is 0), labelled `<name>, <model>, <cost>` |
+| `cc-session-gantt-hint` | The sentence above the chart |
+| `cc-session-assign` | The Details project select button (its label is the current project) |
+| `cc-session-assign-<project id>`, `cc-session-unassign` | A choice (projects with a local path, plus the one already assigned), and "auto (cwd)" |
+| `cc-timeline-row-<n>` | Timeline row n (only the visible ones are drawn), labelled with its visible text; a row with text is a button |
+| `cc-node-text`, `cc-node-text-close` | The node text panel (titled with the node's name), its close button |
+
+`tests/cc_session.rs` runs over a synthetic transcript tree (`NARU_CC_PROJECTS_DIR`, one session with a subagent): the KPIs equal `session_detail`, the timeline rows follow `session_graph`, a row opens its node text, an assignment lands in `cc_assignments`, and Back closes the session.
+
+`scripts/desktop-cc-live.sh` (macOS, loki, jq, sqlite3) is the acceptance check: it launches its own debug app on a frozen `.backup` copy of the dev db with an empty `NARU_CC_PROJECTS_DIR` (so the sync the app and the CLI both run ingests nothing and the totals cannot move between the two reads), asserts the first launch opens the dashboard, and for 30d, 7d and all that every `cc-kpi-*` equals `naru cc summary --window`; then it opens the newest session, compares `cc-session-kpi-tokens` with `naru cc session`, opens its Timeline and goes Back. Not part of `desktop-check.sh`.
 
 ## Tests
 

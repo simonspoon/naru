@@ -4,9 +4,27 @@ use gpui::{TestAppContext, px};
 use naru_desktop::data::Data;
 use naru_desktop::layout::{FIRST_SCREEN, Layout, Rect};
 
+/// The first screen is the CC Dashboard, whose load ingests transcripts and
+/// asks the usage endpoint: point both at nothing, not the real `~/.claude`
+/// (thousands of sessions would hold the data thread for seconds) or network.
+fn isolate_cc() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let none = std::env::temp_dir().join("naru-desktop-test-no-transcripts");
+        // SAFETY: once, before any app of this test binary opens.
+        unsafe {
+            std::env::set_var("NARU_CC_PROJECTS_DIR", &none);
+            std::env::set_var("NARU_CC_LEDGER", none.join("headless.jsonl"));
+            std::env::set_var("NARU_CC_TOKEN", "test");
+            std::env::set_var("NARU_CC_USAGE_URL", "http://127.0.0.1:9/");
+        }
+    });
+}
+
 #[gpui::test]
 fn opens_one_main_window_on_the_first_screen(cx: &mut TestAppContext) {
     // The data thread is a real one, outside the test scheduler.
+    isolate_cc();
     cx.executor().allow_parking();
     let tmp = tempfile::tempdir().unwrap();
     let (_, main) = cx.update(|cx| {
@@ -30,6 +48,7 @@ fn opens_one_main_window_on_the_first_screen(cx: &mut TestAppContext) {
 #[gpui::test]
 fn reopens_where_the_saved_layout_left_the_window(cx: &mut TestAppContext) {
     // The data thread is a real one, outside the test scheduler.
+    isolate_cc();
     cx.executor().allow_parking();
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("desktop").join("layout.json");
@@ -65,6 +84,7 @@ fn reopens_where_the_saved_layout_left_the_window(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_saved_window_that_is_off_every_display_or_tiny_opens_centered(cx: &mut TestAppContext) {
+    isolate_cc();
     cx.executor().allow_parking();
     cx.update(gpui_component::init);
     for (x, w) in [(900_000., 900.), (120., 10.)] {

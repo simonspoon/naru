@@ -65,6 +65,13 @@ fn shows_the_project_count_naru_project_list_prints(cx: &mut TestAppContext) {
         std::env::set_var("NARU_DB", tmp.path().join("naru.db"));
         std::env::set_var("NARU_HOME", tmp.path());
         std::env::set_var("NARU_SERVE_URL", "http://127.0.0.1:7771");
+        // The first screen is the CC Dashboard, whose load ingests transcripts
+        // on the data thread: an empty tree, not the real ~/.claude (thousands
+        // of sessions would hold the thread past this test's wait).
+        std::env::set_var("NARU_CC_PROJECTS_DIR", tmp.path().join("projects"));
+        std::env::set_var("NARU_CC_LEDGER", tmp.path().join("headless.jsonl"));
+        std::env::set_var("NARU_CC_TOKEN", "test");
+        std::env::set_var("NARU_CC_USAGE_URL", "http://127.0.0.1:9/");
     }
     for name in ["one", "two", "three"] {
         cli(&["project", "create", name]);

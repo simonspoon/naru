@@ -37,7 +37,25 @@ struct Shell {
     main: Entity<Main>,
 }
 
+/// The first screen is the CC Dashboard, whose load ingests transcripts and
+/// asks the usage endpoint: point both at nothing, not the real `~/.claude`
+/// (thousands of sessions would hold the data thread for seconds) or network.
+fn isolate_cc() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let none = std::env::temp_dir().join("naru-desktop-test-no-transcripts");
+        // SAFETY: once, before any app of this test binary opens.
+        unsafe {
+            std::env::set_var("NARU_CC_PROJECTS_DIR", &none);
+            std::env::set_var("NARU_CC_LEDGER", none.join("headless.jsonl"));
+            std::env::set_var("NARU_CC_TOKEN", "test");
+            std::env::set_var("NARU_CC_USAGE_URL", "http://127.0.0.1:9/");
+        }
+    });
+}
+
 fn open(cx: &mut TestAppContext, db: &Path, layout: &Path) -> Shell {
+    isolate_cc();
     // The data thread is a real one, outside the test scheduler.
     cx.executor().allow_parking();
     let (window, main) = cx.update(|cx| {

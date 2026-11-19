@@ -5,12 +5,15 @@
 //! Phase 4 (task 2894): the project board and its task panel. Phase 5 (task
 //! 2895): the inbox and the knowledge base. Phase 6 (task 2896): the live hub
 //! over serve (`live`, `hotkey`) and native live audio (`audio`, `devices`,
-//! `caption`, `resample`) and its whiteboard (`whiteboard`, a web view); every
-//! other screen is still a placeholder. See `docs/desktop.md`.
+//! `caption`, `resample`) and its whiteboard (`whiteboard`, a web view). Phase 7
+//! (task 2897): the CC Dashboard (`cc`) and a session's detail (`cc_session`);
+//! every other screen is still a placeholder. See `docs/desktop.md`.
 
 pub mod audio;
 pub mod board;
 pub mod caption;
+pub mod cc;
+pub mod cc_session;
 pub mod data;
 pub mod devices;
 pub mod guard;
@@ -108,6 +111,8 @@ pub struct Main {
     layout: Layout,
     layout_path: PathBuf,
     board: board::Board,
+    dashboard: cc::Dashboard,
+    cc_session: cc_session::SessionView,
     inbox: inbox::Inbox,
     kb: kb::Kb,
     live: live::Live,
@@ -185,6 +190,8 @@ impl Main {
             layout,
             layout_path,
             board: board::Board::new(cx),
+            dashboard: cc::Dashboard::default(),
+            cc_session: cc_session::SessionView::default(),
             inbox: inbox::Inbox::new(),
             kb: kb::Kb::new(),
             live: live::Live::new(window, cx),
@@ -202,6 +209,7 @@ impl Main {
         this.reload(window, cx);
         // The kb is files, not the db: `reload` leaves it alone.
         this.load_kb(window, cx);
+        this.load_dashboard(window, cx);
         this
     }
 
@@ -242,6 +250,11 @@ impl Main {
                     this.theme_custom = a.custom;
                 }
                 this.apply_theme(window, cx);
+                // A saved route that was gone falls back to the dashboard, which
+                // `new` could not load while the route still looked like a project.
+                if this.dashboard_unstarted() {
+                    this.load_dashboard(window, cx);
+                }
                 cx.notify();
             })
             .ok();
@@ -328,10 +341,14 @@ impl Main {
         if route != inbox::ROUTE {
             self.inbox.close();
         }
+        if route != cc::ROUTE {
+            self.cc_session.close();
+        }
         self.cursor = Some(route);
         self.load_board(window, cx);
         self.load_inbox(window, cx);
         self.load_kb(window, cx);
+        self.load_dashboard(window, cx);
         cx.notify();
     }
 
