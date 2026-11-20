@@ -24,6 +24,8 @@ scripts/desktop-settings-live.sh  # loki check: the project Settings tab's write
 scripts/desktop-prefs-live.sh     # loki check: the global Settings tabs and their writes reach the dev config and db (see Settings below)
 scripts/desktop-library-live.sh   # loki check: the Library's items and scripts reach the db and a run streams from dev serve (see Library below)
 scripts/desktop-workflows-live.sh # loki check: the Workflows screens and canvas drive the db and a run goes through dev serve (see Workflows below)
+scripts/desktop-create-task-live.sh       # loki check: the create-task form's creates reach `naru task show` (see Create task below)
+scripts/desktop-project-dashboard-live.sh # loki check: a project's Dashboard tab equals serve's project-scoped dashboard (see Project dashboard below)
 ```
 
 ## Rules
@@ -69,14 +71,14 @@ and, until its screen is built, "Not built yet"; a project shows its board,
 
 | Module | What |
 | --- | --- |
-| `route.rs` | The routes (`dashboard`, `inbox`, `kb`, `ambient`, `library[/<tab>]`, `library/scripts/runs/<id>`, `workflows`, `agent-watcher`, `settings[/<tab>]`, `workflows/<id>`, `projects/<id>[/<tab>]`, as the web UI names them), their labels, a project's tabs (`PROJECT_TABS`: the board is the bare route, `workflows`, `artifacts`, `settings`; `projects/<id>/workflows/<wid>` is still the Workflows tab), Settings' and the Library's tabs, the saved-route fallback and the switcher's filter. Pure. |
+| `route.rs` | The routes (`dashboard`, `inbox`, `kb`, `ambient`, `library[/<tab>]`, `library/scripts/runs/<id>`, `workflows`, `agent-watcher`, `settings[/<tab>]`, `workflows/<id>`, `projects/<id>[/<tab>]`, as the web UI names them), their labels, a project's tabs (`PROJECT_TABS`: `dashboard`, the board is the bare route, `workflows`, `artifacts`, `settings`; `projects/<id>/workflows/<wid>` is still the Workflows tab and `projects/<id>/create-task` the board), Settings' and the Library's tabs, the saved-route fallback and the switcher's filter. Pure. |
 | `panels.rs` | `NavPanel` and `ScreenPanel`, registered with `register_panel` so a saved dock can rebuild them. They only draw what `Main` holds. |
 | `theme.rs` | `resolve` (the setting to a `naru::core::Theme`), `colors` (its nine slots and core's derived `--edge-rgb`, `--panel-raised`, `--on-accent` onto gpui-component's `ThemeColor`) and `apply`. Core derives; this only maps. |
 
 - **Nav**: the globals, then the projects from `Store::list_projects` (the call
   `naru project list` makes; archived ones hidden). Reloaded on every `Changes`.
 - **Project tabs** (task 2908): every project screen has a tab row above its
-  content, `project-tab-board`, `project-tab-workflows`, `project-tab-artifacts` and `project-tab-settings` (label = the tab's
+  content, `project-tab-dashboard`, `project-tab-board`, `project-tab-workflows`, `project-tab-artifacts` and `project-tab-settings` (label = the tab's
   name, ` (selected)` appended on the open one, as the cc chips do). A click opens
   `projects/<id>` or `projects/<id>/<tab>` through `Main::open`, so it is saved
   like any screen. The nav row of a tab is still the project's
@@ -176,6 +178,54 @@ throwaway project with one task, opens the project and its card, clicks
 runs `naru task update --status backlog` and asserts `task-panel-status`
 follows within 2 s (timed); it deletes the project (and task) on exit. Not part of
 `desktop-check.sh`.
+
+### Create task (task 2913)
+
+`projects/<id>/create-task` (the web's `CreateTaskPanel.tsx` in
+`CreateTaskModal.tsx`) is the board with the create-task form in the task
+panel's place (`board.rs`); the route is the board tab (`route::project_tab`
+reads `""`, as `lastView.ts`), so the tab row shows Board selected. Every
+project tab row ends with **Add task** (`project-add-task`, the web's
+`tabs-action`), which opens the route.
+
+- **Form**: the description (a multi-line input with the focus on arrival;
+  its first line becomes the name), priority buttons (`medium` to start), tags
+  (comma separated, `parse_tags`), **Create** and **Create + send to
+  queued**. Both do nothing on a blank description (`board::can_create`,
+  unit tested; the web's `required` field) or while a create is on its way.
+- **Write**: `core::receipt::create_task(project, description, priority,
+  tags, None, None, None, Some(status))`, the call `naru task create` and
+  `POST /api/tasks` make, `status` `backlog` for Create (the API's default)
+  and `todo` for send to queued. A success opens `projects/<id>` (the form
+  closes, the board reloads with the card); a failure keeps the form and shows
+  `<code>: <message>` in `create-task-error`.
+- **Close**: Close or Escape (also from inside a field) opens `projects/<id>`
+  without saving. Leaving the route any other way drops the form. A create that
+  answers after its form was closed changes nothing but the board. The route
+  is saved like any screen, so a relaunch on it reopens an empty form (as a
+  web reload of the URL does).
+- **Not ported**: staged attachments and the retry-only-failed-uploads path,
+  pasting a clipboard image, the board's `a` shortcut and the command
+  palette's entry, and dragging the form by its head (it is a side panel, not
+  a modal).
+
+| Id | Element |
+| --- | --- |
+| `project-add-task` | Add task, in the project tab row |
+| `create-task` | The form |
+| `create-task-description`, `create-task-tags` | The inputs |
+| `create-task-priority-<low\|medium\|high>` | Priority; the chosen one is highlighted |
+| `create-task-submit`, `create-task-submit-todo` | Create (backlog), Create + send to queued (todo) |
+| `create-task-close`, `create-task-error` | Close; the last create's error |
+
+`tests/board.rs` opens the form from Add task and from the route, checks a
+blank create makes nothing, that Create and send to queued land backlog and
+todo tasks with the chosen priority and tags and return to the board with the
+card, and that Escape and Close save nothing. `scripts/desktop-create-task-live.sh`
+(macOS, loki, jq) launches its own debug app on a throwaway home with one
+project, opens the form from `project-add-task`, creates a todo/high/tagged task
+and a backlog one (each in `naru task show` within 2 s, the form closed and the
+card drawn) and checks Escape creates nothing. Not part of `desktop-check.sh`.
 
 ## Inbox (phase 5, task 2895)
 
@@ -499,8 +549,8 @@ endpoint is shown in `cc-error`, as the CLI's `unavailable`); beside it
   rounds to even), unit tested in `cc.rs`.
 - **Not ported**: the scorecard's since / until date inputs (unbounded here, as
   `naru cc scorecard` with no flags), the `useLiveContext` report, the
-  project-scoped dashboard, the session rows as links (a click opens the
-  detail instead).
+  session rows as links (a click opens the detail instead). The
+  project-scoped copy is below (Project dashboard).
 - **Ids**: a chip's accessibility label gets ` (selected)` appended while it is
   the selected window or tab.
 
@@ -549,6 +599,45 @@ Not ported: the timeline's model-colour legend (`timelineLegend`), whiteboards h
 `tests/cc_session.rs` runs over a synthetic transcript tree (`NARU_CC_PROJECTS_DIR`, one session with a subagent): the KPIs equal `session_detail`, the timeline rows follow `session_graph`, a row opens its node text, an assignment lands in `cc_assignments`, and Back closes the session.
 
 `scripts/desktop-cc-live.sh` (macOS, loki, jq, sqlite3) is the acceptance check: it launches its own debug app on a frozen `.backup` copy of the dev db with an empty `NARU_CC_PROJECTS_DIR` (so the sync the app and the CLI both run ingests nothing and the totals cannot move between the two reads), asserts the first launch opens the dashboard, and for 30d, 7d and all that every `cc-kpi-*` equals `naru cc summary --window`; then it opens the newest session, compares `cc-session-kpi-tokens` with `naru cc session`, opens its Timeline and goes Back. Not part of `desktop-check.sh`.
+
+### Project dashboard (task 2913)
+
+`projects/<id>/dashboard`, the first tab of the project tab row
+(`project-tab-dashboard`, the web's `PANE_TABS` order), is the CC Dashboard
+scoped to one project (`CCDashboardView tab="overview" projectId=<id>`), drawn
+by `cc.rs` with the same ids. `cc::scope_of(route)` names the dashboard a route
+is (`Some(None)` global, `Some(Some(id))` a project's); `Dashboard::scope`
+holds the scope its state belongs to, and a load for another scope starts the
+state over, the global dashboard's included when you come back to it (as each
+web mount starts fresh: window back to 30d, tab back to Overview, the old visit's poller stopped by
+`poll_gen`, an answer for another scope dropped).
+
+- **Read**: what `GET /api/projects/<id>/cc` reads, on the data thread:
+  `Store::get_project` (an unknown id is `not_found` before any sync), the
+  paths `previous_paths` + `local_path`, `cc::sync`, then
+  `cc::collect_for_project` (or `collect_for_project_since` for `cc-5h` /
+  `cc-7d`); sessions capped for display as on the global page. No scorecard.
+  A project with no folder is the zero dashboard, not an error.
+- **Page**: the window selector and Refresh, the six KPI cards, the Models
+  donut and Daily chart, then the Sessions table inline (a row opens the
+  session detail over the tab; Back returns to it). No tab strip, no Live
+  Sessions and no Subscription Limits card (both are account-wide, as on the
+  web), and the poller refreshes only the dashboard (every 20 s).
+- A session open over one dashboard closes when the route moves anywhere
+  else, the other dashboard included.
+
+`tests/cc.rs` opens `projects/1/dashboard` over the synthetic tree with the
+project's folder set to the sessions' `cwd`: the KPIs equal
+`cc::collect_for_project`, the sessions show inline, there are no tabs or live
+card, a session opens and Back returns, and another project's tab starts over
+at 30d with zero sessions. `scripts/desktop-project-dashboard-live.sh` (macOS,
+loki, jq, curl, python3) is the acceptance check: on a throwaway home it writes
+a transcript tree with two sessions under project Alpha's folder and one under
+Beta's, runs its own debug `naru serve` on a free port (7796 unless
+`NARU_PROJECT_DASHBOARD_PORT`) and its own debug app, opens Alpha's Dashboard
+tab, and for 7d and all compares every `cc-kpi-*` with that serve's
+`/api/projects/<id>/cc`; the scoped count is 2 against `naru cc summary`'s 3,
+Alpha's rows are listed and Beta's is not. Not part of `desktop-check.sh`.
 
 ## Agent watcher (phase 8, task 2906)
 
@@ -749,7 +838,7 @@ preview; creating or editing replaces the preview with the form.
 | `artifact-save`, `artifact-cancel` | Create / Save, Cancel |
 | `artifact-draft-error` | The first error of the draft |
 | `artifacts-error` | A failed load, write or web view load |
-| `project-tab-board`, `project-tab-artifacts`, `project-tab-settings` | The project tab row (every project screen) |
+| `project-tab-dashboard`, `project-tab-board`, `project-tab-artifacts`, `project-tab-settings` | The project tab row (every project screen) |
 
 `tests/artifacts.rs` checks the tab row, name order, the markdown preview, create
 / edit / delete (and a duplicate name's `conflict`) landing in the db, another

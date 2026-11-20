@@ -1086,9 +1086,7 @@ fn table_row(cells: Vec<(String, f32)>, muted: Option<Hsla>) -> gpui::Div {
 
 /// The open session, or `None` when none is open (or off the dashboard).
 pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElement> {
-    if state.screen() != crate::cc::ROUTE {
-        return None;
-    }
+    crate::cc::scope_of(&state.screen())?;
     let view = &state.cc_session;
     let id = view.open.as_deref()?;
     let theme = cx.theme();

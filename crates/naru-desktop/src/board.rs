@@ -8,17 +8,22 @@
 //! data thread does not report the app's own commits, so a write reloads the
 //! board itself; another process's commit arrives as a `Changes` and reloads
 //! it too.
+//!
+//! `projects/<id>/create-task` (task 2913) is the board with the create-task
+//! form in the panel's place (`CreateTaskPanel.tsx`): `receipt::create_task`,
+//! the call `naru task create` and `POST /api/tasks` make. Closing or creating
+//! returns to `projects/<id>`, as on the web.
 
 use crate::panels::tagged;
 use crate::{Main, route};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement,
-    IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled, WeakEntity, Window, div,
-    px,
+    IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled, Subscription, WeakEntity,
+    Window, div, px,
 };
 use gpui_component::ActiveTheme;
-use gpui_component::input::{Escape, Input, InputState, Textarea, TextareaState};
+use gpui_component::input::{Escape, Input, InputEvent, InputState, Textarea, TextareaState};
 use naru::core::{Priority, Status, Task, TaskPatch};
 
 /// The columns, left to right. `cancelled` has none, as on the web board.
@@ -112,6 +117,28 @@ struct Editor {
     seed_tags: String,
 }
 
+/// The create-task form's fields (`CreateTaskPanel.tsx`).
+struct CreateForm {
+    /// Which opening of the form this is, so a create that answers after the
+    /// form was closed (and maybe reopened) leaves the new one alone.
+    seq: u64,
+    project: i64,
+    description: Entity<TextareaState>,
+    tags: Entity<InputState>,
+    priority: Priority,
+    /// A create is on its way: the buttons do nothing.
+    submitting: bool,
+    /// Redraws the form as the description changes (the buttons dim on a
+    /// blank one).
+    _typed: Subscription,
+}
+
+/// Whether the form can create: a description that is not blank (the web's
+/// `required` field and its disabled "create + send" button).
+pub fn can_create(description: &str) -> bool {
+    !description.trim().is_empty()
+}
+
 /// What `Main` holds for the open project screen.
 pub struct Board {
     /// The project the state below belongs to.
@@ -126,6 +153,10 @@ pub struct Board {
     /// A task to open the panel on once the tasks load (the Agent watcher's
     /// click, task 2906).
     pending: Option<i64>,
+    /// The create-task form, while the route is `projects/<id>/create-task`.
+    create: Option<CreateForm>,
+    /// The last form's `seq`.
+    create_seq: u64,
 }
 
 impl Board {
@@ -137,6 +168,8 @@ impl Board {
             error: None,
             focus: cx.focus_handle(),
             pending: None,
+            create: None,
+            create_seq: 0,
         }
     }
 
@@ -167,6 +200,11 @@ impl Board {
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
+
+    /// The project whose create-task form is open, if it is.
+    pub fn creating(&self) -> Option<i64> {
+        self.create.as_ref().map(|f| f.project)
+    }
 }
 
 impl Main {
@@ -182,6 +220,13 @@ impl Main {
             self.board.tasks = None;
             self.board.selected = None;
             self.board.error = None;
+        }
+        let creating = route::create_task_project(&self.layout.screen).filter(|_| want.is_some());
+        if self.board.create.as_ref().map(|f| f.project) != creating {
+            // Left the form's route (or moved to another project's): drop it.
+            if self.board.create.take().is_some() {
+                self.board.error = None;
+            }
         }
         let Some(project) = want else { return };
         let tasks = self.data.call(move |store| store.list_tasks(Some(project)));
@@ -250,7 +295,114 @@ impl Main {
         if let Some(id) = self.board.pending.take() {
             self.select_task(id, window, cx);
         }
+        self.open_create_form(window, cx);
         cx.notify();
+    }
+
+    /// Opens the create-task form when the route asks for it and it is not
+    /// open yet. Needs a `&mut Window` for its fields, so it runs when a
+    /// board load answers rather than in `load_board`.
+    fn open_create_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(project) = route::create_task_project(&self.layout.screen)
+            .filter(|p| self.board.project == Some(*p))
+        else {
+            return;
+        };
+        if self.board.create.is_some() {
+            return;
+        }
+        let description = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(4, 14)
+                .placeholder("what the task is — the first line becomes its name")
+        });
+        let tags = cx.new(|cx| InputState::new(window, cx).placeholder("tags, comma-separated"));
+        // The form takes the panel's place, and its first field the focus.
+        self.board.selected = None;
+        self.board.error = None;
+        description.update(cx, |s, cx| s.focus(window, cx));
+        let typed = cx.subscribe(&description, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        });
+        self.board.create_seq += 1;
+        self.board.create = Some(CreateForm {
+            seq: self.board.create_seq,
+            project,
+            description,
+            tags,
+            priority: Priority::Medium,
+            submitting: false,
+            _typed: typed,
+        });
+    }
+
+    /// Closes the create-task form without saving: back to the board.
+    pub(crate) fn close_create_form(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if let Some(form) = &self.board.create {
+            let to = route::project_route(form.project);
+            self.open(to, window, cx);
+        }
+    }
+
+    fn set_create_priority(&mut self, priority: Priority, cx: &mut Context<Self>) {
+        if let Some(form) = self.board.create.as_mut() {
+            form.priority = priority;
+            cx.notify();
+        }
+    }
+
+    /// Creates the task through the chokepoint, `status` `backlog` (the
+    /// web's create, the API's default) or `todo` (create + send to queued).
+    /// A success returns to the board; a failure keeps the form and shows
+    /// its error.
+    fn create_task(&mut self, status: Status, window: &Window, cx: &mut Context<Self>) {
+        let Some(form) = self.board.create.as_mut() else {
+            return;
+        };
+        let description = form.description.read(cx).value().to_string();
+        if form.submitting || !can_create(&description) {
+            return;
+        }
+        form.submitting = true;
+        self.board.error = None;
+        let (project, priority, seq) = (form.project, form.priority, form.seq);
+        let tags = parse_tags(&form.tags.read(cx).value());
+        let created = self.data.call(move |store| {
+            naru::core::receipt::create_task(
+                store,
+                project,
+                &description,
+                priority,
+                &tags,
+                None,
+                None,
+                None,
+                Some(status),
+            )
+        });
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let created = created.await;
+            this.update_in(cx, |this, window, cx| {
+                let form = this.board.create.as_mut().filter(|f| f.seq == seq);
+                match (form, created) {
+                    // The form this create came from is still open.
+                    (Some(_), Ok(_)) => this.open(route::project_route(project), window, cx),
+                    (Some(form), Err(e)) => {
+                        form.submitting = false;
+                        this.board.error = Some(describe(&e));
+                    }
+                    // It was closed meanwhile: just show the task.
+                    (None, Ok(_)) => this.load_board(window, cx),
+                    (None, Err(e)) => eprintln!("naru-desktop: create failed: {}", describe(&e)),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Opens the panel on task `id`.
@@ -470,10 +622,13 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
                 .into_any_element()
         }
     };
-    let panel = board.selected.as_ref().and_then(|editor| {
-        let task = board.loaded().iter().find(|t| t.id == editor.id)?;
-        Some(task_panel(main, board, editor, task, cx))
-    });
+    let panel = match &board.create {
+        Some(form) => Some(create_panel(main, board, form, cx)),
+        None => board.selected.as_ref().and_then(|editor| {
+            let task = board.loaded().iter().find(|t| t.id == editor.id)?;
+            Some(task_panel(main, board, editor, task, cx))
+        }),
+    };
     Some(
         div()
             .flex_1()
@@ -484,6 +639,118 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
             .children(panel)
             .into_any_element(),
     )
+}
+
+/// The create-task form in the panel's place.
+fn create_panel(main: &WeakEntity<Main>, board: &Board, form: &CreateForm, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let (border, muted, popover) = (theme.border, theme.muted_foreground, theme.popover);
+    let ready = !form.submitting && can_create(&form.description.read(cx).value());
+    let priorities = PRIORITIES.iter().map(|&priority| {
+        let main = main.clone();
+        button(
+            format!("create-task-priority-{}", priority.as_str()),
+            priority.as_str(),
+            form.priority == priority,
+            cx,
+        )
+        .on_click(move |_, _, cx| {
+            main.update(cx, |m, cx| m.set_create_priority(priority, cx))
+                .ok();
+        })
+    });
+    let submit = |id: &str, label: &str, status: Status| {
+        let main = main.clone();
+        button(id.to_string(), label, false, cx)
+            .when(!ready, |d| d.opacity(0.5))
+            .on_click(move |_, window, cx| {
+                main.update(cx, |m, cx| m.create_task(status, window, cx))
+                    .ok();
+            })
+    };
+    let (close, escape) = (main.clone(), main.clone());
+    div()
+        .id("create-task-frame")
+        .key_context("CreateTask")
+        .track_focus(&board.focus)
+        // Escape reaches here before a focused text field swallows it.
+        .capture_action(move |_: &Escape, window, cx| {
+            escape
+                .update(cx, |m, cx| m.close_create_form(window, cx))
+                .ok();
+            cx.stop_propagation();
+        })
+        .child(
+            tagged("create-task".to_string(), "New task")
+                .role(Role::Group)
+                .w(px(360.))
+                .h_full()
+                .overflow_y_scroll()
+                .p_3()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .rounded(theme.radius_lg)
+                .border_1()
+                .border_color(border)
+                .bg(popover)
+                .child(
+                    div()
+                        .flex()
+                        .justify_between()
+                        .child(div().text_lg().child("New task"))
+                        .child(
+                            button("create-task-close".to_string(), "Close", false, cx).on_click(
+                                move |_, window, cx| {
+                                    close
+                                        .update(cx, |m, cx| m.close_create_form(window, cx))
+                                        .ok();
+                                },
+                            ),
+                        ),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "create-task-description".to_string())
+                        .child(
+                            Textarea::new(&form.description)
+                                .accessibility_id("create-task-description")
+                                .aria_label("Description"),
+                        ),
+                )
+                .child(div().text_color(muted).child("Priority"))
+                .child(div().flex().flex_wrap().gap_1().children(priorities))
+                .child(
+                    div()
+                        .debug_selector(|| "create-task-tags".to_string())
+                        .child(
+                            Input::new(&form.tags)
+                                .accessibility_id("create-task-tags")
+                                .aria_label("Tags"),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_1()
+                        .child(submit("create-task-submit", "Create", Status::Backlog))
+                        .child(submit(
+                            "create-task-submit-todo",
+                            "Create + send to queued",
+                            Status::Todo,
+                        )),
+                )
+                .when_some(board.error.clone(), |d, error| {
+                    d.child(
+                        tagged("create-task-error".to_string(), error.clone())
+                            .role(Role::Label)
+                            .text_color(theme.danger)
+                            .child(error),
+                    )
+                }),
+        )
+        .into_any_element()
 }
 
 fn task_panel(
@@ -676,6 +943,13 @@ mod tests {
         assert_eq!(done.cards.len(), DONE_SHOWN);
         assert_eq!(done.cards[0].id, 25);
         assert_eq!(done.cards[DONE_SHOWN - 1].id, 6);
+    }
+
+    #[test]
+    fn a_blank_description_cannot_create() {
+        assert!(!can_create(""));
+        assert!(!can_create("  \n\t "));
+        assert!(can_create(" a task "));
     }
 
     #[test]

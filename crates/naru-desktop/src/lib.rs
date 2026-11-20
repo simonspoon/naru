@@ -380,14 +380,16 @@ impl Main {
 
     /// Opens `route` in the center and remembers it for the next launch.
     pub(crate) fn open(&mut self, route: String, window: &Window, cx: &mut Context<Self>) {
-        if self.layout.screen != route {
+        let moved = self.layout.screen != route;
+        if moved {
             self.layout.screen = route.clone();
             self.save();
         }
         if route != inbox::ROUTE {
             self.inbox.close();
         }
-        if route != cc::ROUTE {
+        // A session stays open over its own dashboard, global or a project's.
+        if moved || cc::scope_of(&route).is_none() {
             self.cc_session.close();
         }
         self.cursor = Some(route);

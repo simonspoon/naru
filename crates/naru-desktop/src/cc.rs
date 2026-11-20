@@ -33,6 +33,22 @@ use std::time::Duration;
 
 pub const ROUTE: &str = "dashboard";
 
+/// The project tab that is this screen scoped to one project
+/// (`projects/<id>/dashboard`, the web's `CCDashboardView projectId=...`).
+pub const PROJECT_TAB: &str = "dashboard";
+
+/// Which dashboard `route` is: `Some(None)` for the global one,
+/// `Some(Some(id))` for project `id`'s tab, `None` for any other route.
+pub fn scope_of(route: &str) -> Option<Option<i64>> {
+    if route == ROUTE {
+        return Some(None);
+    }
+    (crate::route::project_tab(route) == Some(PROJECT_TAB))
+        .then(|| crate::route::project_id(route))
+        .flatten()
+        .map(Some)
+}
+
 /// The windows the selector offers: `(id, label)`, the web's list. The two
 /// `cc-*` ids are the subscription windows.
 pub const WINDOWS: [(&str, &str); 6] = [
@@ -614,6 +630,11 @@ pub struct Loaded {
 
 /// The dashboard screen's state.
 pub struct Dashboard {
+    /// The project the state below is scoped to; `None` is the global
+    /// dashboard. Switching scope starts the state over.
+    scope: Option<i64>,
+    /// Bumped when the scope changes, so the old visit's poller stops.
+    poll_gen: u64,
     window: &'static str,
     tab: Tab,
     data: Option<Loaded>,
@@ -640,6 +661,8 @@ pub struct Dashboard {
 impl Default for Dashboard {
     fn default() -> Self {
         Dashboard {
+            scope: None,
+            poll_gen: 0,
             window: DEFAULT_WINDOW,
             tab: Tab::Overview,
             data: None,
@@ -661,6 +684,11 @@ impl Default for Dashboard {
 }
 
 impl Dashboard {
+    /// The project the dashboard is scoped to (`None`: the global one).
+    pub fn scope(&self) -> Option<i64> {
+        self.scope
+    }
+
     /// The selected window id.
     pub fn window(&self) -> &str {
         self.window
@@ -703,7 +731,9 @@ impl Dashboard {
     }
 }
 
-/// `naru cc summary`'s read, `naru cc scorecard`'s beside it.
+/// `naru cc summary`'s read, `naru cc scorecard`'s beside it; for a project
+/// (`scope`), `GET /api/projects/<id>/cc`'s read and no scorecard (the
+/// scoped page shows none).
 ///
 /// `since` is the open subscription window's start for `cc-5h` / `cc-7d`,
 /// found beforehand (off the data thread: the usage fetch is a `curl`).
@@ -711,17 +741,41 @@ fn load(
     store: &mut naru::core::Store,
     window: &str,
     since: Option<i64>,
+    scope: Option<i64>,
 ) -> naru::core::Result<Loaded> {
+    // As the API handler: the project first (an unknown id is `not_found`
+    // before any sync), its sessions are those under its folder or any it
+    // had before (`previous_paths`).
+    let paths = match scope {
+        None => None,
+        Some(id) => {
+            let project = store.get_project(id)?;
+            let mut paths = project.previous_paths;
+            paths.extend(project.local_path);
+            Some(paths)
+        }
+    };
     core_cc::sync(store, false)?;
-    let mut dash = match since {
-        None => core_cc::collect(store, window)?,
-        Some(since) => core_cc::collect_since(store, window, since)?,
+    let mut dash = match (&paths, since) {
+        (None, None) => core_cc::collect(store, window)?,
+        (None, Some(since)) => core_cc::collect_since(store, window, since)?,
+        (Some(paths), since) => {
+            let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+            match since {
+                None => core_cc::collect_for_project(store, window, &paths)?,
+                Some(since) => core_cc::collect_for_project_since(store, window, since, &paths)?,
+            }
+        }
     };
     // The totals are the overview's; only the displayed rows are capped.
     dash.sessions.truncate(core_cc::MAX_SESSION_ROWS);
-    let (score, changes, score_error) = match core_cc::scorecard(store, None, None, None) {
-        Ok(card) => (card.rows, card.model_changes, None),
-        Err(e) => (Vec::new(), Vec::new(), Some(e.to_string())),
+    let (score, changes, score_error) = if scope.is_some() {
+        (Vec::new(), Vec::new(), None)
+    } else {
+        match core_cc::scorecard(store, None, None, None) {
+            Ok(card) => (card.rows, card.model_changes, None),
+            Err(e) => (Vec::new(), Vec::new(), Some(e.to_string())),
+        }
     };
     Ok(Loaded {
         dash,
@@ -735,19 +789,34 @@ impl Main {
     /// Loads the dashboard (and its live and usage cards, and starts the
     /// poller) when it is the open screen.
     pub(crate) fn load_dashboard(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.screen() != ROUTE {
+        let Some(scope) = scope_of(&self.screen()) else {
             return;
+        };
+        if self.dashboard.scope != scope {
+            // Another project's (or the global) numbers: start over.
+            let old = std::mem::take(&mut self.dashboard);
+            self.dashboard.scope = scope;
+            self.dashboard.poll_gen = old.poll_gen + 1;
+            self.dashboard.generation = old.generation;
+            self.dashboard.live_seq = old.live_seq;
+            self.dashboard.usage_seq = old.usage_seq;
         }
         self.start_dashboard_poll(window, cx);
         self.refresh_dashboard(window, cx);
-        self.refresh_live(window, cx);
-        self.refresh_usage(window, cx);
+        // Live sessions and subscription usage are account-wide: the scoped
+        // page has neither (as on the web).
+        if scope.is_none() {
+            self.refresh_live(window, cx);
+            self.refresh_usage(window, cx);
+        }
     }
 
     /// The screen is open but nothing was ever loaded or started (a saved
     /// project route that turned out gone lands here).
     pub(crate) fn dashboard_unstarted(&self) -> bool {
-        self.screen() == ROUTE && !self.dashboard.polling && self.dashboard.data.is_none()
+        scope_of(&self.screen()).is_some()
+            && !self.dashboard.polling
+            && self.dashboard.data.is_none()
     }
 
     fn session_open(&self) -> bool {
@@ -760,6 +829,7 @@ impl Main {
             return;
         }
         self.dashboard.polling = true;
+        let (scope, poll_gen) = (self.dashboard.scope, self.dashboard.poll_gen);
         let executor = cx.background_executor().clone();
         cx.spawn_in(window, async move |this, cx| {
             let mut tick: u64 = 0;
@@ -767,14 +837,18 @@ impl Main {
                 executor.timer(TICK).await;
                 tick += 1;
                 let keep = this.update_in(cx, |this, window, cx| {
-                    if this.screen() != ROUTE {
+                    if this.dashboard.poll_gen != poll_gen {
+                        // The scope changed: that visit has its own poller.
+                        return false;
+                    }
+                    if scope_of(&this.screen()) != Some(scope) {
                         this.dashboard.polling = false;
                         return false;
                     }
                     if this.session_open() {
                         return true;
                     }
-                    if this.dashboard.tab == Tab::Overview {
+                    if scope.is_none() && this.dashboard.tab == Tab::Overview {
                         this.refresh_live(window, cx);
                         if tick.is_multiple_of(USAGE_EVERY) {
                             this.refresh_usage(window, cx);
@@ -798,6 +872,7 @@ impl Main {
         self.dashboard.loading = true;
         let generation = self.dashboard.generation;
         let id = self.dashboard.window;
+        let scope = self.dashboard.scope;
         let data = self.data.clone();
         // A subscription window's start comes from the usage endpoint: fetch
         // it off the data thread (a reasonably fresh card answer is reused).
@@ -831,7 +906,7 @@ impl Main {
             let loaded = match since {
                 Err(e) => Err(e.to_string()),
                 Ok(since) => data
-                    .call(move |store| load(store, id, since))
+                    .call(move |store| load(store, id, since, scope))
                     .await
                     .map_err(|e| e.to_string()),
             };
@@ -840,7 +915,7 @@ impl Main {
                 if generation == d.generation {
                     d.loading = false;
                 }
-                if generation <= d.applied || d.window != id {
+                if generation <= d.applied || d.window != id || d.scope != scope {
                     return;
                 }
                 d.applied = generation;
@@ -1026,10 +1101,14 @@ const TOK_KINDS: [(&str, usize); 4] = [
 
 /// The screen, or `None` on any other screen (or while a session is open).
 pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElement> {
-    if state.screen() != ROUTE || state.session_open() {
+    let scope = scope_of(&state.screen())?;
+    if state.session_open() {
         return None;
     }
     let d = &state.dashboard;
+    let scoped = scope.is_some();
+    // State of another scope is never drawn (it starts over on the next load).
+    let data = d.data.as_ref().filter(|_| d.scope == scope);
     let theme = cx.theme();
     let (muted, danger) = (theme.muted_foreground, theme.danger);
 
@@ -1061,11 +1140,20 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
         })
     });
 
-    let body: AnyElement = match &d.data {
+    let body: AnyElement = match data {
         None if d.error.is_none() => div().text_color(muted).child("Loading…").into_any_element(),
         None => div().into_any_element(),
+        // The scoped page has no tabs: the overview without the account-wide
+        // cards, then its sessions (`CCDashboardView`'s scoped mode).
+        Some(l) if scoped => div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(overview(main, state, l, false, cx))
+            .child(sessions(main, state, l, cx))
+            .into_any_element(),
         Some(l) => match d.tab {
-            Tab::Overview => overview(main, state, l, cx),
+            Tab::Overview => overview(main, state, l, true, cx),
             Tab::SkillsAgents => skills_agents(main, state, l, cx),
             Tab::Projects => projects(main, state, l, cx),
             Tab::Sessions => sessions(main, state, l, cx),
@@ -1073,61 +1161,72 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
     };
 
     Some(
-        tagged("cc".to_string(), "CC Dashboard")
-            .role(Role::Group)
-            .flex_1()
-            .min_h(px(0.))
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_1()
-                    .children(windows)
-                    .child(refresh),
+        tagged(
+            "cc".to_string(),
+            if scoped { "Dashboard" } else { "CC Dashboard" },
+        )
+        .role(Role::Group)
+        .flex_1()
+        .min_h(px(0.))
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_1()
+                .children(windows)
+                .child(refresh),
+        )
+        .when(!scoped, |e| e.child(div().flex().gap_1().children(tabs)))
+        .when_some(d.error.clone(), |e, error| {
+            e.child(
+                tagged("cc-error".to_string(), error.clone())
+                    .role(Role::Label)
+                    .text_color(danger)
+                    .child(error),
             )
-            .child(div().flex().gap_1().children(tabs))
-            .when_some(d.error.clone(), |e, error| {
-                e.child(
-                    tagged("cc-error".to_string(), error.clone())
-                        .role(Role::Label)
-                        .text_color(danger)
-                        .child(error),
-                )
-            })
-            .when_some(d.data.as_ref(), |e, l| {
-                let label = format!("{} {}", l.dash.window, l.dash.generated_at_unix);
-                e.child(
-                    tagged("cc-generated".to_string(), label)
-                        .role(Role::Label)
-                        .text_xs()
-                        .text_color(muted)
-                        .child(format!(
-                            "{} · updated {}",
-                            l.dash.window,
-                            fmt_hms(l.dash.generated_at_unix)
-                        )),
-                )
-            })
-            .child(
-                div()
-                    .id("cc-body")
-                    .flex_1()
-                    .min_h(px(0.))
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(body),
+        })
+        .when_some(data, |e, l| {
+            let label = format!("{} {}", l.dash.window, l.dash.generated_at_unix);
+            e.child(
+                tagged("cc-generated".to_string(), label)
+                    .role(Role::Label)
+                    .text_xs()
+                    .text_color(muted)
+                    .child(format!(
+                        "{} · updated {}",
+                        l.dash.window,
+                        fmt_hms(l.dash.generated_at_unix)
+                    )),
             )
-            .into_any_element(),
+        })
+        .child(
+            div()
+                .id("cc-body")
+                .flex_1()
+                .min_h(px(0.))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(body),
+        )
+        .into_any_element(),
     )
 }
 
-fn overview(main: &WeakEntity<Main>, state: &Main, l: &Loaded, cx: &App) -> AnyElement {
+/// The KPIs, the live and subscription cards (`account_wide`: the global
+/// dashboard only), the models donut and the daily chart.
+fn overview(
+    main: &WeakEntity<Main>,
+    state: &Main,
+    l: &Loaded,
+    account_wide: bool,
+    cx: &App,
+) -> AnyElement {
     let theme = cx.theme();
     let muted = theme.muted_foreground;
     let cards = kpis(&l.dash.overview).into_iter().map(|k| {
@@ -1150,14 +1249,16 @@ fn overview(main: &WeakEntity<Main>, state: &Main, l: &Loaded, cx: &App) -> AnyE
         .flex_col()
         .gap_3()
         .child(div().flex().flex_wrap().gap_2().children(cards))
-        .child(
-            div()
-                .flex()
-                .gap_3()
-                .items_start()
-                .child(div().flex_1().child(live_card(main, state, cx)))
-                .child(div().flex_1().child(usage_card(state, cx))),
-        )
+        .when(account_wide, |e| {
+            e.child(
+                div()
+                    .flex()
+                    .gap_3()
+                    .items_start()
+                    .child(div().flex_1().child(live_card(main, state, cx)))
+                    .child(div().flex_1().child(usage_card(state, cx))),
+            )
+        })
         .child(
             div()
                 .flex()

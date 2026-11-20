@@ -278,5 +278,30 @@ fn main_tabs(main: &WeakEntity<Main>, cx: &App) -> Option<AnyElement> {
             })
             .child(label)
     });
-    Some(div().flex().gap_1().children(tabs).into_any_element())
+    // The web's "add task" beside the tabs: the create-task form over the board.
+    let add = {
+        let main = main.clone();
+        tagged("project-add-task".to_string(), "Add task".to_string())
+            .px_2()
+            .h(px(26.))
+            .flex()
+            .items_center()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(border)
+            .hover(move |s| s.bg(hot))
+            .on_click(move |_, window, cx| {
+                let to = route::create_task_route(id);
+                main.update(cx, |m, cx| m.open(to, window, cx)).ok();
+            })
+            .child("Add task")
+    };
+    Some(
+        div()
+            .flex()
+            .gap_1()
+            .children(tabs)
+            .child(add)
+            .into_any_element(),
+    )
 }

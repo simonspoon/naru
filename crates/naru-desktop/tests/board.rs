@@ -48,10 +48,15 @@ fn seed(db: &Path, tasks: &[(&str, Status)]) -> Store {
 
 /// Opens the window on project 1's screen.
 fn open(cx: &mut TestAppContext, db: &Path, dir: &Path) -> Shell {
+    open_at(cx, db, dir, "projects/1")
+}
+
+/// Opens the window on `screen`.
+fn open_at(cx: &mut TestAppContext, db: &Path, dir: &Path, screen: &str) -> Shell {
     cx.executor().allow_parking();
     let layout = dir.join("layout.json");
     Layout {
-        screen: "projects/1".into(),
+        screen: screen.into(),
         ..Layout::default()
     }
     .save(&layout)
@@ -293,4 +298,116 @@ fn a_task_deleted_elsewhere_closes_its_panel(cx: &mut TestAppContext) {
         s.find(cx, "task-panel").is_none() && s.find(cx, "task-card-2").is_none()
     });
     assert_eq!(shell.selected(cx), None);
+}
+
+fn screen(shell: &Shell, cx: &mut TestAppContext) -> String {
+    shell.main.read_with(cx, |m, _| m.screen())
+}
+
+/// The tab row's Add task opens the form over the board (its route is
+/// `projects/1/create-task`); a blank description creates nothing; Create
+/// lands a backlog task with the chosen priority and tags through the
+/// chokepoint and returns to the board, which shows it.
+#[gpui::test]
+fn add_task_opens_the_form_and_create_lands_a_backlog_task(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("naru.db");
+    let store = seed(&db, &[("existing", Status::Todo)]);
+    let shell = open(cx, &db, tmp.path());
+    shell.ready(cx, 1, 1);
+    shell.click(cx, "task-card-1");
+    shell.wait(cx, "the panel", |s, cx| s.find(cx, "task-panel").is_some());
+
+    shell.click(cx, "project-add-task");
+    shell.wait(cx, "the form", |s, cx| s.find(cx, "create-task").is_some());
+    assert_eq!(screen(&shell, cx), "projects/1/create-task");
+    // The form takes the task panel's place; the board stays underneath.
+    assert!(shell.find(cx, "task-panel").is_none());
+    assert!(shell.find(cx, "task-card-1").is_some());
+    assert_eq!(
+        shell.main.read_with(cx, |m, _| m.board().creating()),
+        Some(1)
+    );
+    for id in [
+        "create-task-description",
+        "create-task-priority-low",
+        "create-task-priority-medium",
+        "create-task-priority-high",
+        "create-task-tags",
+        "create-task-submit",
+        "create-task-submit-todo",
+        "create-task-close",
+    ] {
+        assert!(shell.find(cx, id).is_some(), "{id}");
+    }
+
+    // Blank: nothing is created.
+    shell.click(cx, "create-task-submit");
+    shell.wait(cx, "a moment", |_, _| true);
+    assert_eq!(store.list_tasks(Some(1)).unwrap().len(), 1);
+    assert!(shell.find(cx, "create-task").is_some());
+
+    shell.click(cx, "create-task-description");
+    cx.simulate_input(shell.window.into(), "Made in the form\nwith a body");
+    shell.click(cx, "create-task-priority-high");
+    shell.click(cx, "create-task-tags");
+    cx.simulate_input(shell.window.into(), "a, b ,, c");
+    shell.click(cx, "create-task-submit");
+    shell.wait(cx, "the task in the db", |_, _| {
+        store.list_tasks(Some(1)).unwrap().len() == 2
+    });
+    let task = store.get_task(2).unwrap();
+    assert_eq!(task.description, "Made in the form\nwith a body");
+    assert_eq!(task.name, "Made in the form");
+    assert_eq!(task.status, Status::Backlog);
+    assert_eq!(task.priority, Priority::High);
+    assert_eq!(task.tags, ["a", "b", "c"]);
+    shell.wait(cx, "back on the board with the card", |s, cx| {
+        s.find(cx, "create-task").is_none() && s.in_column(cx, 2, "backlog")
+    });
+    assert_eq!(screen(&shell, cx), "projects/1");
+    assert_eq!(shell.main.read_with(cx, |m, _| m.board().creating()), None);
+}
+
+/// Opening straight on the route shows the form; "Create + send to queued"
+/// is a todo task; Escape and Close leave without saving.
+#[gpui::test]
+fn the_route_opens_the_form_send_to_queued_is_todo_and_escape_closes(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("naru.db");
+    let store = seed(&db, &[("existing", Status::Todo)]);
+    let shell = open_at(cx, &db, tmp.path(), "projects/1/create-task");
+    shell.wait(cx, "the form", |s, cx| s.find(cx, "create-task").is_some());
+    assert!(shell.find(cx, "project-tab-board").is_some());
+
+    // The description has the focus on arrival.
+    cx.simulate_input(shell.window.into(), "Queued straight away");
+    shell.click(cx, "create-task-submit-todo");
+    shell.wait(cx, "the task in the db", |_, _| {
+        store.list_tasks(Some(1)).unwrap().len() == 2
+    });
+    let task = store.get_task(2).unwrap();
+    assert_eq!(task.status, Status::Todo);
+    assert_eq!(task.priority, Priority::Medium);
+    assert!(task.tags.is_empty());
+    shell.wait(cx, "the card in todo", |s, cx| {
+        s.find(cx, "create-task").is_none() && s.in_column(cx, 2, "todo")
+    });
+
+    shell.click(cx, "project-add-task");
+    shell.wait(cx, "the form", |s, cx| s.find(cx, "create-task").is_some());
+    cx.simulate_input(shell.window.into(), "never saved");
+    cx.simulate_keystrokes(shell.window.into(), "escape");
+    shell.wait(cx, "escape to close", |s, cx| {
+        s.find(cx, "create-task").is_none()
+    });
+    assert_eq!(screen(&shell, cx), "projects/1");
+
+    shell.click(cx, "project-add-task");
+    shell.wait(cx, "the form", |s, cx| s.find(cx, "create-task").is_some());
+    shell.click(cx, "create-task-close");
+    shell.wait(cx, "close to close", |s, cx| {
+        s.find(cx, "create-task").is_none()
+    });
+    assert_eq!(store.list_tasks(Some(1)).unwrap().len(), 2);
 }

@@ -16,9 +16,11 @@ pub const GLOBALS: [(&str, &str); 9] = [
     ("settings", "Settings"),
 ];
 
-/// A project's tabs, in tab-row order: route suffix, label. The board is the
-/// bare route (`projects/<id>`); every other tab is `projects/<id>/<tab>`.
-pub const PROJECT_TABS: [(&str, &str); 4] = [
+/// A project's tabs, in tab-row order (the web's `PANE_TABS`, Dashboard
+/// first): route suffix, label. The board is the bare route (`projects/<id>`);
+/// every other tab is `projects/<id>/<tab>`.
+pub const PROJECT_TABS: [(&str, &str); 5] = [
+    ("dashboard", "Dashboard"),
     ("", "Board"),
     ("workflows", "Workflows"),
     ("artifacts", "Artifacts"),
@@ -201,6 +203,21 @@ pub fn project_route(id: i64) -> String {
     format!("projects/{id}")
 }
 
+/// The route segment of a project's create-task form (`#/projects/<id>/create-task`).
+pub const CREATE_TASK: &str = "create-task";
+
+/// The project whose create-task form `route` opens, if it is one.
+pub fn create_task_project(route: &str) -> Option<i64> {
+    let rest = route.strip_prefix("projects/")?;
+    let (id, tab) = rest.split_once('/')?;
+    (tab == CREATE_TASK).then(|| digits(id)).flatten()
+}
+
+/// The route of project `id`'s create-task form.
+pub fn create_task_route(id: i64) -> String {
+    format!("projects/{id}/{CREATE_TASK}")
+}
+
 /// The route of tab `tab` of project `id`; `""` is the board.
 pub fn project_tab_route(id: i64, tab: &str) -> String {
     if tab.is_empty() {
@@ -251,6 +268,10 @@ pub fn project_tab(route: &str) -> Option<&str> {
     // A workflow's builder is still the Workflows tab.
     if matches!(workflows_route(route), Some(WorkflowsAt::Builder { .. })) {
         return Some("workflows");
+    }
+    // The create-task form opens over the board (`lastView.ts`: board).
+    if tab == CREATE_TASK {
+        return Some("");
     }
     PROJECT_TABS
         .iter()
@@ -360,6 +381,14 @@ mod tests {
         assert_eq!(project_tab("projects/2"), Some(""));
         assert_eq!(project_tab("projects/2/artifacts"), Some("artifacts"));
         assert_eq!(project_tab("projects/2/mystery"), None);
+        assert_eq!(project_tab("projects/2/dashboard"), Some("dashboard"));
+        // The create-task form is the board underneath.
+        assert_eq!(project_tab("projects/2/create-task"), Some(""));
+        assert_eq!(create_task_project("projects/2/create-task"), Some(2));
+        assert_eq!(create_task_project("projects/2"), None);
+        assert_eq!(create_task_project("projects/x/create-task"), None);
+        assert_eq!(create_task_project("projects/2/create-task/1"), None);
+        assert_eq!(create_task_route(2), "projects/2/create-task");
         assert_eq!(project_tab("projects/2/"), None);
         assert_eq!(project_tab("projects/x"), None);
         assert_eq!(project_tab("inbox"), None);

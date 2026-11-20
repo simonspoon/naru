@@ -66,11 +66,15 @@ fn transcripts() -> &'static Path {
 }
 
 fn open(cx: &mut TestAppContext, db: &Path, dir: &Path) -> Shell {
+    open_at(cx, db, dir, "dashboard")
+}
+
+fn open_at(cx: &mut TestAppContext, db: &Path, dir: &Path, screen: &str) -> Shell {
     transcripts();
     cx.executor().allow_parking();
     let layout = dir.join("layout.json");
     Layout {
-        screen: "dashboard".into(),
+        screen: screen.into(),
         ..Layout::default()
     }
     .save(&layout)
@@ -239,4 +243,124 @@ fn tabs_sort_and_a_session_row_opens_its_detail(cx: &mut TestAppContext) {
     shell.wait(cx, "the dashboard hidden", |s, cx| {
         s.find(cx, "cc-tab-sessions").is_none()
     });
+}
+
+fn raw_kpis(shell: &Shell, cx: &mut TestAppContext) -> Vec<(String, String)> {
+    shell.main.read_with(cx, |m, _| {
+        kpis(m.dashboard().overview().unwrap())
+            .into_iter()
+            .map(|k| (k.id.to_string(), k.raw))
+            .collect()
+    })
+}
+
+/// The project tab `projects/<id>/dashboard` (task 2913): the overview of the
+/// sessions under the project's folder only, equal to what
+/// `cc::collect_for_project` (`GET /api/projects/<id>/cc`) computes, with no
+/// tabs and no account-wide live or subscription cards, its sessions inline;
+/// another project's tab starts over with its own (here: none).
+#[gpui::test]
+fn a_project_dashboard_is_scoped_to_the_projects_folder(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("naru.db");
+    let mut store = Store::open(&db).unwrap();
+    let alpha = store
+        .create_project("Alpha", None, None, Some("/w/alpha"), None)
+        .unwrap();
+    let beta = store
+        .create_project("Beta", None, None, Some("/w/beta"), None)
+        .unwrap();
+    let shell = open_at(
+        cx,
+        &db,
+        tmp.path(),
+        &format!("projects/{}/dashboard", alpha.id),
+    );
+    shell.wait(cx, "the screen", |s, cx| {
+        s.find(cx, "cc-window-all").is_some()
+    });
+    assert_eq!(
+        shell.main.read_with(cx, |m, _| m.dashboard().scope()),
+        Some(alpha.id)
+    );
+    shell.click(cx, "cc-window-all");
+    shell.wait(cx, "the all-time load", |s, cx| {
+        s.window_loaded(cx, "all") && s.find(cx, "cc-kpi-sessions").is_some()
+    });
+
+    core_cc::sync(&mut store, false).unwrap();
+    let expected = core_cc::collect_for_project(&store, "all", &["/w/alpha"]).unwrap();
+    assert_eq!(expected.overview.sessions, 2);
+    let want: Vec<(String, String)> = kpis(&expected.overview)
+        .into_iter()
+        .map(|k| (k.id.to_string(), k.raw))
+        .collect();
+    assert_eq!(raw_kpis(&shell, cx), want);
+    // Sessions inline; no tabs, no live or subscription card.
+    shell.wait(cx, "the sessions", |s, cx| {
+        s.find(cx, "cc-session-sA").is_some() && s.find(cx, "cc-sessions-count").is_some()
+    });
+    for id in [
+        "cc-tab-overview",
+        "cc-tab-sessions",
+        "cc-live-15",
+        "cc-usage-error",
+    ] {
+        assert!(
+            shell.find(cx, id).is_none(),
+            "{id} on the project dashboard"
+        );
+    }
+    assert!(shell.find(cx, "project-tab-dashboard").is_some());
+
+    // A session opens over the project's dashboard and Back returns to it.
+    // The rows sit under the charts: scroll the page to them first.
+    let body = shell.find(cx, "cc").unwrap();
+    shell.visual(cx).simulate_event(gpui::ScrollEvent {
+        position: body.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-2000.))),
+        ..Default::default()
+    });
+    shell.wait(cx, "the row in view", |s, cx| {
+        s.find(cx, "cc-session-sA")
+            .is_some_and(|r| body.contains(&r.center()))
+    });
+    shell.click(cx, "cc-session-sA");
+    shell.wait(cx, "the session", |s, cx| {
+        s.main
+            .read_with(cx, |m, _| m.opened_cc_session().map(str::to_string))
+            .as_deref()
+            == Some("sA")
+            && s.find(cx, "cc-session-back").is_some()
+    });
+    shell.click(cx, "cc-session-back");
+    shell.wait(cx, "back on the dashboard", |s, cx| {
+        s.find(cx, "cc-kpi-sessions").is_some()
+    });
+
+    // Another project: its own (empty) numbers, the window back to 30d.
+    shell.click(cx, &format!("nav-project-{}", beta.id));
+    shell.wait(cx, "beta's board", |s, cx| {
+        s.find(cx, "project-tab-dashboard").is_some() && s.find(cx, "cc").is_none()
+    });
+    shell.click(cx, "project-tab-dashboard");
+    shell.wait(cx, "beta's dashboard", |s, cx| {
+        s.main.read_with(cx, |m, _| m.dashboard().scope()) == Some(beta.id)
+            && s.find(cx, "cc-window-all").is_some()
+    });
+    assert_eq!(
+        shell
+            .main
+            .read_with(cx, |m, _| m.dashboard().window().to_string()),
+        "30d"
+    );
+    shell.click(cx, "cc-window-all");
+    shell.wait(cx, "beta's all-time load", |s, cx| {
+        s.window_loaded(cx, "all") && s.find(cx, "cc-kpi-sessions").is_some()
+    });
+    assert_eq!(
+        raw_kpis(&shell, cx)[0],
+        ("cc-kpi-sessions".to_string(), "0".to_string())
+    );
+    assert!(shell.find(cx, "cc-session-sA").is_none());
 }
