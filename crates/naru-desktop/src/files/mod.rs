@@ -18,6 +18,8 @@
 pub mod editor;
 pub mod find;
 pub mod panes;
+pub mod quick_open;
+pub mod search;
 pub mod tabs;
 pub mod tree;
 pub mod tree_ops;
@@ -35,7 +37,7 @@ use gpui::{
 use gpui_component::ActiveTheme;
 use gpui_component::input::Escape;
 use naru::core::files::{read_file, tree_level};
-use naru::core::{FileContentView, Project};
+use naru::core::{FileContentView, Project, ProjectFileNames};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
@@ -138,6 +140,12 @@ struct ProjectFiles {
     /// Bumped by every refresh; an answer for an earlier one is dropped.
     refresh: u64,
     tree_scroll: UniformListScrollHandle,
+    /// The last file listing the quick open box read (task 2924).
+    names: Option<ProjectFileNames>,
+    /// The project search panel, once opened (task 2924).
+    search: Option<search::SearchPanel>,
+    /// A search result's file and 1-based line, waiting for its editor.
+    landing: Option<(String, u32)>,
     /// The tree's operations (task 2923): the open inline row, the menu.
     ops: tree_ops::TreeOps,
 }
@@ -165,6 +173,9 @@ impl ProjectFiles {
             menu: None,
             refresh: 0,
             tree_scroll: UniformListScrollHandle::new(),
+            names: None,
+            search: None,
+            landing: None,
             ops: tree_ops::TreeOps::default(),
         }
     }
@@ -223,6 +234,10 @@ pub struct Files {
     split_drag: bool,
     /// What the Files keys (Cmd-W, Ctrl-Tab) dispatch from.
     focus: Option<FocusHandle>,
+    /// The Cmd-P box, while open.
+    quick: Option<quick_open::QuickOpen>,
+    /// Bumped per listing the box asks for; a stale answer is dropped.
+    names_seq: u64,
     /// The open tab's folder watch (task 2925), and the core registry it
     /// subscribes through.
     watch: Option<watch::Watch>,
@@ -604,6 +619,7 @@ impl Main {
         {
             doc.view = view;
         }
+        self.land(project, window, cx);
     }
 
     /// The pointer went down on the tree's edge: a second press resets the
@@ -901,7 +917,10 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
                 .child(tree::TRUNCATED_ROOT_NOTE),
             )
         })
-        .child(div().flex_1().min_h(px(0.)).child(list));
+        .map(|d| match search::render(main, project, p, cx) {
+            Some(panel) => d.child(panel),
+            None => d.child(div().flex_1().min_h(px(0.)).child(list)),
+        });
     let handle = tagged("files-tree-resize".to_string(), "Resize the file tree")
         .w(px(6.))
         .flex_none()
@@ -916,10 +935,22 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
     let pane = panes::render(main, state, project, p, cx);
     let (room, area) = (state.files.room.clone(), state.files.area.clone());
     let menu = panes::menu(main, state, project, p, cx);
+    let quick = quick_open::render(main, state, project, cx);
+    let (on_quick, on_search) = (main.clone(), main.clone());
     let tree_menu = tree_ops::menu(main, project, p, cx);
     let (rename, delete) = (main.clone(), main.clone());
     Some(
         panes::keyed(screen(), main, project, state.files.focus.as_ref())
+            .on_action(move |_: &quick_open::QuickOpenFile, window, cx| {
+                on_quick
+                    .update(cx, |m, cx| m.open_quick_open(project, window, cx))
+                    .ok();
+            })
+            .on_action(move |_: &search::SearchProject, window, cx| {
+                on_search
+                    .update(cx, |m, cx| m.open_search(project, window, cx))
+                    .ok();
+            })
             .on_action(move |_: &tree_ops::RenameEntry, window, cx| {
                 rename
                     .update(cx, |m, cx| m.key_tree_action(project, false, window, cx))
@@ -975,6 +1006,7 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
             .child(handle)
             .child(pane)
             .children(menu)
+            .children(quick)
             .children(tree_menu)
             .into_any_element(),
     )

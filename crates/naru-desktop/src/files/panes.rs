@@ -196,9 +196,19 @@ impl Main {
         {
             p.guard = None;
         }
-        let shown = (p.tabs.focused, p.active_path().map(String::from)) != before;
+        let now = (p.tabs.focused, p.active_path().map(String::from));
+        let shown = now != before;
         let editor = p.active_editor().map(|ed| ed.state.clone());
-        self.persist_tabs(project);
+        // What was looked at, for the quick open box's empty query; kept with
+        // the tabs in one write.
+        let recent = match (shown, &now.1) {
+            (true, Some(path)) => self.note_recent(project, path),
+            _ => false,
+        };
+        let state = self.files.projects[&project].tabs.clone();
+        if tabs::save_open_files(&mut self.layout.panels, project, &state) || recent {
+            self.save();
+        }
         for path in fresh {
             self.read_doc(project, path, window, cx);
         }

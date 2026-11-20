@@ -24,6 +24,7 @@ scripts/desktop-files-tree-live.sh # loki check: the project Files tab's tree ro
 scripts/desktop-files-editor-live.sh # loki check: the Files editor types, marks dirty, Cmd-S writes the file and clears it, Ctrl-G 3 reads 3:1 (see Files below)
 scripts/desktop-files-tabs-live.sh   # loki check: three files make three tabs, a close leaves two, Split makes files-pane-right, the tabs survive a tab switch (see Files below)
 scripts/desktop-files-find-live.sh   # loki check: Cmd-F ZEBRA reads 1 of 3, Replace all with OKAPI and Cmd-S leave 0 ZEBRA and 3 OKAPI on disk (see Files below)
+scripts/desktop-files-search-live.sh # loki check: Cmd-P zeb lists zebra.txt first, Cmd-Shift-F OKAPI-<pid> lists exactly the 2 fixture hits and a click opens the file at its line (see Files below)
 scripts/desktop-files-ops-live.sh    # loki check: new a.txt, rename to b.txt, drag into sub/, delete; disk and tree rows agree within 2 s after each (see Files below)
 scripts/desktop-files-watch-live.sh  # loki check: touch new.txt shows its row in 2 s, an outside overwrite reloads a clean file in 2 s, unsaved edits raise the changed-on-disk bar (see Files below)
 scripts/desktop-settings-live.sh  # loki check: the project Settings tab's writes reach `naru project show` (see Project settings below)
@@ -1344,8 +1345,9 @@ and the open file on the right, in the code editor when it is editable
 (`files/editor.rs`, task 2920) with find and replace (`files/find.rs`, task
 2921), open files as tabs over one level of split (`files/tabs.rs`,
 `files/panes.rs`, task 2922), the tree's file operations (`files/tree_ops.rs`,
-task 2923) and the disk followed live (`files/watch.rs`, task 2925). No
-previews or project search yet.
+task 2923), the disk followed live (`files/watch.rs`, task 2925), a Cmd-P
+quick open (`files/quick_open.rs`) and a Cmd-Shift-F project search
+(`files/search.rs`, task 2924). No previews yet.
 
 - **Reads** are the core functions behind the web's routes, run on the
   background executor (never the UI thread; the project's `local_path` comes
@@ -1447,6 +1449,27 @@ previews or project search yet.
   whenever each pane would have at least 180 points (the web's gate is its
   narrow tier); a restored split the screen has no room for is folded after the
   first paint, in memory only.
+- **Quick open** (Cmd-P, task 2924): `quickOpen.ts` ported (`match_tier`,
+  `rank_paths`, `empty_query_paths`, `record_recent`; at most 100 rows) over
+  `core::files::list_file_names` (the `files/names` route's function), listed
+  off the UI thread each time the box opens, the last listing kept meanwhile.
+  An empty query lists the recent files first, then other open tabs, then the
+  walk; the recent list (20 per project) is kept in
+  `Layout::panels["files-recent-files"]` (project id to paths) and moves on
+  every change of the focused pane's active file. Up / Down, Enter (Cmd-Enter
+  or Cmd-click opens beside), Escape; Cmd-P again selects the query. A pick
+  whose file is gone is a note in the box and drops out of the list.
+- **Project search** (Cmd-Shift-F, task 2924): the panel takes the tree's
+  column (the tree is back on close; closing keeps the query and the
+  results). `core::files::search_files` with the web's two toggles (match
+  case, whole word) runs off the UI thread on Enter or a toggle, never per
+  keystroke; a stale answer is dropped. The summary is `fileSearch.ts`'s
+  (`N results in M files`, `+` when capped, `No results`, `Press Enter to
+  search`, `Searching…`); a snippet's matches are re-found with the find bar's
+  scan for the highlight. A file heading or a hit opens the file as a tree row
+  does and puts the caret on the hit's line (a read-only file scrolls there).
+  Like Cmd-W, both keys dispatch from the Files screen's focus (a file open
+  or the screen focused), not from anywhere on the page as on the web.
 - **Tree operations** (task 2923; `files/tree_ops.rs` ports `newFile.ts`,
   `treeMove.ts` and `fileUpload.ts`' rules, unit tested). The writes are the
   core functions the web's routes call, on the background executor, with
@@ -1533,6 +1556,8 @@ previews or project search yet.
 | `file-disk-conflict` | The changed-on-disk bar (while up): `file-disk-message` (`<name> changed on disk.`), `file-disk-reload`, `file-disk-keep` |
 | `file-status` | The editor's status bar: `file-status-caret` (`line:col`), `file-status-lines`, `file-status-language`, `file-wrap` |
 | `file-goto` | The go-to-line prompt (while open) |
+| `files-quick-open` | The Cmd-P box (while open): `files-quick-open-input`; `quick-open-row-<i>` a result, label = its path, ` (selected)` on the highlighted one; `files-quick-open-empty`, `files-quick-open-note` (listing capped), `files-quick-open-error` (a pick that is gone); `files-quick-open-backdrop` dismisses it |
+| `files-search` | The search panel (while open): `files-search-input`, `files-search-case`, `files-search-word`, `files-search-close`, `files-search-summary`, `files-search-error`; `file-search-file-<path>` a file heading (label `<path> (N)`), `file-search-hit-<path>-<i>` its `i`th hit (label `<line>: <snippet>`) |
 | `file-find` | The find bar (while open): `file-find-count` (`1 of 3`), `file-find-case`, `file-find-word`, `file-find-regex`, `file-find-prev`, `file-find-next`, `file-find-replace-toggle`, `file-find-close`; the replace row's `file-find-note` (`Replaced N`), `file-replace-one`, `file-replace-all` |
 
 `tests/files.rs` checks, on a temp folder, the root rows equal `tree_level`
@@ -1566,6 +1591,16 @@ Replace all and Cmd-S writing the file, and the ported `fileFind.ts` rules.
 opens a fixture with 3 `ZEBRA` in a throwaway project: Cmd-F `ZEBRA` reads
 `1 of 3`, Return `2 of 3`, Cmd-Alt-F `OKAPI` Replace all reads `Replaced 3`,
 and Cmd-S leaves 0 `ZEBRA` and 3 `OKAPI` on disk.
+`tests/files_search.rs` ports `quickOpen.test.ts`'s matchTier, rankPaths,
+recordRecent, emptyQueryPaths and storage cases and `fileSearch.test.ts`'s
+query, summary and snippet cases, then headless: Cmd-P lists the recent file
+first, `zeb` ranks `zebra.txt` first, Down + Enter opens the pick and Escape
+closes; Cmd-Shift-F finds the two fixture hits, a hit opens `sub/b.md` with the
+caret at `3:1`, match case narrows to `No results`, and Escape brings the tree
+back. `scripts/desktop-files-search-live.sh` (macOS, loki, jq; the running dev
+app) does the same on the real window: Cmd-P `zeb` puts `zebra.txt` in row 0,
+Cmd-Shift-F `OKAPI-<pid>` reads `2 results in 2 files` with exactly the two
+`file-search-hit-*` rows, and clicking one opens that file at its line.
 `tests/files_watch.rs` checks the watch is up only while the tab is open, a
 new entry appearing and a removed one going (an expanded level too), a clean
 file reloading, unsaved edits raising the bar with the draft kept, a save under

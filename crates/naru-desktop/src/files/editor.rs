@@ -208,6 +208,8 @@ pub fn key_bindings() -> Vec<gpui::KeyBinding> {
     ];
     keys.extend(super::find::key_bindings());
     keys.extend(super::panes::key_bindings());
+    keys.extend(super::quick_open::key_bindings());
+    keys.extend(super::search::key_bindings());
     keys.extend(super::tree_ops::key_bindings());
     keys
 }

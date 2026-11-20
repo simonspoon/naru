@@ -99,3 +99,5 @@ pub use types::{
     WorkflowTrigger, WorkflowType, WorkflowTypeField, WorkflowView, is_valid_artifact_content_type,
     task_name,
 };
+// What the desktop app's project search panel holds (task 2924).
+pub use types::ProjectFileSearch;
