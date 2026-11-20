@@ -67,8 +67,16 @@ fn porcelain(dir: &Path) -> String {
 fn open(cx: &mut TestAppContext, db: &Path, dir: &Path, screen: &str) -> Shell {
     cx.executor().allow_parking();
     let layout = dir.join("layout.json");
+    // Tall enough for the file rows under the shell header and the commit
+    // box (task 2942); the tab scrolls, but a test clicks without scrolling.
     Layout {
         screen: screen.into(),
+        window: Some(naru_desktop::layout::Rect {
+            x: 0.,
+            y: 0.,
+            w: 1000.,
+            h: 800.,
+        }),
         ..Layout::default()
     }
     .save(&layout)
@@ -268,6 +276,13 @@ fn the_stored_mode_is_read_and_a_gone_file_clears_the_pick(cx: &mut TestAppConte
     // The layout already holds inline.
     let mut layout = Layout {
         screen: "projects/1/git".into(),
+        // As `open`'s: room under the shell header and the commit box.
+        window: Some(naru_desktop::layout::Rect {
+            x: 0.,
+            y: 0.,
+            w: 1000.,
+            h: 800.,
+        }),
         ..Layout::default()
     };
     layout

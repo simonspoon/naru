@@ -86,7 +86,7 @@ Pair: `dark/shell-native.png` / `dark/shell-web.png`; extras: `board`; light: `l
 
 Light spot-check: matches the dark findings. The switcher's active row is a light grey fill instead of a cyan-tinted wash, and the nav's active item is a near-white pill with `--cyan` (#00668a) text instead of the web's left-edge treatment.
 
-Task 2942 also styled the project tab row as the web's `.tabs` (App.css:1392): tabs .5rem apart with 1rem above and below, unselected in `--muted` on a `--border` edge, the selected one `--cyan` text and edge with an 8px `--cyan-dim` glow, and "add task" parked at the far end in `--cyan` on `--border-bright` (`.tabs .tabs-action`). `scripts/desktop-polish-shell-live.sh` re-takes this section's pair (dark and light) and checks the header and switcher by AX id. Open gaps: 0.
+Task 2942 also styled the project tab row as the web's `.tabs` (App.css:1392): tabs .5rem apart with 1rem above and below, unselected in `--muted` on a `--border` edge, the selected one `--cyan` text and edge with an 8px `--cyan-dim` glow, and "add task" parked at the far end in `--cyan` on `--border-bright` (`.tabs .tabs-action`); this closes board #9 and #10, which that section hands to this task (board #11's heading is `theme::h1` since task 2953). `scripts/desktop-polish-shell-live.sh` re-takes this section's pair (dark and light) and checks the header and switcher by AX id. Open gaps: 0.
 
 ## Board (+ task panel, create-task)
 

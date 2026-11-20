@@ -84,8 +84,17 @@ fn seed(db: &Path, folder: &Path, plain: &Path) {
 fn open(cx: &mut TestAppContext, db: &Path, dir: &Path, screen: &str) -> Shell {
     cx.executor().allow_parking();
     let layout = dir.join("layout.json");
+    // Tall enough for the Untracked rows under the shell header and the
+    // commit box (task 2942); the tab scrolls, but a test clicks without
+    // scrolling.
     Layout {
         screen: screen.into(),
+        window: Some(naru_desktop::layout::Rect {
+            x: 0.,
+            y: 0.,
+            w: 1000.,
+            h: 800.,
+        }),
         ..Layout::default()
     }
     .save(&layout)
