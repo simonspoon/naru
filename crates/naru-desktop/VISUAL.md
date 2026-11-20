@@ -24,7 +24,11 @@ drives the native window with loki and the same route in headless Chrome with
 khora, the viewport set to the native window's size and pixel ratio
 (1300x1000 @2x here; the window cannot be resized from a script, so the
 viewport follows it). It sets the dev theme to `dark`, then `light` for the
-spot-check shots, and puts the previous theme back on exit; the project and
+spot-check shots (the app re-reads the theme only on another process's db
+commit, so after `naru theme use` it nudges one with an unchanged project
+update and waits, up to 10 s, for the window to turn the theme's shade
+(light or dark) before any shot, failing otherwise; task 2954), and puts the
+previous theme back on exit; the project and
 the inbox item are deleted on exit. Images go to `$NARU_AUDIT_OUT` (default
 `$TMPDIR/naru-visual-audit`), never the repo:
 
