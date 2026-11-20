@@ -25,6 +25,7 @@ scripts/desktop-files-editor-live.sh # loki check: the Files editor types, marks
 scripts/desktop-files-tabs-live.sh   # loki check: three files make three tabs, a close leaves two, Split makes files-pane-right, the tabs survive a tab switch (see Files below)
 scripts/desktop-files-find-live.sh   # loki check: Cmd-F ZEBRA reads 1 of 3, Replace all with OKAPI and Cmd-S leave 0 ZEBRA and 3 OKAPI on disk (see Files below)
 scripts/desktop-files-ops-live.sh    # loki check: new a.txt, rename to b.txt, drag into sub/, delete; disk and tree rows agree within 2 s after each (see Files below)
+scripts/desktop-files-watch-live.sh  # loki check: touch new.txt shows its row in 2 s, an outside overwrite reloads a clean file in 2 s, unsaved edits raise the changed-on-disk bar (see Files below)
 scripts/desktop-settings-live.sh  # loki check: the project Settings tab's writes reach `naru project show` (see Project settings below)
 scripts/desktop-prefs-live.sh     # loki check: the global Settings tabs and their writes reach the dev config and db (see Settings below)
 scripts/desktop-library-live.sh   # loki check: the Library's items and scripts reach the db and a run streams from dev serve (see Library below)
@@ -1341,9 +1342,10 @@ screen, and `nav-terminal` between `nav-inbox` and `nav-kb` opening
 is `FilesView.tsx`) is the project's folder (`local_path`) as a tree on the left
 and the open file on the right, in the code editor when it is editable
 (`files/editor.rs`, task 2920) with find and replace (`files/find.rs`, task
-2921) and open files as tabs over one level of split (`files/tabs.rs`,
-`files/panes.rs`, task 2922) and the tree's file operations
-(`files/tree_ops.rs`, task 2923). No previews or project search yet.
+2921), open files as tabs over one level of split (`files/tabs.rs`,
+`files/panes.rs`, task 2922), the tree's file operations (`files/tree_ops.rs`,
+task 2923) and the disk followed live (`files/watch.rs`, task 2925). No
+previews or project search yet.
 
 - **Reads** are the core functions behind the web's routes, run on the
   background executor (never the UI thread; the project's `local_path` comes
@@ -1351,9 +1353,8 @@ and the open file on the right, in the code editor when it is editable
   level per expand (excluded directories left out, directories first, the
   per-directory cap), and `core::files::read_file(root, rel)` for a file. Not
   `list_dir`, the directories-only folder picker. The tab reads again on every
-  open and on every change from another process (the root, each expanded
-  directory and the open file); there is no file watcher, so a change on disk
-  shows on the next open or change.
+  open, on every change from another process and on every change on disk the
+  watch hears (the root, each expanded directory and every open file).
 - **State** is per project in `Main`'s `Files` (`projects: HashMap<project id,
   ProjectFiles>`): the loaded levels, the expanded directories, the open file
   and its text, so all of it survives a tab switch and a trip to another
@@ -1479,6 +1480,27 @@ and the open file on the right, in the code editor when it is editable
 - **Not ported** (tree): dragging a file out to Finder (`fileDragOut.ts`; GPUI
   has no drag source for the OS), the per-row Download, and the upload
   Replace question.
+- **Following the disk** (`files/watch.rs`, task 2925; the web's
+  `filesWatch.ts` and "Changed on disk"). While a project's Files tab is open
+  its folder is watched through `core::files_watch::WatchRegistry` directly (no
+  HTTP; the hub's debounce runs on a one-worker tokio runtime the app makes on
+  the first watch). Each debounced burst reads the tab again, every loaded
+  level rather than only the burst's `dirs` (the web's `dirs: null` case). One
+  watch at a time: leaving the tab or opening another project drops it, and
+  with the last subscriber core stops the OS watcher. A read of an open file
+  meets its editor through `disk_change` (`fileDirty.ts`'s `diskChange`): the
+  disk still at the baseline is nothing; a clean editor (or one already saying
+  what the disk does) takes the disk's text, the caret kept; unsaved edits stay
+  and `file-disk-conflict` asks (`notes.txt changed on disk.`, **Reload (discard
+  my edits)** / **Keep mine**; neither takes the focus). Keep mine makes the
+  disk's text the baseline, so the next save overwrites it; typing back to the
+  baseline or the disk's text takes the disk; the disk going back to the
+  baseline takes the bar down. Save is refused under the bar (`This file
+  changed on disk. Choose "Reload" or "Keep mine" first.`), and a save reads
+  the disk first: a change not heard yet raises the bar instead of being
+  overwritten (a check, not a lock). A read that set out before a save
+  completed, or during one, is not reconciled. Not the web's: no 3 s poll of
+  the open file behind the watch, no re-read on window focus.
 - **Not ported** (editor): a guard on quitting the app with unsaved edits (the
   web's `beforeunload`); highlighting for the tags gpui-component ships no
   grammar for (xml, scss, less, objective-c, dart, perl, r, haskell,
@@ -1508,6 +1530,7 @@ and the open file on the right, in the code editor when it is editable
 | `file-dirty` | The dirty marker (only while dirty) |
 | `file-save` | Save (`Saving…` while writing); `file-save-error` is a refused save |
 | `file-guard` | `<name> has unsaved changes.`; `file-guard-discard`, `file-guard-keep` answer it |
+| `file-disk-conflict` | The changed-on-disk bar (while up): `file-disk-message` (`<name> changed on disk.`), `file-disk-reload`, `file-disk-keep` |
 | `file-status` | The editor's status bar: `file-status-caret` (`line:col`), `file-status-lines`, `file-status-language`, `file-wrap` |
 | `file-goto` | The go-to-line prompt (while open) |
 | `file-find` | The find bar (while open): `file-find-count` (`1 of 3`), `file-find-case`, `file-find-word`, `file-find-regex`, `file-find-prev`, `file-find-next`, `file-find-replace-toggle`, `file-find-close`; the replace row's `file-find-note` (`Replaced N`), `file-replace-one`, `file-replace-all` |
@@ -1543,6 +1566,17 @@ Replace all and Cmd-S writing the file, and the ported `fileFind.ts` rules.
 opens a fixture with 3 `ZEBRA` in a throwaway project: Cmd-F `ZEBRA` reads
 `1 of 3`, Return `2 of 3`, Cmd-Alt-F `OKAPI` Replace all reads `Replaced 3`,
 and Cmd-S leaves 0 `ZEBRA` and 3 `OKAPI` on disk.
+`tests/files_watch.rs` checks the watch is up only while the tab is open, a
+new entry appearing and a removed one going (an expanded level too), a clean
+file reloading, unsaved edits raising the bar with the draft kept, a save under
+it refused, Reload and Keep mine, a save reading the disk first, typing back to
+the disk taking it, and the ported `diskChange` rule; it fires a change through
+`Main::files_disk_changed` (what the watch calls) rather than waiting on
+FSEvents. `scripts/desktop-files-watch-live.sh` (macOS, loki, jq; the running
+dev app) uses the real OS watch on a throwaway project: `touch new.txt` shows
+`file-row-new.txt` within 2 s, an overwrite of the open clean file shows in
+`file-view` within 2 s, an overwrite under a typed marker raises
+`file-disk-conflict` with the marker kept, Keep mine and then Reload.
 `tests/files_ops.rs` checks the ported tree-operation rules and the inline
 rows' placing, then headless: New file (opened, a taken name refused and
 Escape), New folder, Rename from the menu (the tab follows), *Move to…*, a row

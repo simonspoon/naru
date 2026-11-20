@@ -73,6 +73,10 @@ wry = { package = "lb-wry", version = "0.53.3" }
 # pty naru's own terminal already runs on, at naru's version.
 alacritty_terminal = "0.26.0"
 portable-pty = "0.9.0"
+# The Files tab's folder watch (task 2925): core::files_watch debounces on a
+# tokio runtime. naru's own tokio, a subset of its features, so naru's tree
+# does not move.
+tokio = { version = "1.52.3", default-features = false, features = ["rt-multi-thread", "sync", "time"] }
 
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] }

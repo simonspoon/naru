@@ -25,7 +25,7 @@ use gpui_component::input::{
     Editor, EditorState, Escape, Input, InputEvent, InputState, Position, RopeExt as _, Search,
 };
 use naru::core::FileContentView;
-use naru::core::files::write_file;
+use naru::core::files::{read_file, write_file};
 
 actions!(naru_files, [SaveFile, GoToLine]);
 
@@ -178,13 +178,19 @@ pub(super) struct OpenEditor {
     pub(super) path: String,
     pub(super) state: Entity<EditorState>,
     /// The file on disk as this draft last knew it (LF): its content when
-    /// opened, then what the last save wrote.
-    baseline: String,
+    /// opened, then what the last save wrote (or the disk "Keep mine" took).
+    pub(super) baseline: String,
     pub(super) dirty: bool,
     /// The server's language tag, for the status bar.
     language: Option<String>,
-    saving: bool,
-    error: Option<String>,
+    pub(super) saving: bool,
+    pub(super) error: Option<String>,
+    /// The disk's text when it moved under unsaved edits (task 2925): the
+    /// "changed on disk" bar is up while this is set.
+    pub(super) disk: Option<String>,
+    /// How many saves have completed; a read from before the latest one is
+    /// not reconciled.
+    pub(super) saves: u64,
     /// Counts the edits seen, for the unfocused pane's cached mirror.
     pub(super) edits: u64,
     /// The go-to-line prompt, while open, and its subscription.
@@ -235,19 +241,32 @@ impl Main {
         });
         let watched = path.clone();
         let subs = vec![
-            cx.subscribe(&state, move |this, state, e: &InputEvent, cx| {
-                if matches!(e, InputEvent::Change) {
-                    let value = state.read(cx).value();
-                    if let Some(ed) = this.editor_at(project, &watched)
-                        && ed.state == state
-                    {
-                        ed.dirty = value.as_ref() != ed.baseline;
-                        ed.edits += 1;
-                        this.refresh_find(project, cx);
+            cx.subscribe_in(
+                &state,
+                window,
+                move |this, state, e: &InputEvent, window, cx| {
+                    if matches!(e, InputEvent::Change) {
+                        let value = state.read(cx).value();
+                        if let Some(ed) = this.editor_at(project, &watched)
+                            && ed.state == *state
+                        {
+                            ed.dirty = value.as_ref() != ed.baseline;
+                            ed.edits += 1;
+                            // Typed (or undone) back to nothing worth keeping
+                            // under an unanswered bar: take the disk, as a clean
+                            // editor would have.
+                            if let Some(disk) = ed.disk.clone()
+                                && super::watch::disk_change(&ed.baseline, &value, &disk)
+                                    == super::watch::DiskChange::Reload
+                            {
+                                this.take_disk(project, &watched, disk, window, cx);
+                            }
+                            this.refresh_find(project, cx);
+                        }
                     }
-                }
-                cx.notify();
-            }),
+                    cx.notify();
+                },
+            ),
             // The caret moves without a Change: the status bar follows it.
             cx.observe(&state, |_, _, cx| cx.notify()),
         ];
@@ -265,6 +284,8 @@ impl Main {
                 language: view.language.clone(),
                 saving: false,
                 error: None,
+                disk: None,
+                saves: 0,
                 edits: 0,
                 goto: None,
                 find: None,
@@ -279,7 +300,7 @@ impl Main {
     }
 
     /// The editor of open file `path`, whichever pane shows it.
-    fn editor_at(&mut self, project: i64, path: &str) -> Option<&mut OpenEditor> {
+    pub(super) fn editor_at(&mut self, project: i64, path: &str) -> Option<&mut OpenEditor> {
         self.files
             .projects
             .get_mut(&project)?
@@ -292,7 +313,10 @@ impl Main {
     /// Writes the editor's text to disk through `core::files::write_file`,
     /// off the UI thread. What was sent becomes the baseline, so the file
     /// reads clean unless more was typed meanwhile; a refusal is said in the
-    /// header and the draft stays.
+    /// header and the draft stays. Refused while the "changed on disk" bar
+    /// is up, and the disk is read first: a change the watch has not
+    /// delivered yet raises the bar instead of being overwritten (a check,
+    /// not a lock, like the web's).
     pub(super) fn save_file(&mut self, project: i64, cx: &mut Context<Self>) {
         let Some(p) = self.files.projects.get_mut(&project) else {
             return;
@@ -306,13 +330,29 @@ impl Main {
         if ed.saving {
             return;
         }
+        if ed.disk.is_some() {
+            ed.error = Some(super::watch::CHANGED_ON_DISK.to_string());
+            cx.notify();
+            return;
+        }
         ed.saving = true;
         ed.error = None;
         let text = ed.state.read(cx).value().to_string();
         let (path, state) = (ed.path.clone(), ed.state.clone());
+        let baseline = ed.baseline.clone();
         let write = cx.background_executor().spawn({
             let (root, path, text) = (root.clone(), path.clone(), text.clone());
-            async move { write_file(&root, &path, &text) }
+            async move {
+                if let Some(v) = read_file(&root, &path)
+                    && editable(&v)
+                {
+                    let disk = normalize_newlines(&v.content);
+                    if disk != baseline && disk != text {
+                        return Err(disk);
+                    }
+                }
+                Ok(write_file(&root, &path, &text))
+            }
         });
         cx.spawn(async move |this, cx| {
             let wrote = write.await;
@@ -326,12 +366,15 @@ impl Main {
                 ed.saving = false;
                 let mut clean = false;
                 match wrote {
-                    Ok(()) => {
+                    // The disk moved since the draft last knew it.
+                    Err(disk) => ed.disk = Some(disk),
+                    Ok(Ok(())) => {
                         ed.dirty = ed.state.read(cx).value().as_ref() != text;
                         ed.baseline = text;
+                        ed.saves += 1;
                         clean = !ed.dirty;
                     }
-                    Err(e) => {
+                    Ok(Err(e)) => {
                         ed.error = Some(match e {
                             naru::core::files::WriteFileError::Validation(why) => why.to_string(),
                             _ => SAVE_FAILED.to_string(),
@@ -672,6 +715,9 @@ pub(super) fn render(
                     .child(e),
             )
         })
+        .when(ed.disk.is_some(), |d| {
+            d.child(render_disk_bar(main, project, &ed.path, cx))
+        })
         .child(editor)
         .child(status)
         .into_any_element()
@@ -723,6 +769,55 @@ pub(super) fn render_guard(
         .child(
             button("file-guard-keep", "keep editing").on_click(move |_, window, cx| {
                 keep.update(cx, |m, cx| m.answer_guard(project, false, window, cx))
+                    .ok();
+            }),
+        )
+        .into_any_element()
+}
+
+/// The disk moved under unsaved edits (task 2925, the web's bar): reload
+/// (drop the edits) or keep mine. Neither takes the focus: the bar arrives
+/// unasked, mid-typing.
+fn render_disk_bar(main: &WeakEntity<Main>, project: i64, path: &str, cx: &App) -> AnyElement {
+    use super::watch::{KEEP_MINE, RELOAD, conflict_message};
+    let theme = cx.theme();
+    let (danger, border) = (theme.danger, theme.border);
+    let button = |id: &str, text: &str| {
+        tagged(id.to_string(), text.to_string())
+            .flex_none()
+            .px_2()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(border)
+            .cursor_pointer()
+            .hover(|s| s.bg(theme.list_active))
+            .child(text.to_string())
+    };
+    let (reload, keep) = (main.clone(), main.clone());
+    tagged("file-disk-conflict".to_string(), conflict_message(path))
+        .role(Role::Group)
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_2()
+        .child(
+            tagged("file-disk-message".to_string(), conflict_message(path))
+                .role(Role::Label)
+                .text_color(danger)
+                .child(conflict_message(path)),
+        )
+        .child(
+            button("file-disk-reload", RELOAD)
+                .text_color(danger)
+                .on_click(move |_, window, cx| {
+                    reload
+                        .update(cx, |m, cx| m.answer_disk(project, true, window, cx))
+                        .ok();
+                }),
+        )
+        .child(
+            button("file-disk-keep", KEEP_MINE).on_click(move |_, window, cx| {
+                keep.update(cx, |m, cx| m.answer_disk(project, false, window, cx))
                     .ok();
             }),
         )

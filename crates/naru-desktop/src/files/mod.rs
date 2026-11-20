@@ -21,6 +21,7 @@ pub mod panes;
 pub mod tabs;
 pub mod tree;
 pub mod tree_ops;
+pub mod watch;
 
 use crate::panels::tagged;
 use crate::{Main, route};
@@ -222,6 +223,10 @@ pub struct Files {
     split_drag: bool,
     /// What the Files keys (Cmd-W, Ctrl-Tab) dispatch from.
     focus: Option<FocusHandle>,
+    /// The open tab's folder watch (task 2925), and the core registry it
+    /// subscribes through.
+    watch: Option<watch::Watch>,
+    registry: Option<naru::core::files_watch::WatchRegistry>,
     /// The tree column's (Escape for its inline rows, task 2923).
     tree_focus: Option<FocusHandle>,
 }
@@ -297,16 +302,16 @@ impl Files {
 /// What a refresh reads, taken from the state when it starts.
 struct Plan {
     expanded: Vec<String>,
-    /// Every open file.
-    opened: Vec<String>,
+    /// Every open file, with its editor's save count when the read set out.
+    opened: Vec<(String, u64)>,
 }
 
 /// What a refresh found.
 struct Fetched {
     root: Root,
     levels: Vec<(String, Level)>,
-    /// Each open file's view.
-    views: Vec<(String, View)>,
+    /// Each open file's view, with the plan's save count.
+    views: Vec<(String, View, u64)>,
 }
 
 fn level_of(root: &str, dir: &str) -> Level {
@@ -358,9 +363,9 @@ fn fetch(project: Result<Project, String>, plan: Plan) -> Fetched {
     let views = plan
         .opened
         .into_iter()
-        .map(|file| {
+        .map(|(file, saves)| {
             let view = view_of(&path, &file);
-            (file, view)
+            (file, view, saves)
         })
         .collect();
     Fetched {
@@ -387,9 +392,11 @@ impl Main {
     /// Points the tab at the open project and reads its folder again: the
     /// project's `local_path`, then the root, the expanded directories and
     /// the open file off the UI thread. Nothing off the tab. Called when the
-    /// tab opens and on every change from another process.
+    /// tab opens, on every change from another process and on every change
+    /// on disk the watch hears. Off the tab, the watch is dropped.
     pub(crate) fn load_files(&mut self, window: &Window, cx: &mut Context<Self>) {
         let Some(project) = self.files_project() else {
+            self.files.watch = None;
             return;
         };
         if self.files.width.is_none() {
@@ -423,7 +430,13 @@ impl Main {
                 .update(cx, |this, _| {
                     this.files.projects.get(&project).map(|p| Plan {
                         expanded: p.expanded.iter().cloned().collect(),
-                        opened: p.docs.keys().cloned().collect(),
+                        opened: p
+                            .docs
+                            .iter()
+                            .map(|(path, d)| {
+                                (path.clone(), d.editor.as_ref().map_or(0, |e| e.saves))
+                            })
+                            .collect(),
                     })
                 })
                 .ok()
@@ -452,16 +465,28 @@ impl Main {
                 for (dir, level) in found.levels {
                     p.levels.insert(dir, level);
                 }
+                // A read that lands after the tab closed, or after another
+                // project's tab opened, starts no watch.
+                let live = match &p.root {
+                    Root::Live(root) => Some(root.clone()),
+                    _ => None,
+                };
+                if this.files_project() == Some(project) {
+                    match live {
+                        Some(root) => this.watch_files(project, root, window, cx),
+                        None => this.files.watch = None,
+                    }
+                }
                 this.fold_restored(project);
                 // Only the files still open take their answers.
-                for (path, view) in found.views {
+                for (path, view, saves) in found.views {
                     if this
                         .files
                         .projects
                         .get(&project)
                         .is_some_and(|p| p.docs.contains_key(&path))
                     {
-                        this.show_view(project, &path, view, window, cx);
+                        this.show_view(project, &path, view, saves, window, cx);
                     }
                 }
                 cx.notify();
@@ -515,6 +540,11 @@ impl Main {
         let Root::Live(root) = p.root.clone() else {
             return;
         };
+        let saves = p
+            .docs
+            .get(&path)
+            .and_then(|d| d.editor.as_ref())
+            .map_or(0, |e| e.saves);
         let read = cx.background_executor().spawn({
             let (root, path) = (root.clone(), path.clone());
             async move { view_of(&root, &path) }
@@ -526,7 +556,7 @@ impl Main {
                     && p.root == Root::Live(root)
                     && p.docs.contains_key(&path)
                 {
-                    this.show_view(project, &path, view, window, cx);
+                    this.show_view(project, &path, view, saves, window, cx);
                     cx.notify();
                 }
             })
@@ -536,13 +566,16 @@ impl Main {
     }
 
     /// Takes a read of `project`'s open file `path`: an editable file with no
-    /// editor yet opens in one; an editor already on it keeps its draft (a
-    /// change on disk is not reloaded into it).
+    /// editor yet opens in one; an editor already on it is reconciled with
+    /// the disk (`watch::disk_change`): a clean one reloads, unsaved edits
+    /// stay and the "changed on disk" bar asks. `saves` is the editor's save
+    /// count when the read set out.
     fn show_view(
         &mut self,
         project: i64,
         path: &str,
         view: View,
+        saves: u64,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -554,11 +587,14 @@ impl Main {
         else {
             return;
         };
-        if doc.editor.is_none()
-            && let View::Text { view: v, .. } = &view
+        if let View::Text { view: v, .. } = &view
             && editor::editable(v)
         {
-            self.open_editor(project, path.to_string(), v, window, cx);
+            if doc.editor.is_none() {
+                self.open_editor(project, path.to_string(), v, window, cx);
+            } else {
+                self.reconcile_disk(project, path, &v.content, saves, window, cx);
+            }
         }
         if let Some(doc) = self
             .files
