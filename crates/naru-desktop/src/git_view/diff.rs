@@ -72,7 +72,7 @@ impl Mode {
         }
     }
 
-    fn diff_mode(self) -> DiffMode {
+    pub(super) fn diff_mode(self) -> DiffMode {
         match self {
             Mode::Split => DiffMode::Split,
             Mode::Inline => DiffMode::Unified,
@@ -496,7 +496,8 @@ impl Main {
         );
         self.save();
         for p in self.git.projects.values() {
-            if let Some(s) = &p.diff.state {
+            // The History mode's commit-file diff takes the same mode.
+            for s in p.diff.state.iter().chain(p.history.diff_state()) {
                 s.update(cx, |s, cx| s.set_mode(mode.diff_mode(), cx));
             }
         }
@@ -535,28 +536,6 @@ pub(super) fn render_pane(
             .child(words("git-diff-empty", NO_SELECTION))
             .into_any_element();
     };
-    let chips = [Mode::Split, Mode::Inline].map(|m| {
-        let on = m == mode;
-        let label = if on {
-            format!("{} (selected)", m.title())
-        } else {
-            m.title().to_string()
-        };
-        let main = main.clone();
-        tagged(format!("git-diff-mode-{}", m.key()), label)
-            .flex_none()
-            .px_2()
-            .rounded(theme.radius)
-            .border_1()
-            .border_color(if on { theme.primary } else { theme.border })
-            .when(on, |d| d.bg(theme.list_active))
-            .cursor_pointer()
-            .hover(|s| s.bg(theme.list_active))
-            .on_click(move |_, _, cx| {
-                main.update(cx, |m_, cx| m_.set_diff_mode(m, cx)).ok();
-            })
-            .child(m.title())
-    });
     let header = div()
         .flex()
         .items_center()
@@ -575,7 +554,7 @@ pub(super) fn render_pane(
                 .text_color(muted)
                 .child(side_word(sel.section)),
         )
-        .child(div().flex_none().flex().gap_1().children(chips));
+        .child(mode_chips(main, mode, cx));
     let note = if sel.path.ends_with('/') {
         Some(UNTRACKED_FOLDER.to_string())
     } else if let Some(shown) = &p.diff.shown {
@@ -621,6 +600,39 @@ pub(super) fn render_pane(
     .children(hunks::render_controls(main, project, p, cx))
     .child(body)
     .into_any_element()
+}
+
+/// Split | Inline (`git-diff-mode-<key>`), kept in the layout.
+pub(super) fn mode_chips(main: &WeakEntity<Main>, mode: Mode, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let chips = [Mode::Split, Mode::Inline].map(|m| {
+        let on = m == mode;
+        let label = if on {
+            format!("{} (selected)", m.title())
+        } else {
+            m.title().to_string()
+        };
+        let main = main.clone();
+        tagged(format!("git-diff-mode-{}", m.key()), label)
+            .flex_none()
+            .px_2()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(if on { theme.primary } else { theme.border })
+            .when(on, |d| d.bg(theme.list_active))
+            .cursor_pointer()
+            .hover(|s| s.bg(theme.list_active))
+            .on_click(move |_, _, cx| {
+                main.update(cx, |m_, cx| m_.set_diff_mode(m, cx)).ok();
+            })
+            .child(m.title())
+    });
+    div()
+        .flex_none()
+        .flex()
+        .gap_1()
+        .children(chips)
+        .into_any_element()
 }
 
 /// The handler a file row's click runs.

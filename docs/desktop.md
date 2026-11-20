@@ -1987,6 +1987,42 @@ the picked file (task 2929, `git_view/diff.rs`), and the commit box (task
   untracked-folder message for a path ending in `/`; `git-diff-truncated`
   warns `Diff truncated at 256 KiB; only the first part is shown.` when core
   cut the text (the shown part is parsed with truncated hunks accepted).
+- **History** (task 2932, `git_view/history.rs`; the web's `HistoryPane`
+  with `gitGraph.ts`, `gitHistory.ts` and `gitSearch.ts` ported):
+  `git-mode-tree` / `git-mode-history` (`Working tree` / `History`,
+  `(selected)` on the open one) at the end of the header line switch the
+  content; History
+  is `git-history`. The log is `core::git::commit_log_page` on the read
+  directory (`git-history-current` = HEAD, `git-history-all` = `--all`), 100
+  commits a page, `git-history-more` (Load more) appending the next page
+  deduped by hash (`mergePage`); a tab re-read reads page 1 again only while
+  it is the only page. Rows are `git-commit-<full hash>` (label: `rowLabel`,
+  subject, author, day, short hash, `merge commit`, refs) in git's order,
+  each with its graph cell painted from `layout` (lanes, `--lane-0..7`
+  colours, 8-lane cap), up to 3 ref badges (`orderRefs`, `refText`) then
+  `+N`, the subject, author, short hash and day. Filters
+  `git-history-filter-{q,author,path,since,until}` are sent 300 ms after
+  typing stops (Enter or a cleared field at once) as a `LogFilter`; a bad
+  path or date is `git-history-filter-problem` and is not sent; a filtered
+  or timed-out log says `git-history-count` (`resultLabel`); an empty one
+  `git-history-none`. A row's click opens `git-history-detail`:
+  `git-history-back`, `git-history-subject`, `-body`, `-author`,
+  `-committer` (when it differs), `-hash`, `git-history-parent-<hash>` per
+  parent (opens a loaded parent; off when not loaded), the merge note,
+  `git-history-total` (`totalsLabel`) and the files of `commit_files_of`
+  (`git-history-file-<path>`, label: name, status word, counts; or
+  `git-history-nofiles`). A file's click shows its diff as the commit made
+  it (`commit_file_diff_of`) in the diff pane's view, `git-diff` with the
+  same Split / Inline chips, note and truncation warning. A file's
+  `git-history-log-<path>` shows that file's log (`file_log_page`: its
+  newest 100 commits, no Load more, the filters and branch chips hidden)
+  with the chip `git-history-file-scope` to go back. The Refs panel, while
+  shown, sits beside History. A read that finds no
+  live repo keeps the log shown; a failed commit-file read says `Could not
+  read this diff.`. Not ported:
+  relative times (the day is shown), go to commit by sha, the commit file
+  filter, hunting unloaded parents, Create branch here / Copy, the branch
+  scope from the side panel, keyboard keys and the phone layout.
 - **Hunk and line staging** (task 2930, `git_view/hunks.rs`; `gitHunks.ts`
   and `gitActions.ts`'s `discardHunkPlan` / `hunkFailurePrefix` ported): the
   pane reads `core::git::diff_and_digest` (the route's), so a Staged or
@@ -2069,9 +2105,9 @@ the picked file (task 2929, `git_view/diff.rs`), and the commit box (task
     path).
 - **Not ported**: previous /
   next change, the diff's own syntax colour and word-level marks beyond what
-  `Diff` draws, opening a new commit's sha in History, History (so no branch
-  from a commit, no branch scope, and no `Create branch here` note under a
-  detached HEAD: New branch already starts there), the worktree selector and
+  `Diff` draws, opening a new commit's sha in History, branching from a History commit,
+  a branch scope for History, the `Create branch here` note under a
+  detached HEAD (New branch already starts there), the worktree selector and
   worktree actions, the per-worktree changed / ahead / behind numbers and
   relative times of the Refs panel (a `worktree_details_of` per worktree is a
   `git status` each, too slow for the tab's one read), the branch filter box
@@ -2079,6 +2115,17 @@ the picked file (task 2929, `git_view/diff.rs`), and the commit box (task
   Tree layout, multi-select and the 500-row cap. A failed form write closes
   the form and shows in `git-alert`; the web keeps the form open with the
   failure inline.
+
+`tests/git_history.rs` ports `gitGraph.test.ts`'s lane tests and checks the
+history, refs, totals and filter rules, then headless over temp repos: the
+log equal to `git log` on the current branch and `git log --all` on all
+branches, a commit's files equal to `git show --name-only`, a file's commit
+diff, a parent opening, one file's log, the message search and Load more.
+`scripts/desktop-git-history-live.sh` (loki, the running dev app) builds 3
+commits on 2 branches and asserts the `git-commit-*` rows, top to bottom,
+equal `git log --all`, the side commit's file rows equal `git show
+--name-only`, and its a.txt diff shows the added line; not part of
+`desktop-check.sh`.
 
 `tests/git_diff.rs` checks the pure diff rules (side, empty reasons,
 truncation, mode, following a pick) and, headless over temp repos, the pane

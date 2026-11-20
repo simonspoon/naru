@@ -4,6 +4,7 @@
 //! Staged / Changes / Untracked, each with stage / unstage / discard, per file
 //! and for a whole section; discard asks first in the web's confirm dialog.
 //! Picking a row shows its diff beside the list ([`diff`], task 2929).
+//! The History toggle shows the commit log instead ([`history`], task 2932).
 //! See `docs/desktop.md`, "Git (phase 9)". Pure rules are in [`status`].
 //!
 //! The reads and writes are the core functions behind the web's routes, run
@@ -16,6 +17,7 @@
 
 pub mod commit;
 pub mod diff;
+pub mod history;
 pub mod hunks;
 pub mod refs;
 pub mod status;
@@ -132,6 +134,8 @@ struct ProjectGit {
     scroll: ScrollHandle,
     /// The picked file and its diff.
     diff: diff::DiffSlot,
+    /// History mode (task 2932).
+    history: history::HistorySlot,
 }
 
 impl ProjectGit {
@@ -150,6 +154,7 @@ impl ProjectGit {
             refresh: 0,
             scroll: ScrollHandle::new(),
             diff: diff::DiffSlot::default(),
+            history: history::HistorySlot::default(),
         }
     }
 
@@ -429,6 +434,7 @@ impl Main {
                     p.busy = false;
                 }
                 this.reconcile_selection(project, cx);
+                this.history_after_read(project, cx);
                 this.sync_commit_box(project, window, cx);
                 cx.notify();
             })
@@ -1220,6 +1226,40 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
     let picker = repo_picker(main, project, p, cx);
     let (refs_panel, refs_dialog) =
         refs::render(main, project, p, state.git.focus.as_ref(), cx).unzip();
+    // Working tree | History sits at the end of the header line.
+    let header = header.child(history::mode_toggle(main, project, p.history.on, cx));
+    if p.history.on {
+        // History takes the list's and the diff's place; the Refs panel, while
+        // shown, stays beside it.
+        return Some(
+            screen()
+                .p_2()
+                .children(picker)
+                .child(header)
+                .children(banner)
+                .children(alert)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h(px(0.))
+                        .flex()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .min_h(px(0.))
+                                .flex()
+                                .flex_col()
+                                .child(history::render(main, project, p, state.diff_mode(), cx)),
+                        )
+                        .children(refs_panel),
+                )
+                .children(dialog)
+                .children(refs_dialog.flatten())
+                .into_any_element(),
+        );
+    }
     // The list beside the diff of the picked row (the web's git-diff-pane);
     // the Refs panel, while it is shown, takes the diff's place.
     let pane = (refs_panel.is_none() && !view.files.is_empty())
