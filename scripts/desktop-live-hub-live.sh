@@ -4,7 +4,9 @@
 # environment up: the app via scripts/dev-desktop.sh, `naru serve` on :7771
 # (scripts/dev-env.sh) and naru-audio on :7871 (scripts/dev-audio.sh), since
 # the mic mode lives in naru-audio and is read through serve's /v1/audio/live
-# proxy. One UI verifier at a time. Never the real install: it refuses :7777.
+# proxy. Runs in parallel with other worktrees' runs: own
+# NARU_DEV_DIR/NARU_DEV_PORT, input serialized by desktop-live-lib.sh. Never
+# the real install: it refuses :7777.
 #
 # Starts a throwaway live session on the dev db (`naru live start --no-agent`),
 # opens Live, reads the mic mode through a second control socket
@@ -20,8 +22,7 @@ if [ "$(uname)" != Darwin ]; then echo "desktop-live-hub-live: skipped (macOS on
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-DEV="${NARU_DEV_DIR:-$HOME/.naru-dev}"
-PORT="${NARU_DEV_PORT:-7771}"
+. "$(dirname "$0")/desktop-live-lib.sh"
 case "$DEV" in
   "$HOME/.naru"|"$HOME/.naru/"*|"$HOME/.mesa"|"$HOME/.mesa/"*|"$HOME/Library/Application Support/naru"*|"$HOME/Library/Application Support/Naru"*|"$HOME/Library/Application Support/mesa"*)
     echo "FAIL: refusing NARU_DEV_DIR=$DEV (the real install's data)" >&2; exit 1 ;;
@@ -30,8 +31,10 @@ esac
 export NARU_SERVE_URL="http://127.0.0.1:$PORT"
 naru_dev() { NARU_HOME="$DEV" NARU_DB="$DEV/naru.db" naru "$@"; }
 
-PID="${NARU_DESKTOP_PID:-$(pgrep -f '[t]arget/debug/naru-desktop' | head -1)}"
-[ -n "$PID" ] || fail "naru-desktop is not running (scripts/dev-desktop.sh)"
+PID=$(desktop_pid) || fail "naru-desktop is not running from $ROOT (scripts/dev-desktop.sh); or set NARU_DESKTOP_PID"
+desktop_place "$PID"
+# naru-audio and the audio devices are shared by every run: one at a time.
+audio_lock_hold
 W=$(loki windows --title Naru --pid "$PID" -f json | jq -r '.[0].window_id // empty')
 [ -n "$W" ] || fail "no window titled Naru for pid $PID"
 
@@ -88,6 +91,8 @@ other=live; [ "$initial" = live ] && other=muted
 # front: the name of the frontmost process (loki app-info's is_active stays
 # false for Finder even when it is frontmost).
 front() { osascript -e 'tell application "System Events" to name of first process whose frontmost is true'; }
+# Finder must stay frontmost through the chord: no other run's input between.
+ui_lock_hold
 osascript -e 'tell application "Finder" to activate' >/dev/null
 for _ in 1 2 3 4 5 6; do
   [ "$(front)" = Finder ] && break
@@ -95,9 +100,11 @@ for _ in 1 2 3 4 5 6; do
 done
 [ "$(front)" = Finder ] || fail "could not bring Finder to the front (frontmost: $(front))"
 
-# press <want mode>: presses the chord and waits up to 2 s for the mode.
+# press <want mode>: presses the chord and waits up to 2 s for the mode. The
+# chord goes to whatever is frontmost (`command loki`: no --pid, which would
+# activate the app), since it is a global shortcut.
 press() {
-  loki key "ctrl+alt+cmd+m" >/dev/null
+  command loki key "ctrl+alt+cmd+m" >/dev/null
   for _ in 1 2 3 4; do
     [ "$(mode)" = "$1" ] && return 0
     sleep 0.5
@@ -113,4 +120,5 @@ echo "ok: live-mic and live-mic-indicator read $other"
 press "$initial"
 wait_label live-mic "$initial"
 echo "ok: pressing it again put the mic back to $initial"
+ui_lock_release
 echo "desktop-live-hub-live: PASS"

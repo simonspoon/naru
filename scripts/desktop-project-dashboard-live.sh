@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Live check of the native desktop app's project Dashboard tab
 # (projects/<id>/dashboard, naru task 2913, docs/desktop.md). macOS only,
-# needs loki, jq, curl, python3 and a display. One UI verifier at a time.
+# needs loki, jq, curl, python3 and a display. Runs in parallel with other
+# worktrees' runs: own NARU_DEV_DIR/NARU_DEV_PORT, input serialized by
+# desktop-live-lib.sh.
 #
 # The acceptance: the tab's totals equal what serve's project-scoped dashboard
 # (`GET /api/projects/<id>/cc`, `cc::collect_for_project`) answers for the same
@@ -18,6 +20,7 @@ set -euo pipefail
 
 if [ "$(uname)" != Darwin ]; then echo "desktop-project-dashboard-live: skipped (macOS only)"; exit 0; fi
 fail() { echo "FAIL: $*" >&2; exit 1; }
+. "$(dirname "$0")/desktop-live-lib.sh"
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 T=$(mktemp -d "${TMPDIR:-/tmp}/desktop-project-dashboard-live.XXXXXX")
@@ -93,6 +96,7 @@ for _ in $(seq 1 40); do
   sleep 0.5
 done
 [ -n "$W" ] || fail "no window titled Naru for pid $APP (log: $(tail -3 "$T/app.log"))"
+desktop_place "$APP"
 loki tree "$W" --depth 1 -f json >/dev/null   # the throwaway query
 sleep 1
 

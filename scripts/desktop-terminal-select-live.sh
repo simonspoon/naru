@@ -3,8 +3,9 @@
 # scrollback (naru task 2936, docs/desktop.md, "Terminal (phase 9)"). macOS
 # only, needs loki, jq, pbcopy/pbpaste and a display. Expects the app already
 # running via scripts/dev-desktop.sh (the dev env, ~/.naru-dev); pass
-# NARU_DESKTOP_PID when more than one naru-desktop runs. One UI verifier at a
-# time (typing needs focus). Never the real install.
+# NARU_DESKTOP_PID when more than one naru-desktop runs. Runs in parallel with
+# other worktrees' runs: own NARU_DEV_DIR/NARU_DEV_PORT, input serialized by
+# desktop-live-lib.sh. Never the real install.
 #
 # Creates a throwaway dev project, opens its Terminal tab, then asserts:
 #   - `seq 1 500`, then a real wheel turned upward over the grid: the line
@@ -22,10 +23,10 @@ set -euo pipefail
 if [ "$(uname)" != Darwin ]; then echo "desktop-terminal-select-live: skipped (macOS only)"; exit 0; fi
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-DEV="${NARU_DEV_DIR:-$HOME/.naru-dev}"
+. "$(dirname "$0")/desktop-live-lib.sh"
 naru_dev() { NARU_HOME="$DEV" NARU_DB="$DEV/naru.db" naru "$@"; }
-PID="${NARU_DESKTOP_PID:-$(pgrep -f '[t]arget/debug/naru-desktop' | head -1)}"
-[ -n "$PID" ] || fail "naru-desktop is not running (scripts/dev-desktop.sh)"
+PID=$(desktop_pid) || fail "naru-desktop is not running from $ROOT (scripts/dev-desktop.sh); or set NARU_DESKTOP_PID"
+desktop_place "$PID"
 W=$(loki windows --title Naru --pid "$PID" -f json | jq -r '.[0].window_id // empty')
 [ -n "$W" ] || fail "no window titled Naru for pid $PID"
 
@@ -110,9 +111,11 @@ wait_for 2 "the newest output after typing" grid_has '^SEQ-END$'
 key backspace
 echo "ok: typing scrolled back to the bottom"
 
-# Paste: the clipboard into the shell.
+# Paste: the clipboard into the shell (the clipboard is global: held lock).
+ui_lock_hold
 printf 'echo PASTE-%s' "$$" | pbcopy
 key cmd+v
+ui_lock_release
 key return
 wait_for 3 "the pasted command's output" grid_has "^PASTE-$$\$"
 echo "ok: Cmd-V pasted 'echo PASTE-$$' and the shell ran it"
@@ -131,6 +134,9 @@ wait_for 2 "tput cols" grid_has '^COLS-[0-9]+-X$'
 cols=$(label terminal-grid | grep -E '^COLS-[0-9]+-X$' | tail -1 | sed -E 's/COLS-([0-9]+)-X/\1/')
 px=$(python3 -c "print(int($gx + ($gw / $cols) * 3.5))")
 py=$(python3 -c "print(int($gy + 17 * ($row + 0.5)))")
+# Held from here to pbpaste: the clipboard, and no other run's click between
+# the two presses.
+ui_lock_hold
 printf 'not-the-word' | pbcopy
 # A plain click first: the app may not be frontmost, and a press that only
 # activates the window must not be half of the double click.
@@ -141,6 +147,7 @@ sleep 0.5
 key cmd+c
 sleep 0.5
 got=$(pbpaste)
+ui_lock_release
 [ "$got" = "$word" ] || fail "pbpaste after a double click and Cmd-C is '$got', want '$word'"
 echo "ok: a double click and Cmd-C copied '$word'"
 echo "desktop-terminal-select-live: PASS"

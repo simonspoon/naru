@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Live check of the native desktop app's Ambient screen (naru task 2907,
-# docs/desktop.md). macOS only, needs loki, jq, curl and a display. Expects the
-# app already running via scripts/dev-desktop.sh (the dev env, ~/.naru-dev) and
-# the dev serve on :7771. One UI verifier at a time.
+# docs/desktop.md). macOS only, needs loki, jq, curl and a display. Expects
+# the app already running via scripts/dev-desktop.sh (the dev env,
+# ~/.naru-dev) and the dev serve on :7771. Runs in parallel with other
+# worktrees' runs: own NARU_DEV_DIR/NARU_DEV_PORT, input serialized by
+# desktop-live-lib.sh.
 #
 # Opens Ambient (`nav-ambient`) and asserts, against dev serve's own
 # `GET /api/live/ambient/log` (naru-audio's ring, relayed): when the relay
@@ -18,9 +20,10 @@ set -euo pipefail
 if [ "$(uname)" != Darwin ]; then echo "desktop-ambient-live: skipped (macOS only)"; exit 0; fi
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-SERVE="${NARU_DEV_SERVE_URL:-http://127.0.0.1:7771}"
-PID="${NARU_DESKTOP_PID:-$(pgrep -f '[t]arget/debug/naru-desktop' | head -1)}"
-[ -n "$PID" ] || fail "naru-desktop is not running (scripts/dev-desktop.sh)"
+. "$(dirname "$0")/desktop-live-lib.sh"
+SERVE="${NARU_DEV_SERVE_URL:-http://127.0.0.1:$PORT}"
+PID=$(desktop_pid) || fail "naru-desktop is not running from $ROOT (scripts/dev-desktop.sh); or set NARU_DESKTOP_PID"
+desktop_place "$PID"
 W=$(loki windows --title Naru --pid "$PID" -f json | jq -r '.[0].window_id // empty')
 [ -n "$W" ] || fail "no window titled Naru for pid $PID"
 curl -sf -H "Host: ${SERVE#http://}" "$SERVE/api/live" >/dev/null || fail "dev serve is not answering on $SERVE"

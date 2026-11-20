@@ -2,8 +2,9 @@
 # Live check of the native desktop app's nav arrangement (naru task 2943,
 # docs/desktop.md, "Nav arrangement"). macOS only, needs loki, jq and a
 # display. Expects the app already running via scripts/dev-desktop.sh (the dev
-# env, ~/.naru-dev); pass NARU_DESKTOP_PID when more than one runs. One UI
-# verifier at a time. Never the real install.
+# env, ~/.naru-dev); pass NARU_DESKTOP_PID when more than one runs. Runs in
+# parallel with other worktrees' runs: own NARU_DEV_DIR/NARU_DEV_PORT, input
+# serialized by desktop-live-lib.sh. Never the real install.
 #
 # Creates throwaway dev projects A and B (top level, A before B) and C (a
 # child of A), then asserts:
@@ -23,19 +24,12 @@ set -euo pipefail
 if [ "$(uname)" != Darwin ]; then echo "desktop-nav-custom-live: skipped (macOS only)"; exit 0; fi
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
-DEV="${NARU_DEV_DIR:-$HOME/.naru-dev}"
+. "$(dirname "$0")/desktop-live-lib.sh"
 naru_dev() { NARU_HOME="$DEV" NARU_DB="$DEV/naru.db" naru "$@"; }
-app_cwd() { lsof -a -p "$1" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p'; }
 # This script quits and relaunches the app, so without NARU_DESKTOP_PID it
 # takes only an app started from this checkout, never another worktree's.
-PID="${NARU_DESKTOP_PID:-}"
-if [ -z "$PID" ]; then
-  for p in $(pgrep -f '[t]arget/debug/naru-desktop'); do
-    [ "$(app_cwd "$p")" = "$ROOT" ] && PID=$p && break
-  done
-fi
-[ -n "$PID" ] || fail "naru-desktop is not running from $ROOT (scripts/dev-desktop.sh)"
+PID=$(desktop_pid) || fail "naru-desktop is not running from $ROOT (scripts/dev-desktop.sh)"
+desktop_place "$PID"
 W=""
 find_window() {
   W=$(loki windows --title Naru --pid "$PID" -f json | jq -r '.[0].window_id // empty')
@@ -156,6 +150,7 @@ done
 PID=$new
 for _ in $(seq 60); do find_window && break; sleep 0.5; done
 [ -n "$W" ] || fail "no window titled Naru for the relaunched pid $PID"
+desktop_place "$PID"
 loki tree "$W" --depth 1 -f json >/dev/null
 echo "ok: relaunched the dev build (pid $PID)"
 

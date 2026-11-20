@@ -137,12 +137,54 @@ Keys (GPUI actions bound in `lib.rs::init`, key contexts `Shell` and `Nav`):
 | up / down (nav focused) | Move the nav's selected row through the globals and the projects as one list |
 | enter (nav focused) | Open the selected row |
 
-`scripts/desktop-live.sh` (macOS, loki; one UI verifier at a time) expects the
-app already running via `scripts/dev-desktop.sh`. It finds the window titled
+`scripts/desktop-live.sh` (macOS, loki) expects the app already running via
+`scripts/dev-desktop.sh`. It finds the window titled
 `Naru`, makes one throwaway `loki tree` query, asserts the number of
 `nav-project-*` ids equals the length of `naru project list` on the dev db,
 clicks one project row and asserts `screen-title` shows its name; exit 1 on a
 mismatch. It is not part of `desktop-check.sh` (it needs a display and the app).
+
+**Live checks in parallel (task 2956).** Every `scripts/desktop-*-live.sh` and
+`scripts/desktop-visual-audit.sh` sources `scripts/desktop-live-lib.sh`, so
+several worktrees can live-test their own builds at once. Per run:
+
+1. Pick a dev dir and a free port: `NARU_DEV_DIR=$HOME/.naru-dev-<task>` and a
+   port with nothing listening (`lsof -iTCP:<port> -sTCP:LISTEN` empty), e.g.
+   7772-7790. Never 7777 (the real install), 7770/7870 or 7871 (audio).
+2. From the worktree, with both variables set: `scripts/dev-env.sh` (serve;
+   needs `target/release/naru`) and `scripts/dev-desktop.sh` (the app).
+3. Run the live script from the same worktree with the same two variables.
+
+The script then works on that dir's db, config (theme), kb and attachments,
+and drives the `target/debug/naru-desktop` whose working directory is its own
+checkout (`NARU_DESKTOP_PID` overrides), never another worktree's app, and
+first moves that app's window to a screen corner no other dev app's window
+covers entirely (`desktop_place`): every dev app opens at the same frame, and
+a GPUI window covered entirely is not redrawn, so its accessibility tree is
+neither built nor updated (a check then waits for rows that never come). Up
+to four runs keep a strip in view each; a window of another app on top still
+freezes one. A fresh
+dev dir has an empty db; the scripts create what they assert on. Reads
+(`windows`, `tree`, `find`, window screenshots) run in parallel; input cannot,
+since loki activates the app and posts real mouse events and keystrokes to the
+frontmost app, so the lib's `loki` wrapper takes a machine-wide lock
+(`/tmp/naru-desktop-ui.lock`, a `mkdir` lock with the holder's pid) for each
+input command and gives it `--pid` of the run's app when it names no target.
+After the command the run keeps the lock on a lease of `NARU_UI_LEASE`
+seconds (default 3), renewed by its next input, so steps that follow closely
+(Ctrl-G, the line number, Return) are never split by another run: activating
+another app in between closes a GPUI prompt or menu. Other runs get the lock
+in the gaps (waits, setup, screenshots). A dead holder or an ended lease is
+reclaimed; otherwise a waiter gives up after `NARU_UI_LOCK_WAIT` seconds
+(default 300), naming the holder; a run whose input never pauses 3 s could
+starve the others that long. A sequence with longer gaps that must not
+interleave holds the lock with `ui_lock_hold` /
+`ui_lock_release` (the clipboard paste and copy in the terminal check, Finder
+kept frontmost in the live-hub check). `desktop-live-audio-live.sh` and
+`desktop-live-hub-live.sh` share naru-audio (:7871) and the audio devices, so
+each holds `/tmp/naru-desktop-audio.lock` for its whole run (wait up to
+900 s). Never wait for another run with `pgrep -f` on a script name: the
+pattern also matches the waiting shell's own command line, so it never ends.
 
 ### Nav arrangement (task 2943)
 

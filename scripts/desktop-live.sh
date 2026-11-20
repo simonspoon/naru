@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Live check of the native desktop app's shell (naru task 2893, docs/desktop.md).
-# macOS only, needs loki and a display. Expects the app already running via
-# scripts/dev-desktop.sh (the dev env, ~/.naru-dev). One UI verifier at a time.
+# Live check of the native desktop app's shell (naru task 2893,
+# docs/desktop.md). macOS only, needs loki and a display. Expects the app
+# already running via scripts/dev-desktop.sh (the dev env, ~/.naru-dev). Runs
+# in parallel with other worktrees' runs: own NARU_DEV_DIR/NARU_DEV_PORT,
+# input serialized by desktop-live-lib.sh.
 #
 # After one throwaway `loki tree` (GPUI builds its accessibility tree only
 # after the first query) it asserts the number of `nav-project-*` ids equals
@@ -12,11 +14,11 @@ set -euo pipefail
 if [ "$(uname)" != Darwin ]; then echo "desktop-live: skipped (macOS only)"; exit 0; fi
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-DEV="${NARU_DEV_DIR:-$HOME/.naru-dev}"
+. "$(dirname "$0")/desktop-live-lib.sh"
 # The app's window: another app (the web UI's PWA) may also be titled "Naru",
 # so take the one owned by the running debug binary.
-PID="${NARU_DESKTOP_PID:-$(pgrep -f '[t]arget/debug/naru-desktop' | head -1)}"
-[ -n "$PID" ] || fail "naru-desktop is not running (scripts/dev-desktop.sh)"
+PID=$(desktop_pid) || fail "naru-desktop is not running from $ROOT (scripts/dev-desktop.sh); or set NARU_DESKTOP_PID"
+desktop_place "$PID"
 W=$(loki windows --title Naru --pid "$PID" -f json | jq -r '.[0].window_id // empty')
 [ -n "$W" ] || fail "no window titled Naru for pid $PID"
 

@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Live check of the native desktop app's project Artifacts tab (naru task 2908,
-# docs/desktop.md). macOS only, needs loki, jq, sips and a display. Expects the
-# app already running via scripts/dev-desktop.sh (the dev env, ~/.naru-dev) and
-# the dev serve on :7771 (the html/svg preview loads its render route). One UI
-# verifier at a time. Never the real install.
+# Live check of the native desktop app's project Artifacts tab (naru task
+# 2908, docs/desktop.md). macOS only, needs loki, jq, sips and a display.
+# Expects the app already running via scripts/dev-desktop.sh (the dev env,
+# ~/.naru-dev) and the dev serve on :7771 (the html/svg preview loads its
+# render route). Runs in parallel with other worktrees' runs: own
+# NARU_DEV_DIR/NARU_DEV_PORT, input serialized by desktop-live-lib.sh. Never
+# the real install.
 #
 # Seeds a throwaway project with a markdown and an html artifact, then asserts:
 #   - the project's tab row switches to Artifacts (`project-tab-artifacts`
@@ -24,11 +26,11 @@ set -euo pipefail
 if [ "$(uname)" != Darwin ]; then echo "desktop-artifacts-live: skipped (macOS only)"; exit 0; fi
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-DEV="${NARU_DEV_DIR:-$HOME/.naru-dev}"
-SERVE="${NARU_DEV_SERVE_URL:-http://127.0.0.1:7771}"
+. "$(dirname "$0")/desktop-live-lib.sh"
+SERVE="${NARU_DEV_SERVE_URL:-http://127.0.0.1:$PORT}"
 naru_dev() { NARU_HOME="$DEV" NARU_DB="$DEV/naru.db" naru "$@"; }
-PID="${NARU_DESKTOP_PID:-$(pgrep -f '[t]arget/debug/naru-desktop' | head -1)}"
-[ -n "$PID" ] || fail "naru-desktop is not running (scripts/dev-desktop.sh)"
+PID=$(desktop_pid) || fail "naru-desktop is not running from $ROOT (scripts/dev-desktop.sh); or set NARU_DESKTOP_PID"
+desktop_place "$PID"
 W=$(loki windows --title Naru --pid "$PID" -f json | jq -r '.[0].window_id // empty')
 [ -n "$W" ] || fail "no window titled Naru for pid $PID"
 curl -fsS "$SERVE/api/projects" >/dev/null || fail "dev serve is not answering at $SERVE"

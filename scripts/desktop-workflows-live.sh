@@ -3,10 +3,11 @@
 # (naru task 2912, docs/desktop.md). macOS only, needs loki, jq and curl and a
 # display. Expects the app already running via scripts/dev-desktop.sh (the dev
 # env, ~/.naru-dev), a window at least 900 pt tall (the canvas stage is 480 pt
-# under the builder's header), and the dev serve on :7771 (scripts/dev-env.sh),
-# which starts the runs. One UI verifier at a time. Never the real install: it
-# refuses port 7777, and the app and every naru command here carry the dev
-# NARU_HOME/NARU_DB.
+# under the builder's header), and the dev serve on :7771
+# (scripts/dev-env.sh), which starts the runs. Runs in parallel with other
+# worktrees' runs: own NARU_DEV_DIR/NARU_DEV_PORT, input serialized by
+# desktop-live-lib.sh. Never the real install: it refuses port 7777, and the
+# app and every naru command here carry the dev NARU_HOME/NARU_DB.
 #
 # Asserts:
 #   - nav-workflows opens the overview; "Add workflow" (name, create) lands in
@@ -37,12 +38,12 @@ set -euo pipefail
 if [ "$(uname)" != Darwin ]; then echo "desktop-workflows-live: skipped (macOS only)"; exit 0; fi
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-DEV="${NARU_DEV_DIR:-$HOME/.naru-dev}"
-SERVE="${NARU_DEV_SERVE_URL:-http://127.0.0.1:7771}"
+. "$(dirname "$0")/desktop-live-lib.sh"
+SERVE="${NARU_DEV_SERVE_URL:-http://127.0.0.1:$PORT}"
 case "$SERVE" in *:7777|*:7777/*) fail "refusing the real install's serve ($SERVE)" ;; esac
 naru_dev() { NARU_HOME="$DEV" NARU_DB="$DEV/naru.db" naru "$@"; }
-PID="${NARU_DESKTOP_PID:-$(pgrep -f '[t]arget/debug/naru-desktop' | head -1)}"
-[ -n "$PID" ] || fail "naru-desktop is not running (scripts/dev-desktop.sh)"
+PID=$(desktop_pid) || fail "naru-desktop is not running from $ROOT (scripts/dev-desktop.sh); or set NARU_DESKTOP_PID"
+desktop_place "$PID"
 W=$(loki windows --title Naru --pid "$PID" -f json | jq -r '.[0].window_id // empty')
 [ -n "$W" ] || fail "no window titled Naru for pid $PID"
 curl -fsS "$SERVE/api/live" >/dev/null 2>&1 || fail "no dev serve at $SERVE (scripts/dev-env.sh)"

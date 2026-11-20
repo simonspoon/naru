@@ -4,8 +4,10 @@
 # loopback device. Expects the dev environment up: the app via
 # scripts/dev-desktop.sh (a debug build, which opens ONLY "BlackHole 2ch" for
 # input and output), `naru serve` on :7771 and naru-audio on :7871 with its
-# speech models. One UI verifier at a time. Never the real mic or speakers:
-# without BlackHole 2ch this FAILs, it does not fall back to the defaults.
+# speech models. Runs in parallel with other worktrees' runs: own
+# NARU_DEV_DIR/NARU_DEV_PORT, input serialized by desktop-live-lib.sh. Never
+# the real mic or speakers: without BlackHole 2ch this FAILs, it does not fall
+# back to the defaults.
 #
 # Starts a throwaway session (`naru live start --no-agent`), opens Live, presses
 # Join (`live-join` reads "joined"), then
@@ -23,8 +25,7 @@ set -euo pipefail
 if [ "$(uname)" != Darwin ]; then echo "desktop-live-audio-live: skipped (macOS only)"; exit 0; fi
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-DEV="${NARU_DEV_DIR:-$HOME/.naru-dev}"
-PORT="${NARU_DEV_PORT:-7771}"
+. "$(dirname "$0")/desktop-live-lib.sh"
 [ "$((10#$PORT))" != 7777 ] || fail "refusing port 7777 (the real install's)"
 case "$DEV" in
   "$HOME/.naru"|"$HOME/.naru/"*|"$HOME/.mesa"|"$HOME/.mesa/"*|"$HOME/Library/Application Support/naru"*|"$HOME/Library/Application Support/Naru"*|"$HOME/Library/Application Support/mesa"*)
@@ -35,8 +36,10 @@ naru_dev() { NARU_HOME="$DEV" NARU_DB="$DEV/naru.db" naru "$@"; }
 jq -e '.speech.model' "$DEV/config.json" >/dev/null 2>&1 || fail "no speech.model in $DEV/config.json (a non-cloning model such as kokoro-v1.0 plus a voice): the daemon's default has no voices"
 say -a '?' 2>&1 | grep -q 'BlackHole 2ch' || fail "no BlackHole 2ch audio device (brew install blackhole-2ch): this check never touches the real mic or speakers"
 
-PID="${NARU_DESKTOP_PID:-$(pgrep -f '[t]arget/debug/naru-desktop' | head -1)}"
-[ -n "$PID" ] || fail "naru-desktop is not running (scripts/dev-desktop.sh)"
+PID=$(desktop_pid) || fail "naru-desktop is not running from $ROOT (scripts/dev-desktop.sh); or set NARU_DESKTOP_PID"
+desktop_place "$PID"
+# naru-audio and the audio devices are shared by every run: one at a time.
+audio_lock_hold
 W=$(loki windows --title Naru --pid "$PID" -f json | jq -r '.[0].window_id // empty')
 [ -n "$W" ] || fail "no window titled Naru for pid $PID"
 

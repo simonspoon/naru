@@ -3,7 +3,8 @@
 # docs/desktop.md "Styling tokens"). macOS only, needs loki and a display.
 # Expects the app already running via scripts/dev-desktop.sh (the dev env,
 # ~/.naru-dev); pass NARU_DESKTOP_PID when several are running. Its binary is
-# the one checked. One UI verifier at a time.
+# the one checked. Runs in parallel with other worktrees' runs: own
+# NARU_DEV_DIR/NARU_DEV_PORT, input serialized by desktop-live-lib.sh.
 #
 # Creates a throwaway project (so the nav has a known row), then starts three
 # copies of that binary on the dev env, one after another, each under its own
@@ -21,10 +22,10 @@ set -euo pipefail
 if [ "$(uname)" != Darwin ]; then echo "desktop-fonts-live: skipped (macOS only)"; exit 0; fi
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-DEV="${NARU_DEV_DIR:-$HOME/.naru-dev}"
+. "$(dirname "$0")/desktop-live-lib.sh"
 naru_dev() { NARU_HOME="$DEV" NARU_DB="$DEV/naru.db" NARU_CONFIG_FILE="$DEV/config.json" naru "$@"; }
-PID="${NARU_DESKTOP_PID:-$(pgrep -f '[t]arget/debug/naru-desktop' | head -1)}"
-[ -n "$PID" ] || fail "naru-desktop is not running (scripts/dev-desktop.sh)"
+PID=$(desktop_pid) || fail "naru-desktop is not running from $ROOT (scripts/dev-desktop.sh); or set NARU_DESKTOP_PID"
+desktop_place "$PID"
 BIN=$(ps -o comm= -p "$PID")
 [ -x "$BIN" ] || fail "cannot find pid $PID's binary ($BIN)"
 window_of() { loki windows --title Naru --pid "$1" -f json | jq -r '.[0].window_id // empty'; }
@@ -88,7 +89,7 @@ shoot() {
   mkdir -p "$TMP/home-$name"
   env HOME="$TMP/home-$name" NARU_HOME="$DEV" NARU_DB="$DEV/naru.db" NARU_CONFIG_FILE="$DEV/config.json" \
     NARU_KB_DIR="$DEV/kb" NARU_HOOKS_FILE="$DEV/hooks.json" NARU_ATTACHMENTS_DIR="$DEV/attachments" \
-    NARU_AUDIO_URL="http://127.0.0.1:7871" NARU_SERVE_URL="http://127.0.0.1:${NARU_DEV_PORT:-7771}" \
+    NARU_AUDIO_URL="http://127.0.0.1:7871" NARU_SERVE_URL="http://127.0.0.1:$PORT" \
     "$@" "$BIN" >"$TMP/$name.log" 2>&1 &
   copy=$!
   for _ in $(seq 1 40); do

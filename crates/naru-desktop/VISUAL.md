@@ -9,9 +9,14 @@ Gaps are numbered per section so later tasks can cite them (`VISUAL.md board
 
 ## How the screenshots are made
 
-`scripts/desktop-visual-audit.sh` (macOS, loki + khora; one UI verifier at a
-time, like the `desktop-*-live.sh` scripts) expects the app running via
-`scripts/dev-desktop.sh` and the dev serve on :7771 (`scripts/dev-env.sh`).
+`scripts/desktop-visual-audit.sh` (macOS, loki + khora) expects the app running
+via `scripts/dev-desktop.sh` and the dev serve on :7771 (`scripts/dev-env.sh`).
+Like the `desktop-*-live.sh` scripts it runs in parallel with other
+worktrees' runs given its own `NARU_DEV_DIR` and `NARU_DEV_PORT` (the theme it
+flips lives in that dir's config), its input serialized by
+`scripts/desktop-live-lib.sh`; each run launches its own headless khora
+Chrome (own profile and debugging port). See docs/desktop.md, "Live checks in
+parallel".
 
 ```
 NARU_DESKTOP_PID=<pid> scripts/desktop-visual-audit.sh

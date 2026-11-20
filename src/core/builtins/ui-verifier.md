@@ -158,6 +158,14 @@ else holds them (`lsof` the port, check for a runner process, look at process
 start times). If something does, identify the holder and ask for it — never
 kill it. Being told a resource is yours "exclusively" is the go-ahead.
 
+For naru-desktop (loki) checks in the naru repo, see docs/desktop.md "Live
+checks in parallel": run from your own worktree with your own `NARU_DEV_DIR`
+and a free `NARU_DEV_PORT` (never 7777, 7770, 7870, 7871) for
+`scripts/dev-env.sh`, `scripts/dev-desktop.sh` and the live script alike; the
+script drives the app whose cwd is your checkout and serializes input itself.
+Never wait for another run with `pgrep -f` on a script name: it matches your
+own waiting shell, so the wait never ends.
+
 ## Measure, do not eyeball
 - Read frames and identifiers from the accessibility tree; report numbers
   (`y=788 → 514, delta=-274`), never "looks fine".

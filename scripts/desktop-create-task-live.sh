@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Live check of the native desktop app's create-task form (naru task 2913,
-# docs/desktop.md). macOS only, needs loki, jq and a display. One UI verifier
-# at a time.
+# docs/desktop.md). macOS only, needs loki, jq and a display. Runs in parallel
+# with other worktrees' runs: own NARU_DEV_DIR/NARU_DEV_PORT, input serialized
+# by desktop-live-lib.sh.
 #
 # Launches its OWN debug app on a throwaway home (never the real install, nor
 # the dev db), seeds one project with one task, then asserts:
@@ -17,6 +18,7 @@ set -euo pipefail
 
 if [ "$(uname)" != Darwin ]; then echo "desktop-create-task-live: skipped (macOS only)"; exit 0; fi
 fail() { echo "FAIL: $*" >&2; exit 1; }
+. "$(dirname "$0")/desktop-live-lib.sh"
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 T=$(mktemp -d "${TMPDIR:-/tmp}/desktop-create-task-live.XXXXXX")
@@ -31,7 +33,7 @@ trap cleanup EXIT
 mkdir -p "$T/home" "$T/tree"
 export NARU_HOME="$T/home" NARU_DB="$T/home/naru.db" NARU_CC_PROJECTS_DIR="$T/tree"
 export NARU_KB_DIR="$T/home/kb" NARU_CONFIG_FILE="$T/home/config.json" NARU_HOOKS_FILE="$T/home/hooks.json"
-export NARU_SERVE_URL="http://127.0.0.1:${NARU_DEV_PORT:-7771}"
+export NARU_SERVE_URL="http://127.0.0.1:$PORT"
 
 (cd "$root" && cargo build --quiet --bin naru && cargo build --quiet -p naru-desktop)
 naru() { "$root/target/debug/naru" "$@"; }
@@ -49,6 +51,7 @@ for _ in $(seq 1 40); do
   sleep 0.5
 done
 [ -n "$W" ] || fail "no window titled Naru for pid $APP (log: $(tail -3 "$T/app.log"))"
+desktop_place "$APP"
 loki tree "$W" --depth 1 -f json >/dev/null   # the throwaway query
 sleep 1
 

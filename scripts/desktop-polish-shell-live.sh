@@ -2,9 +2,10 @@
 # Live check of the shell polish (naru task 2942, crates/naru-desktop/VISUAL.md
 # section Shell). macOS only, needs loki, khora, jq, sips and a display.
 # Expects the app already running via scripts/dev-desktop.sh (the dev env,
-# ~/.naru-dev) and the dev serve on :7771 (scripts/dev-env.sh). One UI
-# verifier at a time; pass NARU_DESKTOP_PID when several apps run. Never the
-# real install: it refuses :7777.
+# ~/.naru-dev) and the dev serve on :7771 (scripts/dev-env.sh). Runs in
+# parallel with other worktrees' runs: own NARU_DEV_DIR/NARU_DEV_PORT, input
+# serialized by desktop-live-lib.sh; pass NARU_DESKTOP_PID to pick an app
+# other than this checkout's. Never the real install: it refuses :7777.
 #
 # On one throwaway project it asserts the header band's brand (`shell-brand`)
 # and its hint (`shell-hint`) are in the accessibility tree, that the hint
@@ -21,16 +22,15 @@ set -euo pipefail
 if [ "$(uname)" != Darwin ]; then echo "desktop-polish-shell-live: skipped (macOS only)"; exit 0; fi
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-DEV="${NARU_DEV_DIR:-$HOME/.naru-dev}"
-PORT="${NARU_DEV_PORT:-7771}"
+. "$(dirname "$0")/desktop-live-lib.sh"
 [ "$((10#$PORT))" != 7777 ] || fail "refusing port 7777 (the real install's)"
 SERVE="http://127.0.0.1:$PORT"
 OUT="${NARU_AUDIT_OUT:-${TMPDIR:-/tmp}/naru-polish-shell}"
 SETTLE="${NARU_AUDIT_SETTLE:-1.5}"
 naru_dev() { NARU_HOME="$DEV" NARU_DB="$DEV/naru.db" naru "$@"; }
 
-PID="${NARU_DESKTOP_PID:-$(pgrep -f '[t]arget/debug/naru-desktop' | head -1 || true)}"
-[ -n "$PID" ] || fail "naru-desktop is not running (scripts/dev-desktop.sh)"
+PID=$(desktop_pid) || fail "naru-desktop is not running from $ROOT (scripts/dev-desktop.sh); or set NARU_DESKTOP_PID"
+desktop_place "$PID"
 W=$(loki windows --title Naru --pid "$PID" -f json | jq -r '.[0].window_id // empty')
 [ -n "$W" ] || fail "no window titled Naru for pid $PID"
 curl -fsS "$SERVE/api/projects" >/dev/null || fail "dev serve is not answering at $SERVE"

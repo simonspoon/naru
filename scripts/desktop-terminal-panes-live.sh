@@ -2,9 +2,10 @@
 # Live check of the native desktop app's Terminal panes (naru task 2937,
 # docs/desktop.md, "Terminal (phase 9)", Panes). macOS only, needs loki, jq,
 # osascript and a display. Expects the app already running via
-# scripts/dev-desktop.sh (the dev env, ~/.naru-dev); pass NARU_DESKTOP_PID when
-# more than one naru-desktop runs. One UI verifier at a time (typing needs
-# focus). Never the real install.
+# scripts/dev-desktop.sh (the dev env, ~/.naru-dev); pass NARU_DESKTOP_PID
+# when more than one naru-desktop runs. Runs in parallel with other worktrees'
+# runs: own NARU_DEV_DIR/NARU_DEV_PORT, input serialized by
+# desktop-live-lib.sh. Never the real install.
 #
 # Creates a throwaway dev project whose folder is a short temp dir and opens
 # its Terminal tab, then asserts:
@@ -26,10 +27,10 @@ set -euo pipefail
 if [ "$(uname)" != Darwin ]; then echo "desktop-terminal-panes-live: skipped (macOS only)"; exit 0; fi
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-DEV="${NARU_DEV_DIR:-$HOME/.naru-dev}"
+. "$(dirname "$0")/desktop-live-lib.sh"
 naru_dev() { NARU_HOME="$DEV" NARU_DB="$DEV/naru.db" naru "$@"; }
-PID="${NARU_DESKTOP_PID:-$(pgrep -f '[t]arget/debug/naru-desktop' | head -1)}"
-[ -n "$PID" ] || fail "naru-desktop is not running (scripts/dev-desktop.sh)"
+PID=$(desktop_pid) || fail "naru-desktop is not running from $ROOT (scripts/dev-desktop.sh); or set NARU_DESKTOP_PID"
+desktop_place "$PID"
 W=$(loki windows --title Naru --pid "$PID" -f json | jq -r '.[0].window_id // empty')
 [ -n "$W" ] || fail "no window titled Naru for pid $PID"
 
