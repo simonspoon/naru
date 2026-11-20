@@ -64,10 +64,37 @@ sleep 1
 # exact <ax id>: the elements whose id is exactly <ax id>.
 exact() { loki find "$W" --id "$1" -f json | jq --arg id "$1" '[.[] | select(.identifier == $id)]'; }
 has_element() { [ -n "$(exact "$1" | jq -r '.[0].identifier // empty')" ]; }
+# frame <ax id>: "y h" of the element, in screen points.
+frame() { exact "$1" | jq -r '.[0].frame | "\(.y|floor) \(.height|floor)"'; }
+# reveal <ax id>: the file list scrolls, and with the commit box between the
+# Staged and Untracked sections a fresh dev dir's 712pt window puts the
+# Untracked rows below its fold, where a click lands outside the window.
+# Wheel-scroll the list until the element sits between the Git header and the
+# bottom of the Git screen (a no-op for anything outside the list).
+reveal() {
+  local top bottom y h dy x
+  case "$1" in git-file-*|git-stage-*|git-unstage-*|git-discard-*) ;; *) return 0 ;; esac
+  has_element git-header || fail "no git-header to scroll the list under"
+  for _ in $(seq 20); do
+    read -r top h <<<"$(frame git-header)"
+    top=$((top + h))
+    read -r y h <<<"$(frame git-screen)"
+    bottom=$((y + h))
+    read -r y h <<<"$(frame "$1")"
+    if [ "$y" -ge "$top" ] && [ $((y + h)) -le "$bottom" ]; then return 0; fi
+    # Aim the element at the list's middle; the next pass corrects any clamp.
+    dy=$((y + h / 2 - (top + bottom) / 2))
+    x=$(exact git-header | jq -r '.[0].frame | (.x + 40) | floor')
+    loki wheel --window "$W" "$x" $((top + 20)) "0,$dy" >/dev/null
+    sleep 0.25
+  done
+  fail "could not scroll $1 into view"
+}
 # click <ax id>: waits up to 5 s for the element, then clicks it.
 click() {
   for _ in 1 2 3 4 5 6 7 8 9 10; do
     if has_element "$1"; then
+      reveal "$1"
       loki click-element "$W" --id "$1" >/dev/null && return 0
     fi
     sleep 0.5
@@ -96,6 +123,10 @@ staged_a() { g status --porcelain | grep -qx 'M  a.txt'; }
 # Nothing unstaged and nothing untracked.
 tree_clean() { g diff --quiet && [ -z "$(g ls-files --others --exclude-standard)" ]; }
 
+# A cold app on a fresh dev dir sees no outside commit for about a minute:
+# the dashboard's first load indexes every Claude Code transcript
+# (core::cc::sync) on the one data thread. Wait that out for the new project.
+wait_for 120 "the project in the nav" has_element "nav-project-$project"
 click "nav-project-$project"
 wait_for 5 "screen-title to read the project's name" label_is screen-title "$name"
 click project-tab-git

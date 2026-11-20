@@ -165,8 +165,8 @@ reload_web() { khora navigate "$S" about:blank >/dev/null; khora navigate --no-c
 # A tiny PNG reader (8-bit, non-interlaced), since neither PIL nor ImageMagick
 # is a given. `count` prints how many pixels in a region (points, relative to
 # the window, scaled by the pixel ratio) are within a tolerance of a colour;
-# `tint` how many are tinted towards green (g) or red (r) over their own
-# neighbourhood's background; `at` one pixel.
+# `tint` how many are tinted towards green (g) or red (r) over the region's
+# background (its commonest colour); `at` one pixel.
 pix=$(mktemp "$tmp/pix.XXXXXX.py")
 cat > "$pix" <<'PY'
 import sys, zlib, struct
@@ -226,11 +226,22 @@ else:
                 p = px(img, x, y)
                 if all(abs(p[k] - want[k]) <= tol for k in range(3)): n += 1
     elif cmd == 'tint':
-        # Pixels whose green (or red) channel leads the other two by margin.
+        # Pixels whose shift from the region's background (its commonest
+        # colour) leans green (or red): that channel's shift leads the other
+        # two by margin. A raw channel lead misses a light theme's rows: the
+        # .12 line alpha of --green #0e7440 over a near-white card is
+        # (218,229,227), green over blue by 2, but 13 greener than the card.
         ch, margin = sys.argv[7], int(sys.argv[8])
+        seen = {}
+        for y in range(y0, y0 + rh):
+            for x in range(x0, x0 + rw):
+                p = px(img, x, y)
+                seen[p] = seen.get(p, 0) + 1
+        br, bg, bb = max(seen, key=seen.get)
         for y in range(y0, y0 + rh):
             for x in range(x0, x0 + rw):
                 r, g, b = px(img, x, y)
+                r, g, b = r - br, g - bg, b - bb
                 if ch == 'g' and g - r >= margin and g - b >= margin // 2: n += 1
                 if ch == 'r' and r - g >= margin and r - b >= margin // 2: n += 1
     print(n)
