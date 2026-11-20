@@ -21,6 +21,7 @@ scripts/desktop-agent-watcher-live.sh  # loki check: the watcher's jobs and queu
 scripts/desktop-ambient-live.sh   # loki check: the Ambient rows equal dev serve's ambient log (see Ambient below)
 scripts/desktop-artifacts-live.sh # loki check of the project Artifacts tab (see Artifacts below)
 scripts/desktop-files-tree-live.sh # loki check: the project Files tab's tree rows equal tree_level, expand works, a file's first line shows (see Files below)
+scripts/desktop-files-editor-live.sh # loki check: the Files editor types, marks dirty, Cmd-S writes the file and clears it, Ctrl-G 3 reads 3:1 (see Files below)
 scripts/desktop-settings-live.sh  # loki check: the project Settings tab's writes reach `naru project show` (see Project settings below)
 scripts/desktop-prefs-live.sh     # loki check: the global Settings tabs and their writes reach the dev config and db (see Settings below)
 scripts/desktop-library-live.sh   # loki check: the Library's items and scripts reach the db and a run streams from dev serve (see Library below)
@@ -1335,8 +1336,9 @@ screen, and `nav-terminal` between `nav-inbox` and `nav-kb` opening
 
 `projects/<id>/files` (`files/mod.rs`, pure rules in `files/tree.rs`; the web tab
 is `FilesView.tsx`) is the project's folder (`local_path`) as a tree on the left
-and the open file on the right. This is the read-only first half: no editing,
-tabs, previews, search or file operations.
+and the open file on the right, in the code editor when it is editable
+(`files/editor.rs`, task 2920). No tabs, previews, find/replace, search or file
+operations yet.
 
 - **Reads** are the core functions behind the web's routes, run on the
   background executor (never the UI thread; the project's `local_path` comes
@@ -1364,9 +1366,36 @@ tabs, previews, search or file operations.
   `limitLabel`/`tooLargeNotice`, ported and unit tested) for a truncated file,
   `NOT_UTF8_NOTICE`, and the two placeholders (no linked folder, naming `mesa
   project resolve`/`update`; the folder no longer exists or is not readable).
-- **The file view** is a virtualised list of fixed-height monospace lines (a tab
+- **The read-only view** (a binary, too-large or not-UTF-8 file) is a virtualised list of fixed-height monospace lines (a tab
   is four spaces, no wrapping or horizontal scroll). `file-view`'s label is the
   first 2000 characters of the text, which is what loki reads.
+- **The editor** (`files/editor.rs`) is gpui-component's `EditorState` (its
+  code-editor kind) for a file read whole, UTF-8 and not binary (what
+  `core::files::write_file` accepts back). Its text is the file with CRLF/CR
+  made LF (`normalizeNewlines`), so a CRLF file opens clean and saves as LF, as
+  on the web. Highlighting is gpui-component's tree-sitter grammar picked from
+  the language tag by `editor_language` (`editorLanguage.ts`'s table; off past
+  `HIGHLIGHT_MAX_CHARS`, 2 MiB); line numbers on. **Cmd-S** (or `file-save`)
+  writes through `core::files::write_file` on the background executor; what was
+  sent becomes the baseline, so the file reads clean unless more was typed
+  meanwhile; a refusal is shown in `file-save-error` and the draft stays.
+  **Dirty** is the text differing from the baseline (`fileDirty.ts`): `file-dirty`
+  shows `● unsaved changes` and `file-view-path`'s label gains ` — unsaved
+  changes`. Picking another file over unsaved work raises the guard (`a.rs has
+  unsaved changes.`, `discard and close` / `keep editing`); the draft survives a
+  tab switch or a trip to another project (not a relaunch), and a refresh never
+  reloads it. The **status bar** is the caret as `line:col` (1-based; a click or
+  **Ctrl-G** opens the go-to-line prompt, `line` or `line:column` clamped into
+  the file as `goToLine.ts` does, Enter jumps, Escape closes), the line count
+  (`editorStatus.ts`'s `lineCount`), the language tag or `plain text`, and the
+  wrap toggle (`Wrap: on/off`, one setting for every project in
+  `Layout::panels["files-word-wrap"]`, only an exact `true` is on, as
+  `wordWrap.ts`). `file-view`'s label is the editor's first 2000 characters.
+- **Not ported** (editor): a guard on quitting the app with unsaved edits (the
+  web's `beforeunload`); highlighting for the tags gpui-component ships no
+  grammar for (xml, scss, less, objective-c, dart, perl, r, haskell,
+  dockerfile, ini, powershell, groovy), which edit as plain text; the web's
+  revert-file and download buttons.
 
 | Id | Element |
 | --- | --- |
@@ -1379,12 +1408,26 @@ tabs, previews, search or file operations.
 | `file-view-path` | The open file's path |
 | `file-view-notice` | The binary / too large / not UTF-8 line, or a failed read |
 | `file-view` | The text (group); label = its first 2000 characters |
+| `file-dirty` | The dirty marker (only while dirty) |
+| `file-save` | Save (`Saving…` while writing); `file-save-error` is a refused save |
+| `file-guard` | `<name> has unsaved changes.`; `file-guard-discard`, `file-guard-keep` answer it |
+| `file-status` | The editor's status bar: `file-status-caret` (`line:col`), `file-status-lines`, `file-status-language`, `file-wrap` |
+| `file-goto` | The go-to-line prompt (while open) |
 
 `tests/files.rs` checks, on a temp folder, the root rows equal `tree_level`
 (excluded directories absent), an expand and a fold, a click showing the text,
 the binary, too-large and not-UTF-8 notices, the open file and the expanded
 directory surviving a tab switch, the two placeholders, the width drag and its
 stored value, and the width, limit, line and row rules.
+`tests/files_editor.rs` checks typing marks dirty, Cmd-S writes the file and
+clears it, typing back to the disk reads clean, Ctrl-G and the caret click jump
+(clamped) and Escape closes, the guard's keep and discard, a draft surviving a
+tab switch, a CRLF file opening clean, the stored wrap, a binary file staying
+out of the editor, and the ported language, wrap, status and go-to-line rules.
+`scripts/desktop-files-editor-live.sh` (macOS, loki, jq; the running dev app)
+opens a fixture `.rs` in a throwaway project, types a marker line, sees
+`file-dirty`, presses Cmd-S, finds the marker on disk within 2 s with the marker
+cleared, and Ctrl-G 3 puts `file-status-caret` at `3:1`.
 `scripts/desktop-files-tree-live.sh` (macOS, loki, jq; the running dev app)
 creates a throwaway project over a temp folder and checks the same on the real
 window: the root rows against the fixture's listing, expand and fold, the

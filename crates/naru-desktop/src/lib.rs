@@ -103,7 +103,9 @@ fn init(cx: &mut App) {
         KeyBinding::new("enter", NavOpen, Some("Nav")),
         KeyBinding::new("escape", Escape, Some("TaskPanel")),
         KeyBinding::new("escape", Escape, Some("WorkflowAdd")),
+        KeyBinding::new("escape", Escape, Some(files::editor::GOTO_CONTEXT)),
     ]);
+    cx.bind_keys(files::editor::key_bindings());
     register_panel(cx, NAV, |_, _, cx| panel_handle(cx.new(NavPanel::new)));
     register_panel(cx, SCREEN, |_, _, cx| {
         panel_handle(cx.new(ScreenPanel::new))

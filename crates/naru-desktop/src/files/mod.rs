@@ -15,6 +15,7 @@
 //! another project. The tree's width is one setting for every project (the
 //! web's `filesTreeWidth.ts`), kept in the layout file.
 
+pub mod editor;
 pub mod tree;
 
 use crate::panels::tagged;
@@ -40,6 +41,10 @@ pub const TAB: &str = "files";
 
 /// Where the tree's width lives in `Layout::panels`.
 const WIDTH_KEY: &str = "files-tree-width";
+
+/// Where the editor's soft wrap lives in `Layout::panels` (one setting for
+/// every project, like the web's `wordWrap.ts`).
+const WRAP_KEY: &str = "files-word-wrap";
 
 /// The room the file view keeps when the tree is dragged wide.
 const VIEW_MIN_W: f32 = 320.;
@@ -86,6 +91,8 @@ struct ProjectFiles {
     expanded: BTreeSet<String>,
     selected: Option<String>,
     view: View,
+    /// The open file in the editor, when it is editable (task 2920).
+    editor: Option<editor::OpenEditor>,
     /// Bumped by every refresh; an answer for an earlier one is dropped.
     refresh: u64,
     tree_scroll: UniformListScrollHandle,
@@ -100,6 +107,7 @@ impl ProjectFiles {
             expanded: BTreeSet::new(),
             selected: None,
             view: View::None,
+            editor: None,
             refresh: 0,
             tree_scroll: UniformListScrollHandle::new(),
             view_scroll: UniformListScrollHandle::new(),
@@ -293,7 +301,7 @@ impl Main {
             let Some(plan) = plan else { return };
             let asked = plan.selected.clone();
             let found = executor.spawn(async move { fetch(read, plan) }).await;
-            this.update(cx, |this, cx| {
+            this.update_in(cx, |this, window, cx| {
                 let Some(p) = this.files.projects.get_mut(&project) else {
                     return;
                 };
@@ -313,9 +321,10 @@ impl Main {
                 }
                 // Only the file still open takes the answer.
                 if let Some(view) = found.view
-                    && p.selected == asked
+                    && let Some(path) = asked
+                    && p.selected.as_ref() == Some(&path)
                 {
-                    p.view = view;
+                    this.show_view(project, &path, view, window, cx);
                 }
                 cx.notify();
             })
@@ -367,6 +376,19 @@ impl Main {
         let Root::Live(root) = p.root.clone() else {
             return;
         };
+        if let Some(ed) = p.editor.as_mut() {
+            // The file is already in the editor: nothing to read.
+            if ed.path == path {
+                return;
+            }
+            // Unsaved work is never replaced without asking.
+            if ed.dirty {
+                ed.pending = Some(path);
+                cx.notify();
+                return;
+            }
+        }
+        p.editor = None;
         p.selected = Some(path.clone());
         p.view = View::Loading;
         p.view_scroll = UniformListScrollHandle::new();
@@ -376,12 +398,12 @@ impl Main {
         });
         cx.spawn_in(window, async move |this, cx| {
             let view = read.await;
-            this.update(cx, |this, cx| {
-                if let Some(p) = this.files.projects.get_mut(&project)
+            this.update_in(cx, |this, window, cx| {
+                if let Some(p) = this.files.projects.get(&project)
                     && p.root == Root::Live(root)
                     && p.selected.as_deref() == Some(path.as_str())
                 {
-                    p.view = view;
+                    this.show_view(project, &path, view, window, cx);
                     cx.notify();
                 }
             })
@@ -389,6 +411,33 @@ impl Main {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Takes a read of `project`'s open file `path`: an editable file with no
+    /// editor yet opens in one; an editor already on it keeps its draft (a
+    /// change on disk is not reloaded into it).
+    fn show_view(
+        &mut self,
+        project: i64,
+        path: &str,
+        view: View,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(p) = self.files.projects.get_mut(&project) else {
+            return;
+        };
+        if p.editor.as_ref().is_none_or(|ed| ed.path != path) {
+            p.editor = None;
+            if let View::Text { view: v, .. } = &view
+                && editor::editable(v)
+            {
+                self.open_editor(project, path.to_string(), v, window, cx);
+            }
+        }
+        if let Some(p) = self.files.projects.get_mut(&project) {
+            p.view = view;
+        }
     }
 
     /// The pointer went down on the tree's edge: a second press resets the
@@ -601,7 +650,13 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
             down.update(cx, |m, cx| m.tree_edge_down(x, clicks, cx))
                 .ok();
         });
-    let pane = view_pane(p, cx);
+    let pane = match &p.editor {
+        Some(ed) => {
+            let wrap = editor::stored_wrap(state.layout.panels.get(WRAP_KEY));
+            editor::render(main, project, ed, wrap, cx)
+        }
+        None => view_pane(p, cx),
+    };
     let room = state.files.room.clone();
     Some(
         screen()
