@@ -611,7 +611,6 @@ pub(super) fn render(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let border = theme.border;
     let split = p.tabs.right.is_some();
     let content = state.files.content.clone();
     for r in &state.files.rects {
@@ -624,7 +623,7 @@ pub(super) fn render(
             .flex_none()
             .h_full()
             .cursor_col_resize()
-            .bg(border)
+            .hover(|s| s.bg(crate::theme::palette(cx).cyan_dim))
             .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, window, cx| {
                 let clicks = e.click_count;
                 down.update(cx, |m, cx| m.split_edge_down(clicks, window, cx))
@@ -672,8 +671,12 @@ pub(super) fn render(
         .min_h(px(0.))
         .flex()
         .flex_col()
-        .gap_1()
-        .pl_2()
+        // `.files-content-pane`: a `--surface` card at `--r-md`, a 10px lead
+        // after the 6px handle making the web's 1rem gap.
+        .ml(px(10.))
+        .bg(crate::theme::palette(cx).surface)
+        .rounded(crate::theme::tokens::RADIUS_MD)
+        .overflow_hidden()
         .when_some(p.guard.as_ref(), |d, g| {
             d.child(editor::render_guard(main, project, &g.path, cx))
         })
@@ -691,7 +694,8 @@ fn pane(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let (muted, border) = (theme.muted_foreground, theme.border);
+    let muted = theme.muted_foreground;
+    let hairline = crate::theme::palette(cx).hairline;
     let Some(pane) = tabs::pane_of(&p.tabs, side) else {
         return div().into_any_element();
     };
@@ -703,7 +707,7 @@ fn pane(
             .min_w(px(0.))
             .flex()
             .flex_col()
-            .pl_2()
+            .p(px(12.))
             .child(
                 tagged("file-view-empty".to_string(), tree::SELECT_A_FILE)
                     .role(Role::Label)
@@ -782,7 +786,7 @@ fn pane(
                 .min_h(px(0.))
                 .flex()
                 .border_t_1()
-                .border_color(border)
+                .border_color(hairline)
                 .child(body),
         )
         .into_any_element()
@@ -801,7 +805,9 @@ fn strip(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let (muted, border, hot) = (theme.muted_foreground, theme.border, theme.list_active);
+    let (muted, hot) = (theme.muted_foreground, theme.list_active);
+    let pal = crate::theme::palette(cx);
+    let (panel, edge, amber) = (pal.panel, pal.border, pal.amber);
     let split = p.tabs.right.is_some();
     let rects = state.files.rects[side_index(side)].clone();
     let tabs_el: Vec<AnyElement> = pane
@@ -818,18 +824,28 @@ fn strip(
                 path: path.clone(),
             };
             let ghost = SharedString::from(tab_name(path).to_string());
+            // `.files-tab`: sans .8rem, a `--border` rule on its right, the
+            // active tab on `--panel` with a 2px underline in the file's
+            // language accent.
+            let accent = super::syntax::accent_of_name(tab_name(path), pal);
+            let underline = gpui::BoxShadow::new(px(0.), px(-2.), accent);
             tagged(tab_id("file-tab", side, path), path.clone())
                 .relative()
                 .flex()
                 .items_center()
                 .gap_1()
                 .h_full()
-                .px_2()
+                .pl(px(8.))
+                .pr(px(4.))
                 .flex_shrink(1.)
                 .min_w(px(48.))
+                .text_size(px(12.8))
+                .text_color(accent)
+                .border_r_1()
+                .border_color(edge)
                 .cursor_pointer()
-                .when(on, |d| d.bg(hot).opacity(if focused { 1. } else { 0.8 }))
-                .hover(move |s| s.bg(hot))
+                .when(on, move |d| d.bg(panel).shadow(vec![underline.inset()]))
+                .hover(move |s| s.bg(panel))
                 .on_click(move |_, window, cx| {
                     let path = path_a.clone();
                     act.update(cx, |m, cx| m.activate(project, side, &path, window, cx))
@@ -864,7 +880,9 @@ fn strip(
                         .truncate()
                         .child(tab_name(path).to_string()),
                 )
-                .when(dirty, |d| d.child(div().text_color(muted).child("●")))
+                .when(dirty, |d| {
+                    d.child(div().text_size(px(11.2)).text_color(amber).child("●"))
+                })
                 .child(
                     tagged(
                         tab_id("file-tab-close", side, path),
@@ -873,6 +891,8 @@ fn strip(
                     .flex_none()
                     .px_1()
                     .text_color(muted)
+                    .opacity(0.6)
+                    .hover(|s| s.opacity(1.))
                     .child("×")
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_, window, cx| {
@@ -887,15 +907,11 @@ fn strip(
         })
         .collect();
     let button = |id: &str, text: &str| {
-        tagged(id.to_string(), text.to_string())
+        crate::theme::button(tagged(id.to_string(), text.to_string()), false, true, cx)
             .flex_none()
-            .px_2()
             .mx_1()
-            .rounded(theme.radius)
-            .border_1()
-            .border_color(border)
+            .text_size(px(12.8))
             .cursor_pointer()
-            .hover(move |s| s.bg(hot))
             .child(text.to_string())
     };
     let toggle = (side == PaneSide::Right
@@ -928,6 +944,9 @@ fn strip(
     .items_center()
     .h(px(STRIP_H))
     .flex_none()
+    // `.files-tab-strip`: `--bg`, `--panel-raised` while its pane has focus, a
+    // hairline under it (the pane body's top rule).
+    .bg(if focused { pal.panel_raised } else { pal.bg })
     .on_drop(move |d: &DraggedTab, window, cx| {
         let (d, x) = (d.clone(), f64::from(f32::from(window.mouse_position().x)));
         drop.update(cx, |m, cx| m.drop_tab(project, &d, side, x, window, cx))

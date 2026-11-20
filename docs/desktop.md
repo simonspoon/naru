@@ -1915,6 +1915,22 @@ window: the root rows against the fixture's listing, expand and fold, the
 exact first line in `file-view`, and the open file surviving a tab switch. It
 deletes the project and the folder on exit. Not part of `desktop-check.sh`.
 
+### Look (task 2952)
+
+The Files screen takes the web's look (`crates/naru-desktop/VISUAL.md`,
+Files). **Syntax colours** are the web's: `files/syntax.rs` builds the
+`HighlightTheme` gpui-component's editor reads from the Prism palette the web
+uses (`vsc-dark-plus` for a dark scheme, `vs` for a light one) through the
+mapping `frontend/src/editorTheme.ts` `TOKEN_SOURCES` states, plus the chrome
+(active line cyan .05, gutter `--panel`, transparent box); `theme::apply` sets
+it with the rest of the theme, so a custom theme recolours the editor. Prism's
+`keyword.control-flow` colour is not expressible (gpui-component styles
+`keyword.*` captures by their prefix). The tree is a `--surface` card of mono
+.85rem rows (a file in its language's accent, the selected row `--panel-raised`
+with a `--cyan-dim` ring), the content pane a card with a `--bg` tab strip
+whose active tab wears a 2px accent underline, a `--panel` header and status
+bar over hairlines. `scripts/desktop-polish-phase9-live.sh` re-takes the pairs.
+
 ### Not ported
 
 Gathered from the notes above (task 2927); the web UI keeps all of them.
@@ -2238,6 +2254,18 @@ app session (task 2934): `desktop-git-status-live.sh`, `-diff-`, `-hunks-`,
 `-commit-`, `-history-` and `-refs-live.sh`; each makes and deletes its own
 temp repo and project, so their order does not matter.
 
+### Look (task 2952)
+
+The Git tab takes the web's look (`VISUAL.md`, Git): the file list a hairline
+`--surface` card, rows with the mono name in `--text-h` and the outlined status
+badge (dashed for untracked), the selected Working tree / History / Split /
+Inline chip a solid `--cyan` fill (`git_view::filled`), the diff pane a
+`--surface` card under a `--panel` header. The diff's add and remove rows are
+gpui-component's `success` / `danger` theme colours at its fixed .12 (the
+web's rows are .10), which follow the theme; its hunk bands and gutters are
+the library's `muted` fills. `scripts/desktop-polish-phase9-live.sh` samples
+the diff's tints.
+
 ### Not ported
 
 - **Worktrees**: the worktree selector (the tab acts in the repo's own
@@ -2550,6 +2578,16 @@ part of `desktop-check.sh`.
 
 The three live scripts together are the parity ledger's terminal row (task
 2938: all three exited 0 run back to back against one dev app, 2026-11-20).
+
+### Look (task 2952)
+
+The Terminal takes the web's xterm theme (`PtyTerminal.tsx` `xtermTheme()`):
+background `--bg`, foreground `--text`, cursor `--cyan`, selection cyan .3,
+from the live theme; the 16 ANSI colours are xterm.js's own defaults
+(`terminal::grid::NAMED`), which the web does not override; the face is the
+theme's mono at `--pty-font-size` (13px) with the .4rem screen padding. The
+pane is the web's `.agent-sidebar-pane`: a `--surface` card with the `--ring`
+line, a mono muted header tinted `--violet-dim` over a `--violet-edge` rule.
 
 ### Not ported
 

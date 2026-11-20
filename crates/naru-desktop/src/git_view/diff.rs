@@ -16,10 +16,9 @@ use super::status::{Entry, Section};
 use super::{Handler, ProjectGit};
 use crate::Main;
 use crate::panels::tagged;
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement, IntoElement,
-    ParentElement, Role, StatefulInteractiveElement, Styled, Subscription, WeakEntity, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement, Role,
+    StatefulInteractiveElement, Styled, Subscription, WeakEntity, div, px,
 };
 use gpui_component::ActiveTheme;
 use gpui_component::diff::{
@@ -536,16 +535,27 @@ pub(super) fn render_pane(
             .child(words("git-diff-empty", NO_SELECTION))
             .into_any_element();
     };
+    // `.diff-view-head`: `--panel` with a hairline under it, the path mono
+    // .85rem in `--text-h`.
+    let pal = crate::theme::palette(cx);
     let header = div()
         .flex()
         .items_center()
-        .gap_2()
+        .gap(px(9.6))
+        .px(px(12.))
+        .py(px(6.4))
+        .bg(pal.panel)
+        .border_b_1()
+        .border_color(pal.hairline)
+        .text_size(px(12.8))
         .child(
             div()
                 .flex_1()
                 .min_w(px(0.))
                 .truncate()
                 .font_family(theme.mono_font_family.clone())
+                .text_size(crate::theme::tokens::TEXT_SM)
+                .text_color(pal.text_h)
                 .child(sel.path.clone()),
         )
         .child(
@@ -594,7 +604,9 @@ pub(super) fn render_pane(
     .min_h(px(0.))
     .flex()
     .flex_col()
-    .gap_1()
+    // `.git-diff-pane`: a `--surface` card at `--r-md`, no frame.
+    .bg(pal.surface)
+    .rounded(crate::theme::tokens::RADIUS_MD)
     .child(header)
     .children(truncated)
     .children(hunks::render_controls(main, project, p, cx))
@@ -604,7 +616,6 @@ pub(super) fn render_pane(
 
 /// Split | Inline (`git-diff-mode-<key>`), kept in the layout.
 pub(super) fn mode_chips(main: &WeakEntity<Main>, mode: Mode, cx: &App) -> AnyElement {
-    let theme = cx.theme();
     let chips = [Mode::Split, Mode::Inline].map(|m| {
         let on = m == mode;
         let label = if on {
@@ -613,15 +624,15 @@ pub(super) fn mode_chips(main: &WeakEntity<Main>, mode: Mode, cx: &App) -> AnyEl
             m.title().to_string()
         };
         let main = main.clone();
-        tagged(format!("git-diff-mode-{}", m.key()), label)
-            .flex_none()
-            .px_2()
-            .rounded(theme.radius)
-            .border_1()
-            .border_color(if on { theme.primary } else { theme.border })
-            .when(on, |d| d.bg(theme.list_active))
+        let tag = tagged(format!("git-diff-mode-{}", m.key()), label);
+        let el = if on {
+            super::filled(crate::theme::button(tag, false, false, cx), cx)
+        } else {
+            crate::theme::button(tag, false, true, cx)
+        };
+        el.flex_none()
+            .text_size(px(12.8))
             .cursor_pointer()
-            .hover(|s| s.bg(theme.list_active))
             .on_click(move |_, _, cx| {
                 main.update(cx, |m_, cx| m_.set_diff_mode(m, cx)).ok();
             })

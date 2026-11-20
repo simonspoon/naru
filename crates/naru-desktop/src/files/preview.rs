@@ -940,17 +940,12 @@ fn id_of(base: &str, alt: bool) -> String {
     }
 }
 
+/// `.files-edit-btn` / `.files-image-btn`: the shared button at .8rem.
 fn small_button(id: String, text: &str, cx: &App) -> gpui::Stateful<gpui::Div> {
-    let theme = cx.theme();
-    let (hot, border) = (theme.list_active, theme.border);
-    tagged(id, text.to_string())
+    crate::theme::button(tagged(id, text.to_string()), false, true, cx)
         .flex_none()
-        .px_2()
-        .rounded(theme.radius)
-        .border_1()
-        .border_color(border)
+        .text_size(px(12.8))
         .cursor_pointer()
-        .hover(move |s| s.bg(hot))
         .child(text.to_string())
 }
 
@@ -976,11 +971,16 @@ pub(super) fn toggle(
     };
     let (main, path) = (main.clone(), path.to_string());
     Some(
+        // The toggle's row sits in the header band: `--panel` over a hairline.
         div()
             .flex()
             .flex_none()
             .justify_end()
-            .py_1()
+            .px(px(12.))
+            .py(px(4.))
+            .bg(crate::theme::palette(cx).panel)
+            .border_b_1()
+            .border_color(crate::theme::palette(cx).hairline)
             .child(
                 small_button(id_of("file-preview-toggle", alt), text, cx).on_click(
                     move |_, _, cx| {
@@ -1056,11 +1056,22 @@ fn render(
             .min_h(px(0.))
             .flex()
             .flex_col()
-            .gap_1()
-            .pl_2()
+            // `.files-content-header`: sans .85rem on `--panel` over a
+            // hairline, the path in the language's accent.
             .child(
                 tagged(id_of("file-view-path", alt), path.to_string())
                     .role(Role::Label)
+                    .flex_none()
+                    .px(px(12.))
+                    .py(px(8.))
+                    .bg(crate::theme::palette(cx).panel)
+                    .border_b_1()
+                    .border_color(crate::theme::palette(cx).hairline)
+                    .text_size(crate::theme::tokens::TEXT_SM)
+                    .text_color(super::syntax::accent_of_name(
+                        path.rsplit('/').next().unwrap_or(path),
+                        crate::theme::palette(cx),
+                    ))
                     .child(path.to_string()),
             )
             .child(body)
@@ -1130,6 +1141,14 @@ fn markdown(p: &ProjectFiles, path: &str, doc: &Doc, alt: bool, cx: &App) -> Any
                 SharedString::from(body.to_string()),
             )
             .selectable(true)
+            // `code`: mono on `--panel-raised` (index.css:207), not the
+            // library's accent fill.
+            .inline_code_style(
+                gpui::StyleRefinement::default()
+                    .bg(crate::theme::palette(cx).panel_raised)
+                    .text_color(crate::theme::palette(cx).text)
+                    .font_family(crate::theme::tokens::FONT_MONO),
+            )
             .image_source(resolve),
         )
         .into_any_element()
@@ -1155,7 +1174,13 @@ fn column_widths(table: &Table) -> Vec<f32> {
 
 fn csv(path: &str, view: &FileContentView, table: Rc<Table>, alt: bool, cx: &App) -> AnyElement {
     let theme = cx.theme();
-    let (muted, border, head_bg) = (theme.muted_foreground, theme.border, theme.secondary);
+    // `.files-content-csv`: mono .8rem, cells .15rem .6rem on a `--border` grid,
+    // the header on `--panel`.
+    let (muted, border, head_bg) = (
+        theme.muted_foreground,
+        crate::theme::palette(cx).border,
+        crate::theme::palette(cx).panel,
+    );
     let widths = Rc::new(column_widths(&table));
     let total_w: f32 = widths.iter().sum();
     let note = csv_note(&table, view.truncated);
@@ -1169,7 +1194,7 @@ fn csv(path: &str, view: &FileContentView, table: Rc<Table>, alt: bool, cx: &App
             .w(px(w))
             .flex_none()
             .h(px(CELL_H))
-            .px_2()
+            .px(px(9.6))
             .flex()
             .items_center()
             .border_r_1()
@@ -1185,6 +1210,8 @@ fn csv(path: &str, view: &FileContentView, table: Rc<Table>, alt: bool, cx: &App
         .border_b_1()
         .border_color(border)
         .font_weight(gpui::FontWeight::SEMIBOLD)
+        .font_family(crate::theme::tokens::FONT_MONO)
+        .text_size(px(12.8))
         .children(
             table
                 .header
@@ -1201,13 +1228,18 @@ fn csv(path: &str, view: &FileContentView, table: Rc<Table>, alt: bool, cx: &App
                 range
                     .map(|r| {
                         let row = &table.rows[r];
-                        div().flex().border_b_1().border_color(border).children(
-                            widths.iter().enumerate().map(|(c, w)| {
+                        div()
+                            .flex()
+                            .border_b_1()
+                            .border_color(border)
+                            .font_family(crate::theme::tokens::FONT_MONO)
+                            .text_size(px(12.8))
+                            .children(widths.iter().enumerate().map(|(c, w)| {
                                 div()
                                     .w(px(*w))
                                     .flex_none()
                                     .h(px(CELL_H))
-                                    .px_2()
+                                    .px(px(9.6))
                                     .flex()
                                     .items_center()
                                     .border_r_1()
@@ -1215,8 +1247,7 @@ fn csv(path: &str, view: &FileContentView, table: Rc<Table>, alt: bool, cx: &App
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .child(row.get(c).cloned().unwrap_or_default())
-                            }),
-                        )
+                            }))
                     })
                     .collect::<Vec<_>>()
             },

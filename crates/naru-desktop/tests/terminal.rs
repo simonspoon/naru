@@ -181,6 +181,13 @@ fn the_grid_reads_colors_and_attributes_into_runs() {
     assert_eq!(indexed(231), gpui::rgb(0xffffff).into());
     assert_eq!(indexed(232), gpui::rgb(0x080808).into());
     assert_eq!(indexed(255), gpui::rgb(0xeeeeee).into());
+    // The 16 named colours are xterm.js's defaults, which the web's theme
+    // leaves alone (it sets only background, foreground, cursor, selection).
+    assert_eq!(indexed(0), gpui::rgb(0x2e3436).into());
+    assert_eq!(indexed(1), gpui::rgb(0xcc0000).into());
+    assert_eq!(indexed(4), gpui::rgb(0x3465a4).into());
+    assert_eq!(indexed(8), gpui::rgb(0x555753).into());
+    assert_eq!(indexed(15), gpui::rgb(0xeeeeec).into());
 }
 
 fn keys(source: &str, app: bool) -> Option<Vec<u8>> {

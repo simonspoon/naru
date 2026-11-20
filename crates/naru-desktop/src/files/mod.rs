@@ -21,6 +21,7 @@ pub mod panes;
 pub mod preview;
 pub mod quick_open;
 pub mod search;
+pub mod syntax;
 pub mod tabs;
 pub mod tree;
 pub mod tree_ops;
@@ -64,7 +65,8 @@ const VIEW_MIN_W: f32 = 320.;
 /// The drag handle's width.
 const HANDLE_W: f32 = 6.;
 
-const ROW_H: f32 = 24.;
+/// `.files-tree li`: .25rem padding around a .85rem line at 1.5.
+const ROW_H: f32 = 28.;
 const LINE_H: f32 = 18.;
 
 /// How much of a file its accessibility label carries.
@@ -712,6 +714,19 @@ fn tree_row(
             };
             let (main, path, is_dir) = (main.clone(), path.clone(), *is_dir);
             let hot = theme.list_active;
+            // `.files-tree li`: mono .85rem, a directory in `--text-h`, a file
+            // in its language's accent, the selected row `--panel-raised` with
+            // a 1px `--cyan-dim` ring; the toggle is `--muted`.
+            let pal = crate::theme::palette(cx);
+            let (raised, ring_colour, muted) = (pal.panel_raised, pal.cyan_dim, pal.muted);
+            let ink = if is_dir {
+                pal.text_h
+            } else {
+                syntax::accent_of_name(name, pal)
+            };
+            let mut ring = gpui::BoxShadow::new(px(0.), px(0.), ring_colour);
+            ring.spread_radius = px(1.);
+            let ring = ring.inset();
             let renaming = rename.is_some();
             // A drop on a folder row lands in it; on a file row, in its folder.
             let dest = tree_ops::upload_target_dir(Some((&path, is_dir)));
@@ -729,11 +744,18 @@ fn tree_row(
                 .items_center()
                 .truncate()
                 .pl(px(8. + 14. * *depth as f32))
-                .when(on, |d| d.bg(hot))
-                .hover(move |s| s.bg(hot))
+                .font_family(crate::theme::tokens::FONT_MONO)
+                .text_size(crate::theme::tokens::TEXT_SM)
+                .text_color(ink)
+                .when(on, move |d| d.bg(raised).shadow(vec![ring]))
+                .hover(move |s| s.bg(raised))
                 .map(|d| match rename {
-                    Some(input) => d.child(glyph.to_string()).child(input),
-                    None => d.child(format!("{glyph}{name}")),
+                    Some(input) => d
+                        .child(div().w(px(16.)).flex_none().text_color(muted).child(glyph))
+                        .child(input),
+                    None => d
+                        .child(div().w(px(16.)).flex_none().text_color(muted).child(glyph))
+                        .child(name.clone()),
                 })
                 .on_mouse_down(MouseButton::Right, move |e: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
@@ -929,14 +951,24 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
         })
         .map(|d| match search::render(main, project, p, cx) {
             Some(panel) => d.child(panel),
-            None => d.child(div().flex_1().min_h(px(0.)).child(list)),
+            // `.files-tree`: the list on a `--surface` card.
+            None => d.child(
+                div()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .bg(crate::theme::palette(cx).surface)
+                    .rounded(crate::theme::tokens::RADIUS_MD)
+                    .overflow_hidden()
+                    .child(list),
+            ),
         });
     let handle = tagged("files-tree-resize".to_string(), "Resize the file tree")
         .w(px(6.))
         .flex_none()
         .h_full()
         .cursor_col_resize()
-        .bg(theme.border)
+        // `.files-tree-resize-handle`: invisible until hovered or dragged.
+        .hover(|s| s.bg(crate::theme::palette(cx).cyan_dim))
         .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, _, cx| {
             let (x, clicks) = (f32::from(e.position.x), e.click_count);
             down.update(cx, |m, cx| m.tree_edge_down(x, clicks, cx))

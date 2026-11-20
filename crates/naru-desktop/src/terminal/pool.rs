@@ -521,7 +521,7 @@ pub(super) fn render(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let (border, muted, hot) = (theme.border, theme.muted_foreground, theme.list_active);
+    let muted = theme.muted_foreground;
     let ids = leaf_ids(&panes.tree);
     let view = View {
         main,
@@ -578,7 +578,7 @@ pub(super) fn render(
                 .items_center()
                 .gap_3()
                 .flex_none()
-                .child(div().child("Terminal"))
+                .child(crate::theme::h2_scale(div()).child("Terminal"))
                 .child(
                     tagged("terminal-pane-count".to_string(), count.clone())
                         .role(Role::Label)
@@ -586,22 +586,19 @@ pub(super) fn render(
                         .child(count),
                 )
                 .child(
-                    tagged("terminal-new".to_string(), "+ new shell")
-                        .px_2()
-                        .h(px(HEADER_H))
-                        .flex()
-                        .items_center()
-                        .rounded(theme.radius)
-                        .border_1()
-                        .border_color(border)
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(hot))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(move |_, window, cx| {
-                            new.update(cx, |m, cx| m.terminal_new_pane(scope, window, cx))
-                                .ok();
-                        })
-                        .child("+ new shell"),
+                    crate::theme::button(
+                        tagged("terminal-new".to_string(), "+ new shell"),
+                        false,
+                        true,
+                        cx,
+                    )
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_, window, cx| {
+                        new.update(cx, |m, cx| m.terminal_new_pane(scope, window, cx))
+                            .ok();
+                    })
+                    .child("+ new shell"),
                 )
                 .children(
                     panes
@@ -735,14 +732,16 @@ fn divider(v: &View, split: &Split, path: &[usize], i: usize) -> AnyElement {
 /// shell, and the drop indicator while another pane is dragged over it.
 fn pane(v: &View, id: &str, ratio: f32) -> AnyElement {
     let theme = v.cx.theme();
-    let (border, hot, muted, primary) = (
-        theme.border,
-        theme.list_active,
-        theme.muted_foreground,
-        theme.primary,
-    );
+    let (hot, muted) = (theme.list_active, theme.muted_foreground);
+    let pal = crate::theme::palette(v.cx);
     let i = v.order.get(id).copied().unwrap_or(0);
     let active = v.active.as_deref() == Some(id);
+    // The `--ring` line; the pane the keyboard goes to keeps a visible
+    // `--cyan-dim` ring (the web marks none, but there only one pane at a
+    // time takes keys without a click either).
+    let mut ring =
+        gpui::BoxShadow::new(px(0.), px(0.), if active { pal.cyan_dim } else { pal.ring });
+    ring.spread_radius = px(if active { 2. } else { 1. });
     let scope = v.scope;
     let label = if active { "shell (focused)" } else { "shell" };
     let rects = v.rects.clone();
@@ -774,13 +773,20 @@ fn pane(v: &View, id: &str, ratio: f32) -> AnyElement {
     let (title, title_id) = (v.main.clone(), id.to_string());
     let (right, down, close) = (v.main.clone(), v.main.clone(), v.main.clone());
     let (right_id, down_id, close_id) = (id.to_string(), id.to_string(), id.to_string());
+    // `.agent-terminal-header`, tinted as `.agent-sidebar-pane > ...` does:
+    // mono, `--muted`, `--violet-dim` over a `--violet-edge` rule.
     let header = div()
         .flex()
         .items_center()
         .gap_2()
-        .px_1()
+        .px(px(9.6))
         .h(px(HEADER_H))
         .flex_none()
+        .font_family(crate::theme::tokens::FONT_MONO)
+        .text_color(muted)
+        .bg(pal.violet_dim)
+        .border_b_1()
+        .border_color(pal.violet_edge)
         .child({
             let drag = DraggedPane { id: id.to_string() };
             tagged(format!("terminal-pane-grip-{i}"), "Drag to move")
@@ -873,8 +879,14 @@ fn pane(v: &View, id: &str, ratio: f32) -> AnyElement {
         .min_h(px(0.))
         .flex()
         .flex_col()
+        // `.agent-sidebar-pane`: a transparent 1px border, `--r-md`, `--surface`
+        // and the `--ring` line; the web marks no focused pane.
         .border_1()
-        .border_color(if active { primary } else { border })
+        .border_color(gpui::transparent_black())
+        .rounded(crate::theme::tokens::RADIUS_MD)
+        .overflow_hidden()
+        .bg(pal.surface)
+        .shadow(vec![ring])
         .on_drag_move::<DraggedPane>(move |e, window, cx| {
             let over = e.bounds.contains(&e.event.position);
             let next = if over && e.drag(cx).id != move_id {

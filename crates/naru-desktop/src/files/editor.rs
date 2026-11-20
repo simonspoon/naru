@@ -550,20 +550,19 @@ pub(super) fn render(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let (muted, danger, border) = (theme.muted_foreground, theme.danger, theme.border);
+    let (muted, danger) = (theme.muted_foreground, theme.danger);
+    let pal = crate::theme::palette(cx);
     let state = ed.state.read(cx);
     let at = state.cursor_position();
     let lines = state.text().lines_len();
     let label: String = state.text().chars().take(super::LABEL_CHARS).collect();
-    let button = |id: &str, text: String| {
-        tagged(id.to_string(), text.clone())
+    // `.files-edit-btn`: the shared button at .8rem (Save is disabled, muted,
+    // while there is nothing to save).
+    let button = |id: &str, text: String, enabled: bool| {
+        crate::theme::button(tagged(id.to_string(), text.clone()), false, enabled, cx)
             .flex_none()
-            .px_2()
-            .rounded(theme.radius)
-            .border_1()
-            .border_color(border)
+            .text_size(px(12.8))
             .cursor_pointer()
-            .hover(|s| s.bg(theme.list_active))
             .child(text)
     };
     let save = {
@@ -571,20 +570,32 @@ pub(super) fn render(
         button(
             "file-save",
             if ed.saving { "Saving…" } else { "Save" }.into(),
+            ed.dirty && !ed.saving,
         )
         .on_click(move |_, _, cx| {
             main.update(cx, |m, cx| m.save_file(project, cx)).ok();
         })
     };
+    // `.files-content-header`: sans .85rem on `--panel` over a hairline, the
+    // path in the file's language accent.
+    let accent = super::syntax::accent_colour(ed.language.as_deref(), pal);
     let head = div()
         .flex()
         .items_center()
         .gap_2()
+        .flex_none()
+        .px(px(12.))
+        .py(px(8.))
+        .bg(pal.panel)
+        .border_b_1()
+        .border_color(pal.hairline)
+        .text_size(crate::theme::tokens::TEXT_SM)
         .child(
             tagged("file-view-path".to_string(), path_label(&ed.path, ed.dirty))
                 .role(Role::Label)
                 .min_w(px(0.))
                 .truncate()
+                .text_color(accent)
                 .child(ed.path.clone()),
         )
         .when(ed.dirty, |d| {
@@ -635,17 +646,15 @@ pub(super) fn render(
         .flex()
         .flex_col()
         .min_h(px(0.))
-        .rounded(theme.radius)
-        .border_1()
-        .border_color(border)
+        // `.files-editor-stack`: no frame; mono .8rem.
         .font_family(theme.mono_font_family.clone())
-        .text_sm()
+        .text_size(px(12.8))
         .when_some(find_bar, |d, bar| d.child(div().p_1().child(bar)))
         .child(
             div()
                 .flex_1()
                 .min_h(px(0.))
-                .child(Editor::new(&ed.state).h_full()),
+                .child(Editor::new(&ed.state).h_full().bordered(false)),
         );
     let caret = caret_label(at.line, at.character);
     let caret_el = match &ed.goto {
@@ -665,7 +674,16 @@ pub(super) fn render(
         }
         None => {
             let open = main.clone();
-            button("file-status-caret", caret.clone())
+            // `.files-goto-btn`: reads as the text it replaced (`Ln 1, Col 1`)
+            // until pointed at; its label stays the bare `line:col`.
+            let (line, col) = caret.split_once(':').unwrap_or(("1", "1"));
+            let words = format!("Ln {line}, Col {col}");
+            let cyan = pal.cyan;
+            tagged("file-status-caret".to_string(), caret.clone())
+                .flex_none()
+                .cursor_pointer()
+                .hover(move |s| s.text_color(cyan))
+                .child(words)
                 .on_click(move |_, window, cx| {
                     open.update(cx, |m, cx| m.open_goto(project, window, cx))
                         .ok();
@@ -676,7 +694,7 @@ pub(super) fn render(
     let wrap_btn = {
         let main = main.clone();
         let text = format!("Wrap: {}", if wrap { "on" } else { "off" });
-        button("file-wrap", text).on_click(move |_, window, cx| {
+        button("file-wrap", text, true).on_click(move |_, window, cx| {
             main.update(cx, |m, cx| m.toggle_wrap(window, cx)).ok();
         })
     };
@@ -686,19 +704,29 @@ pub(super) fn render(
             .text_color(muted)
             .child(text)
     };
+    // `.files-status-bar`: mono .75rem `--muted` on `--panel` over a hairline.
     let status = tagged("file-status".to_string(), "Status")
         .role(Role::Group)
         .flex()
+        .flex_none()
         .flex_wrap()
         .items_center()
-        .gap_3()
-        .text_sm()
+        .gap(px(12.))
+        .px(px(12.))
+        .py(px(4.))
+        .bg(pal.panel)
+        .border_t_1()
+        .border_color(pal.hairline)
+        .font_family(crate::theme::tokens::FONT_MONO)
+        .text_size(px(12.))
+        .text_color(muted)
         .child(caret_el)
         .child(words("file-status-lines", lines_label(lines)))
         .child(words(
             "file-status-language",
             ed.language.clone().unwrap_or_else(|| "plain text".into()),
         ))
+        .child(div().flex_1())
         .child(wrap_btn);
     div()
         .flex_1()
@@ -706,8 +734,6 @@ pub(super) fn render(
         .min_h(px(0.))
         .flex()
         .flex_col()
-        .gap_1()
-        .pl_2()
         .child(head)
         .when_some(ed.error.clone(), |d, e| {
             d.child(

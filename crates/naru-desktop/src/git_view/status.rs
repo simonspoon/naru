@@ -146,6 +146,38 @@ pub fn badge_of(e: &Entry) -> char {
     }
 }
 
+/// The tone that colours a badge (`gitWorktree.ts` `BadgeTone`): the web maps
+/// each to a theme colour (`.git-wt-badge.tone-*`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BadgeTone {
+    Modified,
+    Added,
+    Deleted,
+    Renamed,
+    Copied,
+    Typechange,
+    Untracked,
+    Conflict,
+    Unknown,
+}
+
+/// `badgeOf`'s tone for a row.
+pub fn tone_of(e: &Entry) -> BadgeTone {
+    match e.section {
+        Section::Untracked => BadgeTone::Untracked,
+        Section::Conflicts => BadgeTone::Conflict,
+        _ => match e.code {
+            'M' => BadgeTone::Modified,
+            'A' => BadgeTone::Added,
+            'D' => BadgeTone::Deleted,
+            'R' => BadgeTone::Renamed,
+            'C' => BadgeTone::Copied,
+            'T' => BadgeTone::Typechange,
+            _ => BadgeTone::Unknown,
+        },
+    }
+}
+
 /// What a row shows as its name: `orig → path` for a rename, else the path.
 pub fn file_label(f: &GitFile) -> String {
     match &f.orig_path {

@@ -44,8 +44,10 @@ use std::path::{Path, PathBuf};
 /// The global route, and the route suffix of the project tab.
 pub const ROUTE: &str = "terminal";
 
-/// The grid's font size and line height, in pixels (the web's
-/// `--pty-font-size` default is 13).
+/// The grid's font size and line height, in pixels. The size is the web's
+/// `--pty-font-size` (index.css:124, 13px on desktop; the phone tier's
+/// override has no native counterpart), the face the theme's mono
+/// (`theme::tokens::FONT_MONO`, "Share Tech Mono").
 const FONT_SIZE: f32 = 13.0;
 const LINE_HEIGHT: f32 = 17.0;
 
@@ -484,12 +486,7 @@ impl Render for TerminalView {
             cursor: theme.primary,
         };
         let tint = theme.selection;
-        let (family, muted, border, hot) = (
-            theme.mono_font_family.clone(),
-            theme.muted_foreground,
-            theme.border,
-            theme.list_active,
-        );
+        let family = theme.mono_font_family.clone();
         let closed = self.session.is_closed();
         // Lowered before the read: output that lands during it wakes us again.
         self.session.clear_dirty();
@@ -507,25 +504,22 @@ impl Render for TerminalView {
                 .child(
                     tagged("terminal-closed".to_string(), CLOSED)
                         .role(Role::Label)
-                        .text_color(muted)
+                        .text_color(crate::theme::palette(cx).amber)
                         .child(CLOSED),
                 )
                 .child(
-                    tagged("terminal-reconnect".to_string(), "reconnect")
-                        .px_2()
-                        .h(px(24.))
-                        .flex()
-                        .items_center()
-                        .rounded(theme.radius)
-                        .border_1()
-                        .border_color(border)
-                        .hover(move |s| s.bg(hot))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.reconnect(cx);
-                            // The click took the keyboard off the grid.
-                            window.focus(&this.focus, cx);
-                        }))
-                        .child("reconnect"),
+                    crate::theme::button(
+                        tagged("terminal-reconnect".to_string(), "reconnect"),
+                        false,
+                        true,
+                        cx,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.reconnect(cx);
+                        // The click took the keyboard off the grid.
+                        window.focus(&this.focus, cx);
+                    }))
+                    .child("reconnect"),
                 )
                 .children(
                     self.error
@@ -561,6 +555,8 @@ impl Render for TerminalView {
                     .flex_1()
                     .min_h(px(0.))
                     .overflow_hidden()
+                    // `.agent-terminal-screen .xterm`'s .4rem padding.
+                    .p(px(6.4))
                     .bg(palette.bg)
                     .font_family(family.clone())
                     .child(

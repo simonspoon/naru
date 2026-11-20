@@ -627,6 +627,10 @@ pub fn apply(cx: &mut App, theme: &CoreTheme) {
         set_fonts(t);
     });
     if let Some(p) = Palette::new(theme) {
+        // The code editor's token colours and chrome (task 2952).
+        if let Some(h) = crate::files::syntax::highlight_theme(&p) {
+            Theme::update(cx, |t| t.highlight_theme = h);
+        }
         cx.set_global(p);
     }
 }

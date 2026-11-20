@@ -15,9 +15,9 @@ use naru::core::{GitFile, GitRepo, Store};
 use naru_desktop::Main;
 use naru_desktop::data::Data;
 use naru_desktop::git_view::status::{
-    DiscardItem, PLAN_LIST_MAX, Section, Target, badge_of, bulk_action, default_repo, discard_plan,
-    effective_repo, entries_of, failure_prefix, repo_label, show_repo_picker, split_sections,
-    status_word,
+    BadgeTone, DiscardItem, PLAN_LIST_MAX, Section, Target, badge_of, bulk_action, default_repo,
+    discard_plan, effective_repo, entries_of, failure_prefix, repo_label, show_repo_picker,
+    split_sections, status_word, tone_of,
 };
 use naru_desktop::layout::Layout;
 use std::path::Path;
@@ -368,6 +368,15 @@ fn words_and_badges_are_the_webs() {
     assert_eq!(badge_of(&e("??", 0)), 'U');
     assert_eq!(badge_of(&e("UU", 0)), '!');
     assert_eq!(badge_of(&e("A.", 0)), 'A');
+    // The tones `.git-wt-badge.tone-*` colours (`gitWorktree.ts` `TONES`).
+    assert_eq!(tone_of(&e("M.", 0)), BadgeTone::Modified);
+    assert_eq!(tone_of(&e("A.", 0)), BadgeTone::Added);
+    assert_eq!(tone_of(&e("R.", 0)), BadgeTone::Renamed);
+    assert_eq!(tone_of(&e("C.", 0)), BadgeTone::Copied);
+    assert_eq!(tone_of(&e("T.", 0)), BadgeTone::Typechange);
+    assert_eq!(tone_of(&e("??", 0)), BadgeTone::Untracked);
+    assert_eq!(tone_of(&e("UU", 0)), BadgeTone::Conflict);
+    assert_eq!(tone_of(&e("X.", 0)), BadgeTone::Unknown);
 }
 
 #[test]

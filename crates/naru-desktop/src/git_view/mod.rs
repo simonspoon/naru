@@ -913,6 +913,33 @@ fn show_commit_fields(
     }
 }
 
+/// `.git-mode-toggle button.active` / `.diff-view-mode button.active`: the
+/// selected segment is a solid `--cyan` fill with `--bg` text, a `--cyan`
+/// border and a 10px `--cyan-dim` glow. Apply it to a button built with
+/// `theme::button(.., enabled = false, ..)`, so no hover fill washes it out.
+pub(super) fn filled<E: Styled>(el: E, cx: &App) -> E {
+    let p = crate::theme::palette(cx);
+    let mut glow = gpui::BoxShadow::new(px(0.), px(0.), p.cyan_dim);
+    glow.blur_radius = px(10.);
+    el.bg(p.cyan)
+        .text_color(p.bg)
+        .border_color(p.cyan)
+        .shadow(vec![glow])
+}
+
+/// `.git-commit-error` / `.git-wt-alert`: a red .08 wash with a red .5 border
+/// at `--r-sm`, .85rem, padded .45rem .7rem.
+fn alert_box<E: Styled>(el: E, cx: &App) -> E {
+    let p = crate::theme::palette(cx);
+    el.px(px(11.2))
+        .py(px(7.2))
+        .text_size(crate::theme::tokens::TEXT_SM)
+        .border_1()
+        .border_color(p.red.opacity(0.5))
+        .bg(p.red.opacity(0.08))
+        .rounded(crate::theme::tokens::RADIUS_SM)
+}
+
 /// A button's click.
 type Handler = Box<dyn Fn(&mut Window, &mut App)>;
 
@@ -1033,10 +1060,11 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
         .flex()
         .gap_2()
         .items_center()
+        .text_size(crate::theme::tokens::TEXT_SM)
         .child(
             tagged("git-branch".to_string(), head.clone())
                 .role(Role::Label)
-                .font_weight(gpui::FontWeight::BOLD)
+                .text_color(crate::theme::palette(cx).cyan)
                 .child(head),
         )
         .child(
@@ -1093,6 +1121,7 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
             .gap_2()
             .items_start()
             .text_color(theme.danger)
+            .map(|d| alert_box(d, cx))
             .child(
                 div()
                     .flex_1()
@@ -1103,6 +1132,7 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
                     .child(
                         div()
                             .font_family(theme.mono_font_family.clone())
+                            .text_size(px(12.5))
                             .child(message.clone()),
                     ),
             )
@@ -1145,7 +1175,12 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
         .overflow_y_scroll()
         .flex()
         .flex_col()
-        .gap_2();
+        .gap_2()
+        // `.git-wt-scroll`: a `--surface` card with a hairline border.
+        .bg(crate::theme::palette(cx).surface)
+        .border_1()
+        .border_color(crate::theme::palette(cx).hairline)
+        .rounded(crate::theme::tokens::RADIUS_MD);
     if view.files.is_empty() {
         body = body.child(
             tagged(
@@ -1305,6 +1340,7 @@ fn commit_box(
     let b = p.commit.as_ref()?;
     let theme = cx.theme();
     let muted = theme.muted_foreground;
+    let pal = crate::theme::palette(cx);
     let info = p.info();
     let count = |s: Section| {
         sections
@@ -1352,11 +1388,17 @@ fn commit_box(
         .role(Role::Group)
         .flex()
         .flex_col()
-        .gap_1()
-        .p_2()
+        // `.git-commit`: a `--surface-raised` card with a `--border` edge at
+        // `--r-sm`, .5rem padding, .3rem between rows, text .78rem.
+        .gap(px(4.8))
+        .mx(px(8.))
+        .my(px(6.4))
+        .p(px(8.))
+        .bg(pal.surface_raised)
         .border_1()
-        .border_color(theme.border)
-        .rounded(theme.radius)
+        .border_color(pal.border)
+        .rounded(crate::theme::tokens::RADIUS_SM)
+        .text_size(px(12.5))
         .child(
             tagged(
                 "git-commit-target".to_string(),
@@ -1365,12 +1407,15 @@ fn commit_box(
             .role(Role::Label)
             .flex()
             .gap_2()
+            .child(div().text_color(pal.cyan).child(target.clone()))
             .child(
                 div()
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .child(target.clone()),
-            )
-            .child(div().text_color(muted).truncate().child(b.dir.clone())),
+                    .text_color(muted)
+                    .truncate()
+                    .font_family(crate::theme::tokens::FONT_MONO)
+                    .text_size(px(11.5))
+                    .child(b.dir.clone()),
+            ),
         );
     if let Some(i) = info {
         let who = match (&i.author_name, &i.author_email) {
@@ -1389,7 +1434,7 @@ fn commit_box(
             div()
                 .flex()
                 .items_center()
-                .gap_2()
+                .gap(px(6.4))
                 .child(
                     div()
                         .flex_1()
@@ -1401,11 +1446,20 @@ fn commit_box(
                                 .aria_label("Commit subject"),
                         ),
                 )
-                .child(line("git-commit-count".into(), guide).text_color(tone)),
+                .child(
+                    line("git-commit-count".into(), guide)
+                        .flex_none()
+                        .font_family(crate::theme::tokens::FONT_MONO)
+                        .text_size(px(11.5))
+                        .text_color(tone),
+                ),
         )
         .child(
             div()
                 .debug_selector(|| "git-commit-body".to_string())
+                // `.git-commit-body`: mono .85rem.
+                .font_family(crate::theme::tokens::FONT_MONO)
+                .text_size(crate::theme::tokens::TEXT_SM)
                 .child(
                     Textarea::new(&b.body)
                         .accessibility_id("git-commit-body")
@@ -1438,14 +1492,29 @@ fn commit_box(
         } else {
             format!("{text} (off)")
         };
-        col = col.child(div().flex().child(button(
-            "git-commit-amend".into(),
-            label,
-            &format!("{mark} {text}"),
-            false,
-            toggle,
-            cx,
-        )));
+        // The label `button` gave this row before it became a checkbox row.
+        let label = if toggle.is_none() {
+            format!("{label} (unavailable)")
+        } else {
+            label
+        };
+        // `.git-commit-amend`: a checkbox row, .82rem, the box in `--cyan`.
+        col = col.child(
+            tagged("git-commit-amend".to_string(), label)
+                .flex()
+                .items_center()
+                .gap(px(6.4))
+                .text_size(px(13.1))
+                .when(toggle.is_none(), |d| d.opacity(0.7))
+                .when_some(toggle, |d, on| {
+                    d.cursor_pointer().on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        on(window, cx)
+                    })
+                })
+                .child(div().text_color(pal.cyan).child(mark))
+                .child(text),
+        );
         let reason = if stale.is_some() {
             Some(commit::STALE_AMEND_REASON.to_string())
         } else {
@@ -1552,6 +1621,7 @@ fn commit_box(
             .gap_2()
             .items_start()
             .text_color(theme.danger)
+            .map(|d| alert_box(d, cx))
             .child(
                 div()
                     .flex_1()
@@ -1562,6 +1632,7 @@ fn commit_box(
                     .child(
                         div()
                             .font_family(theme.mono_font_family.clone())
+                            .text_size(px(12.5))
                             .child(message.clone()),
                     ),
             )
@@ -1632,35 +1703,63 @@ fn file_row(
         }
         Section::Conflicts => {}
     }
-    let tone = match status::badge_of(e) {
-        'A' | 'U' => theme.success,
-        'D' | '!' => theme.danger,
-        _ => theme.warning,
+    let pal = crate::theme::palette(cx);
+    // `.git-wt-badge.tone-*`.
+    let tone = match status::tone_of(e) {
+        status::BadgeTone::Modified => pal.amber,
+        status::BadgeTone::Added | status::BadgeTone::Untracked => pal.green,
+        status::BadgeTone::Deleted | status::BadgeTone::Conflict => pal.red,
+        status::BadgeTone::Renamed | status::BadgeTone::Copied => pal.cyan,
+        status::BadgeTone::Typechange => pal.violet,
+        status::BadgeTone::Unknown => pal.muted,
     };
+    let (raised, hover) = (pal.surface_raised, pal.surface_hover);
+    // `.git-wt-badge`: a 1.3rem mono box outlined in its own colour (dashed for
+    // an untracked file); `.git-wt-name` mono in `--text-h`; `.git-wt-word`
+    // .72rem muted.
+    let badge = div()
+        .w(px(20.8))
+        .flex_none()
+        .flex()
+        .justify_center()
+        .rounded(crate::theme::tokens::RADIUS_SM)
+        .border_1()
+        .border_color(tone)
+        .when(e.section == Section::Untracked, |d| d.border_dashed())
+        .font_family(crate::theme::tokens::FONT_MONO)
+        .text_size(px(12.5))
+        .font_weight(gpui::FontWeight::BOLD)
+        .text_color(tone)
+        .child(status::badge_of(e).to_string());
     tagged(format!("git-file-{key}-{path}"), format!("{name} {word}"))
         .role(Role::Row)
         .flex()
         .items_center()
-        .gap_2()
-        .pl_2()
-        .when(picked, |d| d.bg(theme.list_active))
-        .hover(|s| s.bg(theme.list_active))
+        .gap(px(7.))
+        .px(px(8.))
+        .py(px(3.5))
+        .text_size(crate::theme::tokens::TEXT_SM)
+        .when(picked, move |d| d.bg(raised))
+        .hover(move |s| s.bg(hover))
         .cursor_pointer()
         .on_click(move |_, window, cx| select(window, cx))
+        .child(badge)
         .child(
             div()
-                .w(px(14.))
-                .flex_none()
-                .text_color(tone)
-                .child(status::badge_of(e).to_string()),
+                .flex_1()
+                .min_w(px(0.))
+                .truncate()
+                .font_family(crate::theme::tokens::FONT_MONO)
+                .text_color(pal.text_h)
+                .child(name),
         )
-        .child(div().flex_1().min_w(px(0.)).truncate().child(name))
         .when(e.file.submodule, |d| {
             d.child(div().text_color(theme.muted_foreground).child("submodule"))
         })
         .child(
             div()
                 .flex_none()
+                .text_size(px(11.5))
                 .text_color(theme.muted_foreground)
                 .child(word),
         )

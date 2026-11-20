@@ -177,7 +177,7 @@ fn language_of_name(name: &str) -> Option<&'static str> {
 /// already existed exactly as it was, and nothing [`language_of_name`] knows
 /// has an extension that maps — `.env.local`'s "local" does not — so neither
 /// table can shadow the other.
-fn language_for_path(path: &Path) -> Option<&'static str> {
+pub fn language_for_path(path: &Path) -> Option<&'static str> {
     extension_of(path)
         .as_deref()
         .and_then(language_of)

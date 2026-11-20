@@ -73,9 +73,12 @@ pub struct Snapshot {
     pub cursor: (usize, usize),
 }
 
+/// The 16 named colours are xterm.js's own defaults: the web's `xtermTheme`
+/// sets only the background, foreground, cursor and selection, so every ANSI
+/// colour there is xterm.js's table (`DEFAULT_ANSI_COLORS`) in any theme.
 const NAMED: [u32; 16] = [
-    0x000000, 0xcd0000, 0x00cd00, 0xcdcd00, 0x0000ee, 0xcd00cd, 0x00cdcd, 0xe5e5e5, 0x7f7f7f,
-    0xff0000, 0x00ff00, 0xffff00, 0x5c5cff, 0xff00ff, 0x00ffff, 0xffffff,
+    0x2e3436, 0xcc0000, 0x4e9a06, 0xc4a000, 0x3465a4, 0x75507b, 0x06989a, 0xd3d7cf, 0x555753,
+    0xef2929, 0x8ae234, 0xfce94f, 0x729fcf, 0xad7fa8, 0x34e2e2, 0xeeeeec,
 ];
 
 fn hsla(rgb: u32) -> Hsla {

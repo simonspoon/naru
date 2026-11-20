@@ -1330,28 +1330,36 @@ fn control(
     }
 }
 
+/// `.badge`: a small pill, `--muted` on a `--border` edge.
 fn badge(text: &str, cx: &App) -> AnyElement {
-    let theme = cx.theme();
+    let pal = crate::theme::palette(cx);
     div()
         .flex_none()
-        .px_1()
-        .rounded(theme.radius)
+        .px(px(6.))
+        .rounded(crate::theme::tokens::RADIUS_PILL)
         .border_1()
-        .border_color(theme.border)
-        .text_color(theme.muted_foreground)
+        .border_color(pal.border)
+        .text_size(px(11.2))
+        .text_color(pal.muted)
         .child(text.to_string())
         .into_any_element()
 }
 
-fn heading(id: &str, title: String, actions: Option<AnyElement>) -> AnyElement {
+/// `.git-side-headbar` / `button.git-side-head`: a 600-weight title over a
+/// hairline, .45rem .6rem, its actions at the end.
+fn heading(id: &str, title: String, actions: Option<AnyElement>, cx: &App) -> AnyElement {
     div()
         .flex()
         .items_center()
         .gap_2()
+        .px(px(9.6))
+        .py(px(7.2))
+        .border_b_1()
+        .border_color(crate::theme::palette(cx).hairline)
         .child(
             tagged(id.to_string(), title.clone())
                 .role(Role::Heading)
-                .font_weight(gpui::FontWeight::BOLD)
+                .font_weight(gpui::FontWeight::SEMIBOLD)
                 .child(title),
         )
         .children(actions)
@@ -1412,7 +1420,15 @@ pub(super) fn render(
         .overflow_y_scroll()
         .flex()
         .flex_col()
-        .gap_2();
+        .gap_2()
+        // `.git-side`: a `--surface` card with a `--hairline` border at
+        // `--r-md`, .85rem text. (360px, not the web's 19rem: the row actions
+        // sit inline here where the web has a row menu.)
+        .bg(crate::theme::palette(cx).surface)
+        .border_1()
+        .border_color(crate::theme::palette(cx).hairline)
+        .rounded(crate::theme::tokens::RADIUS_MD)
+        .text_size(crate::theme::tokens::TEXT_SM);
 
     if let Some(s) = &p.refs.status {
         panel = panel.child(
@@ -1482,6 +1498,7 @@ pub(super) fn render(
             "git-refs-branches",
             format!("Branches ({})", data.branches.len()),
             Some(new_branch),
+            cx,
         ))
         .child(muted_line(branch_target_line(&ctx), cx));
     if ctx.detached {
@@ -1633,6 +1650,7 @@ pub(super) fn render(
             "git-refs-stashes",
             format!("Stashes ({})", data.stashes.len()),
             Some(push),
+            cx,
         ))
         .child(muted_line(stash_target_line(&ctx), cx));
     if data.stashes.is_empty() {
@@ -1719,6 +1737,7 @@ pub(super) fn render(
         "git-refs-worktrees",
         format!("Worktrees ({})", ordered.len()),
         None,
+        cx,
     ));
     for w in ordered {
         let name = w

@@ -406,37 +406,33 @@ pub(super) fn render(
 ) -> Option<AnyElement> {
     let s = p.search.as_ref().filter(|s| s.open)?;
     let theme = cx.theme();
-    let (muted, border, active, danger) = (
-        theme.muted_foreground,
-        theme.border,
-        theme.list_active,
-        theme.danger,
-    );
-    let radius = theme.radius;
+    let (muted, danger) = (theme.muted_foreground, theme.danger);
+    let pal = crate::theme::palette(cx);
     let act = |id: &str,
                label: &str,
                text: &str,
                on: bool,
                f: fn(&mut Main, i64, &mut Window, &mut Context<Main>)| {
         let main = main.clone();
-        tagged(id.to_string(), label.to_string())
+        // `.files-find-toggle`-sized shared buttons; a toggled one is held.
+        crate::theme::button(tagged(id.to_string(), label.to_string()), on, true, cx)
             .flex_none()
-            .px_2()
-            .rounded(radius)
-            .border_1()
-            .border_color(border)
+            .text_size(px(12.))
             .cursor_pointer()
-            .when(on, |d| d.bg(active))
-            .hover(|s| s.bg(active))
             .child(text.to_string())
             .on_click(move |_, window, cx| {
                 main.update(cx, |m, cx| f(m, project, window, cx)).ok();
             })
     };
+    // `.files-search-bar`: .35rem .5rem over a hairline.
     let bar = div()
         .flex()
         .items_center()
-        .gap_1()
+        .gap(px(6.4))
+        .px(px(8.))
+        .py(px(5.6))
+        .border_b_1()
+        .border_color(pal.hairline)
         .child(
             div().flex_1().min_w(px(0.)).child(
                 Input::new(&s.input)
@@ -472,8 +468,9 @@ pub(super) fn render(
         let (query, opts) = (run.query.clone(), run.opts);
         let main = main.clone();
         uniform_list("files-search-rows", rows.len(), move |range, _, cx| {
-            let theme = cx.theme();
-            let (muted, hot, mark) = (theme.muted_foreground, theme.list_active, theme.warning);
+            let pal = crate::theme::palette(cx);
+            let (muted, hot, mark) = (pal.muted, pal.panel_raised, pal.amber);
+            let (text_h, ink, edge) = (pal.text_h, pal.text, pal.border);
             range
                 .map(|i| {
                     let (id, label, line, path, body): (String, String, u32, String, AnyElement) =
@@ -488,21 +485,38 @@ pub(super) fn render(
                                     format!("{path} ({count})"),
                                     *line,
                                     path.clone(),
+                                    // `.files-search-file`: a 3px `--border` rule on
+                                    // the left, the name mono in `--text-h`, the
+                                    // directory .7rem muted, the count mono .7rem.
                                     div()
                                         .flex()
-                                        .gap_2()
-                                        .child(div().flex_none().child(name))
+                                        .gap(px(6.4))
+                                        .w_full()
+                                        .pl(px(8.))
+                                        .border_l(px(3.))
+                                        .border_color(edge)
+                                        .text_size(px(12.8))
+                                        .text_color(text_h)
+                                        .child(
+                                            div()
+                                                .flex_none()
+                                                .font_family(crate::theme::tokens::FONT_MONO)
+                                                .child(name),
+                                        )
                                         .child(
                                             div()
                                                 .flex_1()
                                                 .min_w(px(0.))
                                                 .truncate()
+                                                .text_size(px(11.2))
                                                 .text_color(muted)
                                                 .child(dir),
                                         )
                                         .child(
                                             div()
                                                 .flex_none()
+                                                .font_family(crate::theme::tokens::FONT_MONO)
+                                                .text_size(px(11.2))
                                                 .text_color(muted)
                                                 .child(count.clone()),
                                         )
@@ -516,21 +530,28 @@ pub(super) fn render(
                                 text,
                             } => {
                                 let segs = snippet_segments(text, &query, opts).into_iter().map(
-                                    |(t, on)| div().when(on, |d| d.bg(mark.opacity(0.35))).child(t),
+                                    |(t, on)| div().when(on, |d| d.bg(mark.opacity(0.28))).child(t),
                                 );
                                 (
                                     format!("file-search-hit-{path}-{index}"),
                                     format!("{line}: {text}"),
                                     *line,
                                     path.clone(),
+                                    // `.files-search-hit`: mono .75rem, the line number
+                                    // muted at .7, the text in `--text`.
                                     div()
                                         .flex()
-                                        .gap_2()
-                                        .pl_3()
+                                        .gap(px(6.4))
+                                        .pl(px(14.))
+                                        .font_family(crate::theme::tokens::FONT_MONO)
+                                        .text_size(px(12.))
                                         .child(
                                             div()
                                                 .flex_none()
-                                                .min_w(px(28.))
+                                                .min_w(px(30.))
+                                                .flex()
+                                                .justify_end()
+                                                .opacity(0.7)
                                                 .text_color(muted)
                                                 .child(line.to_string()),
                                         )
@@ -540,6 +561,7 @@ pub(super) fn render(
                                                 .min_w(px(0.))
                                                 .overflow_hidden()
                                                 .whitespace_nowrap()
+                                                .text_color(ink)
                                                 .children(segs),
                                         )
                                         .into_any_element(),
@@ -582,13 +604,18 @@ pub(super) fn render(
             .min_h(px(0.))
             .flex()
             .flex_col()
-            .gap_1()
-            .p_1()
-            .text_sm()
+            // `.files-search-panel`: a `--surface` card at `--r-md`.
+            .bg(pal.surface)
+            .rounded(crate::theme::tokens::RADIUS_MD)
+            .overflow_hidden()
+            .text_size(px(12.8))
             .child(bar)
             .child(
                 tagged("files-search-summary".to_string(), summary.clone())
                     .role(Role::Label)
+                    .px(px(9.6))
+                    .py(px(4.))
+                    .text_size(px(12.))
                     .text_color(muted)
                     .child(summary),
             )

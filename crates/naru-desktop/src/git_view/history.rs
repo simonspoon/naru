@@ -1152,8 +1152,15 @@ fn chip(
     } else {
         text.to_string()
     };
-    crate::theme::button(tagged(id, label), on, true, cx)
-        .flex_none()
+    let el = if on {
+        super::filled(
+            crate::theme::button(tagged(id, label), false, false, cx),
+            cx,
+        )
+    } else {
+        crate::theme::button(tagged(id, label), false, true, cx)
+    };
+    el.flex_none()
         .when_some(click, |d, f| {
             d.cursor_pointer().on_click(move |_, window, cx| {
                 cx.stop_propagation();
@@ -1361,6 +1368,12 @@ fn commit_list(
     let theme = cx.theme();
     let muted = theme.muted_foreground;
     let selected = h.selected.as_ref().map(|c| c.hash.as_str());
+    let raised = crate::theme::palette(cx).surface_raised;
+    let mut ring = gpui::BoxShadow::new(px(0.), px(0.), crate::theme::palette(cx).cyan);
+    ring.spread_radius = px(1.);
+    let ring = ring.inset();
+    let mut glow = gpui::BoxShadow::new(px(0.), px(0.), crate::theme::palette(cx).cyan_dim);
+    glow.blur_radius = px(10.);
     let mut list = div()
         .id("git-history-list")
         .debug_selector(|| "git-history-list".to_string())
@@ -1376,18 +1389,33 @@ fn commit_list(
         let (subject, empty) = subject_or_placeholder(&c.subject);
         let refs = order_refs(&c.refs);
         let (shown, hidden) = collapse_refs(&refs, 3);
+        // `.badge.git-ref` and its kinds (`.git-ref-head` .. `.git-ref-other`).
+        let pal = crate::theme::palette(cx);
         let badges = shown.iter().map(|r| {
+            let (fill, ink, edge) = if r.is_head {
+                (pal.cyan, pal.on_accent, pal.cyan)
+            } else {
+                match r.kind {
+                    GitRefKind::Head => (pal.amber, pal.on_accent, pal.amber),
+                    GitRefKind::Branch => (pal.surface_raised, pal.cyan, pal.cyan_dim),
+                    GitRefKind::Remote => (pal.violet_dim, pal.violet, pal.violet_edge),
+                    GitRefKind::Tag => (
+                        pal.amber.opacity(0.12),
+                        pal.amber,
+                        gpui::transparent_black(),
+                    ),
+                    GitRefKind::Other => (pal.surface, pal.muted, gpui::transparent_black()),
+                }
+            };
             div()
                 .flex_none()
-                .px_1()
-                .rounded(theme.radius)
+                .px(px(6.))
+                .rounded(crate::theme::tokens::RADIUS_PILL)
                 .border_1()
-                .border_color(if r.is_head {
-                    theme.primary
-                } else {
-                    theme.border
-                })
-                .text_xs()
+                .border_color(edge)
+                .bg(fill)
+                .text_color(ink)
+                .text_size(px(11.2))
                 .child(ref_text(r))
         });
         let commit = c.clone();
@@ -1403,8 +1431,12 @@ fn commit_list(
             .items_center()
             .gap_2()
             .pr_2()
-            .when(picked, |d| crate::theme::selected_row(d, cx))
-            .hover(|s| s.bg(theme.list_active))
+            // `button.git-commit-row`: hover `--surface-hover`, selected
+            // `--surface-raised` with a 1px `--cyan` ring and a 10px glow.
+            .when(picked, |d| {
+                d.bg(raised).shadow(vec![ring.clone(), glow.clone()])
+            })
+            .hover(move |s| s.bg(pal.surface_hover))
             .cursor_pointer()
             .on_click(move |_, window, cx| pick(window, cx))
             .child(graph_cell(row, cx))
@@ -1425,22 +1457,34 @@ fn commit_list(
                     .when(empty, |d| d.text_color(muted))
                     .child(subject),
             )
+            // `.git-commit-author` / `.git-sha` / `.git-commit-date`: mono
+            // .75rem, the hash in `--cyan`.
             .child(
                 div()
                     .flex_none()
-                    .max_w(px(90.))
+                    .max_w(px(112.))
                     .truncate()
+                    .font_family(crate::theme::tokens::FONT_MONO)
+                    .text_size(px(12.))
                     .text_color(muted)
                     .child(c.author.clone()),
             )
             .child(
                 div()
                     .flex_none()
-                    .font_family(theme.mono_font_family.clone())
-                    .text_color(muted)
+                    .font_family(crate::theme::tokens::FONT_MONO)
+                    .text_size(px(12.))
+                    .text_color(pal.cyan)
                     .child(c.short_hash.clone()),
             )
-            .child(div().flex_none().text_color(muted).child(when));
+            .child(
+                div()
+                    .flex_none()
+                    .font_family(crate::theme::tokens::FONT_MONO)
+                    .text_size(px(12.))
+                    .text_color(muted)
+                    .child(when),
+            );
         list = list.child(el);
     }
     if l.has_more {
@@ -1485,6 +1529,9 @@ fn detail_pane(
     let d = h.detail.as_ref().filter(|d| d.hash == c.hash);
     let detail = d.and_then(|d| d.detail.as_ref());
     let (subject, empty) = subject_or_placeholder(&c.subject);
+    // `.git-commit-detail`: a `--surface` card, `--border`, `--r-md`, .5rem
+    // .75rem padding.
+    let pal = crate::theme::palette(cx);
     let mut col = tagged("git-history-detail".to_string(), "Commit details")
         .role(Role::Group)
         .flex_none()
@@ -1493,6 +1540,12 @@ fn detail_pane(
         .flex()
         .flex_col()
         .gap_1()
+        .bg(pal.surface)
+        .border_1()
+        .border_color(pal.border)
+        .rounded(crate::theme::tokens::RADIUS_MD)
+        .px(px(12.))
+        .py(px(8.))
         .child(div().flex().child(super::button(
             "git-history-back".into(),
             "Back to commits".into(),
@@ -1655,6 +1708,10 @@ fn file_row(
         Some('D') => theme.danger,
         _ => theme.warning,
     };
+    let pal = crate::theme::palette(cx);
+    let (cyan, hover) = (pal.cyan, pal.surface_hover);
+    let mut glow = gpui::BoxShadow::new(px(0.), px(0.), pal.cyan_dim);
+    glow.blur_radius = px(10.);
     let path = f.path.clone();
     let pick = handler(main, {
         let path = path.clone();
@@ -1672,9 +1729,15 @@ fn file_row(
     .flex()
     .items_center()
     .gap_2()
-    .pl_2()
-    .when(picked, |d| d.bg(theme.list_active))
-    .hover(|s| s.bg(theme.list_active))
+    // `button.git-file-row`: .25rem .4rem, a transparent 1px border that turns
+    // `--cyan` with a 10px glow when picked; `.git-file-path` mono `--text-h`;
+    // `.git-file-stat` mono .75rem, `--green` added and `--red` removed.
+    .px(px(6.4))
+    .py(px(4.))
+    .border_1()
+    .border_color(gpui::transparent_black())
+    .when(picked, move |d| d.border_color(cyan).shadow(vec![glow]))
+    .hover(move |s| s.bg(hover))
     .cursor_pointer()
     .on_click(move |_, window, cx| pick(window, cx))
     .child(
@@ -1684,11 +1747,25 @@ fn file_row(
             .text_color(tone)
             .child(f.status.clone()),
     )
-    .child(div().flex_1().min_w(px(0.)).truncate().child(name))
+    .child(
+        div()
+            .flex_1()
+            .min_w(px(0.))
+            .truncate()
+            .font_family(crate::theme::tokens::FONT_MONO)
+            .text_color(pal.text_h)
+            .child(name),
+    )
     .child(
         div()
             .flex_none()
-            .text_color(theme.muted_foreground)
+            .font_family(crate::theme::tokens::FONT_MONO)
+            .text_size(px(12.))
+            .text_color(match (f.added, f.deleted) {
+                (Some(_), Some(0)) => pal.green,
+                (Some(0), Some(_)) => pal.red,
+                _ => theme.muted_foreground,
+            })
             .child(stat),
     )
     .child(super::button(
