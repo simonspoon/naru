@@ -20,11 +20,13 @@
 //! local time; the elapsed clock of a running run is computed on each draw, not
 //! ticked.
 
-use crate::library::{act, group};
+use crate::library::{META, act, card, group};
 use crate::panels::tagged;
-use crate::prefs::{button, error_label, label, line_input, muted, switch, textarea};
+use crate::prefs::{
+    button, code_text, error_label, heading_h, label, line_input, muted, switch, textarea,
+};
 use crate::serve::Serve;
-use crate::{Main, route};
+use crate::{Main, route, theme};
 use futures::StreamExt;
 use futures::channel::mpsc;
 use gpui::prelude::FluentBuilder as _;
@@ -520,6 +522,16 @@ pub fn cwd_for(script: &Script, projects: &[Project]) -> String {
             .find(|p| p.id == id)
             .and_then(|p| p.local_path.clone())
             .unwrap_or_else(|| format!("project {id} (no folder)")),
+    }
+}
+
+/// The workspace folder with the home directory written `~`, as the web's
+/// intro writes `~/.mesa/workspace`.
+fn workspace_shown() -> String {
+    let dir = naru::core::config::workspace_dir();
+    match std::env::var_os("HOME").and_then(|h| dir.strip_prefix(h).ok().map(|r| r.to_owned())) {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => dir.display().to_string(),
     }
 }
 
@@ -1259,7 +1271,8 @@ fn list_page(main: &WeakEntity<Main>, state: &Main, cx: &App) -> AnyElement {
     let s = &state.scripts;
     let projects = state.project_list();
     let theme = cx.theme();
-    let (border, muted_color) = (theme.border, theme.muted_foreground);
+    let muted_color = theme.muted_foreground;
+    let cyan = theme::palette(cx).cyan;
     let now = now_secs();
     let new_form = s
         .form
@@ -1335,27 +1348,27 @@ fn list_page(main: &WeakEntity<Main>, state: &Main, cx: &App) -> AnyElement {
                         }))
                         .into_any_element()
                 };
-                group(&base, &script.name)
-                    .p_2()
+                card(group(&base, &script.name), cx)
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .rounded(theme.radius)
-                    .border_1()
-                    .border_color(border)
                     .child(
                         div()
                             .flex()
                             .flex_wrap()
                             .items_center()
                             .gap_2()
-                            .child(label(&format!("{base}-name"), script.name.clone()).text_lg())
+                            .child(
+                                label(&format!("{base}-name"), script.name.clone())
+                                    .text_color(cyan),
+                            )
                             .children(active_run(&s.runs, id).map(|_| {
                                 label(&format!("{base}-running"), "● running".into())
                                     .text_color(theme.success)
                             }))
                             .child(
                                 label(&format!("{base}-meta"), format!("{where_}{args}"))
+                                    .text_size(META)
                                     .text_color(muted_color),
                             ),
                     )
@@ -1370,6 +1383,7 @@ fn list_page(main: &WeakEntity<Main>, state: &Main, cx: &App) -> AnyElement {
                             &format!("{base}-cwd"),
                             format!("runs in {}", cwd_for(script, projects)),
                         )
+                        .text_size(META)
                         .text_color(muted_color),
                     )
                     .child(
@@ -1412,15 +1426,24 @@ fn list_page(main: &WeakEntity<Main>, state: &Main, cx: &App) -> AnyElement {
         .flex()
         .flex_col()
         .gap_2()
-        .child(div().text_color(muted_color).child(
-            "Shell scripts you author here and run from a generated form. A script bound to a \
-             project runs in that project's folder, an unbound one in the workspace.",
-        ))
+        .child(heading_h("Scripts", cx))
+        .child(div().text_color(muted_color).child(code_text(
+            &format!(
+                "Shell scripts you author here and run from a generated form. Each declares \
+                 its own arguments; a script bound to a project runs in that project's \
+                 folder, an unbound one in `{}`.",
+                workspace_shown()
+            ),
+            muted_color,
+            cx,
+        )))
         .child(
-            button("scripts-new".to_string(), "+ new script", false, true, cx)
-                .on_click(act(main, |m, window, cx| {
-                    m.open_script_form(None, window, cx)
-                })),
+            div().flex().child(
+                button("scripts-new".to_string(), "+ new script", false, true, cx)
+                    .on_click(act(main, |m, window, cx| {
+                        m.open_script_form(None, window, cx)
+                    })),
+            ),
         )
         .when_some(s.error().map(String::from), |d, e| {
             d.child(error_label("scripts-error", e, cx))

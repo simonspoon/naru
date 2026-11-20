@@ -22,8 +22,8 @@
 
 use crate::board::describe;
 use crate::panels::tagged;
-use crate::prefs::{button, error_label, label, line_input, muted, textarea};
-use crate::{Main, route};
+use crate::prefs::{button, code_text, error_label, label, line_input, muted, textarea};
+use crate::{Main, route, theme};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, InteractiveElement,
@@ -1179,33 +1179,15 @@ pub(crate) fn group(id: &str, aria: &str) -> gpui::Stateful<Div> {
 /// The Library screen, or `None` on any other.
 pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElement> {
     let at = route::library_route(&state.screen())?;
-    let theme = cx.theme();
-    let (border, accent, hot) = (theme.border, theme.primary, theme.list_active);
     let tabs = route::LIBRARY_TABS.iter().map(|&(t, text)| {
         let on = t == at.tab;
-        let aria = if on {
-            format!("{text} (selected)")
-        } else {
-            text.to_string()
-        };
         let main = main.clone();
-        tagged(format!("library-tab-{t}"), aria)
-            .px_2()
-            .h(px(26.))
-            .flex()
-            .items_center()
-            .rounded(theme.radius)
-            .border_1()
-            .border_color(if on { accent } else { border })
-            .when(on, |d| d.bg(hot))
-            .hover(move |s| s.bg(hot))
-            .on_click(move |_, window, cx| {
-                if !on || at.run.is_some() {
-                    let to = route::library_tab_route(t);
-                    main.update(cx, |m, cx| m.open(to, window, cx)).ok();
-                }
-            })
-            .child(text)
+        crate::cc::tab(format!("library-tab-{t}"), text, on, cx).on_click(move |_, window, cx| {
+            if !on || at.run.is_some() {
+                let to = route::library_tab_route(t);
+                main.update(cx, |m, cx| m.open(to, window, cx)).ok();
+            }
+        })
     });
     let body = match at.tab {
         "claude-code" => items_tab(main, state, cx),
@@ -1300,7 +1282,8 @@ fn items_tab(main: &WeakEntity<Main>, state: &Main, cx: &App) -> AnyElement {
                                 &format!("library-group-{}", kind.as_str()),
                                 kind_label(kind).to_string(),
                             )
-                            .text_lg(),
+                            .text_size(theme::tokens::TEXT_SM)
+                            .text_color(muted_color),
                         )
                         .children(rows)
                 })
@@ -1308,7 +1291,7 @@ fn items_tab(main: &WeakEntity<Main>, state: &Main, cx: &App) -> AnyElement {
             div()
                 .flex()
                 .flex_col()
-                .gap_3()
+                .gap(theme::tokens::SPACE_1)
                 .children(groups)
                 .into_any_element()
         }
@@ -1317,10 +1300,14 @@ fn items_tab(main: &WeakEntity<Main>, state: &Main, cx: &App) -> AnyElement {
         .flex()
         .flex_col()
         .gap_2()
-        .child(div().text_color(muted_color).child(
+        .child(div().text_color(muted_color).child(code_text(
             "Agents, skills, hooks, prompts and CLAUDE.md files, stored here and synced \
-                 against your .claude directory file by file. Naru never merges automatically.",
-        ))
+             against your `.claude` directory file by file. Naru never merges automatically \
+             — a sync always shows both sides and asks you to pick. A prompt is reachable \
+             from a hook template as `{prompt:<name>}`, and can also be a slash command.",
+            muted_color,
+            cx,
+        )))
         .child(toolbar)
         .when_some(l.error().map(String::from), |d, e| {
             d.child(error_label("library-error", e, cx))
@@ -1329,6 +1316,53 @@ fn items_tab(main: &WeakEntity<Main>, state: &Main, cx: &App) -> AnyElement {
         .children(new_form)
         .child(list)
         .into_any_element()
+}
+
+/// `.75rem`, the web's `.library-meta` / `.script-meta`.
+pub(crate) const META: gpui::Pixels = px(12.);
+
+/// A `.card-list li`: a borderless `--surface` fill, `--r-md`, `.5rem .75rem`
+/// padding; hover draws `--border-bright` and a 10px cyan .1 glow.
+pub(crate) fn card(el: gpui::Stateful<Div>, cx: &App) -> gpui::Stateful<Div> {
+    let p = theme::palette(cx);
+    let (bright, glow) = (p.border_bright, p.cyan.opacity(0.1));
+    let mut shadow = gpui::BoxShadow::new(px(0.), px(0.), glow);
+    shadow.blur_radius = px(10.);
+    crate::cc::filled(el, p.surface)
+        .px(theme::tokens::SPACE_0_75)
+        .py(theme::tokens::SPACE_0_5)
+        .hover(move |s| s.border_color(bright).shadow(vec![shadow.clone()]))
+}
+
+/// `.library-badge`'s shape: .65rem on a pill, `.05rem .35rem`, a transparent
+/// border; the caller colours it.
+fn pill<E: Styled>(el: E) -> E {
+    el.px(px(5.6))
+        .py(px(0.8))
+        .rounded(theme::tokens::RADIUS_PILL)
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .text_size(px(10.4))
+        .line_height(gpui::relative(1.3))
+}
+
+/// An agent's model pill colour (`modelPill`'s family): opus `--violet`,
+/// sonnet `--cyan`, haiku `--green`, fable `--magenta`, none `--muted`, any
+/// other value the plain badge's `--amber`.
+fn model_color(body: &str, p: &theme::Palette) -> gpui::Hsla {
+    let Some(model) = agent_model(body) else {
+        return p.muted;
+    };
+    let lower = model.to_lowercase();
+    [
+        ("opus", p.violet),
+        ("sonnet", p.cyan),
+        ("haiku", p.green),
+        ("fable", p.magenta),
+    ]
+    .into_iter()
+    .find(|(f, _)| lower.contains(f))
+    .map_or(p.amber, |(_, c)| c)
 }
 
 /// One list row: the head (name, scope, path, badges), the actions and
@@ -1343,11 +1377,11 @@ fn row(
 ) -> AnyElement {
     let l = &state.library;
     let theme = cx.theme();
-    let (border, muted_color) = (theme.border, theme.muted_foreground);
+    let muted_color = theme.muted_foreground;
     let (key, slug) = (item_key(item), slug(item));
     let id = format!("library-item-{slug}");
     let editing = l.form.as_ref().and_then(|f| f.editing.as_ref()) == Some(&key);
-    let mut meta = scope_label(item.scope).to_string();
+    let mut scope = scope_label(item.scope).to_string();
     if item.scope == LibraryScope::Project
         && let Some(pid) = item.project_id
     {
@@ -1355,11 +1389,12 @@ fn row(
             .iter()
             .find(|p| p.id == pid)
             .map_or_else(|| format!("project {pid}"), |p| p.name.clone());
-        meta.push_str(&format!(" · {name}"));
+        scope.push_str(&format!(" · {name}"));
     }
-    if let Some(path) = &item.path {
-        meta.push_str(&format!(" · {path}"));
-    }
+    let meta = match &item.path {
+        Some(path) => format!("{scope} · {path}"),
+        None => scope.clone(),
+    };
     let mut badges: Vec<(&str, String)> = Vec::new();
     if item.export_command {
         badges.push(("command", "slash command".to_string()));
@@ -1376,49 +1411,104 @@ fn row(
     if overrides {
         badges.push(("overrides", "overrides built-in".to_string()));
     }
+    let p = theme::palette(cx).clone();
+    // `.library-badge`; the one that asks for a decision is `.library-badge-alert`.
     let badges = badges.into_iter().map(|(k, text)| {
-        label(&format!("{id}-badge-{k}"), text.clone())
-            .px_1()
-            .rounded(theme.radius)
-            .border_1()
-            .border_color(border)
-            .text_color(muted_color)
+        let alert = k == "differs";
+        pill(label(&format!("{id}-badge-{k}"), text.clone()))
+            .flex_none()
+            .bg(p.surface_raised)
+            .text_color(if alert { p.red } else { p.amber })
+            .when(alert, |d| d.border_color(p.red))
     });
-    let head = div()
+    // `.library-meta`: .75rem on one line; the path (`.library-path`) takes only
+    // the room left over and gives way first.
+    let meta_el = tagged(format!("{id}-meta"), meta)
+        .role(Role::Label)
+        .flex_1()
+        .min_w(px(0.))
         .flex()
-        .flex_wrap()
-        .items_center()
-        .gap_2()
-        .child(label(&format!("{id}-name"), item.name.clone()).text_lg())
-        .child(label(&format!("{id}-meta"), meta).text_color(muted_color))
-        .when(item.kind == LibraryKind::Prompt, |d| {
-            let text = prompt_placeholder(&item.name);
-            d.child(label(&format!("{id}-placeholder"), text).text_color(muted_color))
-        })
-        .children(badges);
-    // Actions.
-    let mut actions = div().flex().flex_wrap().gap_1();
-    if item.kind == LibraryKind::Agent {
+        .gap_1()
+        .text_size(META)
+        .text_color(muted_color)
+        .child(div().flex_none().child(scope))
+        .children(item.path.clone().map(|path| {
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .truncate()
+                .child(format!("· {path}"))
+        }));
+    let model = (item.kind == LibraryKind::Agent).then(|| {
         let current = model_select_value(&item.body);
         let shown = if current.is_empty() {
-            "inherit"
+            "inherit".to_string()
         } else {
-            &current
+            current
         };
         let k = key.clone();
-        actions = actions.child(
-            button(
-                format!("{id}-model"),
-                &format!("model: {shown}"),
-                l.model_open.as_ref() == Some(&key),
-                l.model_busy.is_none(),
-                cx,
+        let open = l.model_open.as_ref() == Some(&key);
+        let aria = if open {
+            format!("model: {shown} (selected)")
+        } else {
+            format!("model: {shown}")
+        };
+        // `.library-model-badge`: the badge pill in its family's colour with a
+        // currentColor border on no fill, at the row's size
+        // (`select.library-model-badge` sets `font: inherit`).
+        let color = model_color(&item.body, &p);
+        let wash = p.button_hover;
+        pill(theme::button(
+            tagged(format!("{id}-model"), aria),
+            open,
+            l.model_busy.is_none(),
+            cx,
+        ))
+        .flex_none()
+        .text_size(theme::tokens::TEXT_BODY)
+        .font_weight(theme::tokens::WEIGHT_BODY)
+        .bg(gpui::transparent_black())
+        .text_color(color)
+        .border_color(color)
+        .when(open, |d| d.bg(wash))
+        .child(format!("{shown} ▾"))
+        .on_click(act(main, move |m, _, cx| {
+            m.toggle_model_picker(k.clone(), cx)
+        }))
+    });
+    let head = div()
+        .flex_1()
+        .min_w(px(0.))
+        .overflow_hidden()
+        .flex()
+        .items_center()
+        .gap(theme::tokens::SPACE_0_5)
+        .child(
+            label(&format!("{id}-name"), item.name.clone())
+                .flex_shrink(1.)
+                .min_w(px(0.))
+                .truncate()
+                .text_color(p.cyan),
+        )
+        .child(meta_el)
+        .when(item.kind == LibraryKind::Prompt, |d| {
+            let text = prompt_placeholder(&item.name);
+            d.child(
+                label(&format!("{id}-placeholder"), text)
+                    .flex_none()
+                    .font_family(theme::tokens::FONT_MONO)
+                    .text_size(META)
+                    .text_color(muted_color),
             )
-            .on_click(act(main, move |m, _, cx| {
-                m.toggle_model_picker(k.clone(), cx)
-            })),
-        );
-    }
+        })
+        .children(model)
+        .children(badges);
+    // Actions (`.library-actions`): right-aligned on the same line, never cut.
+    let mut actions = div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(theme::tokens::SPACE_0_5);
     {
         let k = key.clone();
         actions = actions.child(
@@ -1512,16 +1602,19 @@ fn row(
         .filter(|h| h.key == key)
         .map(|h| history_pane(main, h, cx));
     let edit_form = editing.then(|| form(main, state, cx));
-    group(&id, &item.name)
-        .p_2()
+    card(group(&id, &item.name), cx)
         .flex()
         .flex_col()
         .gap_1()
-        .rounded(theme.radius)
-        .border_1()
-        .border_color(border)
-        .child(head)
-        .child(actions)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(theme::tokens::SPACE_0_75)
+                .child(head)
+                .child(actions),
+        )
         .children(picker)
         .children(history)
         .children(edit_form)
