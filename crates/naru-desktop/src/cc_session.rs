@@ -20,6 +20,7 @@ use gpui::{
     relative, uniform_list,
 };
 use gpui_component::ActiveTheme;
+use gpui_component::chart::PieChart;
 use naru::core::cc;
 use naru::core::{
     CcGraphNode, CcGraphNodeKind, CcNodeText, CcSessionDetail, CcSessionGraph, CcSessionThreadStat,
@@ -1047,20 +1048,8 @@ impl Main {
 
 // ---- rendering ----
 
-fn panel(title: &str, theme: &gpui_component::Theme) -> gpui::Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .p_2()
-        .rounded(theme.radius)
-        .border_1()
-        .border_color(theme.border)
-        .child(
-            div()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(title.to_string()),
-        )
+fn panel(title: &str, cx: &App) -> gpui::Div {
+    crate::cc::panel(title, cx)
 }
 
 /// A table cell: its text and its share of the row.
@@ -1090,7 +1079,7 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
     let view = &state.cc_session;
     let id = view.open.as_deref()?;
     let theme = cx.theme();
-    let (accent, border) = (theme.primary, theme.border);
+    let p = crate::theme::palette(cx).clone();
     let short = id.split('-').next().unwrap_or(id);
     let project = view
         .detail
@@ -1105,50 +1094,100 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
     let refresh = main.clone();
     let toggle = |mode: Mode, name: &str, label: &str| {
         let main = main.clone();
-        let on = view.mode == mode;
-        tagged(format!("cc-session-view-{name}"), label.to_string())
-            .px_2()
-            .h(px(24.))
-            .flex()
-            .items_center()
-            .rounded(theme.radius)
-            .border_1()
-            .border_color(if on { accent } else { border })
-            .when(on, |d| d.bg(theme.list_active))
-            .hover(|s| s.bg(theme.list_active))
-            .on_click(move |_, window, cx| {
-                main.update(cx, |m, cx| m.set_cc_mode(mode, window, cx))
-                    .ok();
-            })
-            .child(label.to_string())
+        crate::cc::tab(
+            format!("cc-session-view-{name}"),
+            label,
+            view.mode == mode,
+            cx,
+        )
+        .on_click(move |_, window, cx| {
+            main.update(cx, |m, cx| m.set_cc_mode(mode, window, cx))
+                .ok();
+        })
     };
+    // `.cc-graph-meta`: the project as a magenta badge, the branch in mono
+    // green, the clock span.
+    let detail = view.detail.as_ref();
+    let span = detail.and_then(|d| {
+        let clock = |t: &Option<String>| ts_ms(t.as_deref()).map(clock_label);
+        Some(format!("{} → {}", clock(&d.start)?, clock(&d.end)?))
+    });
+    let meta = div()
+        .flex()
+        .flex_wrap()
+        .items_baseline()
+        .gap_x(px(12.8))
+        .text_size(px(12.5))
+        .text_color(p.muted)
+        .when_some(project.clone(), |d, name| {
+            d.child(
+                div()
+                    .px(px(4.8))
+                    .rounded(crate::theme::tokens::RADIUS_SM)
+                    .bg(p.surface_raised)
+                    .text_size(px(9.9))
+                    .text_color(p.magenta)
+                    .child(name),
+            )
+        })
+        .when_some(detail.and_then(|d| d.git_branch.clone()), |d, b| {
+            d.child(
+                div()
+                    .font_family(crate::theme::tokens::FONT_MONO)
+                    .text_color(p.green)
+                    .child(b),
+            )
+        })
+        .when_some(span, |d, span| d.child(span));
     let header = div()
         .flex()
-        .items_center()
-        .gap_2()
+        .flex_col()
+        .gap(px(4.))
         .child(
-            button("cc-session-back".to_string(), "← Back", cx).on_click(move |_, window, cx| {
-                back.update(cx, |m, cx| m.close_cc_session(window, cx)).ok();
-            }),
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    tagged("cc-session-back".to_string(), "← Sessions")
+                        .cursor_pointer()
+                        .text_size(px(12.8))
+                        .text_color(p.cyan)
+                        .hover(|s| s.underline())
+                        .on_click(move |_, window, cx| {
+                            back.update(cx, |m, cx| m.close_cc_session(window, cx)).ok();
+                        })
+                        .child("← Sessions"),
+                )
+                .child(div().flex().gap(px(6.4)).children([
+                    toggle(Mode::Detail, "detail", "Detail"),
+                    toggle(Mode::Timeline, "timeline", "Timeline"),
+                ]))
+                .child(
+                    button("cc-session-refresh".to_string(), "Refresh", cx).on_click(
+                        move |_, window, cx| {
+                            refresh
+                                .update(cx, |m, cx| m.load_cc_session(window, cx))
+                                .ok();
+                        },
+                    ),
+                ),
         )
         .child(
-            tagged("cc-session-title".to_string(), title.clone())
-                .role(Role::Label)
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(title),
-        )
-        .child(div().flex().gap_1().children([
-            toggle(Mode::Detail, "detail", "Detail"),
-            toggle(Mode::Timeline, "timeline", "Timeline"),
-        ]))
-        .child(
-            button("cc-session-refresh".to_string(), "Refresh", cx).on_click(
-                move |_, window, cx| {
-                    refresh
-                        .update(cx, |m, cx| m.load_cc_session(window, cx))
-                        .ok();
-                },
-            ),
+            div()
+                .flex()
+                .flex_wrap()
+                .items_baseline()
+                .gap_x(px(12.8))
+                .child(
+                    tagged("cc-session-title".to_string(), title.clone())
+                        .role(Role::Label)
+                        .text_size(px(17.6))
+                        .font_weight(crate::theme::tokens::WEIGHT_HEADING)
+                        .text_color(p.text_h)
+                        .child(format!("Session {short}")),
+                )
+                .child(meta),
         );
     let body = match view.mode {
         Mode::Detail => match &view.detail {
@@ -1185,29 +1224,31 @@ fn detail_body(main: &WeakEntity<Main>, state: &Main, d: &CcSessionDetail, cx: &
     let muted = theme.muted_foreground;
 
     let kpi_cards = kpis(d).into_iter().map(|k| {
-        tagged(format!("cc-session-kpi-{}", k.name), k.label.clone())
-            .role(Role::Label)
-            .p_2()
-            .min_w(px(120.))
-            .rounded(theme.radius)
-            .border_1()
-            .border_color(theme.border)
-            .flex()
-            .flex_col()
-            .child(div().text_color(muted).child(k.title))
-            .child(
-                div()
-                    .text_lg()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(k.value),
-            )
-            .child(div().text_color(muted).child(k.sub))
+        crate::cc::kpi_card(
+            tagged(format!("cc-session-kpi-{}", k.name), k.label.clone()).role(Role::Label),
+            k.value,
+            k.title.to_string(),
+            k.sub,
+            cx,
+        )
+        .min_w(px(120.))
     });
 
-    // Token composition: one proportional bar and its legend.
-    let slices = token_slices(&d.tokens);
-    let total: i64 = slices.iter().map(|s| s.1).sum();
-    let composition = panel("Token composition", theme).map(|p| {
+    // Token composition: a donut beside its legend, in the web's `TOK` colours.
+    let pal = crate::theme::palette(cx).clone();
+    let slices: Vec<(&'static str, i64, Hsla)> = token_slices(&d.tokens)
+        .into_iter()
+        .map(|(label, v, _)| {
+            let color = match label {
+                "input" => pal.cyan,
+                "output" => pal.magenta,
+                "cache read" => pal.green,
+                _ => pal.amber,
+            };
+            (label, v, color)
+        })
+        .collect();
+    let composition = panel("Token composition", cx).map(|p| {
         if slices.is_empty() {
             return p.child(
                 div()
@@ -1215,26 +1256,42 @@ fn detail_body(main: &WeakEntity<Main>, state: &Main, d: &CcSessionDetail, cx: &
                     .child("This session recorded no token usage."),
             );
         }
-        let bar = div()
-            .flex()
-            .h(px(14.))
-            .rounded(theme.radius)
-            .overflow_hidden()
-            .children(
-                slices
-                    .iter()
-                    .map(|(_, v, c)| div().h_full().w(relative(*v as f32 / total as f32)).bg(*c)),
-            );
+        let donut = div().size(px(120.)).flex_none().child(
+            PieChart::new(slices.clone())
+                .id("cc-session-token-pie")
+                .value(|s: &(&'static str, i64, Hsla)| s.1 as f32)
+                .color(|s: &(&'static str, i64, Hsla)| s.2)
+                .inner_radius_ratio(0.6)
+                .outer_radius(54.)
+                .appear(false)
+                .interactive(false),
+        );
         let legend = slices.iter().map(|(label, v, c)| {
             div()
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(div().size(px(8.)).bg(*c))
+                .child(div().size(px(11.)).flex_none().rounded(px(2.)).bg(*c))
                 .child(div().w(px(90.)).child(label.to_string()))
                 .child(div().child(fmt_tok(*v)))
         });
-        p.child(bar).children(legend)
+        p.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_4()
+                .child(donut)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(180.))
+                        .text_size(px(12.8))
+                        .flex()
+                        .flex_col()
+                        .children(legend),
+                ),
+        )
     });
 
     // Activity: two series, never one shared scale.
@@ -1254,7 +1311,7 @@ fn detail_body(main: &WeakEntity<Main>, state: &Main, d: &CcSessionDetail, cx: &
                 }),
             ))
     };
-    let activity = panel("Activity", theme)
+    let activity = panel("Activity", cx)
         .child(div().text_color(muted).child(if d.activity.len() == 1 {
             "The session has no measurable span — one bucket holds everything.".to_string()
         } else {
@@ -1281,7 +1338,7 @@ fn detail_body(main: &WeakEntity<Main>, state: &Main, d: &CcSessionDetail, cx: &
 
     let tools = top_tools(&d.tools, TOP_TOOLS);
     let max_calls = tools.iter().map(|t| t.calls).max().unwrap_or(0).max(1) as f32;
-    let tools_panel = panel("Top tools", theme).map(|p| {
+    let tools_panel = panel("Top tools", cx).map(|p| {
         if tools.is_empty() {
             return p.child(
                 div()
@@ -1318,7 +1375,7 @@ fn detail_body(main: &WeakEntity<Main>, state: &Main, d: &CcSessionDetail, cx: &
     });
 
     let skills = (!d.skills.is_empty()).then(|| {
-        panel("Skills", theme)
+        panel("Skills", cx)
             .child(table_row(
                 vec![cell("Skill", 1.), cell("Calls", 1.)],
                 Some(muted),
@@ -1331,7 +1388,7 @@ fn detail_body(main: &WeakEntity<Main>, state: &Main, d: &CcSessionDetail, cx: &
             }))
     });
 
-    let models = panel("Models", theme)
+    let models = panel("Models", cx)
         .child(table_row(
             vec![
                 cell("Model", 2.),
@@ -1362,7 +1419,7 @@ fn detail_body(main: &WeakEntity<Main>, state: &Main, d: &CcSessionDetail, cx: &
 
     let mut threads: Vec<&CcSessionThreadStat> = vec![&d.main];
     threads.extend(d.agents.iter());
-    let threads_panel = panel("Threads", theme)
+    let threads_panel = panel("Threads", cx)
         .child(div().text_color(muted).child(if d.agents.is_empty() {
             "This session ran no subagents — everything below is the main thread."
         } else {
@@ -1427,7 +1484,7 @@ fn detail_body(main: &WeakEntity<Main>, state: &Main, d: &CcSessionDetail, cx: &
         ]))
         .child(timeline_by_agent(d, cx))
         .when(d.live_session_id.is_some(), |c| {
-            c.child(panel("Whiteboards", theme).child(div().text_color(muted).child(format!(
+            c.child(panel("Whiteboards", cx).child(div().text_color(muted).child(format!(
                 "Live session #{} drove this session; its whiteboard history is not shown in the desktop app (the Live screen shows the current board).",
                 d.live_session_id.unwrap_or_default()
             ))))
@@ -1451,8 +1508,21 @@ fn details_panel(
         div()
             .flex()
             .gap_2()
-            .child(div().w(px(110.)).text_color(muted).child(k.to_string()))
-            .child(div().flex_1().min_w(px(0.)).child(v))
+            .child(
+                div()
+                    .w(px(110.))
+                    .text_size(px(11.5))
+                    .text_color(muted)
+                    .child(k.to_string()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .text_size(px(13.1))
+                    .text_color(crate::theme::palette(cx).text_h)
+                    .child(v),
+            )
     };
     let current = match d.assigned_project_id {
         None => "auto (cwd)".to_string(),
@@ -1510,14 +1580,20 @@ fn details_panel(
                     })),
             )
         });
-    panel("Details", theme)
+    panel("Details", cx)
         .child(line("Session id", d.session_id.clone()))
         .child(line("Working dir", d.cwd.clone().unwrap_or("—".into())))
         .child(
             div()
                 .flex()
                 .gap_2()
-                .child(div().w(px(110.)).text_color(muted).child("Project"))
+                .child(
+                    div()
+                        .w(px(110.))
+                        .text_size(px(11.5))
+                        .text_color(muted)
+                        .child("Project"),
+                )
                 .child(select),
         )
         .child(line("Branch", d.git_branch.clone().unwrap_or("—".into())))
@@ -1544,7 +1620,7 @@ fn timeline_by_agent(d: &CcSessionDetail, cx: &App) -> AnyElement {
     let muted = theme.muted_foreground;
     let threads = timeline_threads(d);
     let span = span_of(&threads);
-    let mut p = panel("Timeline by agent", theme).child(
+    let mut p = panel("Timeline by agent", cx).child(
         tagged(
             "cc-session-gantt-hint".to_string(),
             timeline_hint(&threads, d.duration_minutes),

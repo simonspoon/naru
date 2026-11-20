@@ -19,9 +19,9 @@ use crate::panels::tagged;
 use crate::theme;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Div, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Role, Stateful, StatefulInteractiveElement, Styled, WeakEntity, Window, div, px,
-    relative, rgb,
+    AnyElement, App, AppContext as _, BoxShadow, Context, Div, Hsla, InteractiveElement,
+    IntoElement, ParentElement, Role, Stateful, StatefulInteractiveElement, Styled, WeakEntity,
+    Window, div, px, relative, rgb,
 };
 use gpui_component::ActiveTheme;
 use gpui_component::chart::PieChart;
@@ -1030,26 +1030,143 @@ impl Main {
 
 // ---- render ----
 
-fn chip(id: String, label: &str, on: bool, cx: &App) -> Stateful<Div> {
+/// A glow: the `box-shadow: 0 0 <blur> <color>` the web's active tab and live
+/// dot carry.
+fn glow(color: Hsla, blur: f32) -> BoxShadow {
+    let mut s = BoxShadow::new(px(0.), px(0.), color);
+    s.blur_radius = px(blur);
+    s
+}
+
+/// A filled box with a transparent 1px border: the `--r-md` corners of the
+/// web's `.cc-panel` / `.cc-kpi` / `.cc-live-card`, which never draw outlines.
+pub(crate) fn filled<E: Styled>(el: E, fill: Hsla) -> E {
+    el.bg(fill)
+        .border_1()
+        .border_color(Hsla::transparent_black())
+        .rounded(theme::tokens::RADIUS_MD)
+}
+
+/// A tab (`.tabs button`): muted text on the `--border` edge; the active one is
+/// `--cyan` text and edge with an 8px `--cyan-dim` glow.
+pub(crate) fn tab(id: String, label: &str, on: bool, cx: &App) -> Stateful<Div> {
+    let p = theme::palette(cx);
     let aria = if on {
         format!("{label} (selected)")
     } else {
         label.to_string()
     };
-    theme::button(tagged(id, aria), on, true, cx).child(label.to_string())
+    let (text, edge, glow_on) = if on {
+        (p.cyan, p.cyan, vec![glow(p.cyan_dim, 8.)])
+    } else {
+        (p.muted, p.border, Vec::new())
+    };
+    theme::button(tagged(id, aria), false, true, cx)
+        .text_color(text)
+        .border_color(edge)
+        .when(on, move |e| e.shadow(glow_on))
+        .child(label.to_string())
 }
 
-fn panel(title: &str, cx: &App) -> Div {
-    theme::surface(div(), cx)
-        .p_3()
+/// A segmented picker button (`.cc-window button`): the active one is filled
+/// `--cyan` with `--bg` text and a 10px glow.
+pub(crate) fn segment(id: String, label: &str, on: bool, cx: &App) -> Stateful<Div> {
+    let p = theme::palette(cx);
+    let aria = if on {
+        format!("{label} (selected)")
+    } else {
+        label.to_string()
+    };
+    let (cyan, bg, dim) = (p.cyan, p.bg, p.cyan_dim);
+    theme::button(tagged(id, aria), false, !on, cx)
+        .when(on, move |e| {
+            e.bg(cyan)
+                .text_color(bg)
+                .border_color(cyan)
+                .shadow(vec![glow(dim, 10.)])
+        })
+        .child(label.to_string())
+}
+
+/// A panel's `h2`.
+fn h2(title: &str) -> Div {
+    theme::h2_scale(div()).child(title.to_string())
+}
+
+/// A panel under a head of the caller's own (the Live Sessions dot and title).
+fn panel_with(head: impl IntoElement, cx: &App) -> Div {
+    filled(div(), theme::palette(cx).surface)
+        .px(px(17.6))
+        .pt(px(16.))
+        .pb(px(17.6))
         .flex()
         .flex_col()
         .gap_2()
+        .child(head)
+}
+
+/// `.cc-panel`: `--surface`, a transparent border, `--r-md`.
+pub(crate) fn panel(title: &str, cx: &App) -> Div {
+    panel_with(h2(title), cx)
+}
+
+/// A KPI tile (`.cc-kpi`): the value (1.5rem / 600 `--text-h`), then the
+/// `.72rem` `--cyan` label, then the `.75rem` `--muted` sub, on `--surface-raised`.
+pub(crate) fn kpi_card(
+    el: Stateful<Div>,
+    value: String,
+    label: String,
+    sub: String,
+    cx: &App,
+) -> Stateful<Div> {
+    let p = theme::palette(cx);
+    filled(el, p.surface_raised)
+        .px(px(14.4))
+        .py(px(11.2))
+        .flex()
+        .flex_col()
         .child(
             div()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(title.to_string()),
+                .text_size(theme::tokens::TEXT_H1)
+                .font_weight(theme::tokens::WEIGHT_HEADING)
+                .text_color(p.text_h)
+                .line_height(relative(1.1))
+                .child(value),
         )
+        .child(
+            div()
+                .mt(px(4.))
+                .text_size(px(11.5))
+                .text_color(p.cyan)
+                .child(label),
+        )
+        .child(
+            div()
+                .mt(px(2.4))
+                .text_size(theme::tokens::TEXT_XS)
+                .text_color(p.muted)
+                .child(sub),
+        )
+}
+
+/// The 9px round `.live-dot` with its glow.
+fn live_dot(color: Hsla) -> Div {
+    div()
+        .size(px(9.))
+        .flex_none()
+        .rounded_full()
+        .bg(color)
+        .shadow(vec![glow(color, 8.)])
+}
+
+/// An empty-state line: muted, `.8rem`, centred.
+fn empty_line(text: &str, cx: &App) -> Div {
+    div()
+        .w_full()
+        .text_center()
+        .text_size(px(12.8))
+        .text_color(theme::palette(cx).muted)
+        .child(text.to_string())
 }
 
 fn palette(cx: &App, slot: usize) -> Hsla {
@@ -1068,8 +1185,8 @@ fn palette(cx: &App, slot: usize) -> Hsla {
 
 fn swatch(color: Hsla) -> Div {
     div()
-        .w(px(10.))
-        .h(px(10.))
+        .w(px(11.))
+        .h(px(11.))
         .flex_none()
         .rounded(px(2.))
         .bg(color)
@@ -1099,10 +1216,12 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
 
     let windows = WINDOWS.iter().map(|&(id, label)| {
         let main = main.clone();
-        chip(format!("cc-window-{id}"), label, d.window == id, cx).on_click(move |_, window, cx| {
-            main.update(cx, |m, cx| m.dashboard_window(id, window, cx))
-                .ok();
-        })
+        segment(format!("cc-window-{id}"), label, d.window == id, cx).on_click(
+            move |_, window, cx| {
+                main.update(cx, |m, cx| m.dashboard_window(id, window, cx))
+                    .ok();
+            },
+        )
     });
     let refresh = {
         let main = main.clone();
@@ -1113,7 +1232,7 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
     };
     let tabs = TABS.iter().map(|&tab| {
         let main = main.clone();
-        chip(
+        self::tab(
             format!("cc-tab-{}", tab.id()),
             tab.label(),
             d.tab == tab,
@@ -1157,11 +1276,14 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
         .flex_col()
         .gap_3()
         .child(
+            // `.cc-head`: the timeframe picker on the right (the web has one
+            // `<select>`; VISUAL.md cc #3 says why these stay buttons).
             div()
                 .flex()
                 .flex_wrap()
                 .items_center()
-                .gap_1()
+                .justify_end()
+                .gap(px(6.4))
                 .children(windows)
                 .child(refresh),
         )
@@ -1203,8 +1325,12 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
     )
 }
 
-/// The KPIs, the live and subscription cards (`account_wide`: the global
-/// dashboard only), the models donut and the daily chart.
+/// The web's one-line intro over the overview (`CCDashboardView`'s `.muted`).
+const INTRO: &str = "Telemetry from Claude Code session transcripts. Costs are estimates from a static price table.";
+
+/// The intro, the live and subscription cards (`account_wide`: the global
+/// dashboard only), the KPI strip, the models donut and the daily chart: the
+/// web's order (`.cc-top` before `.cc-kpis`).
 fn overview(
     main: &WeakEntity<Main>,
     state: &Main,
@@ -1212,38 +1338,34 @@ fn overview(
     account_wide: bool,
     cx: &App,
 ) -> AnyElement {
-    let theme = cx.theme();
-    let muted = theme.muted_foreground;
+    let muted = theme::palette(cx).muted;
     let cards = kpis(&l.dash.overview).into_iter().map(|k| {
-        tagged(k.id.to_string(), k.raw.clone())
-            .role(Role::Group)
-            .flex_1()
-            .min_w(px(110.))
-            .p_3()
-            .rounded(theme.radius)
-            .border_1()
-            .border_color(theme.border)
-            .flex()
-            .flex_col()
-            .child(div().text_xl().child(k.value))
-            .child(div().text_sm().child(k.label))
-            .child(div().text_xs().text_color(muted).child(k.sub))
+        kpi_card(
+            tagged(k.id.to_string(), k.raw.clone()).role(Role::Group),
+            k.value,
+            k.label.to_string(),
+            k.sub,
+            cx,
+        )
+        .flex_1()
+        .min_w(px(160.))
     });
     div()
         .flex()
         .flex_col()
         .gap_3()
-        .child(div().flex().flex_wrap().gap_2().children(cards))
+        .child(div().text_color(muted).child(INTRO))
         .when(account_wide, |e| {
+            // `.cc-top`: Live 2fr, Subscription 1fr, one row height.
             e.child(
                 div()
                     .flex()
                     .gap_3()
-                    .items_start()
-                    .child(div().flex_1().child(live_card(main, state, cx)))
+                    .child(div().w(relative(2. / 3.)).child(live_card(main, state, cx)))
                     .child(div().flex_1().child(usage_card(state, cx))),
             )
         })
+        .child(div().flex().flex_wrap().gap_3().children(cards))
         .child(
             div()
                 .flex()
@@ -1280,46 +1402,58 @@ fn models_panel(dash: &CcDashboard, cx: &App) -> Div {
             .flex()
             .items_center()
             .gap_2()
+            .text_size(px(12.8))
             .child(swatch(palette(cx, s.slot)))
             .child(div().flex_1().truncate().child(s.label.clone()))
             .child(fmt_tok(s.value))
     });
-    let chart = if items.iter().any(|s| s.value > 0) {
-        div()
-            .w(px(140.))
-            .h(px(140.))
-            .flex_none()
-            .child(
-                PieChart::new(items)
-                    .id("cc-models-pie")
-                    .value(|s: &Slice| s.value as f32)
-                    .color(|s: &Slice| s.color)
-                    .inner_radius_ratio(0.6)
-                    .outer_radius(62.)
-                    .appear(false)
-                    .interactive(false),
-            )
-            .into_any_element()
-    } else {
-        div()
-            .text_color(cx.theme().muted_foreground)
-            .child("No usage.")
-            .into_any_element()
+    let donut = |items: Vec<Slice>| {
+        div().w(px(140.)).h(px(140.)).flex_none().child(
+            PieChart::new(items)
+                .id("cc-models-pie")
+                .value(|s: &Slice| s.value as f32)
+                .color(|s: &Slice| s.color)
+                .inner_radius_ratio(0.6)
+                .outer_radius(62.)
+                .appear(false)
+                .interactive(false),
+        )
     };
+    let empty = !items.iter().any(|s| s.value > 0);
+    // No usage: the web draws an empty ring, not a bare sentence.
+    let ring = vec![Slice {
+        value: 1,
+        color: theme::palette(cx).hairline,
+    }];
+    let chart = donut(if empty { ring } else { items });
     panel("Models", cx).w(px(380.)).flex_none().child(
-        div().flex().gap_3().items_center().child(chart).child(
-            div()
-                .flex_1()
-                .min_w(px(0.))
-                .flex()
-                .flex_col()
-                .children(legend),
-        ),
+        div()
+            .flex()
+            .gap_3()
+            .items_center()
+            .child(chart)
+            .child(if empty {
+                empty_line("No usage.", cx).flex_1().into_any_element()
+            } else {
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .flex()
+                    .flex_col()
+                    .children(legend)
+                    .into_any_element()
+            }),
     )
 }
 
 /// Half the chart's height: cache stacks up, input/output down.
 const HALF: f32 = 60.;
+
+/// Whether no day in the daily chart has any tokens (the chart is then an
+/// empty-state line, not a tall empty box).
+pub fn daily_is_empty(daily: &[naru::core::CcDayPoint]) -> bool {
+    daily_scales(daily) == (0, 0)
+}
 
 fn daily_panel(dash: &CcDashboard, cx: &App) -> Div {
     let muted = cx.theme().muted_foreground;
@@ -1332,6 +1466,12 @@ fn daily_panel(dash: &CcDashboard, cx: &App) -> Div {
             .child(swatch(palette(cx, slot)))
             .child(label)
     });
+    let legend = div().flex().gap_3().text_size(px(12.8)).children(legend);
+    if daily_is_empty(&dash.daily) {
+        return panel("Daily token usage", cx)
+            .child(legend)
+            .child(empty_line("No usage.", cx));
+    }
     let columns = dash.daily.iter().map(|day| {
         let t = &day.tokens;
         let up = bar_heights(&[t.cache_read, t.cache_creation], up_max, HALF);
@@ -1363,7 +1503,7 @@ fn daily_panel(dash: &CcDashboard, cx: &App) -> Div {
             )
     });
     panel("Daily token usage", cx)
-        .child(div().flex().gap_3().text_xs().children(legend))
+        .child(legend)
         .child(div().text_xs().text_color(muted).child(format!(
             "cache up to {} · in/out up to {}",
             fmt_tok(up_max),
@@ -1401,29 +1541,65 @@ fn sparkbars(values: &[i64], color: Hsla) -> Div {
     )
 }
 
+/// A live card's stat: the number as the web's `em` (`--text`, 600), then its
+/// unit.
+fn stat(n: String, unit: &str, cx: &App) -> Div {
+    let p = theme::palette(cx);
+    div()
+        .flex()
+        .gap(px(3.))
+        .child(
+            div()
+                .text_color(p.text)
+                .font_weight(theme::tokens::WEIGHT_HEADING)
+                .child(n),
+        )
+        .child(unit.to_string())
+}
+
 fn live_card(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Div {
-    let theme = cx.theme();
-    let (muted, green, yellow) = (theme.muted_foreground, theme.green, theme.yellow);
+    let p = theme::palette(cx).clone();
+    let muted = p.muted;
     let mins = state.dashboard.live_minutes;
     let toggles = [(15, "15m"), (60, "1h")].into_iter().map(|(m, label)| {
         let main = main.clone();
-        chip(format!("cc-live-{m}"), label, m == mins, cx).on_click(move |_, window, cx| {
+        segment(format!("cc-live-{m}"), label, m == mins, cx).on_click(move |_, window, cx| {
             main.update(cx, |s, cx| s.dashboard_live_minutes(m, window, cx))
                 .ok();
         })
     });
-    let mut card = panel("Live Sessions", cx).child(
+    let strong = |v: String, unit: &str| {
+        div()
+            .flex()
+            .gap(px(4.))
+            .child(div().text_color(p.text_h).child(v))
+            .child(unit.to_string())
+    };
+    // `.cc-live-head h2`: a green dot before the title.
+    let head = div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(live_dot(p.green))
+        .child(h2("Live Sessions"));
+    let mut card = panel_with(head, cx).h_full().child(
         div()
             .flex()
             .flex_wrap()
             .items_center()
-            .gap_2()
+            .gap(px(14.4))
+            .text_size(px(12.8))
+            .text_color(muted)
             .children(toggles)
             .when_some(state.dashboard.live.as_ref(), |d, l| {
-                d.child(format!("{} active", fmt_int(l.active_count)))
-                    .child(format!("{} live", fmt_int(l.live_count)))
-                    .child(format!("{}/min", fmt_tok(l.tokens_per_min.round() as i64)))
-                    .child(fmt_usd(l.est_cost_usd))
+                d.child(strong(fmt_int(l.active_count), "active"))
+                    .child(strong(fmt_int(l.live_count), "live"))
+                    .child(
+                        div()
+                            .text_color(p.text_h)
+                            .child(format!("{}/min", fmt_tok(l.tokens_per_min.round() as i64))),
+                    )
+                    .child(div().text_color(p.text_h).child(fmt_usd(l.est_cost_usd)))
             }),
     );
     card = card.child(div().text_xs().text_color(muted).child(format!(
@@ -1436,60 +1612,159 @@ fn live_card(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Div {
     )));
     match &state.dashboard.live {
         None => card.child(div().text_color(muted).child("Loading…")),
-        Some(l) if l.sessions.is_empty() => card.child(
+        Some(l) if l.sessions.is_empty() => {
+            card.child(empty_line("No sessions active in this window.", cx))
+        }
+        // `.cc-live-grid`: auto-fill, 280px minimum.
+        Some(l) => card.child(
             div()
-                .text_color(muted)
-                .child("No sessions active in this window."),
-        ),
-        Some(l) => card.children(l.sessions.iter().map(|s| {
-            let active = s.status == "active";
-            let project = s.project.clone().unwrap_or_else(|| "—".into());
-            let mut top = vec![project.clone()];
-            if let Some(b) = &s.git_branch {
-                top.push(b.clone());
-            }
-            if s.used_subagent {
-                top.push("subagent".into());
-            }
-            top.push(models_label(&s.models));
-            top.push(fmt_ago(s.idle_seconds));
-            let subs = s.subagents.iter().map(|sa| {
-                let mut parts = vec![sa.agent.clone().unwrap_or_else(|| "subagent".into())];
-                if let Some(skill) = &sa.skill {
-                    parts.push(format!("/{skill}"));
-                }
-                if !sa.models.is_empty() {
-                    parts.push(models_label(&sa.models));
-                }
-                parts.push(format!("{} tok", fmt_tok(sa.total_tokens)));
-                parts.push(fmt_ago(sa.idle_seconds));
-                div().text_xs().text_color(muted).child(parts.join(" · "))
-            });
-            tagged(format!("cc-live-session-{}", s.session_id), project)
-                .role(Role::Group)
-                .p_2()
-                .rounded(cx.theme().radius)
-                .border_1()
-                .border_color(cx.theme().border)
                 .flex()
-                .flex_col()
-                .gap_1()
-                .child(
-                    div()
+                .flex_wrap()
+                .gap_2()
+                .children(l.sessions.iter().map(|s| {
+                    let active = s.status == "active";
+                    let tint = if active { p.green } else { p.amber };
+                    let project = s.project.clone().unwrap_or_else(|| "—".into());
+                    let subs = s.subagents.iter().map(|sa| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.4))
+                            .pl(px(6.4))
+                            .text_size(px(11.2))
+                            .text_color(muted)
+                            .child(live_dot(p.green))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_color(p.text)
+                                    .font_weight(theme::tokens::WEIGHT_HEADING)
+                                    .child(sa.agent.clone().unwrap_or_else(|| "subagent".into())),
+                            )
+                            .when_some(sa.skill.clone(), |d, skill| {
+                                d.child(
+                                    div()
+                                        .flex_none()
+                                        .text_color(p.cyan)
+                                        .child(format!("/{skill}")),
+                                )
+                            })
+                            .child(div().flex_1().min_w(px(0.)).truncate().child(
+                                if sa.models.is_empty() {
+                                    String::new()
+                                } else {
+                                    models_label(&sa.models)
+                                },
+                            ))
+                            .child(format!("{} tok", fmt_tok(sa.total_tokens)))
+                            .child(fmt_ago(sa.idle_seconds))
+                    });
+                    let has_subs = !s.subagents.is_empty();
+                    // `.cc-live-card`: `--surface-raised`, no outline but a 2px left
+                    // border (`--green` active, `--amber` idle).
+                    tagged(format!("cc-live-session-{}", s.session_id), project.clone())
+                        .role(Role::Group)
+                        .flex_1()
+                        .min_w(px(280.))
+                        .bg(p.surface_raised)
+                        .border_l_2()
+                        .border_color(tint)
+                        .rounded(theme::tokens::RADIUS_MD)
+                        .px(px(12.))
+                        .pt(px(9.6))
+                        .pb(px(8.8))
                         .flex()
-                        .gap_2()
-                        .child(swatch(if active { green } else { yellow }))
-                        .child(top.join(" · ")),
-                )
-                .child(sparkbars(&s.spark, if active { green } else { yellow }))
-                .child(div().text_xs().child(format!(
-                    "{} msgs · {} tok · {}",
-                    fmt_int(s.messages),
-                    fmt_tok(s.total_tokens),
-                    fmt_usd(s.est_cost_usd)
-                )))
-                .children(subs)
-        })),
+                        .flex_col()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.4))
+                                .mb(px(7.2))
+                                .text_size(px(12.5))
+                                .child(live_dot(tint))
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .max_w(px(144.))
+                                        .truncate()
+                                        .font_weight(theme::tokens::WEIGHT_STRONG)
+                                        .text_color(p.text_h)
+                                        .child(project),
+                                )
+                                .when_some(s.git_branch.clone(), |d, b| {
+                                    d.child(
+                                        div()
+                                            .min_w(px(0.))
+                                            .truncate()
+                                            .text_size(px(11.5))
+                                            .text_color(p.cyan)
+                                            .child(b),
+                                    )
+                                })
+                                .when(s.used_subagent, |d| {
+                                    d.child(
+                                        div()
+                                            .flex_none()
+                                            .px(px(4.8))
+                                            .rounded(theme::tokens::RADIUS_SM)
+                                            .bg(p.surface_raised)
+                                            .text_size(px(9.9))
+                                            .text_color(p.magenta)
+                                            .child("subagent"),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .max_w(px(112.))
+                                        .truncate()
+                                        .text_size(px(11.5))
+                                        .text_color(muted)
+                                        .child(models_label(&s.models)),
+                                )
+                                .child(
+                                    div()
+                                        .ml_auto()
+                                        .flex_none()
+                                        .text_size(px(11.5))
+                                        .text_color(muted)
+                                        .child(fmt_ago(s.idle_seconds)),
+                                ),
+                        )
+                        .child(sparkbars(&s.spark, tint))
+                        .child(
+                            div()
+                                .flex()
+                                .gap(px(14.4))
+                                .mt(px(6.4))
+                                .text_size(px(11.8))
+                                .text_color(muted)
+                                .child(stat(fmt_int(s.messages), "msgs", cx))
+                                .child(stat(fmt_tok(s.total_tokens), "tok", cx))
+                                .child(
+                                    div()
+                                        .text_color(p.text)
+                                        .font_weight(theme::tokens::WEIGHT_HEADING)
+                                        .child(fmt_usd(s.est_cost_usd)),
+                                ),
+                        )
+                        .when(has_subs, |d| {
+                            d.child(
+                                div()
+                                    .mt(px(8.))
+                                    .pt(px(6.4))
+                                    .border_t_1()
+                                    .border_dashed()
+                                    .border_color(p.border)
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(3.2))
+                                    .children(subs),
+                            )
+                        })
+                })),
+        ),
     }
 }
 
@@ -1546,6 +1821,8 @@ fn usage_card(state: &Main, cx: &App) -> Div {
                 tagged("cc-usage-error".to_string(), e.clone())
                     .role(Role::Label)
                     .text_color(muted)
+                    .w_full()
+                    .min_w_0()
                     .child(format!("Usage unavailable — {e}")),
             );
             card
@@ -1602,13 +1879,10 @@ fn table<T>(
     click: Option<RowClick>,
     cx: &App,
 ) -> AnyElement {
-    let theme = cx.theme();
-    let (muted, border, hot) = (theme.muted_foreground, theme.border, theme.list_active);
+    let p = theme::palette(cx);
+    let (cyan, text_h, border, hot) = (p.cyan, p.text_h, p.hairline, p.grid_line);
     if rows.is_empty() {
-        return div()
-            .text_color(muted)
-            .child(empty.to_string())
-            .into_any_element();
+        return empty_line(empty, cx).into_any_element();
     }
     let sort = state.dashboard.sorts.get(name).copied().unwrap_or(initial);
     fn sized<E: Styled>(el: E, numeric: bool, width: Option<f32>) -> E {
@@ -1616,7 +1890,7 @@ fn table<T>(
             Some(w) => el.w(px(w)).flex_none(),
             None => el.flex_1().min_w(px(100.)),
         };
-        let el = el.truncate();
+        let el = el.px(px(9.6)).truncate();
         if numeric { el.text_right() } else { el }
     }
     let header = cols.iter().map(|c| {
@@ -1633,6 +1907,8 @@ fn table<T>(
                 c.numeric,
                 c.width,
             )
+            .cursor_pointer()
+            .hover(move |s| s.text_color(text_h))
             .on_click(move |_, _, cx| {
                 main.update(cx, |m, cx| m.dashboard_sort(name, initial, key, cx))
                     .ok();
@@ -1651,11 +1927,10 @@ fn table<T>(
             .map(|c| sized(div(), c.numeric, c.width).child((c.render)(r)));
         let row = div()
             .flex()
-            .gap_2()
-            .px_2()
-            .py_1()
+            .py(px(5.6))
             .border_b_1()
-            .border_color(border);
+            .border_color(border)
+            .hover(move |s| s.bg(hot));
         match meta {
             Some(meta) => {
                 let (id, label, arg) = meta(r);
@@ -1663,9 +1938,7 @@ fn table<T>(
                 let mut row = tagged(id, label)
                     .role(Role::Row)
                     .flex()
-                    .gap_2()
-                    .px_2()
-                    .py_1()
+                    .py(px(5.6))
                     .border_b_1()
                     .border_color(border)
                     .hover(move |s| s.bg(hot));
@@ -1683,15 +1956,15 @@ fn table<T>(
     div()
         .flex()
         .flex_col()
+        .text_size(px(13.1))
         .child(
             div()
                 .flex()
-                .gap_2()
-                .px_2()
-                .py_1()
+                .py(px(5.6))
                 .border_b_1()
                 .border_color(border)
-                .text_color(muted)
+                .text_size(px(11.2))
+                .text_color(cyan)
                 .children(header),
         )
         .children(body)
@@ -1922,7 +2195,7 @@ fn session_cols() -> Vec<Col<naru::core::CcSessionRow>> {
             key: "start",
             label: "Started",
             numeric: false,
-            width: Some(130.),
+            width: Some(150.),
             render: |s| fmt_start(&s.start),
             sort: Some(|s| text(&s.start)),
         },
@@ -2377,6 +2650,10 @@ mod tests {
         let daily = [day(100, 50, 1, 2), day(10, 0, 30, 40)];
         assert_eq!(daily_scales(&daily), (150, 70));
         assert_eq!(daily_scales(&[]), (0, 0));
+        // An all-zero (or missing) series is an empty state, not a tall box.
+        assert!(daily_is_empty(&[]));
+        assert!(daily_is_empty(&[day(0, 0, 0, 0)]));
+        assert!(!daily_is_empty(&daily));
     }
 
     struct Row(&'static str, f64);
