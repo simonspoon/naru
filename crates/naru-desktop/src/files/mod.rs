@@ -20,17 +20,19 @@ pub mod find;
 pub mod panes;
 pub mod tabs;
 pub mod tree;
+pub mod tree_ops;
 
 use crate::panels::tagged;
 use crate::{Main, route};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Bounds, Context, FocusHandle, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Role, SharedString,
-    StatefulInteractiveElement, Styled, UniformListScrollHandle, WeakEntity, Window, canvas, div,
-    px, uniform_list,
+    AnyElement, App, AppContext as _, Bounds, Context, ExternalPaths, FocusHandle,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, Role, SharedString, StatefulInteractiveElement, Styled,
+    UniformListScrollHandle, WeakEntity, Window, canvas, div, px, uniform_list,
 };
 use gpui_component::ActiveTheme;
+use gpui_component::input::Escape;
 use naru::core::files::{read_file, tree_level};
 use naru::core::{FileContentView, Project};
 use std::cell::{Cell, RefCell};
@@ -40,6 +42,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use tabs::{TabRect, TabsState};
 use tree::{Level, Row};
+use tree_ops::{DraggedEntry, EntryGhost, Line};
 
 /// The route suffix of this tab.
 pub const TAB: &str = "files";
@@ -134,6 +137,8 @@ struct ProjectFiles {
     /// Bumped by every refresh; an answer for an earlier one is dropped.
     refresh: u64,
     tree_scroll: UniformListScrollHandle,
+    /// The tree's operations (task 2923): the open inline row, the menu.
+    ops: tree_ops::TreeOps,
 }
 
 impl ProjectFiles {
@@ -159,6 +164,7 @@ impl ProjectFiles {
             menu: None,
             refresh: 0,
             tree_scroll: UniformListScrollHandle::new(),
+            ops: tree_ops::TreeOps::default(),
         }
     }
 
@@ -216,6 +222,8 @@ pub struct Files {
     split_drag: bool,
     /// What the Files keys (Cmd-W, Ctrl-Tab) dispatch from.
     focus: Option<FocusHandle>,
+    /// The tree column's (Escape for its inline rows, task 2923).
+    tree_focus: Option<FocusHandle>,
 }
 
 impl Files {
@@ -390,6 +398,9 @@ impl Main {
         }
         if self.files.focus.is_none() {
             self.files.focus = Some(cx.focus_handle());
+        }
+        if self.files.tree_focus.is_none() {
+            self.files.tree_focus = Some(cx.focus_handle());
         }
         if !self.files.projects.contains_key(&project) {
             let tabs = tabs::load_open_files(&self.layout.panels, project, false);
@@ -604,6 +615,7 @@ fn tree_row(
     project: i64,
     row: &Row,
     selected: Option<&str>,
+    rename: Option<AnyElement>,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
@@ -638,6 +650,16 @@ fn tree_row(
             };
             let (main, path, is_dir) = (main.clone(), path.clone(), *is_dir);
             let hot = theme.list_active;
+            let renaming = rename.is_some();
+            // A drop on a folder row lands in it; on a file row, in its folder.
+            let dest = tree_ops::upload_target_dir(Some((&path, is_dir)));
+            let (menu, moved, dropped) = (main.clone(), main.clone(), main.clone());
+            let (menu_path, drag, dest_m) = (
+                path.clone(),
+                DraggedEntry { path: path.clone() },
+                dest.clone(),
+            );
+            let ghost = SharedString::from(name.clone());
             tagged(format!("file-row-{path}"), aria)
                 .h(px(ROW_H))
                 .flex_none()
@@ -647,8 +669,42 @@ fn tree_row(
                 .pl(px(8. + 14. * *depth as f32))
                 .when(on, |d| d.bg(hot))
                 .hover(move |s| s.bg(hot))
-                .child(format!("{glyph}{name}"))
+                .map(|d| match rename {
+                    Some(input) => d.child(glyph.to_string()).child(input),
+                    None => d.child(format!("{glyph}{name}")),
+                })
+                .on_mouse_down(MouseButton::Right, move |e: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    let at = (f32::from(e.position.x), f32::from(e.position.y));
+                    let entry = Some((menu_path.clone(), is_dir));
+                    menu.update(cx, |m, cx| m.open_tree_menu(project, entry, at, cx))
+                        .ok();
+                })
+                .when(!renaming, |d| {
+                    d.on_drag(drag, move |_, _, _, cx| {
+                        cx.new(|_| EntryGhost(ghost.clone()))
+                    })
+                })
+                .drag_over::<DraggedEntry>(move |s, _, _, _| s.bg(hot))
+                .on_drop(move |d: &DraggedEntry, window, cx| {
+                    let (path, dest) = (d.path.clone(), dest_m.clone());
+                    moved
+                        .update(cx, |m, cx| {
+                            m.move_entry(project, path, dest, false, window, cx)
+                        })
+                        .ok();
+                })
+                .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(hot))
+                .on_drop(move |d: &ExternalPaths, window, cx| {
+                    let (paths, dest) = (d.paths().to_vec(), dest.clone());
+                    dropped
+                        .update(cx, |m, cx| m.upload_paths(project, dest, paths, window, cx))
+                        .ok();
+                })
                 .on_click(move |e, window, cx| {
+                    if renaming {
+                        return;
+                    }
                     let path = path.clone();
                     // Cmd- or Alt-click opens the file beside the focused pane.
                     let beside = e.modifiers().platform || e.modifiers().alt;
@@ -721,7 +777,12 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
         Root::Live(_) => {}
     }
 
-    let rows = Arc::new(tree::rows(&p.levels, &p.expanded));
+    let lines = Arc::new(tree_ops::lines(
+        tree::rows(&p.levels, &p.expanded),
+        p.ops.action.as_ref(),
+        p.ops.error.as_deref(),
+    ));
+    let inline = tree_ops::inline(p);
     let root_capped = matches!(
         p.levels.get(""),
         Some(Level::Loaded {
@@ -731,23 +792,68 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
     );
     let selected = p.active_path().map(String::from);
     let list = {
-        let (main, rows, selected) = (main.clone(), rows.clone(), selected.clone());
-        uniform_list("files-tree-rows", rows.len(), move |range, _, cx| {
+        let (main, lines, selected) = (main.clone(), lines.clone(), selected.clone());
+        uniform_list("files-tree-rows", lines.len(), move |range, _, cx| {
             range
-                .map(|i| tree_row(&main, project, &rows[i], selected.as_deref(), cx))
+                .map(|i| match &lines[i] {
+                    Line::Row(row) => {
+                        let rename = match row {
+                            Row::Entry { path, .. } => tree_ops::rename_input(&inline, path),
+                            Row::Note { .. } => None,
+                        };
+                        tree_row(&main, project, row, selected.as_deref(), rename, cx)
+                    }
+                    other => tree_ops::line(&main, project, &inline, other, cx),
+                })
                 .collect::<Vec<_>>()
         })
         .size_full()
         .track_scroll(&p.tree_scroll)
     };
     let (down, mv, up, out) = (main.clone(), main.clone(), main.clone(), main.clone());
+    let (esc, root_menu, root_move, root_drop) =
+        (main.clone(), main.clone(), main.clone(), main.clone());
+    let hot = theme.list_active;
     let tree_col = tagged("files-tree".to_string(), "File tree")
         .role(Role::Group)
+        .key_context(tree_ops::CONTEXT)
+        .when_some(state.files.tree_focus.as_ref(), |d, f| d.track_focus(f))
+        // Escape reaches here before a focused field swallows it.
+        .capture_action(move |_: &Escape, window, cx| {
+            esc.update(cx, |m, cx| m.escape_tree(project, window, cx))
+                .ok();
+        })
+        // The tree's empty area is the root: its menu, and drops into it.
+        .on_mouse_down(MouseButton::Right, move |e: &MouseDownEvent, _, cx| {
+            let at = (f32::from(e.position.x), f32::from(e.position.y));
+            root_menu
+                .update(cx, |m, cx| m.open_tree_menu(project, None, at, cx))
+                .ok();
+        })
+        .drag_over::<DraggedEntry>(move |s, _, _, _| s.bg(hot))
+        .on_drop(move |d: &DraggedEntry, window, cx| {
+            let path = d.path.clone();
+            root_move
+                .update(cx, |m, cx| {
+                    m.move_entry(project, path, String::new(), false, window, cx)
+                })
+                .ok();
+        })
+        .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(hot))
+        .on_drop(move |d: &ExternalPaths, window, cx| {
+            let paths = d.paths().to_vec();
+            root_drop
+                .update(cx, |m, cx| {
+                    m.upload_paths(project, String::new(), paths, window, cx)
+                })
+                .ok();
+        })
         .w(px(state.files.width()))
         .flex_none()
         .min_h(px(0.))
         .flex()
         .flex_col()
+        .child(tree_ops::header(main, project, p, cx))
         .when(root_capped, |d| {
             d.child(
                 tagged(
@@ -774,8 +880,20 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
     let pane = panes::render(main, state, project, p, cx);
     let (room, area) = (state.files.room.clone(), state.files.area.clone());
     let menu = panes::menu(main, state, project, p, cx);
+    let tree_menu = tree_ops::menu(main, project, p, cx);
+    let (rename, delete) = (main.clone(), main.clone());
     Some(
         panes::keyed(screen(), main, project, state.files.focus.as_ref())
+            .on_action(move |_: &tree_ops::RenameEntry, window, cx| {
+                rename
+                    .update(cx, |m, cx| m.key_tree_action(project, false, window, cx))
+                    .ok();
+            })
+            .on_action(move |_: &tree_ops::DeleteEntry, window, cx| {
+                delete
+                    .update(cx, |m, cx| m.key_tree_action(project, true, window, cx))
+                    .ok();
+            })
             .on_mouse_move(move |e: &MouseMoveEvent, _, cx| {
                 if e.pressed_button != Some(MouseButton::Left) {
                     return;
@@ -821,6 +939,7 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
             .child(handle)
             .child(pane)
             .children(menu)
+            .children(tree_menu)
             .into_any_element(),
     )
 }

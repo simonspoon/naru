@@ -24,6 +24,7 @@ scripts/desktop-files-tree-live.sh # loki check: the project Files tab's tree ro
 scripts/desktop-files-editor-live.sh # loki check: the Files editor types, marks dirty, Cmd-S writes the file and clears it, Ctrl-G 3 reads 3:1 (see Files below)
 scripts/desktop-files-tabs-live.sh   # loki check: three files make three tabs, a close leaves two, Split makes files-pane-right, the tabs survive a tab switch (see Files below)
 scripts/desktop-files-find-live.sh   # loki check: Cmd-F ZEBRA reads 1 of 3, Replace all with OKAPI and Cmd-S leave 0 ZEBRA and 3 OKAPI on disk (see Files below)
+scripts/desktop-files-ops-live.sh    # loki check: new a.txt, rename to b.txt, drag into sub/, delete; disk and tree rows agree within 2 s after each (see Files below)
 scripts/desktop-settings-live.sh  # loki check: the project Settings tab's writes reach `naru project show` (see Project settings below)
 scripts/desktop-prefs-live.sh     # loki check: the global Settings tabs and their writes reach the dev config and db (see Settings below)
 scripts/desktop-library-live.sh   # loki check: the Library's items and scripts reach the db and a run streams from dev serve (see Library below)
@@ -1341,8 +1342,8 @@ is `FilesView.tsx`) is the project's folder (`local_path`) as a tree on the left
 and the open file on the right, in the code editor when it is editable
 (`files/editor.rs`, task 2920) with find and replace (`files/find.rs`, task
 2921) and open files as tabs over one level of split (`files/tabs.rs`,
-`files/panes.rs`, task 2922). No previews, project search or file operations
-yet.
+`files/panes.rs`, task 2922) and the tree's file operations
+(`files/tree_ops.rs`, task 2923). No previews or project search yet.
 
 - **Reads** are the core functions behind the web's routes, run on the
   background executor (never the UI thread; the project's `local_path` comes
@@ -1444,8 +1445,40 @@ yet.
   first made. Not the web's: the split (button, drop edge, Cmd-click) is offered
   whenever each pane would have at least 180 points (the web's gate is its
   narrow tier); a restored split the screen has no room for is folded after the
-  first paint, in memory only; and the rename/delete re-pointing of tabs (`rename_subtree`, `close_subtree`
-  are ported but nothing renames or deletes files here yet).
+  first paint, in memory only.
+- **Tree operations** (task 2923; `files/tree_ops.rs` ports `newFile.ts`,
+  `treeMove.ts` and `fileUpload.ts`' rules, unit tested). The writes are the
+  core functions the web's routes call, on the background executor, with
+  tree-relative paths only (core resolves them inside the folder):
+  `create_file` / `create_tree_dir` (header `+` / `⊞` for the root, a folder
+  row's menu for that folder), `rename_path`, `move_path`, `delete_path` and
+  `upload_file`. Right-click a row for *New file* and *New folder* (folders),
+  *Rename*, *Move to…*, *Delete*; right-click the tree's empty area for the
+  root's two. One inline row at a time, as the web: the naming row first under
+  its folder (expanded for it), the rename input in place of the name with the
+  basename selected, the *Move to…* input prefilled with the entry's folder
+  (blank or `/` is the root), and the delete prompt (`Delete a.txt?`, `Delete
+  sub and everything in it?`, *delete* / *cancel*). Enter submits; Escape or
+  leaving the field cancels. A bad name, a taken one (`already exists: a.txt`)
+  or any core refusal shows in the row's message line, and the row stays.
+  **F2** renames and **Cmd-Backspace** asks to delete the open file (the
+  editor keeps its own Cmd-Backspace). Drag a row onto a folder row to move it
+  there, onto a file row for that file's folder, or onto the tree's empty area
+  for the root (its own folder is a no-op, a folder into itself refused). After
+  a write the touched levels are read again; a renamed or moved folder's
+  expanded subfolders follow it, tabs are re-pointed (`rename_subtree`) or
+  closed (`close_subtree`), a new file opens, and a move expands the folders
+  down to where it landed. Files dragged in from Finder upload into the folder
+  under the pointer (`uploadTargetDir`), one at a time; *Upload* (`↑`) picks
+  files for the root. A folder is refused (`Folders cannot be dropped yet.`),
+  a taken name is left as it is (`already exists and was not replaced.`), the
+  summary (`Uploaded N files.`) shows above the tree and a single uploaded file
+  opens. Not the web's: renaming or moving an entry with an unsaved file under
+  it is refused (`Save or discard the unsaved changes first.`), where the web
+  re-keys the draft; an upload onto a taken name does not offer Replace.
+- **Not ported** (tree): dragging a file out to Finder (`fileDragOut.ts`; GPUI
+  has no drag source for the OS), the per-row Download, and the upload
+  Replace question.
 - **Not ported** (editor): a guard on quitting the app with unsaved edits (the
   web's `beforeunload`); highlighting for the tags gpui-component ships no
   grammar for (xml, scss, less, objective-c, dart, perl, r, haskell,
@@ -1463,6 +1496,11 @@ yet.
 | `file-tab-<path>`, `file-tab-right-<path>` | A tab in the left / right strip; label = the path; `file-tab-close-<path>` / `file-tab-close-right-<path>` its close × |
 | `files-split`, `files-unsplit`, `files-split-resize`, `files-split-drop` | The split button (`files-unsplit` while split), the divider, the right-edge drop zone (only during a tab drag) |
 | `file-tab-menu` | The tab menu: `file-tab-menu-close`, `-others`, `-right`, `-all`; `file-tab-menu-backdrop` dismisses it |
+| `files-tree-new-file`, `files-tree-new-folder`, `files-tree-upload` | The tree header's New file, New folder (root) and Upload; `files-tree-upload-note` the upload summary |
+| `files-tree-menu` | The row menu: `files-tree-menu-new-file`, `-new-folder` (folders and the empty area), `-rename`, `-move`, `-delete`; `files-tree-menu-backdrop` dismisses it |
+| `files-tree-new-input`, `files-tree-rename-input`, `files-tree-move-input` | The open inline row's field |
+| `files-tree-confirm` | The delete prompt (label = its question): `files-tree-confirm-delete`, `files-tree-confirm-cancel` |
+| `files-tree-error` | The open row's message, or the tree's top line with none open |
 | `file-view-empty` | `Select a file to see its content.` |
 | `file-view-path` | The open file's path |
 | `file-view-notice` | The binary / too large / not UTF-8 line, or a failed read |
@@ -1505,6 +1543,17 @@ Replace all and Cmd-S writing the file, and the ported `fileFind.ts` rules.
 opens a fixture with 3 `ZEBRA` in a throwaway project: Cmd-F `ZEBRA` reads
 `1 of 3`, Return `2 of 3`, Cmd-Alt-F `OKAPI` Replace all reads `Replaced 3`,
 and Cmd-S leaves 0 `ZEBRA` and 3 `OKAPI` on disk.
+`tests/files_ops.rs` checks the ported tree-operation rules and the inline
+rows' placing, then headless: New file (opened, a taken name refused and
+Escape), New folder, Rename from the menu (the tab follows), *Move to…*, a row
+dragged to the root and onto a folder, delete's cancel and delete (its tab
+closes) and a folder's recursive delete, a dirty file's rename refused, and an
+OS drop into a folder (a folder refused, a taken name skipped).
+`scripts/desktop-files-ops-live.sh` (macOS, loki, jq; the running dev app)
+in a throwaway project makes `a.txt` and `sub` from the header, renames
+`a.txt` to `b.txt` from its menu, drags it onto `sub` with a real drag, and
+deletes it through the prompt; after each step the folder on disk and the
+`file-row-*` rows list the same entries within 2 s.
 `scripts/desktop-files-tree-live.sh` (macOS, loki, jq; the running dev app)
 creates a throwaway project over a temp folder and checks the same on the real
 window: the root rows against the fixture's listing, expand and fold, the
