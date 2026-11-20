@@ -22,6 +22,7 @@ scripts/desktop-ambient-live.sh   # loki check: the Ambient rows equal dev serve
 scripts/desktop-artifacts-live.sh # loki check of the project Artifacts tab (see Artifacts below)
 scripts/desktop-files-tree-live.sh # loki check: the project Files tab's tree rows equal tree_level, expand works, a file's first line shows (see Files below)
 scripts/desktop-files-editor-live.sh # loki check: the Files editor types, marks dirty, Cmd-S writes the file and clears it, Ctrl-G 3 reads 3:1 (see Files below)
+scripts/desktop-files-find-live.sh   # loki check: Cmd-F ZEBRA reads 1 of 3, Replace all with OKAPI and Cmd-S leave 0 ZEBRA and 3 OKAPI on disk (see Files below)
 scripts/desktop-settings-live.sh  # loki check: the project Settings tab's writes reach `naru project show` (see Project settings below)
 scripts/desktop-prefs-live.sh     # loki check: the global Settings tabs and their writes reach the dev config and db (see Settings below)
 scripts/desktop-library-live.sh   # loki check: the Library's items and scripts reach the db and a run streams from dev serve (see Library below)
@@ -1337,8 +1338,8 @@ screen, and `nav-terminal` between `nav-inbox` and `nav-kb` opening
 `projects/<id>/files` (`files/mod.rs`, pure rules in `files/tree.rs`; the web tab
 is `FilesView.tsx`) is the project's folder (`local_path`) as a tree on the left
 and the open file on the right, in the code editor when it is editable
-(`files/editor.rs`, task 2920). No tabs, previews, find/replace, search or file
-operations yet.
+(`files/editor.rs`, task 2920) with find and replace (`files/find.rs`, task
+2921). No tabs, previews, project search or file operations yet.
 
 - **Reads** are the core functions behind the web's routes, run on the
   background executor (never the UI thread; the project's `local_path` comes
@@ -1391,6 +1392,25 @@ operations yet.
   wrap toggle (`Wrap: on/off`, one setting for every project in
   `Layout::panels["files-word-wrap"]`, only an exact `true` is on, as
   `wordWrap.ts`). `file-view`'s label is the editor's first 2000 characters.
+- **Find and replace** (`files/find.rs`, `fileFind.ts` ported in UTF-8 byte
+  offsets, unit tested) is a bar over the editor: **Cmd-F** opens it (query
+  focused and selected; again on an open bar refocuses), **Cmd-Alt-F** (the
+  web's binding) opens it with the replace row. Match case, whole word (a
+  boundary only on a side that is a word character) and regex (Rust `regex`,
+  per-line `^`/`$`, Unicode-aware `\w`/`\b` and case folding, no lookaround or
+  backreferences, which read as invalid; an invalid pattern reads `Invalid
+  regex`, empty matches skipped) toggles; the count is `matchLabel`'s `N of M` / `No results`, `+`
+  past `MAX_FIND_MATCHES` (2000). A search lands on the first match at or
+  after the caret, wrapping; Enter / Shift-Enter (or ↑ ↓) step, wrapping, and
+  the anchor follows the step. Every match is filled and the current one
+  framed (gpui-component range decorations) and selected in the editor.
+  Replace swaps the current match and lands on the next match after what was
+  put in; Replace all swaps every match (not held to the cap) as one undo step
+  and says `Replaced N`; in regex mode `$1`, `$&`, `$$` expand. Edits only touch
+  the draft: Cmd-S saves. Escape (or ×) closes the bar, keeping its query and
+  toggles, and hands the caret back to the code. gpui-component's own search
+  panel is off (`searchable(false)`: no whole-word or regex, counts `1/3`); its
+  Cmd-Shift-F `Replace` is left unbound here for project search (9F6).
 - **Not ported** (editor): a guard on quitting the app with unsaved edits (the
   web's `beforeunload`); highlighting for the tags gpui-component ships no
   grammar for (xml, scss, less, objective-c, dart, perl, r, haskell,
@@ -1413,6 +1433,7 @@ operations yet.
 | `file-guard` | `<name> has unsaved changes.`; `file-guard-discard`, `file-guard-keep` answer it |
 | `file-status` | The editor's status bar: `file-status-caret` (`line:col`), `file-status-lines`, `file-status-language`, `file-wrap` |
 | `file-goto` | The go-to-line prompt (while open) |
+| `file-find` | The find bar (while open): `file-find-count` (`1 of 3`), `file-find-case`, `file-find-word`, `file-find-regex`, `file-find-prev`, `file-find-next`, `file-find-replace-toggle`, `file-find-close`; the replace row's `file-find-note` (`Replaced N`), `file-replace-one`, `file-replace-all` |
 
 `tests/files.rs` checks, on a temp folder, the root rows equal `tree_level`
 (excluded directories absent), an expand and a fold, a click showing the text,
@@ -1428,6 +1449,13 @@ out of the editor, and the ported language, wrap, status and go-to-line rules.
 opens a fixture `.rs` in a throwaway project, types a marker line, sees
 `file-dirty`, presses Cmd-S, finds the marker on disk within 2 s with the marker
 cleared, and Ctrl-G 3 puts `file-status-caret` at `3:1`.
+`tests/files_find.rs` checks Cmd-F's count, the toggles, Enter / Shift-Enter
+stepping and wrapping, regex and an invalid pattern, Escape, Replace then
+Replace all and Cmd-S writing the file, and the ported `fileFind.ts` rules.
+`scripts/desktop-files-find-live.sh` (macOS, loki, jq; the running dev app)
+opens a fixture with 3 `ZEBRA` in a throwaway project: Cmd-F `ZEBRA` reads
+`1 of 3`, Return `2 of 3`, Cmd-Alt-F `OKAPI` Replace all reads `Replaced 3`,
+and Cmd-S leaves 0 `ZEBRA` and 3 `OKAPI` on disk.
 `scripts/desktop-files-tree-live.sh` (macOS, loki, jq; the running dev app)
 creates a throwaway project over a temp folder and checks the same on the real
 window: the root rows against the fixture's listing, expand and fold, the

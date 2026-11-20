@@ -16,6 +16,7 @@
 //! web's `filesTreeWidth.ts`), kept in the layout file.
 
 pub mod editor;
+pub mod find;
 pub mod tree;
 
 use crate::panels::tagged;

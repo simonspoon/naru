@@ -53,6 +53,8 @@ naru = { path = "../.." }
 futures = "0.3.34"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.150"
+# The Files find bar's regex toggle (task 2921): naru's own regex.
+regex = "1.13.1"
 ureq = { version = "3.4.2", default-features = false }
 # The live mic control socket (task 2896): a plain std TcpStream, no TLS (serve
 # is loopback), on its own thread. Already in naru's tree via tokio-tungstenite.

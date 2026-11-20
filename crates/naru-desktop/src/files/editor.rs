@@ -22,7 +22,7 @@ use gpui::{
 };
 use gpui_component::ActiveTheme;
 use gpui_component::input::{
-    Editor, EditorState, Escape, Input, InputEvent, InputState, Position, RopeExt as _,
+    Editor, EditorState, Escape, Input, InputEvent, InputState, Position, RopeExt as _, Search,
 };
 use naru::core::FileContentView;
 use naru::core::files::write_file;
@@ -189,15 +189,19 @@ pub(super) struct OpenEditor {
     goto: Option<(Entity<InputState>, Subscription)>,
     /// Another file asked for while this one is dirty: the guard is up.
     pub(super) pending: Option<String>,
+    /// The find bar (`find.rs`), once opened.
+    pub(super) find: Option<super::find::FindBar>,
     _subs: Vec<Subscription>,
 }
 
 /// One key binding per editor action, bound once with the app's others.
 pub fn key_bindings() -> Vec<gpui::KeyBinding> {
-    vec![
+    let mut keys = vec![
         gpui::KeyBinding::new("cmd-s", SaveFile, Some(CONTEXT)),
         gpui::KeyBinding::new("ctrl-g", GoToLine, Some(CONTEXT)),
-    ]
+    ];
+    keys.extend(super::find::key_bindings());
+    keys
 }
 
 impl Main {
@@ -215,9 +219,11 @@ impl Main {
             .filter(|_| highlights_at(text.chars().count()));
         let wrap = stored_wrap(self.layout.panels.get(WRAP_KEY));
         let state = cx.new(|cx| {
+            // Not `searchable`: Cmd-F bubbles to the Files find bar.
             let state = EditorState::new(window, cx)
                 .line_number(true)
-                .soft_wrap(wrap);
+                .soft_wrap(wrap)
+                .searchable(false);
             let mut state = match language {
                 Some(l) => state.language(l),
                 None => state,
@@ -233,6 +239,7 @@ impl Main {
                         && ed.state == state
                     {
                         ed.dirty = value.as_ref() != ed.baseline;
+                        this.refresh_find(project, cx);
                     }
                 }
                 cx.notify();
@@ -251,6 +258,7 @@ impl Main {
                 error: None,
                 goto: None,
                 pending: None,
+                find: None,
                 _subs: subs,
             });
         }
@@ -547,6 +555,11 @@ pub(super) fn render(
             ))
     });
     let (on_save, on_goto) = (main.clone(), main.clone());
+    let (on_search, on_find, on_replace) = (main.clone(), main.clone(), main.clone());
+    let find_bar = ed
+        .find
+        .as_ref()
+        .and_then(|bar| super::find::render(main, project, bar, cx));
     let editor = tagged("file-view".to_string(), label)
         .role(Role::Group)
         .key_context(CONTEXT)
@@ -558,14 +571,39 @@ pub(super) fn render(
                 .update(cx, |m, cx| m.open_goto(project, window, cx))
                 .ok();
         })
+        // Cmd-F: the editor's (or the bar's own field's) `Search`, or
+        // `FindInFile` with the focus elsewhere in here.
+        .on_action(move |_: &Search, window, cx| {
+            on_search
+                .update(cx, |m, cx| m.open_find(project, false, window, cx))
+                .ok();
+        })
+        .on_action(move |_: &super::find::FindInFile, window, cx| {
+            on_find
+                .update(cx, |m, cx| m.open_find(project, false, window, cx))
+                .ok();
+        })
+        .on_action(move |_: &super::find::ReplaceInFile, window, cx| {
+            on_replace
+                .update(cx, |m, cx| m.open_find(project, true, window, cx))
+                .ok();
+        })
         .flex_1()
+        .flex()
+        .flex_col()
         .min_h(px(0.))
         .rounded(theme.radius)
         .border_1()
         .border_color(border)
         .font_family(theme.mono_font_family.clone())
         .text_sm()
-        .child(Editor::new(&ed.state).h_full());
+        .when_some(find_bar, |d, bar| d.child(div().p_1().child(bar)))
+        .child(
+            div()
+                .flex_1()
+                .min_h(px(0.))
+                .child(Editor::new(&ed.state).h_full()),
+        );
     let caret = caret_label(at.line, at.character);
     let caret_el = match &ed.goto {
         Some((goto, _)) => {

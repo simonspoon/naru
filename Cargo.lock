@@ -5078,6 +5078,7 @@ dependencies = [
  "lb-wry",
  "naru",
  "portable-pty",
+ "regex",
  "serde",
  "serde_json",
  "tempfile",
