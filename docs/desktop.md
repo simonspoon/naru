@@ -27,6 +27,7 @@ scripts/desktop-files-find-live.sh   # loki check: Cmd-F ZEBRA reads 1 of 3, Rep
 scripts/desktop-files-search-live.sh # loki check: Cmd-P zeb lists zebra.txt first, Cmd-Shift-F OKAPI-<pid> lists exactly the 2 fixture hits and a click opens the file at its line (see Files below)
 scripts/desktop-files-ops-live.sh    # loki check: new a.txt, rename to b.txt, drag into sub/, delete; disk and tree rows agree within 2 s after each (see Files below)
 scripts/desktop-git-status-live.sh   # loki check: 1 modified + 1 untracked make 2 git-file rows in Changes / Untracked; Stage shows in git status within 2 s; a confirmed Delete leaves the working tree clean (see Git below)
+scripts/desktop-git-refs-live.sh     # loki check: create a branch through the form, switch to it, stash a change and pop it back, switch to main and delete the branch; git agrees after each (see Git below)
 scripts/desktop-files-watch-live.sh  # loki check: touch new.txt shows its row in 2 s, an outside overwrite reloads a clean file in 2 s, unsaved edits raise the changed-on-disk bar (see Files below)
 scripts/desktop-terminal-live.sh     # loki check: the Terminal tab echoes a marker into terminal-grid in 2 s, pwd is the local_path, tput cols follows a window resize, exit shows the closed banner and reconnect restarts (see Terminal below)
 scripts/desktop-terminal-panes-live.sh # loki check: split right makes 2 terminal-grid and one more shell, an exported variable survives a trip to the Board tab, close leaves 1 grid and one shell fewer (see Terminal below)
@@ -1803,7 +1804,8 @@ the web tab is `GitView.tsx` with `GitWorkingTree.tsx`) is the working tree
 of the project's repo (task 2928): the repo picker, the branch line and the
 changed files with stage / unstage / discard, beside the list the diff of
 the picked file (task 2929, `git_view/diff.rs`), and the commit box (task
-2931, `git_view/commit.rs`). Refs (9G6) are a later task.
+2931, `git_view/commit.rs`). The Refs panel (9G6, task
+2933, `git_view/refs.rs`) is described below.
 
 - **Reads** are the core functions behind the web's routes, on the background
   executor (`local_path` through `Data::call(get_project)`):
@@ -1933,11 +1935,69 @@ the picked file (task 2929, `git_view/diff.rs`), and the commit box (task
   while a write runs, the dialog is up or the diff is being read again; after
   a write the pick is cleared and the tab reads again, staying busy until
   that read lands (as after a commit).
+- **Refs panel** (task 2933; `git_view/refs.rs`, the web's `GitSidePanel.tsx`
+  with `gitRefs.ts` and `createGitRefActions` ported): `git-refs`, a column
+  right of the files, shown and hidden by the header's `git-refs-toggle`
+  (`Refs`, `Refs (selected)` while shown; hidden at first, kept per project
+  until the app quits; hiding it closes its form or confirm). While it is
+  shown it takes the diff pane's place, so the list keeps its width. It has Branches (`git-refs-branches`, `Branches (n)`),
+  Stashes (`git-refs-stashes`) and Worktrees (`git-refs-worktrees`). It is
+  read in the same off-thread read as the tab (`fetch`:
+  `core::git::branches_of`, `stashes_of`, `worktrees_of` on the picked
+  repo's directory) and again after every write. The worktree selector is not
+  ported, so every write acts on that directory, and the web's `RefCtx`
+  (`ref_ctx_of`: branch, detached, main checkout, linked count, operation,
+  dirty) is built from its row in `worktrees_of`. The rules are ported word
+  for word and are pure `pub` functions (reasons, `ref_label`, target lines,
+  `branch_name_problem`, `stash_message_problem`, `offers_stash_switch`, the
+  confirm plans, `busy_text`, `failure_prefix`).
+  - **Branches**: rows `git-branch-row-<name>` (label the name, `(current)`
+    on HEAD; badges current / in worktree / merged, `↑↓` against the
+    upstream, the tip subject); `git-branch-switch-<name>`,
+    `git-branch-rename-<name>`, `git-branch-delete-<name>` on a local one;
+    remote ones are listed with `git-branch-from-remote-<name>` (a local
+    branch from it, `create_branch(.., from_remote)`, "Switch to it" off by
+    default). `git-branch-new` opens the form `git-form` (`git-form-input`,
+    `git-form-switch` "Switch to it", on by default from HEAD,
+    `git-form-problem` with the name rules, `git-form-cancel`,
+    `git-form-submit`; Enter submits, Escape, Cancel and the scrim close it).
+    Rename is the same form with the name selected.
+  - **Stashes**: `git-stash-push` opens the form with an optional message
+    and `git-form-untracked`; rows `git-stash-row-<index>` with
+    `git-stash-apply-<index>`, `git-stash-pop-<index>`,
+    `git-stash-drop-<index>`. A stash on a clean tree says
+    `No local changes to stash.` in `git-notice` (dismissed with
+    `git-notice-close`, like core's other notices).
+  - **Confirms** (`git-ref-confirm`, `git-ref-confirm-cancel`,
+    `git-ref-confirm-confirm`; Escape, Cancel and the scrim say no): a switch
+    from the main checkout or a detached HEAD (`switchPlan`, and a create
+    that switches there), delete branch always, an unmerged refusal then the
+    second dialog listing the commits (`Force delete branch`) that sends the
+    reported hash as `expected_hash`, drop always, apply and pop when a fresh
+    read of the worktree says dirty or fails (a yes is `confirmed=true`; a
+    clean tree runs without asking).
+  - **Failures** show in `git-alert` (`refFailurePrefix` then git's message);
+    a switch refused because it `would be overwritten` also offers
+    `git-ref-stash-switch` (`switch_branch(.., stash=true)`, through the same
+    confirm). While a write runs `git-refs-status` says what (`busyText`).
+    Writes share the tab's `busy` flag with stage / unstage / discard, one
+    at a time; every control that cannot act is drawn off with the web's
+    reason (its label ends `: <reason> (unavailable)`).
+  - **Worktrees** are read-only: `git-worktree-row-<path>` (branch or short
+    head, main / current / detached / locked / prunable / bare marks, the
+    path).
 - **Not ported**: previous /
   next change, the diff's own syntax colour and word-level marks beyond what
-  `Diff` draws, opening a new commit's sha in History, the side panel (worktrees, branches, stashes; 9G6), History, the
-  filter box, Flat / Tree layout, multi-select, collapsible sections and the
-  500-row cap.
+  `Diff` draws, opening a new commit's sha in History, History (so no branch
+  from a commit, no branch scope, and no `Create branch here` note under a
+  detached HEAD: New branch already starts there), the worktree selector and
+  worktree actions, the per-worktree changed / ahead / behind numbers and
+  relative times of the Refs panel (a `worktree_details_of` per worktree is a
+  `git status` each, too slow for the tab's one read), the branch filter box
+  and remote grouping, the files' filter box, collapsible sections, Flat /
+  Tree layout, multi-select and the 500-row cap. A failed form write closes
+  the form and shows in `git-alert`; the web keeps the form open with the
+  failure inline.
 
 `tests/git_diff.rs` checks the pure diff rules (side, empty reasons,
 truncation, mode, following a pick) and, headless over temp repos, the pane
@@ -1984,6 +2044,22 @@ types `desktop commit <pid>`, Cmd-Enter, and `git log -1 --format=%s` must
 read it within 2 s; then Amend with a new subject must change `log -1`
 within 2 s with the commit count unchanged. Deletes the project and the
 folder on exit. Not part of `desktop-check.sh`.
+
+`tests/git_refs.rs` mirrors `gitRefs.test.ts` for the pure rules (context,
+unborn, every disabled reason, labels and target lines, new-branch titles,
+`branch_name_problem`, `stash_message_problem`, `offers_stash_switch`, the
+confirm plans, status and failure texts) and, headless over temp repos,
+checks the rows and worktrees, create / switch (with the main-checkout
+confirm, Escape and Cancel) / rename / delete, the unmerged refusal then the
+forced delete, a switch refused by local changes offering stash-and-switch,
+and stash push / apply / pop / drop with their confirms, each against `git`.
+`scripts/desktop-git-refs-live.sh` (macOS, loki, jq, git; the running dev
+app) makes a temp repo behind a throwaway project and, through the tab,
+creates `desk-<pid>` (the branch exists, HEAD stays on main), switches to it,
+stashes a modified file (exactly 1 stash line, clean tree) and pops it (0
+lines, the change back), switches to main and deletes the branch (gone from
+`git branch`), printing `ok:` lines and `desktop-git-refs-live: PASS`. It
+touches no repo but its own. Not part of `desktop-check.sh`.
 
 ## Terminal (phase 9)
 

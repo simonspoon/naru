@@ -17,6 +17,7 @@
 pub mod commit;
 pub mod diff;
 pub mod hunks;
+pub mod refs;
 pub mod status;
 
 use crate::panels::tagged;
@@ -123,6 +124,8 @@ struct ProjectGit {
     /// The last write's failure: what was attempted, then git's message.
     alert: Option<(String, String)>,
     pending: Option<Pending>,
+    /// The Refs panel (task 2933).
+    refs: refs::Refs,
     commit: Option<CommitBox>,
     /// Bumped by every read; an answer for an earlier one is dropped.
     refresh: u64,
@@ -142,6 +145,7 @@ impl ProjectGit {
             reload_after_commit: false,
             alert: None,
             pending: None,
+            refs: refs::Refs::default(),
             commit: None,
             refresh: 0,
             scroll: ScrollHandle::new(),
@@ -245,6 +249,7 @@ struct Fetched {
     repos: Vec<GitRepo>,
     repo: Option<String>,
     state: Option<Repo>,
+    refs: refs::RefsData,
 }
 
 /// The directory of repo `rel` under `root`: the folder itself for `.`;
@@ -268,6 +273,7 @@ fn fetch(project: Result<Project, String>, picked: Option<String>) -> Fetched {
         repos: Vec::new(),
         repo: None,
         state: None,
+        refs: refs::RefsData::default(),
     };
     let project = match project {
         Ok(p) => p,
@@ -294,11 +300,16 @@ fn fetch(project: Result<Project, String>, picked: Option<String>) -> Fetched {
         },
         None => Repo::NotARepo(path.clone()),
     };
+    let refs = match &state {
+        Repo::Live { dir, .. } => refs::load(dir),
+        Repo::NotARepo(_) => refs::RefsData::default(),
+    };
     Fetched {
         root: Root::Live(path),
         repos,
         repo,
         state: Some(state),
+        refs,
     }
 }
 
@@ -406,7 +417,9 @@ impl Main {
                 };
                 if old != new {
                     p.pending = None;
+                    p.refs.reset();
                 }
+                p.refs.data = found.refs;
                 p.root = found.root;
                 p.repos = found.repos;
                 p.repo = found.repo;
@@ -858,6 +871,15 @@ impl Main {
         }
     }
 
+    /// Shows or hides the Refs panel; hiding it closes its form or confirm.
+    fn toggle_git_refs(&mut self, project: i64, cx: &mut Context<Self>) {
+        if let Some(p) = self.git.projects.get_mut(&project) {
+            p.refs.open = !p.refs.open;
+            p.refs.reset();
+            cx.notify();
+        }
+    }
+
     fn dismiss_git_alert(&mut self, project: i64, cx: &mut Context<Self>) {
         if let Some(p) = self.git.projects.get_mut(&project) {
             p.alert = None;
@@ -1011,7 +1033,34 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
                 .font_weight(gpui::FontWeight::BOLD)
                 .child(head),
         )
-        .child(div().text_color(muted).truncate().child(dir.to_string()));
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .text_color(muted)
+                .truncate()
+                .child(dir.to_string()),
+        )
+        .child({
+            let toggle = main.clone();
+            let label = if p.refs.open {
+                "Refs (selected)"
+            } else {
+                "Refs"
+            };
+            button(
+                "git-refs-toggle".into(),
+                label.into(),
+                "Refs",
+                false,
+                Some(Box::new(move |_, cx| {
+                    toggle
+                        .update(cx, |m, cx| m.toggle_git_refs(project, cx))
+                        .ok();
+                })),
+                cx,
+            )
+        });
 
     let banner = view.operation.as_deref().map(|op| {
         let word = match op {
@@ -1169,10 +1218,16 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
         .as_ref()
         .map(|pending| confirm_dialog(main, project, &pending.plan, state.git.focus.as_ref(), cx));
     let picker = repo_picker(main, project, p, cx);
-    // The list beside the diff of the picked row (the web's git-diff-pane).
-    let pane = (!view.files.is_empty())
+    let (refs_panel, refs_dialog) =
+        refs::render(main, project, p, state.git.focus.as_ref(), cx).unzip();
+    // The list beside the diff of the picked row (the web's git-diff-pane);
+    // the Refs panel, while it is shown, takes the diff's place.
+    let pane = (refs_panel.is_none() && !view.files.is_empty())
         .then(|| diff::render_pane(main, project, p, state.diff_mode(), cx));
-    let body = body.when(pane.is_some(), |b| b.flex_none().w(px(420.)));
+    let body = body
+        .when(pane.is_some(), |b| b.flex_none().w(px(420.)))
+        // Beside the panel the list may shrink, never push it off the window.
+        .when(refs_panel.is_some(), |b| b.min_w(px(0.)));
     Some(
         screen()
             .p_2()
@@ -1187,9 +1242,11 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
                     .flex()
                     .gap_2()
                     .child(body)
-                    .children(pane),
+                    .children(pane)
+                    .children(refs_panel),
             )
             .children(dialog)
+            .children(refs_dialog.flatten())
             .into_any_element(),
     )
 }
