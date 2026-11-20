@@ -293,7 +293,7 @@ impl Main {
         self.load_workflows(window, cx);
         self.load_files(window, cx);
         self.sync_git();
-        self.sync_terminal();
+        self.sync_terminal(window, cx);
         let projects = self.data.call(|store| store.list_projects());
         let appearance = self
             .data
@@ -422,7 +422,7 @@ impl Main {
         self.load_workflows(window, cx);
         self.load_files(window, cx);
         self.sync_git();
-        self.sync_terminal();
+        self.sync_terminal(window, cx);
         cx.notify();
     }
 

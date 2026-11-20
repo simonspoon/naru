@@ -27,6 +27,7 @@ scripts/desktop-files-find-live.sh   # loki check: Cmd-F ZEBRA reads 1 of 3, Rep
 scripts/desktop-files-search-live.sh # loki check: Cmd-P zeb lists zebra.txt first, Cmd-Shift-F OKAPI-<pid> lists exactly the 2 fixture hits and a click opens the file at its line (see Files below)
 scripts/desktop-files-ops-live.sh    # loki check: new a.txt, rename to b.txt, drag into sub/, delete; disk and tree rows agree within 2 s after each (see Files below)
 scripts/desktop-files-watch-live.sh  # loki check: touch new.txt shows its row in 2 s, an outside overwrite reloads a clean file in 2 s, unsaved edits raise the changed-on-disk bar (see Files below)
+scripts/desktop-terminal-live.sh     # loki check: the Terminal tab echoes a marker into terminal-grid in 2 s, pwd is the local_path, tput cols follows a window resize, exit shows the closed banner and reconnect restarts (see Terminal below)
 scripts/desktop-settings-live.sh  # loki check: the project Settings tab's writes reach `naru project show` (see Project settings below)
 scripts/desktop-prefs-live.sh     # loki check: the global Settings tabs and their writes reach the dev config and db (see Settings below)
 scripts/desktop-library-live.sh   # loki check: the Library's items and scripts reach the db and a run streams from dev serve (see Library below)
@@ -1632,6 +1633,133 @@ deletes the project and the folder on exit. Not part of `desktop-check.sh`.
 ## Git (phase 9)
 
 ## Terminal (phase 9)
+
+`terminal` (the global screen) and `projects/<id>/terminal` (the tab) are a
+real `$SHELL` (else `/bin/sh`, `TERM=xterm-256color`) in a pty, drawn natively
+(`terminal/`, task 2935; the web is `PtyTerminal.tsx` over serve's
+`terminal_attach`). The working folder is `terminal_attach`'s: the project's
+`local_path` for a tab, `config::workspace_dir()` for the global screen. A
+project with no `local_path`, or one that is not a directory, shows
+`terminal_attach`'s own message in `terminal-error` instead of a shell. The
+`local_path` comes through `Data::call(get_project)` and is checked on the
+background executor. Out: selection, scrollback and copy (9T2), several panes
+(9T3).
+
+- **Files**: `terminal/pty.rs` is the shell and its emulator (no GPUI),
+  `terminal/grid.rs` the pure rules, `terminal/mod.rs` the view, the keyboard,
+  the input method and the per-scope sessions `Main` keeps.
+- **Threads and the emulator**: `portable-pty` spawns the shell; one reader
+  thread owns the pty's read side, locks the `alacritty_terminal` `Term`
+  (`Arc<FairMutex<Term<Listener>>>`), advances a `vte::ansi::Processor` and
+  raises a dirty flag. Keystrokes and the emulator's own replies go through one
+  shared writer: `Listener` writes every `Event::PtyWrite` back down the pty
+  (a shell or TUI asking for the device attributes or the cursor position waits
+  for it) and closes the session on a child exit. The reader ending (EOF or EIO
+  when the shell exits) closes it too.
+- **One render per frame, never per byte**: the reader wakes the screen on a
+  channel only when the dirty flag was down; the view lowers the flag at the
+  top of every render, before it reads the grid, so output landing during the
+  read wakes it again and a burst of output between two frames is one wake.
+  The view's pump task turns a wake into one `cx.notify()`.
+- **Drawing**: the view snapshots the visible grid under the lock
+  (`grid::snapshot`): each row's adjacent cells with identical style merge into
+  runs (text, start column, fg, bg, bold, italic, underline, strike), blank
+  runs of the default look are dropped, and the snapshot's `text` (rows joined
+  by newlines, trailing blanks and empty rows trimmed) is the grid's
+  accessibility label. A GPUI `canvas` paints it in the Files editor's mono
+  font (`theme.mono_font_family`, 13 px, a 17 px line): the cell backgrounds,
+  then each run shaped on its own and drawn at its own column, so a fallback
+  glyph's width cannot push the rest of a row out of its cells. Colors: the 16
+  named ones (the standard xterm values), the 256-color table (the 6x6x6 cube
+  and the gray ramp), truecolor, `dim`, `inverse` and `hidden`; the default
+  foreground, background and cursor come from the theme (`foreground`,
+  `background`, `primary`, as the web's `xtermTheme` does). The cursor is a
+  block of the cursor color with the glyph drawn in the background color while
+  the grid holds the keyboard, a hollow outline while it does not, nothing when
+  the program hides it.
+- **Size**: the canvas measures a cell from the font (the advance of `m`, the
+  fixed line height) and divides its bounds, every layout. The size goes
+  to the shell (`master.resize`, a SIGWINCH) and to the `Term` together, when
+  `grid::next_resize_frame` (`ptyResize.ts`'s `nextResizeFrame`) says it is
+  news: not finite, 2 columns or fewer, 1 row or fewer, or unchanged is not.
+  The shell starts at 120x40 (`terminal_attach`'s default) until the first
+  layout.
+- **Keys**: the grid is a focus handle (`key_context("Terminal")`); a click
+  focuses it, and opening the screen does (once per open, not on every
+  reload). Key bindings dispatch before a key-down handler, so every app
+  binding (Cmd-K, Cmd-W, ...) still works; the handler (`grid::key_bytes`)
+  takes the rest and stops propagation only for what it sends. It sends Enter
+  as `\r`, Backspace `\x7f`, Tab, Shift-Tab (`ESC [ Z`), Escape; Ctrl-letter
+  and Ctrl-`[` `\` `]` `^` `_` space; Alt as an ESC prefix (Option composes
+  characters on a Mac, so Alt-b is `ESC b`); the arrows, Home and End as
+  `ESC [ X`, or `ESC O X` when the emulator is in APP_CURSOR mode, with the
+  xterm modifier parameter (`ESC [ 1 ; m X`) when shift, alt or ctrl is held;
+  Page Up/Down, Insert, Delete as `ESC [ n ~`; F1 to F12. Plain printable
+  text and Cmd chords are not the handler's.
+- **Text and the input method**: the view is an `EntityInputHandler`,
+  registered each paint with `Window::handle_input` while the grid is focused.
+  Printable text, a composed or dead-key character and an input method's commit
+  arrive through it (`replace_text_in_range`) and are written as typed; a paste
+  goes through `paste` (bracketed when the program asked for it, newlines as
+  `\r` otherwise). An uncommitted composition (`replace_and_mark_text_in_range`)
+  is drawn underlined at the cursor until it commits, and the candidate box is
+  placed at the cursor's cell (`bounds_for_range`). Not exercised against a real
+  input method: the headless platform only feeds committed text.
+- **Writes and exit**: a dedicated writer thread owns the pty's write side and
+  drains an unbounded channel; `Session::write` (keys, paste, input method) and
+  the emulator's `PtyWrite` replies only send, so a blocked write (a large paste
+  into a program that is not reading) never stalls the UI thread or the reader
+  holding the `Term` lock. The thread ends when every sender is gone or the pty
+  refuses a write. The reader, on EOF, polls `try_wait` (never a blocking wait
+  under the child lock) so an exited shell is reaped at once, not a zombie until
+  a reconnect. A thread that fails to spawn kills the shell it would have served.
+- **Paste**: `grid::paste_bytes` drops ESC and ETX from the text (xterm's and
+  alacritty's rule: pasted text cannot end a bracketed paste with
+  `ESC [ 201 ~` or send an interrupt), then wraps it in `ESC [ 200 ~ ... 201 ~`
+  when the program asked for bracketed paste, else turns `\r\n` and `\n` into
+  `\r`. While an input method holds uncommitted text the key handler writes
+  nothing: Enter, Backspace and the rest are the composition's.
+- **Known gaps**: the cursor over a wide character is one cell wide; bold does not
+  brighten the named colors; a project deleted while its shell lives keeps the
+  session (no eviction); prompt Nerd Font icons draw as tofu (the web bundles
+  Pure Nerd Font, the app does not); Alt-Shift with a composed Option character
+  sends the unshifted key (`ESC 1`), since only an ASCII `key_char` is trusted.
+- **Sessions**: one per scope (`Scope::Global`, `Scope::Project(id)`) in
+  `Main`'s `Terminal`, kept across navigation as the web's shells are. Dropping
+  a session kills the shell and reaps it (`Session::drop`), and the view
+  kills it on app quit (`on_app_quit`; a quit does not drop entities, so
+  without it the shell would wait for the pty's hangup).
+- **Ended shell**: when the shell exits, `terminal-closed` ("shell closed")
+  and `terminal-reconnect` appear above the grid; reconnect starts a fresh
+  shell in the same folder (at the default size, then the next layout resizes
+  it) and hands the keyboard back to the grid.
+- **Accessibility ids**: `terminal-screen` (label `Terminal`),
+  `terminal-grid` (label = the visible text, so loki reads it from `.title`),
+  `terminal-closed`, `terminal-reconnect`, `terminal-error`.
+
+`tests/terminal.rs` checks, on a pty with no window, a shell starting in its
+folder with `TERM`, `pwd` and `tput cols` right and following a resize, the
+emulator's cursor-position reply reaching the shell, dropping the session
+killing the shell, and a closed session's wakes; the grid's colors,
+attributes, inverse and cursor runs and the 256-color table; the key table
+(`key_bytes`, every case above) and `next_resize_frame`'s cases; then in a
+headless window: a project tab typing `echo` and seeing it in the grid, the
+shell's `pwd` the project's `local_path`, Ctrl-C ending a command, the grid's
+size following a window resize and `tput cols` agreeing, the global shell
+surviving a trip to a project's tab, a project without a folder showing why,
+`exit` then `terminal-closed` then reconnect (a new pid, the old one gone), and
+a shutdown (`App::shutdown`, which runs the quit hooks) leaving no shell. It
+sets `SHELL=/bin/sh` for its binary. A dropped window in the headless platform
+keeps the view alive through the test window's input handler, so the drop of
+`Main` itself is not asserted there. `scripts/desktop-terminal-live.sh`
+(macOS, loki, jq, osascript; the running dev app) makes a throwaway project over
+a temp folder, opens its Terminal tab and clicks the grid; `echo
+NARU-TERM-<pid>-$((20+22))` shows `NARU-TERM-<pid>-42` in `terminal-grid`
+within 2 s, `pwd -P` prints the project's `local_path`, shrinking the window
+(System Events: loki has no resize) lowers `tput cols`, `exit` shows
+`terminal-closed` with the shell process gone from `pgrep -P <app pid>`, and
+reconnect starts one that answers. It deletes the project and the folder on
+exit and restores the window size. Not part of `desktop-check.sh`.
 
 ## Tests
 
