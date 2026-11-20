@@ -55,8 +55,16 @@ fn open(cx: &mut TestAppContext, db: &Path, dir: &Path) -> Shell {
 fn open_at(cx: &mut TestAppContext, db: &Path, dir: &Path, screen: &str) -> Shell {
     cx.executor().allow_parking();
     let layout = dir.join("layout.json");
+    // Tall enough for the task panel's last field under the shell header
+    // (task 2942); the panel scrolls, but a test clicks without scrolling.
     Layout {
         screen: screen.into(),
+        window: Some(naru_desktop::layout::Rect {
+            x: 0.,
+            y: 0.,
+            w: 1000.,
+            h: 800.,
+        }),
         ..Layout::default()
     }
     .save(&layout)

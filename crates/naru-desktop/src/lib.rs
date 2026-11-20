@@ -52,10 +52,11 @@ use data::{Changes, Data};
 use futures::StreamExt;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, AppContext, Bounds, Context, Entity, FocusHandle, Global, InteractiveElement, IntoElement,
-    KeyBinding, MouseButton, ParentElement, Render, StatefulInteractiveElement, Styled,
-    Subscription, Window, WindowAppearance, WindowBounds, WindowHandle, WindowOptions, actions,
-    div, point, px, size,
+    App, AppContext, Bounds, BoxShadow, Context, Entity, FocusHandle, FontWeight, Global,
+    HighlightStyle, Hsla, InteractiveElement, IntoElement, KeyBinding, MouseButton, ParentElement,
+    Render, Role, StatefulInteractiveElement, Styled, StyledText, Subscription, Window,
+    WindowAppearance, WindowBounds, WindowHandle, WindowOptions, actions, div, point, px, relative,
+    rgb, size,
 };
 use gpui_component::dock::{
     DockArea, DockAreaState, DockEvent, DockPlacement, DockSkin, PanelState, panel_handle,
@@ -67,6 +68,7 @@ use layout::Layout;
 use naru::core::Project;
 use panels::{NAV, NavPanel, SCREEN, ScreenPanel, Shell, tagged};
 use std::path::PathBuf;
+use theme::tokens;
 
 pub const TITLE: &str = "Naru";
 
@@ -503,32 +505,104 @@ impl Main {
         self.close_switcher(window, cx);
     }
 
-    fn render_switcher(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+    /// The switcher as the web's command palette (`.command-palette*`,
+    /// App.css:7480-7670), showing the one section it has: projects.
+    fn render_switcher(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
         let switcher = self.switcher.as_ref()?;
         let highlight = self.highlight();
-        let theme = cx.theme();
-        let (hot, border, popover) = (theme.list_active, theme.border, theme.popover);
-        let rows = self.switcher_rows().into_iter().enumerate().map(|(at, p)| {
-            let id = p.id;
-            tagged(format!("switcher-row-{id}"), p.name.clone())
-                .h(px(28.))
-                .px_2()
+        let p = theme::palette(cx).clone();
+        let query = switcher.query.to_lowercase();
+        let tag = |text: &'static str, p: &theme::Palette| {
+            div()
+                .flex_none()
+                .min_w(px(72.))
                 .flex()
-                .items_center()
-                .rounded(theme.radius)
-                .when(at == highlight, |d| d.bg(hot))
-                .hover(move |s| s.bg(hot))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open(route::project_route(id), window, cx);
-                    this.close_switcher(window, cx);
-                }))
-                .child(p.name.clone())
-        });
+                .justify_end()
+                .text_color(p.muted)
+                .text_size(px(11.52))
+                .font_weight(FontWeight::EXTRA_BOLD)
+                .child(text)
+        };
+        let rows = self
+            .switcher_rows()
+            .into_iter()
+            .enumerate()
+            .map(|(at, project)| {
+                let id = project.id;
+                let active = at == highlight;
+                let (wash, surface) = (p.cyan.opacity(0.08), p.surface);
+                // `.command-palette-label mark`: the matched run in `--cyan`, heavy.
+                let name = project.name.clone();
+                let lower = name.to_lowercase();
+                let label = match lower.find(&query) {
+                    // Only where lowercasing kept every offset of `name`.
+                    Some(start)
+                        if !query.is_empty()
+                            && lower.len() == name.len()
+                            && name.is_char_boundary(start)
+                            && name.is_char_boundary(start + query.len()) =>
+                    {
+                        let range = start..start + query.len();
+                        let mark = HighlightStyle {
+                            color: Some(p.cyan),
+                            font_weight: Some(FontWeight::EXTRA_BOLD),
+                            ..Default::default()
+                        };
+                        StyledText::new(name.clone()).with_highlights(vec![(range, mark)])
+                    }
+                    _ => StyledText::new(name.clone()),
+                };
+                tagged(format!("switcher-row-{id}"), name)
+                    .min_h(px(38.4))
+                    .px(px(9.6))
+                    .py(px(6.4))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(tokens::SPACE_0_75)
+                    .rounded(tokens::RADIUS_SM)
+                    .text_size(px(16.8))
+                    .text_color(p.text)
+                    .when(active, |d| d.bg(wash).text_color(p.cyan))
+                    .when(!active, |d| d.hover(move |s| s.bg(surface)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open(route::project_route(id), window, cx);
+                        this.close_switcher(window, cx);
+                    }))
+                    .child(div().flex_1().min_w(px(0.)).truncate().child(label))
+                    .child(tag("PROJECT", &p))
+            });
+        let kbd = |key: &'static str, p: &theme::Palette| {
+            div()
+                .mr(px(5.6))
+                .px(px(6.4))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(p.border)
+                .bg(p.surface)
+                .text_color(p.text)
+                .font_family(tokens::FONT_MONO)
+                .text_size(tokens::TEXT_XS)
+                .child(key)
+        };
+        let hint = |key: &'static str, what: &'static str, p: &theme::Palette| {
+            div().flex().items_center().child(kbd(key, p)).child(what)
+        };
+        let mut glow = BoxShadow::new(px(0.), px(0.), p.cyan.opacity(0.2));
+        glow.blur_radius = px(32.);
+        let height = window.viewport_size().height;
         // The input swallows up, down, enter and escape, so they are taken
         // here first, before it sees them.
         Some(
             div()
                 .id("switcher")
+                // Nothing under the backdrop sees the press, so closing it
+                // never also clicks the nav row beneath.
+                .occlude()
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, window, cx| this.close_switcher(window, cx)),
@@ -537,7 +611,10 @@ impl Main {
                 .inset_0()
                 .flex()
                 .justify_center()
-                .pt(px(80.))
+                .items_start()
+                // `.command-palette-backdrop`: the page dimmed, the box 12vh down.
+                .bg(p.bg.opacity(0.75))
+                .pt(height * 0.12)
                 .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
                     this.switcher_move(-1, cx);
                     cx.stop_propagation();
@@ -559,31 +636,158 @@ impl Main {
                         .debug_selector(|| "switcher-panel".to_string())
                         // A click inside is not a click on the backdrop.
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .w(px(420.))
-                        .max_h(px(400.))
+                        .w(px(640.))
+                        .max_w(relative(0.9))
+                        .max_h(height * 0.7)
                         .flex()
                         .flex_col()
-                        .gap_1()
-                        .p_2()
-                        .rounded(theme.radius_lg)
+                        .overflow_hidden()
+                        .rounded(tokens::RADIUS_MD)
                         .border_1()
-                        .border_color(border)
-                        .bg(popover)
+                        .border_color(p.border)
+                        .bg(p.panel)
+                        .shadow(vec![glow])
                         .child(
-                            Input::new(&switcher.input)
-                                .accessibility_id("switcher-input")
-                                .aria_label("Switch project"),
+                            div().border_b_1().border_color(p.hairline).child(
+                                Input::new(&switcher.input)
+                                    .appearance(false)
+                                    .text_size(px(18.4))
+                                    .px(tokens::SPACE_1)
+                                    .py(tokens::SPACE_0_75)
+                                    .accessibility_id("switcher-input")
+                                    .aria_label("Switch project"),
+                            ),
                         )
                         .child(
                             div()
                                 .id("switcher-rows")
+                                .flex_1()
+                                .min_h(px(0.))
                                 .overflow_y_scroll()
                                 .flex()
                                 .flex_col()
+                                .p(px(6.4))
+                                .child(
+                                    div()
+                                        .pt(tokens::SPACE_0_5)
+                                        .px(px(9.6))
+                                        .pb(px(3.2))
+                                        .text_color(p.muted)
+                                        .text_size(px(11.52))
+                                        .font_weight(FontWeight::EXTRA_BOLD)
+                                        .child("PROJECTS"),
+                                )
                                 .children(rows),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap(tokens::SPACE_1)
+                                .px(tokens::SPACE_1)
+                                .py(tokens::SPACE_0_5)
+                                .border_t_1()
+                                .border_color(p.hairline)
+                                .text_size(px(12.8))
+                                .text_color(p.muted)
+                                .child(hint("↑↓", "move", &p))
+                                .child(hint("↵", "open", &p))
+                                .child(hint("esc", "close", &p)),
                         ),
                 ),
         )
+    }
+
+    /// The web's header band (`header`, App.css:5): the brand on the left,
+    /// the "Go to ⌘K" hint (`.header-hint`, opens the switcher) on the right.
+    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = theme::palette(cx).clone();
+        let mut glow = BoxShadow::new(px(0.), px(1.), p.cyan.opacity(0.15));
+        glow.blur_radius = px(12.);
+        // `.brand-mark`: seven bars, tallest in the middle, in the web's colours.
+        let bars = [
+            (8., 0x8a2bff),
+            (22., 0xff2bd6),
+            (36., 0x2b8aff),
+            (48., 0x29e6ff),
+            (36., 0x2b8aff),
+            (22., 0xff2bd6),
+            (8., 0x8a2bff),
+        ];
+        let mark = div()
+            .size(px(20.8))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(0.6))
+            .children(bars.map(|(len, colour)| {
+                div()
+                    .w(px(2.))
+                    .h(px(len * 20.8 / 64.))
+                    .rounded(px(1.))
+                    .bg(Hsla::from(rgb(colour)))
+            }));
+        // `.brand`: Orbitron 700 at 1.1rem in `--text-h`, uppercase, 0.35em
+        // apart (GPUI has no letter-spacing, so each letter is its own box).
+        let word = div()
+            .flex()
+            .gap(px(17.6 * 0.35))
+            .font_family(tokens::FONT_BRAND)
+            .font_weight(FontWeight::BOLD)
+            .text_size(px(17.6))
+            .text_color(p.text_h)
+            .children(["N", "A", "R", "U"].map(|l| div().child(l)));
+        let brand = tagged("shell-brand".to_string(), "Naru")
+            .role(Role::Label)
+            .flex()
+            .items_center()
+            .gap(tokens::SPACE_0_5)
+            .child(mark)
+            .child(word);
+        let (muted, cyan) = (p.muted, p.cyan);
+        let hint = tagged("shell-hint".to_string(), "Go to")
+            .flex()
+            .items_center()
+            .gap(tokens::SPACE_0_5)
+            .min_h(px(35.2))
+            .px(px(11.2))
+            .border(px(1.5))
+            .border_color(p.border)
+            .rounded(px(10.))
+            .bg(p.bg)
+            .text_color(muted)
+            .text_size(tokens::TEXT_CONTROL)
+            .font_weight(FontWeight::SEMIBOLD)
+            .hover(move |s| s.text_color(cyan))
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_switcher(window, cx)))
+            .child("Go to")
+            .child(
+                div()
+                    .px(px(6.4))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(p.border)
+                    .bg(p.surface)
+                    .text_color(p.text)
+                    .font_family(tokens::FONT_MONO)
+                    .text_size(tokens::TEXT_XS)
+                    .child("⌘K"),
+            );
+        div()
+            .id("shell-header")
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(tokens::SPACE_1)
+            .px(tokens::SPACE_1_5)
+            .py(px(9.6))
+            .border_b_1()
+            .border_color(p.border_bright)
+            .shadow(vec![glow])
+            .bg(p.bg.opacity(0.85))
+            .child(brand)
+            .child(hint)
     }
 }
 
@@ -595,7 +799,8 @@ impl Render for Main {
         let theme = cx.theme();
         let fg = theme.foreground;
         let bg = theme::palette(cx).bg;
-        let switcher = self.render_switcher(cx);
+        let switcher = self.render_switcher(window, cx);
+        let header = self.render_header(cx);
         div()
             .id("shell")
             .key_context("Shell")
@@ -607,7 +812,15 @@ impl Render for Main {
             .bg(bg)
             .text_color(fg)
             .child(theme::grid_backdrop(cx))
-            .child(self.dock.clone())
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .flex_col()
+                    .child(header)
+                    .child(div().flex_1().min_h(px(0.)).child(self.dock.clone())),
+            )
             .children(switcher)
     }
 }

@@ -3,7 +3,7 @@
 //! the person chose, so the layout can be rebuilt from the saved dock state
 //! without either of them carrying any of it.
 
-use crate::theme;
+use crate::theme::{self, tokens};
 use crate::{Main, NavDown, NavOpen, NavUp};
 use crate::{
     ambient, artifacts, board, cc, cc_session, files, git_view, inbox, kb, library, live, prefs,
@@ -11,12 +11,12 @@ use crate::{
 };
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Context, Div, EventEmitter, FocusHandle, Focusable, Global,
+    AnyElement, App, Context, Div, EventEmitter, FocusHandle, Focusable, Global, Hsla,
     InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString, Stateful,
     StatefulInteractiveElement, Styled, WeakEntity, Window, div, px,
 };
 use gpui_component::ActiveTheme;
-use gpui_component::dock::{BasePanel, Panel, PanelEvent};
+use gpui_component::dock::{BasePanel, Panel, PanelEvent, TitleStyle};
 
 pub const NAV: &str = "NavPanel";
 pub const SCREEN: &str = "ScreenPanel";
@@ -40,6 +40,36 @@ pub fn tagged(id: String, label: impl Into<SharedString>) -> Stateful<Div> {
         .accessibility_id(id)
         .aria_label(label)
         .debug_selector(move || selector)
+}
+
+/// A dock panel's title as the web's `.dock-tab.active` (App.css): the grip,
+/// then the label at 0.8rem / 600 in `--text-h` over a 2px `--cyan` underline.
+/// Each group here holds one panel, so its tab is always the active one.
+fn dock_tab(label: &'static str, cx: &App) -> impl IntoElement + use<> {
+    let p = theme::palette(cx);
+    div()
+        .flex()
+        .items_center()
+        .gap(px(6.4))
+        .text_size(px(12.8))
+        .font_weight(tokens::WEIGHT_HEADING)
+        .child(div().text_color(p.muted.opacity(0.7)).child("⠿"))
+        .child(
+            div()
+                .border_b_2()
+                .border_color(p.cyan)
+                .text_color(p.text_h)
+                .child(label),
+        )
+}
+
+/// The title bar behind [`dock_tab`]: the web's `.dock-tabs` `--surface` strip.
+fn dock_tab_style(cx: &App) -> Option<TitleStyle> {
+    let p = theme::palette(cx);
+    Some(TitleStyle {
+        background: p.surface,
+        foreground: p.text_h,
+    })
 }
 
 pub struct NavPanel {
@@ -72,8 +102,11 @@ impl BasePanel for NavPanel {
 }
 
 impl Panel for NavPanel {
-    fn title(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        "Navigate"
+    fn title(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        dock_tab("Navigate", cx)
+    }
+    fn title_style(&self, cx: &App) -> Option<TitleStyle> {
+        dock_tab_style(cx)
     }
 }
 
@@ -95,32 +128,91 @@ impl Render for NavPanel {
             .main
             .upgrade()
             .and_then(|main| live::indicator(main.read(cx), cx));
-        let theme = cx.theme();
-        let (hot, accent, muted) = (theme.list_active, theme.primary, theme.muted_foreground);
-        let rows = rows.into_iter().map(|(target, label)| {
-            let is_cursor = target == cursor;
-            let is_screen = target == screen;
-            let id = route::nav_id(&target);
-            tagged(id, label.clone())
-                .h(px(28.))
-                .px_3()
-                .flex()
-                .items_center()
-                .rounded(theme.radius)
-                .truncate()
-                .when(is_cursor, |d| d.bg(hot))
-                .when(is_screen && !is_cursor, |d| theme::selected_row(d, cx))
-                .text_color(if is_screen { accent } else { theme.foreground })
-                .hover(move |s| s.bg(hot))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    window.focus(&this.focus, cx);
-                    let target = target.clone();
-                    this.main
-                        .update(cx, |m, cx| m.open(target, window, cx))
-                        .ok();
-                }))
-                .child(label)
-        });
+        // A project's nesting depth (`.nav-project-row`, an indent step per level).
+        let depth = |route: &str| -> usize {
+            let Some(main) = self.main.upgrade() else {
+                return 0;
+            };
+            let projects = main.read(cx).project_list();
+            let parent = |id: i64| projects.iter().find(|p| p.id == id)?.parent_id;
+            let mut at = route::project_id(route).and_then(parent);
+            let mut n = 0;
+            // Bounded, so a parent cycle cannot hang the render.
+            while let Some(id) = at.filter(|_| n < projects.len()) {
+                n += 1;
+                at = parent(id);
+            }
+            n
+        };
+        let p = theme::palette(cx).clone();
+        let first_project = rows
+            .iter()
+            .position(|(r, _)| route::project_id(r).is_some());
+        // The web's `.nav-item` / `.nav-projects a`: 0.85rem / 600, .25rem .5rem,
+        // square, a 2px left edge that is `--cyan` on the open screen over a
+        // cyan .06 wash; hover (and the keyboard cursor) is `--surface` with
+        // `--cyan` text.
+        let rows: Vec<AnyElement> = rows
+            .into_iter()
+            .enumerate()
+            .map(|(at, (target, label))| {
+                let is_cursor = target == cursor;
+                let is_screen = target == screen;
+                let id = route::nav_id(&target);
+                let indent = px(12. * depth(&target) as f32);
+                let (surface, cyan) = (p.surface, p.cyan);
+                let row = tagged(id, label.clone())
+                    .ml(indent)
+                    .px(tokens::SPACE_0_5)
+                    .py(tokens::SPACE_0_25)
+                    .flex()
+                    .items_center()
+                    .border_l_2()
+                    .border_color(if is_screen {
+                        p.cyan
+                    } else {
+                        Hsla::transparent_black()
+                    })
+                    .text_size(tokens::TEXT_SM)
+                    .font_weight(tokens::WEIGHT_HEADING)
+                    .line_height(gpui::relative(1.5))
+                    .truncate()
+                    .text_color(p.text)
+                    .when(is_screen, |d| d.bg(p.cyan.opacity(0.06)))
+                    .when(is_cursor && !is_screen, |d| d.bg(surface).text_color(cyan))
+                    .hover(move |s| s.bg(surface).text_color(cyan))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        window.focus(&this.focus, cx);
+                        let target = target.clone();
+                        this.main
+                            .update(cx, |m, cx| m.open(target, window, cx))
+                            .ok();
+                    }))
+                    .child(label);
+                // The web's Projects section header (`.nav-section` .5rem above,
+                // `.nav-projects` .25rem below). Not interactive here: collapsing
+                // it is the nav arrangement work (task 2943).
+                if first_project != Some(at) {
+                    return row.into_any_element();
+                }
+                div()
+                    .child(
+                        div()
+                            .mt(tokens::SPACE_0_5)
+                            .mb(tokens::SPACE_0_25)
+                            .px(tokens::SPACE_0_5)
+                            .py(tokens::SPACE_0_25)
+                            .border_l_2()
+                            .border_color(Hsla::transparent_black())
+                            .text_size(tokens::TEXT_SM)
+                            .font_weight(tokens::WEIGHT_HEADING)
+                            .text_color(p.text)
+                            .child("Projects"),
+                    )
+                    .child(row)
+                    .into_any_element()
+            })
+            .collect();
         div()
             .id("nav")
             .key_context("Nav")
@@ -137,14 +229,16 @@ impl Render for NavPanel {
             .size_full()
             .flex()
             .flex_col()
-            .text_color(muted)
+            .text_color(p.muted)
             .child(
                 div()
                     .id("nav-rows")
                     .flex_1()
                     .min_h(px(0.))
                     .overflow_y_scroll()
-                    .p_1()
+                    // `.sidebar`'s 1rem 1rem 0.
+                    .pt(tokens::SPACE_1)
+                    .px(tokens::SPACE_1)
                     .children(rows),
             )
             .children(indicator)
@@ -182,8 +276,11 @@ impl BasePanel for ScreenPanel {
 }
 
 impl Panel for ScreenPanel {
-    fn title(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        "Screen"
+    fn title(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        dock_tab("Screen", cx)
+    }
+    fn title_style(&self, cx: &App) -> Option<TitleStyle> {
+        dock_tab_style(cx)
     }
 }
 
@@ -248,6 +345,13 @@ impl Render for ScreenPanel {
     }
 }
 
+/// A `0 0 <blur>px <colour>` box-shadow.
+fn glow(colour: Hsla, blur: f32) -> gpui::BoxShadow {
+    let mut s = gpui::BoxShadow::new(px(0.), px(0.), colour);
+    s.blur_radius = px(blur);
+    s
+}
+
 /// The tab row of a project screen (task 2908): one button per
 /// `route::PROJECT_TABS`, the open one marked ` (selected)` in its label.
 /// `None` on any other screen.
@@ -255,6 +359,7 @@ fn main_tabs(main: &WeakEntity<Main>, cx: &App) -> Option<AnyElement> {
     let state = main.upgrade()?;
     let screen = state.read(cx).screen();
     let (id, current) = (route::project_id(&screen)?, route::project_tab(&screen)?);
+    let p = theme::palette(cx).clone();
     let tabs = route::PROJECT_TABS.iter().map(|&(tab, label)| {
         let on = tab == current;
         let main = main.clone();
@@ -264,7 +369,17 @@ fn main_tabs(main: &WeakEntity<Main>, cx: &App) -> Option<AnyElement> {
         } else {
             label.to_string()
         };
+        // `.tabs button`: muted text on a `--border` edge; `.active`: `--cyan`
+        // text and edge with an 8px `--cyan-dim` glow.
+        let (text, edge) = if on {
+            (p.cyan, p.cyan)
+        } else {
+            (p.muted, p.border)
+        };
         theme::button(tagged(format!("project-tab-{slug}"), aria), on, true, cx)
+            .text_color(text)
+            .border_color(edge)
+            .when(on, |d| d.shadow(vec![glow(p.cyan_dim, 8.)]))
             .on_click(move |_, window, cx| {
                 let to = route::project_tab_route(id, tab);
                 main.update(cx, |m, cx| m.open(to, window, cx)).ok();
@@ -272,6 +387,7 @@ fn main_tabs(main: &WeakEntity<Main>, cx: &App) -> Option<AnyElement> {
             .child(label)
     });
     // The web's "add task" beside the tabs: the create-task form over the board.
+    // `.tabs .tabs-action`: parked at the far end, `--cyan` on `--border-bright`.
     let add = {
         let main = main.clone();
         theme::button(
@@ -280,19 +396,23 @@ fn main_tabs(main: &WeakEntity<Main>, cx: &App) -> Option<AnyElement> {
             true,
             cx,
         )
+        .ml_auto()
+        .border_color(p.border_bright)
         .on_click(move |_, window, cx| {
             let to = route::create_task_route(id);
             main.update(cx, |m, cx| m.open(to, window, cx)).ok();
         })
-        .child("Add task")
+        .child("add task")
     };
     Some(
         // Wraps on a narrow window: eight tabs and Add task, never wider
         // than the screen (an overflowing row pushed the board's panel out).
+        // `.tabs`: .5rem apart, 1rem above and below.
         div()
             .flex()
             .flex_wrap()
-            .gap_1()
+            .gap(tokens::SPACE_0_5)
+            .my(tokens::SPACE_0_5)
             .children(tabs)
             .child(add)
             .into_any_element(),

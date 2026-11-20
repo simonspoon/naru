@@ -514,3 +514,43 @@ fn the_project_tab_row_is_the_webs_and_each_phase_9_tab_opens_its_screen(cx: &mu
         "Terminal"
     );
 }
+
+#[gpui::test]
+fn the_header_carries_the_brand_and_its_hint_opens_the_switcher(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("naru.db");
+    seed(&db, &["Alpha"], &[]);
+    let shell = open(cx, &db, &tmp.path().join("layout.json"));
+    shell.ready(cx, 1);
+    // The header band (task 2942) sits above the dock.
+    let brand = shell.find(cx, "shell-brand").expect("the brand is drawn");
+    let nav = shell.find(cx, "nav-dashboard").unwrap();
+    assert!(brand.bottom() <= nav.top(), "brand {brand:?}, nav {nav:?}");
+    shell.click(cx, "shell-hint");
+    shell.wait(cx, "the switcher", |s, cx| {
+        s.find(cx, "switcher-panel").is_some()
+    });
+    // The web's 40rem command palette.
+    let panel = shell.find(cx, "switcher-panel").unwrap();
+    assert_eq!(panel.size.width, gpui::px(640.));
+}
+
+#[gpui::test]
+fn closing_the_switcher_over_the_nav_opens_no_nav_row(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("naru.db");
+    seed(&db, &["Alpha"], &[]);
+    let shell = open(cx, &db, &tmp.path().join("layout.json"));
+    shell.ready(cx, 1);
+    let inbox = shell.find(cx, "nav-inbox").unwrap().center();
+    shell.keys(cx, "cmd-k");
+    shell.wait(cx, "the switcher", |s, cx| {
+        s.find(cx, "switcher-panel").is_some()
+    });
+    // The backdrop takes the press; the row under it never sees the click.
+    shell.visual(cx).simulate_click(inbox, Modifiers::none());
+    shell.wait(cx, "the switcher to close", |s, cx| {
+        s.find(cx, "switcher-panel").is_none()
+    });
+    assert_eq!(shell.screen(cx), "dashboard");
+}
