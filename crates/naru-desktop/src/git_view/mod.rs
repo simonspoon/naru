@@ -528,17 +528,11 @@ fn button(
     } else {
         label
     };
-    tagged(id, label)
+    crate::theme::button(tagged(id, label), false, !off, cx)
         .flex_none()
-        .px_2()
-        .rounded(theme.radius)
-        .border_1()
-        .border_color(theme.border)
-        .when(danger, |d| d.text_color(theme.danger))
-        .when(off, |d| d.text_color(theme.muted_foreground))
+        .when(danger && !off, |d| d.text_color(theme.danger))
         .when_some(on, |d, on| {
             d.cursor_pointer()
-                .hover(|s| s.bg(theme.list_active))
                 .on_click(move |_, window, cx| on(window, cx))
         })
         .child(text.to_string())
@@ -957,7 +951,7 @@ fn confirm_dialog(
         .flex()
         .flex_col()
         .gap_2()
-        .bg(theme.background)
+        .bg(crate::theme::palette(cx).bg)
         .border_1()
         .border_color(theme.border)
         .rounded(theme.radius)
