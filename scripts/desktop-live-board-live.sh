@@ -72,15 +72,15 @@ echo "ok: live-board reads 2/2: Page (the newest push)"
 
 # The board area, in points relative to the window: below the step buttons,
 # as wide as they are apart. Measured once, while the Live screen is open.
-frame=$(loki windows --title Naru --pid "$PID" -f json | jq -r '.[0].frame | "\(.x) \(.y)"')
+frame=$(loki windows --title Naru --pid "$PID" -f json | jq -r '.[0].frame | "\(.x) \(.y) \(.width)"')
 prev=$(loki find "$W" --id live-board-prev -f json | jq -r '.[0].frame | "\(.x) \(.y) \(.height)"')
 next=$(loki find "$W" --id live-board-next -f json | jq -r '.[0].frame | "\(.x) \(.width)"')
 AREA=$(python3 - "$frame" "$prev" "$next" <<'PY'
 import sys
-wx, wy = [float(v) for v in sys.argv[1].split()]
+wx, wy, ww = [float(v) for v in sys.argv[1].split()]
 px, py, ph = [float(v) for v in sys.argv[2].split()]
 nx, nw = [float(v) for v in sys.argv[3].split()]
-print(px - wx, py + ph + 12 - wy, nx + nw - px, 300)
+print(px - wx, py + ph + 12 - wy, nx + nw - px, 300, ww)
 PY
 )
 # area <name>: crops that area out of a window screenshot into $tmp/<name>.bmp.
@@ -89,10 +89,11 @@ area() {
   python3 - "$tmp/$1.png" "$tmp/$1.bmp" "$AREA" <<'PY'
 import subprocess, sys
 png, bmp, area = sys.argv[1:4]
-x0, y0, w, h = [float(v) for v in area.split()]
+x0, y0, w, h, ww = [float(v) for v in area.split()]
 width_px = int(subprocess.check_output(["sips", "-g", "pixelWidth", png]).split()[-1])
-# The window is 1000 points wide: the screenshot is 2x on a retina display.
-scale = round(width_px / 1000.0) or 1
+# Points to pixels from the window's own width (2x on a retina display);
+# the window's size is whatever it was left at, not a fixed 1000 points.
+scale = round(width_px / ww) or 1
 subprocess.check_call(["sips", "-c", str(int(h * scale)), str(int(w * scale)),
                        "--cropOffset", str(int(y0 * scale)), str(int(x0 * scale)),
                        "-s", "format", "bmp", png, "--out", bmp],
@@ -117,7 +118,16 @@ for y in range(h):
 print(len(seen))
 PY
 }
-same() { [ "$(shasum < "$tmp/$1.bmp")" = "$(shasum < "$tmp/$2.bmp")" ]; }
+# same <a> <b>: the two crops are the same picture. Two shots of an unchanged
+# web view can differ by 1 in a colour channel (screenshot colour conversion),
+# so a byte-equal hash is too strict: allow a per-channel difference of 2.
+same() {
+  python3 - "$tmp/$1.bmp" "$tmp/$2.bmp" <<'PY'
+import sys
+a, b = (open(p, "rb").read() for p in sys.argv[1:3])
+sys.exit(0 if len(a) == len(b) and all(abs(x - y) <= 2 for x, y in zip(a, b)) else 1)
+PY
+}
 
 sleep 1
 area page

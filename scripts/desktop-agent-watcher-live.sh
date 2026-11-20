@@ -56,7 +56,26 @@ wait_for() {
   done
   fail "no element $1"
 }
-click() { wait_for "$1"; loki click-element "$W" --id "$1" >/dev/null; }
+# reveal <ax id>: the queue list scrolls inside a 320px card, so on a dev db
+# with a long queue a new project's chip sits below its fold, where a click
+# lands on whatever is drawn there. Wheel-scroll the card until the chip is
+# inside it (a no-op for anything that is not a queue chip).
+reveal() {
+  local cx cy ch y h dy
+  case "$1" in watcher-queue-task-*) ;; *) return 0 ;; esac
+  for _ in $(seq 20); do
+    read -r cx cy ch <<<"$(loki find "$W" --id watcher-queue -f json | jq -r '.[0].frame | "\((.x + .width / 2)|floor) \(.y|floor) \(.height|floor)"')"
+    read -r y h <<<"$(loki find "$W" --id "$1" -f json | jq -r '.[0].frame | "\(.y|floor) \(.height|floor)"')"
+    # The card's own title row sits above the list: keep clear of it.
+    if [ "$y" -ge $((cy + 50)) ] && [ $((y + h)) -le $((cy + ch - 12)) ]; then return 0; fi
+    # Aim the chip at the card's middle; the next pass corrects any clamp.
+    dy=$((y + h / 2 - cy - ch / 2))
+    loki wheel --window "$W" "$cx" $((cy + ch / 2)) "0,$dy" >/dev/null
+    sleep 0.15
+  done
+  fail "could not scroll $1 into the queue card"
+}
+click() { wait_for "$1"; reveal "$1"; loki click-element "$W" --id "$1" >/dev/null; }
 label() { loki find "$W" --id "$1" -f json | jq -r '.[0].title // empty'; }
 
 click nav-agent-watcher
