@@ -19,7 +19,7 @@
 //! app's recorder), clip playback, renaming a person or moving "me", and
 //! copying a person from before instances.
 
-use super::{Save, button, error_label, heading, label, line_input, locked, muted, save_error};
+use super::{Save, button, error_label, heading_h, label, line_input, locked, muted, save_error};
 use crate::Main;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -395,7 +395,7 @@ impl Main {
 pub fn render(main: &WeakEntity<Main>, prefs: &super::Prefs, cx: &App) -> AnyElement {
     let p = &prefs.people;
     let theme = cx.theme();
-    let title = heading("People");
+    let title = heading_h("People", cx);
     let (Some(Ok(library)), Some(name)) = (&p.loaded, &p.name) else {
         let error = match &p.loaded {
             Some(Err(e)) => Some(e.as_str()),
@@ -505,7 +505,7 @@ pub fn render(main: &WeakEntity<Main>, prefs: &super::Prefs, cx: &App) -> AnyEle
         })
         .children(mine.iter().map(person_row))
         .when(!older.is_empty(), |d| {
-            d.child(heading("From before each Naru had its own voices"))
+            d.child(heading_h("From before each Naru had its own voices", cx))
                 .children(older.iter().map(person_row))
         })
         .child(
@@ -545,7 +545,7 @@ pub fn render(main: &WeakEntity<Main>, prefs: &super::Prefs, cx: &App) -> AnyEle
         .when_some(p.error.clone(), |d, e| {
             d.child(error_label("prefs-people-error", e, cx))
         })
-        .child(heading("Live voice guard"))
+        .child(heading_h("Live voice guard", cx))
         .child(muted(
             "When on, a live conversation on this Naru drops speech that is not the person marked \
              \"me\": only segments of 2 s or longer, and only once \"me\" has a clip. The switch \

@@ -516,7 +516,8 @@ fn label(id: &str, text: String) -> gpui::Stateful<gpui::Div> {
         .child(text)
 }
 
-/// One section: heading, hint, body and its error.
+/// One section: heading (`h2`, 1rem / 600 `--text-h`), hint (.8rem muted), body
+/// and its error. No rule under it: the web spaces sections by 2.5rem.
 fn section(
     title: &str,
     hint: Option<&str>,
@@ -529,16 +530,9 @@ fn section(
         .flex()
         .flex_col()
         .gap_2()
-        .pb_3()
-        .border_b_1()
-        .border_color(theme.border)
-        .child(div().text_lg().child(title.to_string()))
+        .child(crate::prefs::heading_h(title, cx))
         .when_some(hint, |d, hint| {
-            d.child(
-                div()
-                    .text_color(theme.muted_foreground)
-                    .child(hint.to_string()),
-            )
+            d.child(crate::prefs::muted(hint.to_string(), cx))
         })
         .child(body)
         .when_some(error.map(String::from), |d, error| {
@@ -575,41 +569,44 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
             .local_path
             .clone()
             .unwrap_or_else(|| "no folder linked".to_string());
-        // The path on its own line: a long one never pushes the buttons out.
-        let buttons = div()
-            .flex()
-            .gap_2()
-            .child(
-                button(
-                    "settings-folder-choose".to_string(),
-                    "Choose folder…",
-                    false,
-                    cx,
-                )
-                .on_click(move |_, window, cx| {
-                    choose.update(cx, |m, cx| m.open_browser(window, cx)).ok();
-                }),
+        let (choose_button, clear_button) = (
+            button(
+                "settings-folder-choose".to_string(),
+                "Choose folder…",
+                false,
+                cx,
             )
-            .when(project.local_path.is_some(), |d| {
-                d.child(
-                    button("settings-folder-clear".to_string(), "Clear", false, cx).on_click(
-                        move |_, window, cx| {
-                            clear
-                                .update(cx, |m, cx| m.save_settings_path(None, window, cx))
-                                .ok();
-                        },
-                    ),
+            .on_click(move |_, window, cx| {
+                choose.update(cx, |m, cx| m.open_browser(window, cx)).ok();
+            }),
+            project.local_path.is_some().then(|| {
+                button("settings-folder-clear".to_string(), "Clear", false, cx).on_click(
+                    move |_, window, cx| {
+                        clear
+                            .update(cx, |m, cx| m.save_settings_path(None, window, cx))
+                            .ok();
+                    },
                 )
-            });
+            }),
+        );
+        // `.dir-picker-field`: the value (mono, .85rem) and the buttons in one
+        // wrapping row, 34rem at most.
         div()
             .flex()
-            .flex_col()
+            .flex_wrap()
+            .items_center()
             .gap_2()
+            .max_w(px(544.))
             .child(
                 label("settings-folder", value)
+                    .flex_1()
+                    .min_w(px(0.))
+                    .font_family(theme::tokens::FONT_MONO)
+                    .text_size(theme::tokens::TEXT_SM)
                     .when(project.local_path.is_none(), |d| d.text_color(muted)),
             )
-            .child(buttons)
+            .child(choose_button)
+            .children(clear_button)
             .into_any_element()
     };
 
@@ -677,6 +674,7 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
     // none), so only archiving is offered.
     let archive = main.clone();
     let archive_button = button("settings-archive".to_string(), "Archive project", false, cx)
+        .text_size(crate::prefs::TEXT_HINT)
         .on_click(move |_, window, cx| {
             archive
                 .update(cx, |m, cx| m.archive_settings_project(window, cx))
@@ -690,9 +688,12 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
             .flex_1()
             .min_h(px(0.))
             .overflow_y_scroll()
+            .w_full()
+            .max_w(px(960.))
+            .p(theme::tokens::SPACE_1)
             .flex()
             .flex_col()
-            .gap_3()
+            .gap(theme::tokens::SPACE_2_5)
             .when(busy, |d| d.opacity(0.6))
             .child(section(
                 "Project folder",
@@ -716,14 +717,27 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
                 "Parent project",
                 None,
                 error_in(Section::Parent),
-                parents,
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(crate::prefs::muted("parent project", cx))
+                    .child(parents),
                 cx,
             ))
+            // `.project-danger`: the button row at .8rem and 0.6 opacity, 1 on
+            // hover; the heading and a refusal stay at full strength.
             .child(section(
                 "Archive",
                 None,
                 error_in(Section::Archive),
-                div().flex().child(archive_button),
+                div()
+                    .id("settings-archive-section")
+                    .flex()
+                    .text_size(crate::prefs::TEXT_HINT)
+                    .opacity(0.6)
+                    .hover(|s| s.opacity(1.))
+                    .child(archive_button),
                 cx,
             ))
             .into_any_element(),

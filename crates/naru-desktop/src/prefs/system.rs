@@ -23,7 +23,7 @@
 //! first press and run by the second, as the web's confirm.
 
 use super::{
-    Save, button, error_label, heading, label, line_input, locked, muted, save_error, save_row,
+    Save, button, error_label, heading_h, label, line_input, locked, muted, save_error, save_row,
     switch, textarea, unloaded,
 };
 use crate::Main;
@@ -750,7 +750,7 @@ fn meter(id: &str, name: &str, pct: Option<f64>, detail: String, cx: &App) -> An
 }
 
 fn render_host(main: &WeakEntity<Main>, h: &Host, cx: &App) -> AnyElement {
-    let title = heading("System");
+    let title = heading_h("System", cx);
     let Some(info) = &h.info else {
         return div()
             .flex()
@@ -896,7 +896,7 @@ fn render_host(main: &WeakEntity<Main>, h: &Host, cx: &App) -> AnyElement {
         .children(facts.into_iter().map(|(id, name, value)| {
             label(&format!("prefs-sys-{id}"), format!("{name}: {value}")).into_any_element()
         }))
-        .child(heading("Restart server"))
+        .child(heading_h("Restart server", cx))
         .child(
             div()
                 .flex()
@@ -959,7 +959,7 @@ fn render_host(main: &WeakEntity<Main>, h: &Host, cx: &App) -> AnyElement {
 }
 
 fn render_serve(main: &WeakEntity<Main>, s: &ServeForm, cx: &App) -> AnyElement {
-    let title = heading("Server");
+    let title = heading_h("Server", cx);
     let (Some(Ok(view)), Some(port), Some(hosts)) = (&s.loaded, &s.port, &s.hosts) else {
         let error = match &s.loaded {
             Some(Err(e)) => Some(e.as_str()),

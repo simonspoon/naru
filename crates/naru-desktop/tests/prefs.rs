@@ -332,6 +332,8 @@ fn the_tab_row_opens_each_tab_and_it_is_saved_like_any_screen(cx: &mut TestAppCo
     for (tab, _) in MARKERS {
         assert!(shell.has(cx, &format!("settings-tab-{tab}")), "{tab}");
     }
+    // The muted intro names the config file the tabs edit (the web's "Stored in").
+    assert!(shell.has(cx, "prefs-config-path"));
     // No gestures tab: that is the old Mac app's camera.
     assert!(!shell.has(cx, "settings-tab-gestures"));
 

@@ -25,7 +25,7 @@
 //! in the background on a connection of its own.
 
 use super::{
-    Save, button, error_label, heading, label, line_input, muted, save_error, save_row, unloaded,
+    Save, button, error_label, heading_h, label, line_input, muted, save_error, save_row, unloaded,
 };
 use crate::Main;
 use gpui::prelude::FluentBuilder as _;
@@ -669,7 +669,7 @@ impl Main {
 pub fn render(main: &WeakEntity<Main>, prefs: &super::Prefs, cx: &App) -> AnyElement {
     let p = &prefs.pricing;
     let theme = cx.theme();
-    let title = heading("Model pricing");
+    let title = heading_h("Model pricing", cx);
     let prices = match &p.loaded {
         Some(Ok(prices)) => prices,
         other => {

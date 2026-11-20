@@ -18,7 +18,7 @@
 //! opening the tab, after each own write (success or failure) and on every
 //! `Changes`.
 
-use super::{Save, button, error_label, heading, label, muted, textarea};
+use super::{Save, button, error_label, heading_h, label, muted, textarea};
 use crate::Main;
 use crate::board::describe;
 use gpui::prelude::FluentBuilder as _;
@@ -279,7 +279,7 @@ impl Main {
 pub fn render(main: &WeakEntity<Main>, prefs: &super::Prefs, cx: &App) -> AnyElement {
     let m = &prefs.memory;
     let theme = cx.theme();
-    let title = heading("Memory");
+    let title = heading_h("Memory", cx);
     let entries = match &m.loaded {
         Some(Ok(e)) => e,
         other => {
@@ -307,8 +307,6 @@ pub fn render(main: &WeakEntity<Main>, prefs: &super::Prefs, cx: &App) -> AnyEle
             .flex_col()
             .gap_1()
             .pb_2()
-            .border_b_1()
-            .border_color(theme.border)
             .child(
                 label(&format!("prefs-memory-{id}-meta"), meta_line(entry))
                     .text_color(theme.muted_foreground),

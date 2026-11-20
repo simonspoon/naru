@@ -21,7 +21,7 @@
 //! native app has no listeners for these shortcuts; the file is the web UI's.
 
 use super::{
-    Save, button, error_label, heading, label, line_input, muted, save_error, save_row, unloaded,
+    Save, button, error_label, heading_h, label, line_input, muted, save_error, save_row, unloaded,
 };
 use crate::Main;
 use gpui::prelude::FluentBuilder as _;
@@ -29,7 +29,6 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div, px,
 };
-use gpui_component::ActiveTheme;
 use gpui_component::input::{InputEvent, InputState};
 use naru::core::config;
 use std::collections::{BTreeMap, HashMap};
@@ -530,8 +529,7 @@ impl Main {
 
 pub fn render(main: &WeakEntity<Main>, prefs: &super::Prefs, cx: &App) -> AnyElement {
     let k = &prefs.keyboard;
-    let theme = cx.theme();
-    let title = heading("Keyboard shortcuts");
+    let title = heading_h("Keyboard shortcuts", cx);
     let rows = match &k.loaded {
         Some(Ok(rows)) if !k.inputs.is_empty() => rows,
         other => {
@@ -586,19 +584,23 @@ pub fn render(main: &WeakEntity<Main>, prefs: &super::Prefs, cx: &App) -> AnyEle
             None
         };
         Some(
-            div()
+            // The hooks' `.settings-command` card: borderless `--surface`.
+            crate::cc::filled(div(), crate::theme::palette(cx).surface)
+                .mt(crate::theme::tokens::SPACE_1)
+                .p(crate::theme::tokens::SPACE_0_75)
                 .flex()
                 .flex_col()
                 .gap_1()
-                .pb_2()
-                .border_b_1()
-                .border_color(theme.border)
                 .child(
                     div()
                         .flex()
                         .gap_2()
                         .items_baseline()
-                        .child(text)
+                        .child(
+                            div()
+                                .font_weight(crate::theme::tokens::WEIGHT_HEADING)
+                                .child(text),
+                        )
                         .child(muted(id, cx)),
                 )
                 .child(muted(blurb, cx))

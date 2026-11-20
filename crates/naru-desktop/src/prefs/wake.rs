@@ -13,7 +13,7 @@
 //! clip to naru-audio).
 
 use super::{
-    Save, button, error_label, heading, label, line_input, locked, muted, save_error, save_row,
+    Save, button, error_label, heading_h, label, line_input, locked, muted, save_error, save_row,
 };
 use crate::Main;
 use gpui::prelude::FluentBuilder as _;
@@ -275,7 +275,7 @@ impl Main {
 
 pub fn render(main: &WeakEntity<Main>, prefs: &super::Prefs, cx: &App) -> AnyElement {
     let w = &prefs.wake;
-    let title = heading("Wake words");
+    let title = heading_h("Wake words", cx);
     let (Some(Ok(_)), Some(entry)) = (&w.loaded, &w.entry) else {
         let error = match &w.loaded {
             Some(Err(e)) => Some(e.as_str()),

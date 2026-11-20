@@ -18,7 +18,7 @@
 //! section's read-modify-write of the same file.
 
 use super::{
-    Prefs, Save, error_label, heading, label, line_input, locked, muted, save_error, save_row,
+    Prefs, Save, error_label, heading_h, label, line_input, locked, muted, save_error, save_row,
     textarea, unloaded,
 };
 use crate::Main;
@@ -483,7 +483,7 @@ pub fn render(
 ) -> AnyElement {
     let form = &prefs.forms[which as usize];
     let spec = form.spec;
-    let title = heading(spec.title);
+    let title = heading_h(spec.title, cx);
     let view = match &form.loaded {
         Some(Ok(v)) if !form.inputs.is_empty() => v,
         other => {

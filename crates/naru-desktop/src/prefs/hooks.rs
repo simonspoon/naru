@@ -19,13 +19,15 @@
 //! router keys have no page on the web either (`ts(skip)` on `ConfigWatchers`).
 
 use super::{
-    Save, button, error_label, heading, label, line_input, muted, save_error, save_row, textarea,
-    unloaded,
+    Save, TEXT_FINE, button, error_label, heading_h, label, line_input, muted, save_error,
+    save_row, script_textarea, unloaded,
 };
 use crate::Main;
+use crate::panels::tagged;
+use crate::theme;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement,
+    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement, Role,
     StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div,
 };
 use gpui_component::ActiveTheme;
@@ -359,7 +361,7 @@ pub fn render(main: &WeakEntity<Main>, prefs: &super::Prefs, cx: &App) -> AnyEle
 
 fn render_hooks(main: &WeakEntity<Main>, h: &Hooks, cx: &App) -> AnyElement {
     let theme = cx.theme();
-    let title = heading("Hooks");
+    let title = heading_h("Hooks", cx);
     let commands = match &h.loaded {
         Some(Ok(c)) => c,
         Some(Err(e)) => {
@@ -383,73 +385,83 @@ fn render_hooks(main: &WeakEntity<Main>, h: &Hooks, cx: &App) -> AnyElement {
     };
     let texts = h.texts(cx);
     let dirty = is_dirty(commands, &texts);
-    let rows = commands.iter().filter_map(|c| {
-        let input = &h.inputs.iter().find(|(a, _)| *a == c.action)?.1;
-        let text = texts.get(&c.action).map_or("", String::as_str);
-        let using_default = text.trim().is_empty();
-        let scope_error = placeholder_error(c, text);
-        let action = c.action.clone();
-        let reset_target = input.clone();
-        let reset = (!using_default).then(|| {
-            button(
-                format!("prefs-hook-{action}-reset"),
-                "reset to default",
-                false,
-                true,
-                cx,
+    let rows =
+        commands.iter().filter_map(|c| {
+            let input = &h.inputs.iter().find(|(a, _)| *a == c.action)?.1;
+            let text = texts.get(&c.action).map_or("", String::as_str);
+            let using_default = text.trim().is_empty();
+            let scope_error = placeholder_error(c, text);
+            let action = c.action.clone();
+            let reset_target = input.clone();
+            let reset = (!using_default).then(|| {
+                button(
+                    format!("prefs-hook-{action}-reset"),
+                    "reset to default",
+                    false,
+                    true,
+                    cx,
+                )
+                .on_click(move |_, window, cx| {
+                    reset_target.update(cx, |i, cx| i.set_value("", window, cx));
+                })
+            });
+            let copy = copy(&c.action);
+            let default_id = format!("prefs-hook-{action}-default");
+            let effective = effective_command(c, text);
+            let shown = format!(
+                "{} {effective}",
+                if using_default {
+                    "default in use:"
+                } else {
+                    "will run:"
+                }
+            );
+            Some(
+                // `.settings-command`: a borderless `--surface` card, `--r-md`, .75rem
+                // padding, 1rem above it.
+                crate::cc::filled(div(), theme::palette(cx).surface)
+                    .mt(theme::tokens::SPACE_1)
+                    .p(theme::tokens::SPACE_0_75)
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .items_baseline()
+                            .child(div().font_weight(theme::tokens::WEIGHT_HEADING).child(
+                                copy.map_or_else(|| c.action.clone(), |(t, _)| t.to_string()),
+                            ))
+                            .child(muted(c.action.clone(), cx).text_size(theme::tokens::TEXT_XS)),
+                    )
+                    .when_some(copy, |d, (_, blurb)| d.child(muted(blurb, cx)))
+                    .child(script_textarea(
+                        &format!("prefs-hook-{action}"),
+                        &c.action,
+                        input,
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .items_center()
+                            .child(muted(c.placeholders.join(" "), cx).text_size(TEXT_FINE))
+                            .children(reset),
+                    )
+                    .child(
+                        label(&default_id, shown)
+                            .text_size(theme::tokens::TEXT_XS)
+                            .text_color(theme.muted_foreground)
+                            .when(is_row_changed(c, text), |d| d.child(" (unsaved)")),
+                    )
+                    .when_some(scope_error, |d, e| {
+                        d.child(error_label(&format!("prefs-hook-{action}-error"), e, cx))
+                    }),
             )
-            .on_click(move |_, window, cx| {
-                reset_target.update(cx, |i, cx| i.set_value("", window, cx));
-            })
         });
-        let copy = copy(&c.action);
-        let default_id = format!("prefs-hook-{action}-default");
-        let effective = effective_command(c, text);
-        let shown = format!(
-            "{} {effective}",
-            if using_default {
-                "default in use:"
-            } else {
-                "will run:"
-            }
-        );
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .pb_2()
-                .border_b_1()
-                .border_color(theme.border)
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .items_baseline()
-                        .child(copy.map_or_else(|| c.action.clone(), |(t, _)| t.to_string()))
-                        .child(muted(c.action.clone(), cx)),
-                )
-                .when_some(copy, |d, (_, blurb)| d.child(muted(blurb, cx)))
-                .child(textarea(&format!("prefs-hook-{action}"), &c.action, input))
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_2()
-                        .items_center()
-                        .child(muted(c.placeholders.join(" "), cx))
-                        .children(reset),
-                )
-                .child(
-                    label(&default_id, shown)
-                        .text_color(theme.muted_foreground)
-                        .when(is_row_changed(c, text), |d| d.child(" (unsaved)")),
-                )
-                .when_some(scope_error, |d, e| {
-                    d.child(error_label(&format!("prefs-hook-{action}-error"), e, cx))
-                }),
-        )
-    });
     let save = main.clone();
     div()
         .flex()
@@ -478,7 +490,22 @@ fn render_hooks(main: &WeakEntity<Main>, h: &Hooks, cx: &App) -> AnyElement {
                          shell:",
                         cx,
                     ))
-                    .child(label("prefs-hook-prompts", h.prompts.join("  "))),
+                    // `.settings-prompt-list`: muted `code` chips.
+                    .child(
+                        tagged("prefs-hook-prompts".to_string(), h.prompts.join("  "))
+                            .role(Role::Label)
+                            .text_size(super::TEXT_HINT)
+                            .text_color(theme.muted_foreground)
+                            .child(super::code_text(
+                                &h.prompts
+                                    .iter()
+                                    .map(|p| format!("`{p}`"))
+                                    .collect::<Vec<_>>()
+                                    .join("  "),
+                                theme.muted_foreground,
+                                cx,
+                            )),
+                    ),
             )
         })
         .children(rows)
@@ -708,7 +735,7 @@ fn watchers_view() -> Result<WatchersView, String> {
 }
 
 fn render_watchers(main: &WeakEntity<Main>, w: &Watchers, cx: &App) -> AnyElement {
-    let title = heading("Watchers");
+    let title = heading_h("Watchers", cx);
     let (Some(Ok(view)), Some(input)) = (&w.loaded, &w.input) else {
         let error = match &w.loaded {
             Some(Err(e)) => Some(e.as_str()),

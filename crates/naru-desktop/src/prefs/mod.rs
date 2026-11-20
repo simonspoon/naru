@@ -39,8 +39,9 @@ use crate::theme;
 use crate::{Main, route};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, Role,
-    StatefulInteractiveElement, Styled, WeakEntity, Window, div, px,
+    AnyElement, App, Context, Div, Entity, Hsla, InteractiveElement, IntoElement, ParentElement,
+    Pixels, Role, StatefulInteractiveElement, Styled, StyledText, TextRun, WeakEntity, Window, div,
+    font, px,
 };
 use gpui_component::ActiveTheme;
 use gpui_component::input::{Input, InputState, Textarea, TextareaState};
@@ -272,10 +273,77 @@ pub(crate) fn label(id: &str, text: String) -> gpui::Stateful<Div> {
         .child(text)
 }
 
+/// `.8rem`, the web's hint and blurb size (`.settings-hint`, `.settings-command-blurb`).
+pub(crate) const TEXT_HINT: Pixels = px(12.8);
+/// `.72rem`, the placeholder list (`.settings-placeholders`).
+pub(crate) const TEXT_FINE: Pixels = px(11.52);
+
+/// The text of `text` with its `` `code` `` spans' backticks removed, and the
+/// byte ranges (in the stripped text) the spans cover. An unpaired backtick
+/// stays as written.
+pub(crate) fn split_code(text: &str) -> (String, Vec<std::ops::Range<usize>>) {
+    let mut out = String::with_capacity(text.len());
+    let mut spans = Vec::new();
+    let mut rest = text;
+    while let Some(open) = rest.find('`') {
+        let Some(len) = rest[open + 1..].find('`') else {
+            break;
+        };
+        out.push_str(&rest[..open]);
+        let start = out.len();
+        out.push_str(&rest[open + 1..open + 1 + len]);
+        spans.push(start..out.len());
+        rest = &rest[open + len + 2..];
+    }
+    out.push_str(rest);
+    (out, spans)
+}
+
+/// `text` with its `` `code` `` spans drawn as the web's `code` chips: the mono
+/// font on `--panel-raised`, in `color`. A text run carries neither the 6px
+/// radius nor the `1px 5px` padding, nor the `.9em` size, so the chip is a
+/// square-cornered, unpadded fill at the line's size.
+pub(crate) fn code_text(text: &str, color: Hsla, cx: &App) -> StyledText {
+    let (plain, spans) = split_code(text);
+    if spans.is_empty() {
+        return StyledText::new(plain);
+    }
+    let p = theme::palette(cx);
+    let sans = cx.theme().font_family.clone();
+    let run = |len: usize, mono: bool| TextRun {
+        len,
+        font: font(if mono {
+            theme::tokens::FONT_MONO.into()
+        } else {
+            sans.clone()
+        }),
+        color,
+        background_color: mono.then_some(p.panel_raised),
+        underline: None,
+        strikethrough: None,
+    };
+    let (mut runs, mut at) = (Vec::new(), 0);
+    for span in spans {
+        if span.start > at {
+            runs.push(run(span.start - at, false));
+        }
+        runs.push(run(span.len(), true));
+        at = span.end;
+    }
+    if at < plain.len() {
+        runs.push(run(plain.len() - at, false));
+    }
+    StyledText::new(plain).with_runs(runs)
+}
+
+/// Muted copy at the hint size (`.8rem`); `` `code` `` spans become chips.
 pub(crate) fn muted(text: impl Into<gpui::SharedString>, cx: &App) -> Div {
+    let color = cx.theme().muted_foreground;
+    let text: gpui::SharedString = text.into();
     div()
-        .text_color(cx.theme().muted_foreground)
-        .child(text.into())
+        .text_color(color)
+        .text_size(TEXT_HINT)
+        .child(code_text(&text, color, cx))
 }
 
 pub(crate) fn error_label(id: &str, text: String, cx: &App) -> gpui::Stateful<Div> {
@@ -286,6 +354,11 @@ pub(crate) fn heading(text: &str) -> Div {
     theme::h2_scale(div()).child(text.to_string())
 }
 
+/// A section's `h2`: [`heading`] in `--text-h`, as the web's `h1, h2`.
+pub(crate) fn heading_h(text: &str, cx: &App) -> Div {
+    heading(text).text_color(theme::palette(cx).text_h)
+}
+
 /// A multi-line input, found by `id` in the accessibility tree and by the
 /// headless tests.
 pub(crate) fn textarea(id: &str, aria: &str, state: &Entity<TextareaState>) -> Div {
@@ -294,6 +367,26 @@ pub(crate) fn textarea(id: &str, aria: &str, state: &Entity<TextareaState>) -> D
         Textarea::new(state)
             .accessibility_id(id.to_string())
             .aria_label(aria.to_string()),
+    )
+}
+
+/// [`textarea`] for a script (`.settings-command-input`): `--font-mono` at
+/// .8rem on `--surface-field`; the `--ring` edge and the focus ring are the
+/// theme's `input` and `ring` colours.
+pub(crate) fn script_textarea(
+    id: &str,
+    aria: &str,
+    state: &Entity<TextareaState>,
+    cx: &App,
+) -> Div {
+    let selector = id.to_string();
+    div().debug_selector(move || selector).child(
+        Textarea::new(state)
+            .accessibility_id(id.to_string())
+            .aria_label(aria.to_string())
+            .bg(theme::palette(cx).surface_field)
+            .font_family(theme::tokens::FONT_MONO)
+            .text_size(TEXT_HINT),
     )
 }
 
@@ -386,31 +479,14 @@ pub(crate) fn unloaded(base: &str, error: Option<&str>, cx: &App) -> AnyElement 
 pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElement> {
     let tab = route::settings_tab(&state.screen())?;
     let prefs = &state.prefs;
-    let theme = cx.theme();
-    let (border, accent, hot) = (theme.border, theme.primary, theme.list_active);
     let tabs = route::SETTINGS_TABS.iter().map(|&(t, text)| {
-        let on = t == tab;
         let main = main.clone();
-        let aria = if on {
-            format!("{text} (selected)")
-        } else {
-            text.to_string()
-        };
-        tagged(format!("settings-tab-{t}"), aria)
-            .px_2()
-            .h(px(26.))
-            .flex()
-            .items_center()
-            .rounded(theme.radius)
-            .border_1()
-            .border_color(if on { accent } else { border })
-            .when(on, |d| d.bg(hot))
-            .hover(move |s| s.bg(hot))
-            .on_click(move |_, window, cx| {
+        crate::cc::tab(format!("settings-tab-{t}"), text, t == tab, cx).on_click(
+            move |_, window, cx| {
                 let to = route::settings_tab_route(t);
                 main.update(cx, |m, cx| m.open(to, window, cx)).ok();
-            })
-            .child(text)
+            },
+        )
     });
     let body = match tab {
         "hooks" => hooks::render(main, prefs, cx),
@@ -421,14 +497,29 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
         "pricing" => pricing::render(main, prefs, cx),
         _ => system::render(main, prefs, cx),
     };
+    // `.settings-page`: 60rem wide with 1rem of padding, a form's reading width.
+    let path = naru::core::config::config_file().display().to_string();
+    let stored = tagged("prefs-config-path".to_string(), format!("Stored in {path}"))
+        .role(Role::Label)
+        .text_size(TEXT_HINT)
+        .text_color(theme::palette(cx).muted)
+        .child(code_text(
+            &format!("Stored in `{path}`"),
+            theme::palette(cx).muted,
+            cx,
+        ));
     Some(
         tagged("prefs".to_string(), "Settings")
             .role(Role::Group)
             .flex_1()
             .min_h(px(0.))
+            .w_full()
+            .max_w(px(960.))
+            .p(theme::tokens::SPACE_1)
             .flex()
             .flex_col()
             .gap_2()
+            .child(stored)
             .child(div().flex().flex_wrap().gap_1().children(tabs))
             .child(
                 div()
@@ -443,4 +534,25 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
             )
             .into_any_element(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_code;
+
+    #[test]
+    fn code_spans_lose_their_backticks_and_keep_their_ranges() {
+        let (text, spans) = split_code("run `bash -c` in `/tmp` now");
+        assert_eq!(text, "run bash -c in /tmp now");
+        let at: Vec<&str> = spans.iter().map(|r| &text[r.clone()]).collect();
+        assert_eq!(at, ["bash -c", "/tmp"]);
+    }
+
+    #[test]
+    fn an_unpaired_backtick_stays_and_plain_text_has_no_spans() {
+        assert_eq!(split_code("a ` b"), ("a ` b".to_string(), vec![]));
+        assert_eq!(split_code("plain"), ("plain".to_string(), vec![]));
+        let (text, spans) = split_code("`a` `b");
+        assert_eq!((text.as_str(), spans.len()), ("a `b", 1));
+    }
 }
