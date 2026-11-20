@@ -18,13 +18,13 @@ use crate::panels::tagged;
 use crate::theme;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,
-    StatefulInteractiveElement, Styled, WeakEntity, Window, div, px,
+    AnyElement, App, BoxShadow, Context, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Role, StatefulInteractiveElement, Styled, WeakEntity, Window, div, px, relative,
 };
-use gpui_component::ActiveTheme;
 use gpui_component::text::TextView;
 use naru::core::kb::{self, ListedNote, Note};
 use std::collections::BTreeMap;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const ROUTE: &str = "kb";
 
@@ -146,6 +146,26 @@ pub fn shown<'a>(notes: &'a [ListedNote], topic: Option<&str>) -> Vec<&'a Listed
     out
 }
 
+/// Unix seconds of a note's `updated` (an ISO timestamp, or a bare
+/// `YYYY-MM-DD` read as UTC midnight, as `Date.parse` does); `None` when it
+/// is neither.
+fn updated_unix(updated: &str) -> Option<i64> {
+    crate::cc::parse_iso_unix(updated).or_else(|| {
+        (updated.len() == 10)
+            .then(|| crate::cc::parse_iso_unix(&format!("{updated}T00:00:00Z")))
+            .flatten()
+    })
+}
+
+/// How many notes were added or updated in the 7 days before `now`
+/// (`updatedThisWeek` in `frontend/src/kbFront.ts`).
+pub fn updated_this_week(notes: &[ListedNote], now: i64) -> usize {
+    notes
+        .iter()
+        .filter(|n| updated_unix(&n.info.updated).is_some_and(|t| now - t <= 7 * 86_400))
+        .count()
+}
+
 /// What `Main` holds for the knowledge base screen.
 pub struct Kb {
     /// `None` until the first load answers.
@@ -259,6 +279,84 @@ fn chip(id: String, label: &str, on: bool, cx: &App) -> gpui::Stateful<gpui::Div
     theme::button(tagged(id, label.to_string()), on, true, cx).child(label.to_string())
 }
 
+/// A `.kb-topic-chip`: the button, as a pill at 1rem with `.3rem .7rem`
+/// padding, the count muted after the name; the picked one carries a 2px
+/// `--cyan` ring, drawn as a border (gpui paints a box-shadow under the
+/// element, where the translucent fill would show it as a fill).
+fn topic_chip(
+    id: String,
+    name: &str,
+    count: usize,
+    on: bool,
+    cx: &App,
+) -> gpui::Stateful<gpui::Div> {
+    let p = theme::palette(cx);
+    theme::button(tagged(id, format!("{name} ({count})")), false, true, cx)
+        .gap(px(6.4))
+        .px(px(11.2))
+        .py(px(4.8))
+        .rounded(theme::tokens::RADIUS_PILL)
+        .text_size(px(16.))
+        .when(on, |d| d.border_2().border_color(p.cyan))
+        .child(name.to_string())
+        .child(div().text_color(p.muted).child(count.to_string()))
+}
+
+/// A `.cc-panel`: `--surface`, a transparent border, `--r-md`, `1rem 1.1rem
+/// 1.1rem` padding; its `h2` in `--text-h`.
+fn panel(cx: &App) -> gpui::Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(theme::tokens::SPACE_0_5)
+        .pt(theme::tokens::SPACE_1)
+        .px(px(17.6))
+        .pb(px(17.6))
+        .rounded(theme::tokens::RADIUS_MD)
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .bg(theme::palette(cx).surface)
+}
+
+fn panel_heading(text: &str, cx: &App) -> gpui::Div {
+    theme::h2_scale(div())
+        .text_color(theme::palette(cx).text_h)
+        .child(text.to_string())
+}
+
+/// A `.kb-stat` card: `--surface`, `--r-md`, the `--ring` edge (as a 1px
+/// border, for the reason `topic_chip` gives), a 2rem / 600
+/// `--text-h` value over a 1rem muted label.
+fn stat(value: String, label: &str, cx: &App) -> gpui::Div {
+    let p = theme::palette(cx);
+    div()
+        .flex_1()
+        .min_w(px(192.))
+        .flex()
+        .flex_col()
+        .gap(px(3.2))
+        .py(theme::tokens::SPACE_0_75)
+        .px(theme::tokens::SPACE_1)
+        .rounded(theme::tokens::RADIUS_MD)
+        .bg(p.surface)
+        .border_1()
+        .border_color(p.ring)
+        .child(
+            div()
+                .text_size(px(32.))
+                .font_weight(theme::tokens::WEIGHT_HEADING)
+                .text_color(p.text_h)
+                .line_height(relative(1.1))
+                .child(value),
+        )
+        .child(
+            div()
+                .text_size(px(16.))
+                .text_color(p.muted)
+                .child(label.to_string()),
+        )
+}
+
 /// The knowledge base screen, or `None` on any other screen.
 pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElement> {
     if state.screen() != ROUTE {
@@ -273,22 +371,31 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
 }
 
 fn list(main: &WeakEntity<Main>, kb: &Kb, cx: &App) -> AnyElement {
-    let theme = cx.theme();
-    let (border, muted) = (theme.border, theme.muted_foreground);
+    let p = theme::palette(cx);
     let notes = match &kb.notes {
-        None => return div().child("Loading…").into_any_element(),
+        None => {
+            return div()
+                .text_color(p.muted)
+                .child("Loading…")
+                .into_any_element();
+        }
         Some(Err(e)) => {
             return div()
+                .text_color(p.red)
                 .child(format!("Could not read the knowledge base: {e}"))
                 .into_any_element();
         }
         Some(Ok(notes)) => notes,
     };
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
     let all = main.clone();
     let mut chips = vec![
-        chip(
+        topic_chip(
             "kb-topic-all".to_string(),
-            &format!("All ({})", notes.len()),
+            "All",
+            notes.len(),
             kb.topic.is_none(),
             cx,
         )
@@ -300,73 +407,137 @@ fn list(main: &WeakEntity<Main>, kb: &Kb, cx: &App) -> AnyElement {
         let main = main.clone();
         let on = kb.topic.as_deref() == Some(topic.as_str());
         chips.push(
-            chip(
-                format!("kb-topic-{topic}"),
-                &format!("{topic} ({count})"),
-                on,
-                cx,
-            )
-            .on_click(move |_, _, cx| {
-                let topic = topic.clone();
-                main.update(cx, |m, cx| m.kb_topic(Some(topic), cx)).ok();
-            }),
+            topic_chip(format!("kb-topic-{topic}"), &topic, count, on, cx).on_click(
+                move |_, _, cx| {
+                    let topic = topic.clone();
+                    main.update(cx, |m, cx| m.kb_topic(Some(topic), cx)).ok();
+                },
+            ),
         );
     }
-    let rows = shown(notes, kb.topic.as_deref())
+    let shown = shown(notes, kb.topic.as_deref());
+    let last = shown.len().saturating_sub(1);
+    // `.kb-note-list li`: title over meta, a `--hairline` rule between rows.
+    let rows = shown
         .into_iter()
-        .map(|n| {
+        .enumerate()
+        .map(|(at, n)| {
             let (main, path) = (main.clone(), n.info.path.clone());
-            let mut meta = vec![n.info.topic.clone(), n.info.updated.clone()];
-            if !n.info.tags.is_empty() {
-                meta.push(n.info.tags.join(", "));
-            }
+            let cyan = p.cyan;
+            let meta = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(theme::tokens::SPACE_0_35)
+                .text_size(px(14.4))
+                .child(div().text_color(p.cyan).child(n.info.topic.clone()))
+                .children(n.info.tags.iter().map(|t| {
+                    div()
+                        .px(px(7.2))
+                        .py(px(0.8))
+                        .rounded(theme::tokens::RADIUS_SM)
+                        .bg(p.surface_raised)
+                        .text_color(p.text)
+                        .child(t.clone())
+                }))
+                .child(
+                    div()
+                        .text_color(p.muted)
+                        .child(n.info.updated.chars().take(10).collect::<String>()),
+                );
             tagged(format!("kb-note-{}", n.info.path), n.info.title.clone())
-                .p_2()
                 .flex()
                 .flex_col()
-                .rounded(theme.radius)
-                .border_1()
-                .border_color(border)
-                .hover(|s| s.bg(theme.list_active))
+                .gap(px(3.2))
+                .py(px(8.8))
+                .when(at != last, |d| d.border_b_1().border_color(p.hairline))
+                .cursor_pointer()
                 .on_click(move |_, window, cx| {
                     let path = path.clone();
                     main.update(cx, |m, cx| m.open_kb_note(path, window, cx))
                         .ok();
                 })
-                .child(n.info.title.clone())
-                .child(div().text_color(muted).child(meta.join(" · ")))
+                .child(
+                    div()
+                        .id(("kb-note-title", at))
+                        .text_size(px(16.8))
+                        .text_color(p.text_h)
+                        .hover(move |s| s.text_color(cyan).underline())
+                        .child(n.info.title.clone()),
+                )
+                .child(meta)
         })
         .collect::<Vec<_>>();
     let refresh = main.clone();
+    // The empty state: a neutral `.tpl-callout` (`--surface`, `--r-md`, an
+    // inset 3px `--muted` left edge, muted text).
+    let notes_body = if rows.is_empty() {
+        div()
+            .py(theme::tokens::SPACE_0_5)
+            .px(theme::tokens::SPACE_0_75)
+            .rounded(theme::tokens::RADIUS_MD)
+            .bg(p.surface)
+            .shadow(vec![BoxShadow::new(px(3.), px(0.), p.muted).inset()])
+            .text_color(p.muted)
+            .child(if notes.is_empty() {
+                "The knowledge base is empty."
+            } else {
+                "No notes."
+            })
+            .into_any_element()
+    } else {
+        div()
+            .id("kb-list")
+            .flex()
+            .flex_col()
+            .children(rows)
+            .into_any_element()
+    };
     tagged("kb".to_string(), "Knowledge base")
         .role(Role::Group)
         .flex_1()
         .min_h(px(0.))
+        .overflow_y_scroll()
         .flex()
         .flex_col()
-        .gap_3()
-        .child(div().flex().flex_wrap().gap_1().children(chips).child(
-            chip("kb-refresh".to_string(), "Refresh", false, cx).on_click(move |_, window, cx| {
-                refresh.update(cx, |m, cx| m.load_kb(window, cx)).ok();
-            }),
-        ))
-        .child(if rows.is_empty() {
+        .gap(theme::tokens::SPACE_0_75)
+        .child(
             div()
-                .text_color(muted)
-                .child("No notes.")
-                .into_any_element()
-        } else {
-            div()
-                .id("kb-list")
-                .flex_1()
-                .min_h(px(0.))
-                .overflow_y_scroll()
                 .flex()
-                .flex_col()
-                .gap_2()
-                .children(rows)
-                .into_any_element()
-        })
+                .flex_wrap()
+                .gap(theme::tokens::SPACE_0_75)
+                .child(stat(notes.len().to_string(), "notes", cx))
+                .child(stat(
+                    updated_this_week(notes, now).to_string(),
+                    "added or updated this week",
+                    cx,
+                )),
+        )
+        .child(
+            panel(cx)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(panel_heading("Topics", cx))
+                        .child(
+                            chip("kb-refresh".to_string(), "Refresh", false, cx).on_click(
+                                move |_, window, cx| {
+                                    refresh.update(cx, |m, cx| m.load_kb(window, cx)).ok();
+                                },
+                            ),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.8))
+                        .text_color(p.muted)
+                        .child("Pick a topic to see its notes."),
+                )
+                .child(div().flex().flex_wrap().gap(px(6.4)).children(chips))
+                .child(notes_body),
+        )
         .into_any_element()
 }
 
@@ -377,8 +548,8 @@ fn note_page(
     kb: &Kb,
     cx: &App,
 ) -> AnyElement {
-    let theme = cx.theme();
-    let muted = theme.muted_foreground;
+    let p = theme::palette(cx);
+    let muted = p.muted;
     let back = main.clone();
     let info = kb
         .notes
@@ -387,8 +558,9 @@ fn note_page(
         .and_then(|notes| notes.iter().find(|n| n.info.path == path));
     let title = info.map_or_else(|| path.to_string(), |n| n.info.title.clone());
     let content = match note {
-        None => div().child("Loading…").into_any_element(),
+        None => div().text_color(muted).child("Loading…").into_any_element(),
         Some(Err(e)) => div()
+            .text_color(p.red)
             .child(format!("Could not read the note: {e}"))
             .into_any_element(),
         Some(Ok(note)) => {
@@ -401,7 +573,8 @@ fn note_page(
                         heading_at += 1;
                         let el = tagged(format!("kb-heading-{heading_at}"), text.clone())
                             .role(Role::Heading)
-                            .font_weight(FontWeight::BOLD)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.text_h)
                             .mt_2();
                         match level {
                             1 => el.text_2xl(),
@@ -441,25 +614,27 @@ fn note_page(
         .overflow_y_scroll()
         .flex()
         .flex_col()
-        .gap_2()
         .child(
-            div()
-                .flex()
+            panel(cx)
                 .child(
-                    chip("kb-back".to_string(), "Back", false, cx).on_click(move |_, _, cx| {
-                        back.update(cx, |m, cx| m.close_kb_note(cx)).ok();
-                    }),
-                ),
+                    div()
+                        .flex()
+                        .child(chip("kb-back".to_string(), "Back", false, cx).on_click(
+                            move |_, _, cx| {
+                                back.update(cx, |m, cx| m.close_kb_note(cx)).ok();
+                            },
+                        )),
+                )
+                .child(
+                    theme::h2_scale(tagged("kb-note-title".to_string(), title.clone()))
+                        .role(Role::Label)
+                        .text_color(p.text_h)
+                        .child(title),
+                )
+                .when_some(meta, |d, meta| d.child(div().text_color(muted).child(meta)))
+                .child(theme::mono_meta(div(), cx).child(path.to_string()))
+                .child(content),
         )
-        .child(
-            tagged("kb-note-title".to_string(), title.clone())
-                .role(Role::Label)
-                .text_lg()
-                .child(title),
-        )
-        .when_some(meta, |d, meta| d.child(div().text_color(muted).child(meta)))
-        .child(div().text_color(muted).child(path.to_string()))
-        .child(content)
         .into_any_element()
 }
 
@@ -553,6 +728,19 @@ mod tests {
             last_seen: None,
             seen: 0,
         }
+    }
+
+    #[test]
+    fn this_week_counts_notes_updated_in_the_last_seven_days() {
+        // 2026-01-10T00:00:00Z.
+        let now = crate::cc::parse_iso_unix("2026-01-10T00:00:00Z").unwrap();
+        let notes = vec![
+            note("a", "t", "2026-01-09T12:00:00Z"),
+            note("b", "t", "2026-01-03"),
+            note("c", "t", "2026-01-02T23:59:59Z"),
+            note("d", "t", "not a date"),
+        ];
+        assert_eq!(updated_this_week(&notes, now), 2);
     }
 
     #[test]
