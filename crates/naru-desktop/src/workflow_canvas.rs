@@ -1075,6 +1075,36 @@ fn var_color(var: &str, cx: &App) -> Hsla {
     }
 }
 
+/// A `0 0 <blur>px <color>` glow.
+fn glow(color: Hsla, blur: f32) -> gpui::BoxShadow {
+    let mut s = gpui::BoxShadow::new(px(0.), px(0.), color);
+    s.blur_radius = px(blur);
+    s
+}
+
+/// A palette item's fill: the kind's `--wf-*` token (`.wf-kind-*`, App.css),
+/// or, for a kind the web gives none, the plain button's cyan .08.
+fn palette_fill(kind: WorkflowNodeKind, p: &crate::theme::Palette) -> Hsla {
+    let w = &p.wf;
+    match kind.as_str() {
+        "trigger" => w.trigger,
+        "schedule" => w.schedule,
+        "prompt" => w.prompt,
+        "agent" => w.agent,
+        "comment" => w.comment,
+        "cli" | "break" | "make" => w.cli,
+        "script" => w.script,
+        "branch" => w.branch,
+        "decide" => w.decide,
+        "output" => w.output,
+        "switch" => w.switch,
+        "task" => w.task,
+        "http" | "notify" | "board" | "git" | "file" | "verify" => w.http,
+        "parallel" | "join" | "delay" | "gate" | "trycatch" => w.flow,
+        _ => p.button,
+    }
+}
+
 struct EdgeDraw {
     id: i64,
     a: Pt,
@@ -1106,38 +1136,65 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> AnyElement {
     let z = c.zoom;
     let pan = c.pan;
 
-    // The palette.
+    // The palette (`.wf-palette`): a `--panel-raised` rail behind a hairline
+    // edge, the NODES title, group heads and kind-tinted items.
+    let pal = crate::theme::palette(cx).clone();
     let palette = div()
         .id("wf-palette-scroll")
         .w(px(PALETTE_W))
         .h(px(STAGE_H))
         .flex_none()
         .overflow_y_scroll()
+        .px(crate::theme::tokens::SPACE_0_75)
+        .py(crate::theme::tokens::SPACE_1)
+        .bg(pal.panel_raised)
+        .border_r_1()
+        .border_color(pal.hairline)
         .flex()
         .flex_col()
-        .gap_1()
+        .gap(crate::theme::tokens::SPACE_0_5)
+        .child(
+            div()
+                .mb(crate::theme::tokens::SPACE_0_25)
+                .text_size(px(11.2))
+                .text_color(muted_color)
+                .line_height(gpui::relative(1.5))
+                .child("N O D E S"),
+        )
         .children(m::PALETTE_GROUPS.iter().map(|(name, kinds)| {
             div()
                 .flex()
                 .flex_col()
-                .gap_1()
+                .gap(crate::theme::tokens::SPACE_0_5)
                 .child(
                     label(
                         &format!("wf-palette-group-{}", name.to_lowercase()),
                         name.to_string(),
                     )
+                    .py(px(2.4))
+                    .text_size(crate::theme::tokens::TEXT_XS)
+                    .line_height(gpui::relative(1.5))
                     .text_color(muted_color),
                 )
                 .children(kinds.iter().map(|&kind| {
                     let info = m::kind_info(kind);
-                    button(
-                        format!("wf-palette-{}", kind.as_str()),
-                        info.label,
-                        false,
-                        !read_only,
-                        cx,
-                    )
-                    .on_click(act(main, move |m, window, cx| m.add_node(kind, window, cx)))
+                    let fill = palette_fill(kind, &pal);
+                    tagged(format!("wf-palette-{}", kind.as_str()), info.label)
+                        .flex_none()
+                        .px(px(9.6))
+                        .py(crate::theme::tokens::SPACE_0_5)
+                        .rounded(crate::theme::tokens::RADIUS_SM)
+                        .bg(fill)
+                        .text_color(pal.text_h)
+                        .text_size(crate::theme::tokens::TEXT_BUTTON)
+                        .font_weight(crate::theme::tokens::WEIGHT_BUTTON)
+                        .line_height(gpui::relative(1.5))
+                        .when(read_only, |d| d.opacity(0.5))
+                        .when(!read_only, |d| {
+                            d.cursor_grab().hover(move |s| s.bg(fill.opacity(0.85)))
+                        })
+                        .child(info.label)
+                        .on_click(act(main, move |m, window, cx| m.add_node(kind, window, cx)))
                 }))
         }));
 
@@ -1334,9 +1391,6 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> AnyElement {
         .min_w(px(0.))
         .h(px(STAGE_H))
         .overflow_hidden()
-        .rounded(theme.radius)
-        .border_1()
-        .border_color(border)
         .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, _, cx| {
             let pos = pt_of(e.position);
             m_down.update(cx, |m, cx| m.background_down(pos, cx)).ok();
@@ -1383,8 +1437,20 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> AnyElement {
             div()
                 .flex()
                 .gap_2()
-                .child(palette)
-                .child(stage)
+                .child(
+                    // `.workflow-canvas`: one `--panel` box, r-lg, `--ring`.
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .flex()
+                        .overflow_hidden()
+                        .rounded(crate::theme::tokens::RADIUS_LG)
+                        .bg(pal.panel)
+                        .border_1()
+                        .border_color(pal.ring)
+                        .child(palette)
+                        .child(stage),
+                )
                 .children(inspector),
         )
         .into_any_element()
@@ -1402,6 +1468,7 @@ fn card(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
+    let p = crate::theme::palette(cx).clone();
     let z = c.zoom;
     let s = |v: f32| px(v * z);
     let g = m::card_geometry(n, types);
@@ -1462,17 +1529,30 @@ fn card(
                 }
             }
         });
+        // `.wf-pin-name`: the name, then its type in mono (`.wf-pin-chip`);
+        // the failure exit's name is red mono.
+        let failure = h.role == m::HandleRole::Failure;
+        let ty = h.ty.clone().filter(|t| t != "any");
         let text = (!h.label.is_empty()).then(|| {
             let t = div()
                 .absolute()
                 .top(s(h.y - 9.))
                 .h(s(18.))
                 .flex()
-                .items_center()
+                .items_baseline()
+                .gap(px(4.8 * z))
                 .whitespace_nowrap()
                 .text_size(px(10. * z))
-                .text_color(theme.muted_foreground)
-                .child(h.label.clone());
+                .text_color(if failure { p.red } else { p.text_h })
+                .when(failure, |d| d.font_family(crate::theme::tokens::FONT_MONO))
+                .child(h.label.clone())
+                .children(ty.map(|t| {
+                    div()
+                        .font_family(crate::theme::tokens::FONT_MONO)
+                        .text_size(px(10.56 * z))
+                        .text_color(p.muted.opacity(0.85))
+                        .child(t)
+                }));
             if source {
                 t.right(px(r + 3.))
             } else {
@@ -1487,12 +1567,9 @@ fn card(
         .top(px(c.pan.1 + n.y as f32 * z))
         .w(s(g.w))
         .h(s(g.h))
-        .rounded(theme.radius)
-        .bg(if comment {
-            tint.opacity(0.12)
-        } else {
-            theme.popover
-        })
+        .rounded(crate::theme::tokens::RADIUS_MD)
+        .bg(if comment { tint.opacity(0.12) } else { p.panel })
+        .when(selected, |d| d.shadow(vec![glow(p.cyan.opacity(0.3), 16.)]))
         .when(status == Some(WorkflowStepStatus::Skipped), |d| {
             d.opacity(0.5)
         })
@@ -1512,11 +1589,17 @@ fn card(
                 .top_0()
                 .w_full()
                 .h(s(30.))
-                .bg(tint.opacity(0.22))
-                .rounded_t(theme.radius),
+                // `.wf-node-head`: color-mix(kind 28%, --panel) over a 2px
+                // `--cyan` rule.
+                .bg(p.panel.blend(tint.opacity(0.28)))
+                .border_b(px(2.))
+                .border_color(p.cyan)
+                .rounded_t(crate::theme::tokens::RADIUS_MD),
         )
         .child(
-            label(&format!("wf-node-{id}-title"), n.title.clone())
+            tagged(format!("wf-node-{id}-title"), n.title.clone())
+                .role(gpui::Role::Label)
+                .child(n.title.to_uppercase())
                 .absolute()
                 .left(s(14.))
                 .top_0()
@@ -1526,7 +1609,9 @@ fn card(
                 .items_center()
                 .overflow_hidden()
                 .whitespace_nowrap()
-                .text_size(px(12. * z)),
+                .text_size(px(10.88 * z))
+                .font_weight(crate::theme::tokens::WEIGHT_HEADING)
+                .text_color(p.text_h),
         )
         .children(status_text.map(|w| {
             label(&format!("wf-node-{id}-status"), w)
@@ -1551,8 +1636,8 @@ fn card(
                 .items_center()
                 .overflow_hidden()
                 .whitespace_nowrap()
-                .text_size(px(11. * z))
-                .text_color(theme.muted_foreground),
+                .text_size(px(11.52 * z))
+                .text_color(p.muted),
         )
         // The ring is an overlay, not the card's own border: a border would
         // offset every absolutely placed child (the handles) by its width.
@@ -1562,12 +1647,16 @@ fn card(
                 .left_0()
                 .top_0()
                 .size_full()
-                .rounded(theme.radius)
+                .rounded(crate::theme::tokens::RADIUS_MD)
                 .border(px(if selected || ring.is_some() { 2. } else { 1. }))
                 .border_color(if selected {
-                    theme.primary
+                    p.cyan
                 } else {
-                    ring.unwrap_or(theme.border)
+                    ring.unwrap_or(p.ring)
+                })
+                .when(!selected && ring.is_none(), |d| {
+                    let bright = p.border_bright;
+                    d.hover(move |s| s.border_color(bright))
                 }),
         )
         .children(handles);

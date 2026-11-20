@@ -20,9 +20,9 @@
 
 use crate::board::describe;
 use crate::panels::tagged;
-use crate::theme;
 use crate::whiteboard::{Surface, SurfaceFactory};
 use crate::{Main, route};
+use crate::{cc, theme};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement, IntoElement,
@@ -669,6 +669,13 @@ impl Main {
     }
 }
 
+/// A `0 0 <blur>px <color>` glow.
+fn glow(color: gpui::Hsla, blur: f32) -> gpui::BoxShadow {
+    let mut s = gpui::BoxShadow::new(px(0.), px(0.), color);
+    s.blur_radius = px(blur);
+    s
+}
+
 /// A small tagged button; `on` marks it (a border and the ` (selected)` label
 /// suffix of the cc chips).
 fn button(id: String, label: &str, on: bool, cx: &App) -> gpui::Stateful<gpui::Div> {
@@ -685,7 +692,8 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
     state.artifacts_project()?;
     let a = &state.artifacts;
     let theme = cx.theme();
-    let (border, muted, accent) = (theme.border, theme.muted_foreground, theme.primary);
+    let muted = theme.muted_foreground;
+    let p = theme::palette(cx).clone();
     let new = main.clone();
     let list = match &a.list {
         None => div().child("Loading…").into_any_element(),
@@ -706,20 +714,47 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
                     None => item.content_type.clone(),
                 };
                 let main = main.clone();
+                // `.card-list li` (borderless `--surface`, r-md, .5rem .75rem;
+                // hover `--border-bright` + a 10px cyan .1 glow), and
+                // `.artifacts-list li.selected` (`--cyan` edge, 10px `--cyan-dim`).
+                let (hover_edge, hover_glow) = (p.border_bright, glow(p.cyan.opacity(0.1), 10.));
                 tagged(format!("artifact-item-{id}"), item.name.clone())
-                    .p_2()
+                    .flex_none()
+                    .px(theme::tokens::SPACE_0_75)
+                    .py(theme::tokens::SPACE_0_5)
                     .flex()
                     .flex_col()
-                    .rounded(theme.radius)
+                    .rounded(theme::tokens::RADIUS_MD)
+                    // Opaque (`--surface` over `--bg`): GPUI paints a shadow under
+                    // the fill, so a translucent card would fill with its glow.
+                    .bg(p.bg.blend(p.surface))
                     .border_1()
-                    .border_color(if on { accent } else { border })
-                    .when(on, |d| d.bg(theme.list_active))
-                    .hover(|s| s.bg(theme.list_active))
+                    .border_color(if on {
+                        p.cyan
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .when(on, |d| d.shadow(vec![glow(p.cyan_dim, 10.)]))
+                    .when(!on, |d| {
+                        d.hover(move |s| s.border_color(hover_edge).shadow(vec![hover_glow]))
+                    })
                     .on_click(move |_, _, cx| {
                         main.update(cx, |m, cx| m.select_artifact(id, cx)).ok();
                     })
-                    .child(item.name.clone())
-                    .child(div().text_color(muted).child(meta))
+                    .child(
+                        div()
+                            .text_size(theme::tokens::TEXT_SM)
+                            .text_color(p.text_h)
+                            .child(item.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .mt(px(3.2))
+                            .text_size(theme::tokens::TEXT_XS)
+                            .text_color(muted)
+                            .truncate()
+                            .child(meta),
+                    )
             });
             div()
                 .id("artifacts-list")
@@ -728,13 +763,13 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
                 .overflow_y_scroll()
                 .flex()
                 .flex_col()
-                .gap_2()
+                .gap(theme::tokens::SPACE_0_5)
                 .children(rows)
                 .into_any_element()
         }
     };
     let left = div()
-        .w(px(260.))
+        .w(px(304.))
         .flex_none()
         .flex()
         .flex_col()
@@ -779,15 +814,21 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
                     .flex_1()
                     .min_h(px(0.))
                     .flex()
-                    .gap_3()
+                    .gap(theme::tokens::SPACE_1)
                     .child(left)
                     .child(
-                        div()
+                        // `.artifacts-detail-pane`: a full-height borderless
+                        // `--surface` card, r-md, .5rem .75rem. Opaque
+                        // (`--surface` over `--bg`): the translucent window
+                        // would show what is behind it under the web view's edge.
+                        cc::filled(div(), p.bg.blend(p.surface))
                             .flex_1()
                             .min_w(px(0.))
                             .flex()
                             .flex_col()
                             .gap_2()
+                            .px(theme::tokens::SPACE_0_75)
+                            .py(theme::tokens::SPACE_0_5)
                             .child(right),
                     ),
             )
@@ -844,7 +885,9 @@ fn detail(main: &WeakEntity<Main>, state: &Main, item: &Artifact, cx: &App) -> A
                 .child(
                     tagged("artifact-detail-name".to_string(), item.name.clone())
                         .role(Role::Label)
-                        .text_xl()
+                        .text_size(theme::tokens::TEXT_H2)
+                        .font_weight(theme::tokens::WEIGHT_HEADING)
+                        .text_color(theme::palette(cx).text_h)
                         .child(item.name.clone()),
                 )
                 .child(
@@ -862,13 +905,12 @@ fn detail(main: &WeakEntity<Main>, state: &Main, item: &Artifact, cx: &App) -> A
                             ),
                         )
                         .child(
-                            button("artifact-delete".to_string(), "Delete", false, cx).on_click(
-                                move |_, window, cx| {
+                            crate::workflows::danger("artifact-delete".to_string(), "Delete", cx)
+                                .on_click(move |_, window, cx| {
                                     delete
                                         .update(cx, |m, cx| m.delete_artifact(id, window, cx))
                                         .ok();
-                                },
-                            ),
+                                }),
                         ),
                 ),
         )

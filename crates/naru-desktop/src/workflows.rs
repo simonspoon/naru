@@ -30,14 +30,14 @@ use crate::panels::tagged;
 use crate::prefs::{button, error_label, label, line_input, muted, switch};
 use crate::scripts::{format_clock, now_secs, parse_stamp};
 use crate::serve::Serve;
-use crate::{Main, route};
+use crate::{Main, route, theme};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement, IntoElement,
+    AnyElement, App, AppContext as _, Context, Div, Entity, InteractiveElement, IntoElement,
     ParentElement, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div, px,
 };
 use gpui_component::ActiveTheme;
-use gpui_component::input::{Escape, InputEvent, InputState};
+use gpui_component::input::{Escape, Input, InputEvent, InputState};
 use naru::core::{
     Project, Workflow, WorkflowEdge, WorkflowEdgeKind, WorkflowLogEntry, WorkflowPatch,
     WorkflowRun, WorkflowRunStatus, WorkflowStepStatus, WorkflowTrigger, WorkflowView,
@@ -1295,7 +1295,19 @@ fn name_form(
                 .items_center()
                 .gap_2()
                 .child(
-                    line_input(&format!("{base}-input"), "New workflow name", &a.input).w(px(320.)),
+                    // `input`: `--surface-field` fill on the theme's `--ring` edge.
+                    div()
+                        .debug_selector({
+                            let id = format!("{base}-input");
+                            move || id
+                        })
+                        .w(px(320.))
+                        .child(
+                            Input::new(&a.input)
+                                .accessibility_id(format!("{base}-input"))
+                                .aria_label("New workflow name")
+                                .bg(theme::palette(cx).surface_field),
+                        ),
                 )
                 .child(
                     button(format!("{base}-save"), "create", false, savable, cx)
@@ -1318,7 +1330,8 @@ fn name_form(
 fn project_list(main: &WeakEntity<Main>, state: &Main, project: i64, cx: &App) -> AnyElement {
     let w = &state.workflows;
     let theme = cx.theme();
-    let (border, muted_color, danger) = (theme.border, theme.muted_foreground, theme.danger);
+    let (muted_color, bad) = (theme.muted_foreground, theme.danger);
+    let p = theme::palette(cx).clone();
     let now = now_secs();
     let list = match &w.list {
         None => muted("Loading…", cx).into_any_element(),
@@ -1343,14 +1356,11 @@ fn project_list(main: &WeakEntity<Main>, state: &Main, project: i64, cx: &App) -
                         .flex()
                         .gap_1()
                         .child(
-                            button(
+                            danger(
                                 format!("{base}-delete-confirm"),
                                 "Delete this workflow? Confirm",
-                                false,
-                                true,
                                 cx,
                             )
-                            .text_color(danger)
                             .on_click(act(main, move |m, window, cx| {
                                 m.delete_workflow(id, window, cx)
                             })),
@@ -1364,76 +1374,104 @@ fn project_list(main: &WeakEntity<Main>, state: &Main, project: i64, cx: &App) -
                         )
                         .into_any_element()
                 } else {
-                    button(format!("{base}-delete"), "delete", false, true, cx)
+                    danger(format!("{base}-delete"), "delete", cx)
                         .on_click(act(main, move |m, _, cx| {
                             m.workflows.armed = Some(id);
                             cx.notify();
                         }))
                         .into_any_element()
                 };
+                // `.card-list li.workflow-row`: a borderless `--surface` card
+                // (r-md, .5rem .75rem; hover `--border-bright` + a 10px glow),
+                // one row: the title block grows, the actions sit right.
+                let (hover_edge, hover_glow) = (p.border_bright, glow(p.cyan.opacity(0.1), 10.));
+                let title = tagged(format!("{base}-name"), wf.name.clone())
+                    .text_color(p.cyan)
+                    .font_weight(theme::tokens::WEIGHT_HEADING)
+                    .cursor_pointer()
+                    .hover(|s| s.underline())
+                    .child(wf.name.clone())
+                    .on_click(act(main, move |m, window, cx| {
+                        m.open(open.clone(), window, cx)
+                    }));
                 group(&base, &wf.name)
-                    .p_2()
+                    .px(theme::tokens::SPACE_0_75)
+                    .py(theme::tokens::SPACE_0_5)
                     .flex()
-                    .flex_col()
-                    .gap_1()
-                    .rounded(theme.radius)
+                    .items_center()
+                    .gap(theme::tokens::SPACE_1)
+                    .rounded(theme::tokens::RADIUS_MD)
+                    // Opaque, as the artifact cards: the hover glow sits under it.
+                    .bg(p.bg.blend(p.surface))
                     .border_1()
-                    .border_color(border)
+                    .border_color(gpui::transparent_black())
+                    .hover(move |s| s.border_color(hover_edge).shadow(vec![hover_glow]))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(theme::tokens::SPACE_0_25)
+                                    .child(title)
+                                    .children(wf.builtin.then(|| {
+                                        badge(
+                                            label(&format!("{base}-builtin"), "built-in".into()),
+                                            cx,
+                                        )
+                                    }))
+                                    .children((!wf.enabled).then(|| {
+                                        tagged(format!("{base}-disabled"), "disabled")
+                                            .role(gpui::Role::Label)
+                                            .text_color(muted_color)
+                                            .child("· disabled")
+                                    })),
+                            )
+                            .children(wf.description.clone().filter(|d| !d.is_empty()).map(|d| {
+                                label(&format!("{base}-description"), first_line(&d))
+                                    .mt(px(2.4))
+                                    .text_color(muted_color)
+                            }))
+                            .child(
+                                label(
+                                    &format!("{base}-trigger"),
+                                    format!(
+                                        "{} · updated {}",
+                                        trigger_label(wf),
+                                        time_ago(&wf.updated_at, now)
+                                    ),
+                                )
+                                .text_size(theme::tokens::TEXT_XS)
+                                .text_color(muted_color),
+                            )
+                            .children(row_run.map(|r| {
+                                let (line, failed) = r.line();
+                                let l = label(&format!("{base}-summary"), line)
+                                    .text_size(theme::tokens::TEXT_XS);
+                                if failed {
+                                    l.text_color(bad)
+                                } else {
+                                    l.text_color(muted_color)
+                                }
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
                             .flex()
                             .flex_wrap()
                             .items_center()
-                            .gap_2()
+                            .gap(theme::tokens::SPACE_0_5)
                             .child(
-                                button(format!("{base}-name"), &wf.name, false, true, cx).on_click(
-                                    act(main, move |m, window, cx| {
-                                        m.open(open.clone(), window, cx)
-                                    }),
-                                ),
-                            )
-                            .children(
-                                wf.builtin
-                                    .then(|| label(&format!("{base}-builtin"), "built-in".into())),
-                            )
-                            .children((!wf.enabled).then(|| {
-                                label(&format!("{base}-disabled"), "disabled".into())
-                                    .text_color(muted_color)
-                            })),
-                    )
-                    .children(wf.description.clone().filter(|d| !d.is_empty()).map(|d| {
-                        label(&format!("{base}-description"), first_line(&d))
-                            .text_color(muted_color)
-                    }))
-                    .child(
-                        label(
-                            &format!("{base}-trigger"),
-                            format!(
-                                "{} · updated {}",
-                                trigger_label(wf),
-                                time_ago(&wf.updated_at, now)
-                            ),
-                        )
-                        .text_color(muted_color),
-                    )
-                    .children(row_run.map(|r| {
-                        let (line, failed) = r.line();
-                        let l = label(&format!("{base}-summary"), line);
-                        if failed {
-                            l.text_color(danger)
-                        } else {
-                            l.text_color(muted_color)
-                        }
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_1()
-                            .child(
-                                button(format!("{base}-run"), "run", false, !running, cx).on_click(
-                                    act(main, move |m, window, cx| m.run_row(id, window, cx)),
-                                ),
+                                run_pill(format!("{base}-run"), !running, cx)
+                                    .on_click(act(main, move |m, window, cx| {
+                                        m.run_row(id, window, cx)
+                                    })),
                             )
                             .child(
                                 button(format!("{base}-toggle"), toggle_label(wf), false, true, cx)
@@ -1476,6 +1514,59 @@ fn project_list(main: &WeakEntity<Main>, state: &Main, project: i64, cx: &App) -
         })
         .child(list)
         .into_any_element()
+}
+
+/// A `0 0 <blur>px <color>` glow.
+fn glow(color: gpui::Hsla, blur: f32) -> gpui::BoxShadow {
+    let mut s = gpui::BoxShadow::new(px(0.), px(0.), color);
+    s.blur_radius = px(blur);
+    s
+}
+
+/// `button.danger`: `--red` text on a red .1 fill; hover .18 with a 12px red
+/// .25 glow; otherwise [`theme::button`]'s padding, radius and type. Built on
+/// the disabled base, which carries no hover (GPUI allows one per element).
+pub(crate) fn danger(id: String, label: &str, cx: &App) -> gpui::Stateful<Div> {
+    let red = theme::palette(cx).red;
+    theme::button(tagged(id, label.to_string()), false, false, cx)
+        .flex_none()
+        .bg(red.opacity(0.1))
+        .text_color(red)
+        .hover(move |s| {
+            s.bg(red.opacity(0.18))
+                .shadow(vec![glow(red.opacity(0.25), 12.)])
+        })
+        .child(label.to_string())
+}
+
+/// `.workflow-run-btn`: a `--wf-run` pill with `--text-h` text and a play
+/// glyph; disabled (a row run in flight) it is the muted disabled button. The
+/// accessibility label stays `run`.
+fn run_pill(id: String, enabled: bool, cx: &App) -> gpui::Stateful<Div> {
+    let p = theme::palette(cx);
+    let (fill, hover) = (p.wf.run, p.wf.run.opacity(0.85));
+    // The disabled base when enabled too: it has no hover to clash with this one.
+    theme::button(tagged(id, "run"), false, false, cx)
+        .flex_none()
+        .gap(theme::tokens::SPACE_0_35)
+        .rounded(theme::tokens::RADIUS_PILL)
+        .when(enabled, |d| {
+            d.bg(fill)
+                .text_color(p.text_h)
+                .hover(move |s| s.bg(hover).shadow(vec![glow(fill.opacity(0.35), 12.)]))
+        })
+        .child(div().text_size(theme::tokens::TEXT_XS).child("▶"))
+        .child("run")
+}
+
+/// `.library-badge`: a .65rem `--amber` pill on `--surface-raised`.
+fn badge(el: gpui::Stateful<Div>, cx: &App) -> gpui::Stateful<Div> {
+    let p = theme::palette(cx);
+    el.px(px(6.4))
+        .rounded(theme::tokens::RADIUS_PILL)
+        .bg(p.surface_raised)
+        .text_color(p.amber)
+        .text_size(px(10.4))
 }
 
 /// `workflowBuiltin.ts::duplicateLabel`.
