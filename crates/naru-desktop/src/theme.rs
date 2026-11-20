@@ -1,11 +1,257 @@
-//! The app's colours (task 2893): the person's Naru theme, mapped onto
-//! gpui-component's. `naru::core::theme` owns the nine slots and everything
-//! derived from them; nothing here derives a colour, it only chooses which
-//! gpui-component field each core value lands on.
+//! The app's colours and styling tokens (tasks 2893, 2940): the person's Naru
+//! theme, mapped onto gpui-component's. `naru::core::theme` owns the nine
+//! slots and every variable derived from them; nothing here derives a colour
+//! from the slots. [`Palette`] holds each of core's values as a colour (plus
+//! the translucent tints `index.css` builds from core's triplets at fixed
+//! alphas), [`colors`] chooses which gpui-component field each one lands on,
+//! and [`tokens`] is the style guide's spacing, radii and type scale.
 
-use gpui::{App, Hsla, rgb};
+use std::sync::LazyLock;
+
+use gpui::{App, Global, Hsla, rgb};
 use gpui_component::theme::{Theme, ThemeColor, ThemeMode, try_parse_color};
 use naru::core::Theme as CoreTheme;
+
+/// The style guide's (docs/style-guide.md) non-colour tokens, in pixels at the
+/// web's 16px rem.
+pub mod tokens {
+    use gpui::{FontWeight, Pixels, px};
+
+    /// The spacing ladder: 0.25 / 0.35 / 0.5 / 0.75 / 1 / 1.5 / 2.5 rem.
+    pub const SPACE_0_25: Pixels = px(4.);
+    pub const SPACE_0_35: Pixels = px(5.6);
+    pub const SPACE_0_5: Pixels = px(8.);
+    pub const SPACE_0_75: Pixels = px(12.);
+    pub const SPACE_1: Pixels = px(16.);
+    pub const SPACE_1_5: Pixels = px(24.);
+    pub const SPACE_2_5: Pixels = px(40.);
+    /// The whole ladder, smallest first.
+    pub const SPACING: [Pixels; 7] = [
+        SPACE_0_25, SPACE_0_35, SPACE_0_5, SPACE_0_75, SPACE_1, SPACE_1_5, SPACE_2_5,
+    ];
+
+    /// `--r-sm` chips, icons, buttons and fields; `--r-md` cards and panels;
+    /// `--r-lg` bubbles and modals; `--r-pill`.
+    pub const RADIUS_SM: Pixels = px(8.);
+    pub const RADIUS_MD: Pixels = px(12.);
+    pub const RADIUS_LG: Pixels = px(16.);
+    pub const RADIUS_PILL: Pixels = px(999.);
+
+    /// The type scale, smallest first; a range in the guide is at its top.
+    /// `.live-meta`: mono, letter-spacing 1.2px.
+    pub const TEXT_META: Pixels = px(10.5);
+    /// 0.68-0.75rem: table headers, chips, nav meta, hints.
+    pub const TEXT_XS: Pixels = px(12.);
+    /// 0.8-0.85rem: badges, table cells, nav items.
+    pub const TEXT_SM: Pixels = px(13.6);
+    /// Chat bubbles (`.live-turn`), line-height 1.55.
+    pub const TEXT_CHAT: Pixels = px(14.);
+    /// Body, line-height 1.5.
+    pub const TEXT_BODY: Pixels = px(14.5);
+    /// 0.9-0.95rem: buttons, inputs.
+    pub const TEXT_CONTROL: Pixels = px(15.2);
+    /// `h2`, line-height 1.25.
+    pub const TEXT_H2: Pixels = px(16.);
+    /// `h1`, line-height 1.25.
+    pub const TEXT_H1: Pixels = px(24.);
+
+    /// 400 body, 500 buttons, 600 headings, row titles and unread previews,
+    /// 700 only the tiny uppercase `.live-who`.
+    pub const WEIGHT_BODY: FontWeight = FontWeight::NORMAL;
+    pub const WEIGHT_BUTTON: FontWeight = FontWeight::MEDIUM;
+    pub const WEIGHT_HEADING: FontWeight = FontWeight::SEMIBOLD;
+    pub const WEIGHT_STRONG: FontWeight = FontWeight::BOLD;
+}
+
+/// The workflow builder's per-kind node tints (`--wf-*`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorkflowTints {
+    pub trigger: Hsla,
+    pub schedule: Hsla,
+    pub prompt: Hsla,
+    pub agent: Hsla,
+    pub comment: Hsla,
+    pub cli: Hsla,
+    pub script: Hsla,
+    pub branch: Hsla,
+    pub decide: Hsla,
+    pub switch: Hsla,
+    pub task: Hsla,
+    pub http: Hsla,
+    pub flow: Hsla,
+    pub output: Hsla,
+    /// The Run pill.
+    pub run: Hsla,
+}
+
+/// Every colour the web's stylesheet has, for one theme: core's slots and
+/// derived variables as colours, and the tints `index.css` mixes from them.
+/// Field names follow the web's variable names (`cyan` is the accent slot).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Palette {
+    /// `color-scheme` is dark.
+    pub dark: bool,
+    /// The `--text-glow*` neon shadows are on (`none` in a light theme).
+    pub glow: bool,
+    pub bg: Hsla,
+    pub panel: Hsla,
+    pub panel_raised: Hsla,
+    pub text: Hsla,
+    pub text_h: Hsla,
+    pub muted: Hsla,
+    pub cyan: Hsla,
+    pub cyan_dim: Hsla,
+    pub violet: Hsla,
+    pub violet_deep: Hsla,
+    pub violet_dim: Hsla,
+    pub violet_edge: Hsla,
+    pub magenta: Hsla,
+    pub magenta_soft: Hsla,
+    pub amber: Hsla,
+    pub green: Hsla,
+    pub red: Hsla,
+    pub stderr_text: Hsla,
+    pub on_accent: Hsla,
+    pub on_accent_alt: Hsla,
+    /// `--edge-rgb`, opaque; the edges below are it at an alpha.
+    pub edge: Hsla,
+    /// `--shadow-rgb`, opaque.
+    pub shadow: Hsla,
+    /// `--white-rgb`, opaque.
+    pub white: Hsla,
+    pub border: Hsla,
+    pub border_bright: Hsla,
+    pub hairline: Hsla,
+    /// The colour of `--ring`, a 1px box-shadow.
+    pub ring: Hsla,
+    /// The colour of `--ring-focus`'s 1px line, and of its 18px glow.
+    pub ring_focus: Hsla,
+    pub ring_glow: Hsla,
+    /// The colour of `--edge-cyan`, the inset 2px left edge.
+    pub edge_cyan: Hsla,
+    pub surface: Hsla,
+    pub surface_raised: Hsla,
+    pub surface_hover: Hsla,
+    pub surface_field: Hsla,
+    pub wf: WorkflowTints,
+}
+
+impl Global for Palette {}
+
+/// The built-in dark theme's palette, for a read before any theme is applied.
+static DARK: LazyLock<Palette> = LazyLock::new(|| {
+    Palette::new(&CoreTheme::builtin("dark").expect("the dark built-in exists"))
+        .expect("the dark built-in parses")
+});
+
+/// The palette of the theme last [`apply`]ed (the dark built-in before that).
+pub fn palette(cx: &App) -> &Palette {
+    cx.try_global::<Palette>().unwrap_or(&DARK)
+}
+
+/// `"r, g, b"` (the shape of core's `--*-rgb`) as a colour.
+fn triplet(text: &str) -> Option<Hsla> {
+    let mut ch = text.split(',').map(|c| c.trim().parse::<u32>().ok());
+    let (r, g, b) = (ch.next()??, ch.next()??, ch.next()??);
+    (ch.next().is_none() && r < 256 && g < 256 && b < 256).then(|| rgb(r << 16 | g << 8 | b).into())
+}
+
+/// One of core's values as a colour: `#hex`, `r, g, b`, or
+/// `rgba(<r, g, b | var(--x)>, a)` with the `var()` read from `theme`'s vars.
+pub fn css_colour(theme: &CoreTheme, value: &str) -> Option<Hsla> {
+    let value = value.trim();
+    if value.starts_with('#') {
+        return try_parse_color(value).ok();
+    }
+    let Some(inner) = value
+        .strip_prefix("rgba(")
+        .and_then(|v| v.strip_suffix(')'))
+    else {
+        return triplet(value);
+    };
+    let (channels, alpha) = inner.rsplit_once(',')?;
+    let alpha: f32 = alpha.trim().parse().ok()?;
+    let channels = channels.trim();
+    let channels = match channels
+        .strip_prefix("var(")
+        .and_then(|v| v.strip_suffix(')'))
+    {
+        Some(name) => theme.vars.get(name.trim())?.as_str(),
+        None => channels,
+    };
+    triplet(channels).map(|c| c.opacity(alpha))
+}
+
+impl Palette {
+    /// `None` when a slot, or a variable core should have derived, is missing
+    /// or does not parse.
+    pub fn new(theme: &CoreTheme) -> Option<Palette> {
+        let s = &theme.slots;
+        let slot = |v: &str| css_colour(theme, v);
+        let var = |k: &str| theme.vars.get(k).and_then(|v| css_colour(theme, v));
+        let edge = var("--edge-rgb")?;
+        let cyan = slot(&s.accent)?;
+        let violet = slot(&s.accent2)?;
+        // The built-in contrast theme's firmer edges (themes.css keys them on
+        // `data-theme='contrast'`, so a custom copy of it has the defaults).
+        let firm = theme.id == "contrast";
+        Some(Palette {
+            dark: theme.vars.get("color-scheme").map(String::as_str) != Some("light"),
+            glow: theme.vars.get("--text-glow").map(String::as_str) != Some("none"),
+            bg: slot(&s.bg)?,
+            panel: slot(&s.panel)?,
+            panel_raised: var("--panel-raised")?,
+            text: slot(&s.text)?,
+            text_h: var("--text-h")?,
+            muted: slot(&s.muted)?,
+            cyan,
+            cyan_dim: cyan.opacity(0.35),
+            violet,
+            violet_deep: var("--violet-deep-rgb")?,
+            violet_dim: violet.opacity(0.12),
+            violet_edge: violet.opacity(0.4),
+            magenta: var("--magenta-rgb")?,
+            magenta_soft: var("--magenta-soft")?,
+            amber: slot(&s.warn)?,
+            green: slot(&s.good)?,
+            red: slot(&s.bad)?,
+            stderr_text: var("--stderr-text")?,
+            on_accent: var("--on-accent")?,
+            on_accent_alt: var("--on-accent-alt")?,
+            edge,
+            shadow: var("--shadow-rgb")?,
+            white: var("--white-rgb")?,
+            border: edge.opacity(if firm { 0.7 } else { 0.28 }),
+            border_bright: edge.opacity(if firm { 0.95 } else { 0.55 }),
+            hairline: edge.opacity(if firm { 0.4 } else { 0.16 }),
+            ring: edge.opacity(if firm { 0.8 } else { 0.45 }),
+            ring_focus: cyan.opacity(0.6),
+            ring_glow: cyan.opacity(0.08),
+            edge_cyan: cyan.opacity(0.55),
+            surface: cyan.opacity(0.04),
+            surface_raised: cyan.opacity(0.07),
+            surface_hover: cyan.opacity(0.11),
+            surface_field: var("--surface-field")?,
+            wf: WorkflowTints {
+                trigger: var("--wf-trigger")?,
+                schedule: var("--wf-schedule")?,
+                prompt: var("--wf-prompt")?,
+                agent: var("--wf-agent")?,
+                comment: var("--wf-comment")?,
+                cli: var("--wf-cli")?,
+                script: var("--wf-script")?,
+                branch: var("--wf-branch")?,
+                decide: var("--wf-decide")?,
+                switch: var("--wf-switch")?,
+                task: var("--wf-task")?,
+                http: var("--wf-http")?,
+                flow: var("--wf-flow")?,
+                output: var("--wf-output")?,
+                run: var("--wf-run")?,
+            },
+        })
+    }
+}
 
 /// The theme to show: the active custom one, else the built-in the setting
 /// names, else (`system`, nothing set, an id this build does not know) the
@@ -30,103 +276,174 @@ pub fn mode(theme: &CoreTheme) -> ThemeMode {
     }
 }
 
-/// `"r, g, b"` (the shape of core's `--edge-rgb`) as a colour.
-fn triplet(text: &str) -> Option<Hsla> {
-    let mut ch = text.split(',').map(|c| c.trim().parse::<u32>().ok());
-    let (r, g, b) = (ch.next()??, ch.next()??, ch.next()??);
-    (r < 256 && g < 256 && b < 256).then(|| rgb(r << 16 | g << 8 | b).into())
-}
-
-/// Lays the theme's slots (and the `--edge-rgb` / `--panel-raised` /
-/// `--on-accent` variables core derived from them) over `c`. Fields this does
-/// not name keep gpui-component's values for the same mode.
+/// Lays the theme's [`Palette`] over `c`. Fields this does not name keep
+/// gpui-component's values for the same mode; a theme whose palette does not
+/// parse leaves `c` alone.
 pub fn colors(c: &mut ThemeColor, theme: &CoreTheme) {
-    let hex = |v: &str| try_parse_color(v).ok();
-    let s = &theme.slots;
-    let (Some(bg), Some(panel), Some(text), Some(muted), Some(accent)) = (
-        hex(&s.bg),
-        hex(&s.panel),
-        hex(&s.text),
-        hex(&s.muted),
-        hex(&s.accent),
-    ) else {
+    let Some(p) = Palette::new(theme) else {
         return;
     };
-    let var = |k: &str| theme.vars.get(k);
-    let edge = var("--edge-rgb").and_then(|v| triplet(v)).unwrap_or(muted);
-    let raised = var("--panel-raised").and_then(|v| hex(v)).unwrap_or(panel);
-    let on_accent = var("--on-accent").and_then(|v| hex(v)).unwrap_or(bg);
-
-    c.background = bg;
-    c.foreground = text;
-    c.muted = raised;
-    c.muted_foreground = muted;
+    c.background = p.bg;
+    c.foreground = p.text;
+    c.muted = p.panel_raised;
+    c.muted_foreground = p.muted;
     for surface in [
         &mut c.sidebar,
         &mut c.popover,
         &mut c.list,
         &mut c.list_even,
+        &mut c.list_head,
         &mut c.title_bar,
+        &mut c.status_bar,
         &mut c.tab_bar,
+        &mut c.tab,
+        &mut c.table,
+        &mut c.table_even,
+        &mut c.table_head,
+        &mut c.table_foot,
     ] {
-        *surface = panel;
+        *surface = p.panel;
     }
     for ink in [
         &mut c.sidebar_foreground,
+        &mut c.sidebar_accent_foreground,
         &mut c.popover_foreground,
+        &mut c.secondary_foreground,
+        &mut c.table_foot_foreground,
         &mut c.caret,
     ] {
-        *ink = text;
+        *ink = p.text;
     }
-    for hot in [&mut c.list_active, &mut c.list_hover, &mut c.sidebar_accent] {
-        *hot = raised;
+    for meta in [&mut c.tab_foreground, &mut c.table_head_foreground] {
+        *meta = p.muted;
     }
-    c.sidebar_accent_foreground = text;
+    c.tab_active = p.panel_raised;
+    c.tab_active_foreground = p.text_h;
+    for hover in [
+        &mut c.list_hover,
+        &mut c.table_hover,
+        &mut c.sidebar_accent,
+        &mut c.secondary_hover,
+    ] {
+        *hover = p.surface_hover;
+    }
+    for raised in [
+        &mut c.list_active,
+        &mut c.table_active,
+        &mut c.secondary,
+        &mut c.secondary_active,
+    ] {
+        *raised = p.surface_raised;
+    }
     for key in [
         &mut c.primary,
         &mut c.primary_hover,
         &mut c.primary_active,
-        &mut c.ring,
+        &mut c.button_primary,
+        &mut c.button_primary_hover,
+        &mut c.button_primary_active,
         &mut c.accent,
         &mut c.sidebar_primary,
         &mut c.link,
+        &mut c.link_hover,
+        &mut c.link_active,
+        &mut c.list_active_border,
+        &mut c.table_active_border,
+        &mut c.chart_1,
+        &mut c.cyan,
     ] {
-        *key = accent;
+        *key = p.cyan;
     }
     for ink in [
         &mut c.primary_foreground,
+        &mut c.button_primary_foreground,
         &mut c.accent_foreground,
         &mut c.sidebar_primary_foreground,
     ] {
-        *ink = on_accent;
+        *ink = p.on_accent;
     }
-    if let Some(v) = hex(&s.accent2) {
-        c.info = v;
+    for (v, fields) in [
+        (
+            p.violet,
+            [
+                &mut c.info,
+                &mut c.info_hover,
+                &mut c.info_active,
+                &mut c.chart_2,
+                &mut c.blue,
+            ],
+        ),
+        (
+            p.green,
+            [
+                &mut c.success,
+                &mut c.success_hover,
+                &mut c.success_active,
+                &mut c.chart_3,
+                &mut c.green,
+            ],
+        ),
+        (
+            p.amber,
+            [
+                &mut c.warning,
+                &mut c.warning_hover,
+                &mut c.warning_active,
+                &mut c.chart_4,
+                &mut c.yellow,
+            ],
+        ),
+        (
+            p.red,
+            [
+                &mut c.danger,
+                &mut c.danger_hover,
+                &mut c.danger_active,
+                &mut c.chart_bearish,
+                &mut c.red,
+            ],
+        ),
+    ] {
+        for f in fields {
+            *f = v;
+        }
     }
-    if let Some(v) = hex(&s.good) {
-        c.success = v;
-    }
-    if let Some(v) = hex(&s.warn) {
-        c.warning = v;
-    }
-    if let Some(v) = hex(&s.bad) {
-        c.danger = v;
-    }
+    c.chart_bullish = p.green;
+    c.chart_5 = p.magenta;
+    c.magenta = p.magenta;
     for line in [
         &mut c.border,
         &mut c.sidebar_border,
         &mut c.title_bar_border,
-        &mut c.input,
+        &mut c.status_bar_border,
+        &mut c.window_border,
+        &mut c.scrollbar_thumb,
     ] {
-        *line = edge;
+        *line = p.border;
     }
-    c.selection = Hsla { a: 0.3, ..accent };
+    c.scrollbar_thumb_hover = p.border_bright;
+    c.scrollbar = Hsla::transparent_black();
+    for line in [&mut c.table_row_border, &mut c.chart_grid] {
+        *line = p.hairline;
+    }
+    c.input = p.ring;
+    c.ring = p.ring_focus;
+    c.selection = p.cyan.opacity(0.3);
 }
 
-/// Makes `theme` the app's theme in every window.
+/// Makes `theme` the app's theme in every window: gpui-component's colours,
+/// radius and base font size, and the [`palette`] screens read.
 pub fn apply(cx: &mut App, theme: &CoreTheme) {
     Theme::change(mode(theme), None, cx);
-    Theme::update(cx, |t| colors(&mut t.colors, theme));
+    Theme::update(cx, |t| {
+        colors(&mut t.colors, theme);
+        t.radius = tokens::RADIUS_SM;
+        t.radius_lg = tokens::RADIUS_LG;
+        t.font_size = tokens::TEXT_BODY;
+    });
+    if let Some(p) = Palette::new(theme) {
+        cx.set_global(p);
+    }
 }
 
 #[cfg(test)]
@@ -153,8 +470,9 @@ mod tests {
         // The panel slot is the surface of the sidebar and popovers.
         assert_eq!(c.sidebar, colour("#ffffff"));
         assert_eq!(c.popover, colour("#ffffff"));
-        // The border is core's derived `--edge-rgb`, not a slot.
-        assert_eq!(c.border, triplet(&light.vars["--edge-rgb"]).unwrap());
+        // The border is core's derived `--edge-rgb` at the web's alpha.
+        let edge = triplet(&light.vars["--edge-rgb"]).unwrap();
+        assert_eq!(c.border, edge.opacity(0.28));
     }
 
     #[test]
@@ -169,6 +487,24 @@ mod tests {
         let mut untouched = ThemeColor::default();
         colors(&mut untouched, &broken);
         assert_eq!(untouched, ThemeColor::default());
+    }
+
+    #[test]
+    fn css_colour_reads_every_shape_core_writes() {
+        let dark = CoreTheme::builtin("dark").unwrap();
+        assert_eq!(css_colour(&dark, "#060a10"), Some(colour("#060a10")));
+        assert_eq!(css_colour(&dark, "6, 10, 16"), Some(colour("#060a10")));
+        assert_eq!(
+            css_colour(&dark, "rgba(var(--bg-rgb), 0.85)"),
+            Some(colour("#060a10").opacity(0.85))
+        );
+        assert_eq!(
+            css_colour(&dark, "rgba(255, 255, 255, 0.92)"),
+            Some(colour("#ffffff").opacity(0.92))
+        );
+        assert_eq!(css_colour(&dark, "rgba(var(--nope), 0.5)"), None);
+        assert_eq!(css_colour(&dark, "1, 2, 3, 4"), None);
+        assert_eq!(css_colour(&dark, "none"), None);
     }
 
     #[test]

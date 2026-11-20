@@ -81,7 +81,7 @@ and, until its screen is built, "Not built yet"; a project shows its board,
 | --- | --- |
 | `route.rs` | The routes (`dashboard`, `inbox`, `terminal`, `kb`, `ambient`, `library[/<tab>]`, `library/scripts/runs/<id>`, `workflows`, `agent-watcher`, `settings[/<tab>]`, `workflows/<id>`, `projects/<id>[/<tab>]`, as the web UI names them), their labels, a project's tabs (`PROJECT_TABS`, the web's `PANE_TABS` order: `dashboard`, the board is the bare route, `workflows`, `git`, `files`, `artifacts`, `terminal`, `settings`; `projects/<id>/workflows/<wid>` is still the Workflows tab and `projects/<id>/create-task` the board), Settings' and the Library's tabs, the saved-route fallback and the switcher's filter. Pure. |
 | `panels.rs` | `NavPanel` and `ScreenPanel`, registered with `register_panel` so a saved dock can rebuild them. They only draw what `Main` holds. |
-| `theme.rs` | `resolve` (the setting to a `naru::core::Theme`), `colors` (its nine slots and core's derived `--edge-rgb`, `--panel-raised`, `--on-accent` onto gpui-component's `ThemeColor`) and `apply`. Core derives; this only maps. |
+| `theme.rs` | `resolve` (the setting to a `naru::core::Theme`), `Palette` (every core value as a colour), `colors` (the palette onto gpui-component's `ThemeColor`), `tokens` (spacing, radii, type scale) and `apply`. Core derives; this only maps. See "Styling tokens". |
 
 - **Nav**: the globals, then the projects from `Store::list_projects` (the call
   `naru project list` makes; archived ones hidden). Reloaded on every `Changes`.
@@ -135,6 +135,59 @@ app already running via `scripts/dev-desktop.sh`. It finds the window titled
 `nav-project-*` ids equals the length of `naru project list` on the dev db,
 clicks one project row and asserts `screen-title` shows its name; exit 1 on a
 mismatch. It is not part of `desktop-check.sh` (it needs a display and the app).
+
+### Styling tokens (task 2940)
+
+Every web token, natively, in `theme.rs`. A screen reads colours from
+`theme::palette(cx)` (or gpui-component's `cx.theme()`), and sizes from
+`theme::tokens`; it never writes a hex or a pixel size of its own.
+
+- **`Palette`** (a GPUI global set by `apply`; the dark built-in's before the
+  first apply): every slot and every variable `core::theme::derive` produces,
+  as an `Hsla` named after its web variable (`cyan` is the accent slot,
+  `violet` accent2, `green`/`amber`/`red` good/warn/bad; `text_h`,
+  `panel_raised`, `magenta`, `magenta_soft`, `violet_deep`, `stderr_text`,
+  `on_accent(_alt)`, `edge`, `shadow`, `white`, `surface_field`, `wf.*` the
+  `--wf-*` tints), `dark` (`color-scheme`) and `glow` (`--text-glow*` not
+  `none`). Plus the tints `index.css` mixes from core's triplets at fixed
+  alphas: `surface` / `surface_raised` / `surface_hover` (cyan 0.04 / 0.07 /
+  0.11), `border` / `border_bright` / `hairline` / `ring` (edge 0.28 / 0.55 /
+  0.16 / 0.45; the built-in contrast theme's 0.7 / 0.95 / 0.4 / 0.8, as
+  `themes.css`), `ring_focus` (cyan 0.6) and its `ring_glow` (0.08),
+  `edge_cyan` (0.55), `cyan_dim` (0.35), `violet_dim` (0.12), `violet_edge`
+  (0.4). Core derives every colour; `theme.rs` only parses core's values
+  (`#hex`, `r, g, b`, `rgba(… | var(--x), a)`) and applies the stylesheet's alphas.
+- **`colors`** lays the palette on gpui-component's `ThemeColor`: `bg` the
+  background; `panel` the sidebar, popovers, lists, title/status/tab bars,
+  tabs and tables; `panel_raised` muted fills and the active tab (`text_h` its
+  ink); `surface_hover` list/table/sidebar hover and the secondary button's
+  hover, `surface_raised` the active row and secondary button; `cyan` the
+  primary and primary button, accent, links, the active row's border,
+  `chart_1`; `on_accent` their ink; violet / green / amber / red the info /
+  success / warning / danger families, `chart_2`-`chart_4` and
+  `chart_bearish`, magenta `chart_5`; `border` the borders and scrollbar
+  thumb (`border_bright` on hover, the track transparent); `hairline` table
+  row borders and the chart grid; `ring` the input's edge, `ring_focus` the
+  focus ring; the selection cyan at 0.3.
+- **`tokens`**: spacing `SPACE_0_25` … `SPACE_2_5` (the ladder 0.25 / 0.35 /
+  0.5 / 0.75 / 1 / 1.5 / 2.5 rem at 16 px, also `SPACING`); radii
+  `RADIUS_SM` 8 / `RADIUS_MD` 12 / `RADIUS_LG` 16 / `RADIUS_PILL`; type
+  `TEXT_META` 10.5, `TEXT_XS` 12, `TEXT_SM` 13.6, `TEXT_CHAT` 14, `TEXT_BODY`
+  14.5, `TEXT_CONTROL` 15.2, `TEXT_H2` 16, `TEXT_H1` 24 (docs/style-guide.md
+  "Type scale", a range at its top); weights `WEIGHT_BODY` 400,
+  `WEIGHT_BUTTON` 500, `WEIGHT_HEADING` 600, `WEIGHT_STRONG` 700.
+- **`apply`** also sets gpui-component's `radius` to `RADIUS_SM`, `radius_lg`
+  to `RADIUS_LG` and `font_size` to `TEXT_BODY`.
+
+`tests/theme.rs` checks, for each built-in, that every slot and derived
+variable core produces is consumed by at least one palette or `ThemeColor`
+field and equals core's value (a new core variable with no consumer fails it),
+and the web-only tints' alphas. `scripts/desktop-theme-live.sh` (loki, the app
+running via `scripts/dev-desktop.sh`, `NARU_DESKTOP_PID` when several run)
+switches the dev config to dark then light (`naru theme use`, then a write to a
+throwaway project so `Changes` fires) and asserts the window's background pixel
+equals core's `bg` for each; it restores the prior theme and deletes the
+project on exit.
 
 ## Board (phase 4, task 2894)
 
