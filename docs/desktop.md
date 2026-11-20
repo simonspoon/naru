@@ -28,6 +28,7 @@ scripts/desktop-files-search-live.sh # loki check: Cmd-P zeb lists zebra.txt fir
 scripts/desktop-files-ops-live.sh    # loki check: new a.txt, rename to b.txt, drag into sub/, delete; disk and tree rows agree within 2 s after each (see Files below)
 scripts/desktop-files-watch-live.sh  # loki check: touch new.txt shows its row in 2 s, an outside overwrite reloads a clean file in 2 s, unsaved edits raise the changed-on-disk bar (see Files below)
 scripts/desktop-terminal-live.sh     # loki check: the Terminal tab echoes a marker into terminal-grid in 2 s, pwd is the local_path, tput cols follows a window resize, exit shows the closed banner and reconnect restarts (see Terminal below)
+scripts/desktop-terminal-panes-live.sh # loki check: split right makes 2 terminal-grid and one more shell, an exported variable survives a trip to the Board tab, close leaves 1 grid and one shell fewer (see Terminal below)
 scripts/desktop-settings-live.sh  # loki check: the project Settings tab's writes reach `naru project show` (see Project settings below)
 scripts/desktop-prefs-live.sh     # loki check: the global Settings tabs and their writes reach the dev config and db (see Settings below)
 scripts/desktop-library-live.sh   # loki check: the Library's items and scripts reach the db and a run streams from dev serve (see Library below)
@@ -1695,14 +1696,15 @@ real `$SHELL` (else `/bin/sh`, `TERM=xterm-256color`) in a pty, drawn natively
 project with no `local_path`, or one that is not a directory, shows
 `terminal_attach`'s own message in `terminal-error` instead of a shell. The
 `local_path` comes through `Data::call(get_project)` and is checked on the
-background executor. Selection, the clipboard and scrollback are task 2936;
-out: several panes (9T3).
+background executor. Selection, the clipboard and scrollback are task 2936.
 
 - **Files**: `terminal/pty.rs` is the shell and its emulator (no GPUI),
   `terminal/grid.rs` the pure rules, `terminal/selection.rs` and
   `terminal/input.rs` the selection, clipboard-key, scrollback-key and wheel
-  rules, `terminal/mod.rs` the view, the keyboard, the mouse, the input method
-  and the per-scope sessions `Main` keeps.
+  rules, `terminal/mod.rs` the view of one shell, its keyboard, its mouse, its
+  input method and the route hooks in `Main`, `terminal/panes.rs` the pure
+  split tree and `terminal/pool.rs` the panes `Main` keeps per scope (see
+  Panes below).
 - **Threads and the emulator**: `portable-pty` spawns the shell; one reader
   thread owns the pty's read side, locks the `alacritty_terminal` `Term`
   (`Arc<FairMutex<Term<Listener>>>`), advances a `vte::ansi::Processor` and
@@ -1815,18 +1817,95 @@ out: several panes (9T3).
   session (no eviction); prompt Nerd Font icons draw as tofu (the web bundles
   Pure Nerd Font, the app does not); Alt-Shift with a composed Option character
   sends the unshifted key (`ESC 1`), since only an ASCII `key_char` is trusted.
-- **Sessions**: one per scope (`Scope::Global`, `Scope::Project(id)`) in
-  `Main`'s `Terminal`, kept across navigation as the web's shells are. Dropping
-  a session kills the shell and reaps it (`Session::drop`), and the view
-  kills it on app quit (`on_app_quit`; a quit does not drop entities, so
-  without it the shell would wait for the pty's hangup).
+- **Sessions**: a scope (`Scope::Global`, `Scope::Project(id)`) holds a tree of
+  panes in `Main`'s `Terminal`, a session each, kept across navigation as the
+  web's shells are. Dropping a session kills the shell and reaps it
+  (`Session::drop`), and the view kills it on app quit (`on_app_quit`; a quit
+  does not drop entities, so without it the shell would wait for the pty's
+  hangup).
 - **Ended shell**: when the shell exits, `terminal-closed` ("shell closed")
   and `terminal-reconnect` appear above the grid; reconnect starts a fresh
   shell in the same folder (at the default size, then the next layout resizes
   it) and hands the keyboard back to the grid.
 - **Accessibility ids**: `terminal-screen` (label `Terminal`),
-  `terminal-grid` (label = the visible text, so loki reads it from `.title`),
-  `terminal-closed`, `terminal-reconnect`, `terminal-error`.
+  `terminal-grid` (label = the visible text, so loki reads it from `.title`;
+  every pane's grid has this id, so loki finds as many as there are panes),
+  `terminal-closed`, `terminal-reconnect`, `terminal-error`, and the panes'
+  ids below.
+- **Panes** (task 2937; the web is `TerminalPage.tsx` over `paneTree.ts`): a
+  scope holds several shells in a split tree, as the web's Terminal page does.
+  `panes.rs` is `paneTree.ts` without the agent sidebar's grid helpers
+  (`canonicalize`, `replace_at_path`, `find_path_to_leaf`, `remove_leaf`,
+  `toggle_divider`, `move_leaf`, `split_leaf_at`, `compute_drop_edge`,
+  `resolve_drop`, `MIN_PANE_PX` 80, `DEFAULT_RATIO` 1) plus `append_leaf`
+  (`+ new shell`), `split_with_new_leaf` (a pane split with a new one second)
+  and `sanitize`. A tree is a root split of leaves (a shell each, by id) and
+  further splits, each a row (side by side) or a column (stacked) with a ratio
+  per child, canonical after every change (no empty split, no split of one, no
+  split inside one of its own orientation, so a divider's toggle and its toggle
+  back are a round trip). It is `serde` JSON (`{"kind":"leaf","id"}`,
+  `{"kind":"split","id","orientation","children":[{"ratio","node"}]}`). Ids are
+  minted natively (clock, process, counter; no new dependency).
+  - **Pool**: `pool.rs`'s `Panes` per scope is the tree, the shells
+    `leaf id -> Entity<TerminalView>` and the leaf that last had the keyboard
+    (a press on a pane's grid area or title makes it the active one and gives
+    it the keyboard, so the border and the keys agree; a press on the chrome's
+    buttons, the grip or a divider stops there and takes the keyboard from no
+    one, so closing an unfocused pane leaves it where it was). A shell belongs to its leaf id,
+    never to a place in the tree, so no re-layout (split, move, resize, toggle)
+    recreates one. `terminal_view(scope)` is the active pane's shell (else the
+    first leaf's); `terminal_views(scope)` every shell in leaf order and
+    `terminal_tree(scope)` the tree (tests). New panes start in the scope's
+    folder. A scope's first open seeds one pane exactly as before (and checks
+    the folder off the UI thread); a shell that will not start leaves the whole
+    scope `Unavailable` with its message, one that will not start later shows
+    its message in the header.
+  - **Screen**: a header (`Terminal`, `terminal-pane-count`, `terminal-new`)
+    over the tree drawn as nested flex rows and columns, each child
+    `flex-grow = ratio`, `flex-basis = 0`. A pane is a 24 px header (grip,
+    `shell`, split right, split down, close) over its grid, with a border in the
+    primary colour while it is the active one. `+ new shell` appends a pane to
+    the root; split right puts a new pane beside this one (a row in its slot),
+    split down below it (a column), each new pane taking the keyboard. Closing
+    a pane ends its shell at once (`Session::kill`, not left to the entity's
+    drop) and hands the keyboard to the next pane, else the one before; closing
+    the last leaves the header alone, and `+ new shell` brings one back.
+  - **Drag a pane**: its grip is a GPUI drag (a ghost follows the pointer).
+    Over another pane the edge zone is `compute_drop_edge`'s (the centre 40% is
+    a reorder or a move, the rest is the nearest of left, right, top, bottom)
+    and an edge shows `terminal-drop-indicator` over that half of the pane; the
+    drop is `resolve_drop`'s three branches (a split on an edge, a reorder
+    within one split, a move across splits). The web's pointer sensor and
+    `dnd-kit` are GPUI's `on_drag`, `on_drag_move` and `on_drop`.
+  - **Drag a divider**: the web's math. A press records the pointer's position
+    along the axis, the two neighbours' ratios and the split's size (measured
+    each frame); a move turns the pixel delta into a ratio delta against the
+    neighbours' sum, neither under `MIN_PANE_PX`; the ratios are written on
+    release. Moves count while the pointer is over the Terminal screen (a
+    release anywhere ends the drag), as the Files tab's dividers do. The
+    divider's button flips that pair's orientation (`toggle_divider`).
+  - **Persistence**: across navigation the tree and its shells live in `Main`,
+    so leaving the route and coming back shows the same panes with the same
+    shells (same pids) and the keyboard goes back to the active one. Across
+    launches the tree's shape is written to `Layout::panels["terminal-panes"]`
+    (`{"global": tree, "project:<id>": tree}`) whenever it changes and when a
+    scope first opens, through the layout's own `save`; a scope opening on a
+    saved tree starts a fresh shell in every leaf (a shell cannot outlive the
+    app, and a scope's shells start only when it is opened). A saved tree is
+    sanitized first (a ratio that is not positive and finite becomes the
+    default, a duplicate or empty leaf id is dropped, the result canonical); one
+    that does not parse, or has no panes, opens one pane.
+  - **Ids**: `terminal-pane-count` (`1 pane`, `2 panes`), `terminal-new`
+    (`+ new shell`); per pane, `<i>` its 0-based position in leaf order:
+    `terminal-pane-<i>` (label `shell`, `shell (focused)` for the active one),
+    `terminal-pane-grip-<i>`, `terminal-pane-split-right-<i>`,
+    `terminal-pane-split-down-<i>`, `terminal-pane-close-<i>`; per divider
+    `terminal-divider-<path>-<i>` and its button `terminal-divider-toggle-<path>-<i>`
+    (the path of the split's child indexes from the root, then the divider's
+    own index, joined by `-`: the root's first divider is `terminal-divider-0`,
+    the first one in the root's first child `terminal-divider-0-0`; a default
+    project tab split right has its divider at `0-0`);
+    `terminal-drop-indicator` while a pane is dragged over an edge.
 
 `tests/terminal.rs` checks, on a pty with no window, a shell starting in its
 folder with `TERM`, `pwd` and `tput cols` right and following a resize, the
@@ -1870,6 +1949,32 @@ label, the 17 pt line, the cell width from the grid's width over `tput cols`)
 and presses Cmd-C until `pbpaste` is that word. It deletes the project and puts
 the clipboard's text back on exit (only text: a clipboard holding an image or
 files saves as empty and is not restored). Not part of `desktop-check.sh`.
+
+`tests/terminal_panes.rs` checks the pure tree (the canonicalize rules, the
+divider toggle round trip, removal, a move across splits, a split at every edge
+including a sibling dropped on a later and an earlier sibling, the drop zones,
+`resolve_drop`'s branches, a new leaf beside and below, the JSON round trip,
+`sanitize` on a damaged tree), then in a headless window: a project tab
+starting with one pane, split right making two distinct live shells side by
+side with the second holding the keyboard, typing reaching only the focused
+pane's shell, a click moving the keyboard; split down stacking and `+ new
+shell` appending; an exported variable surviving a trip to the Board tab with
+the same pids and the keyboard back on its pane; close ending the shell
+(`kill -0` fails), the keyboard moving to the neighbour, the last close leaving
+no grid and `+ new shell` bringing one back; the tree in the layout file after
+a split, a saved shape (a row with ratios 1 and 3) opening with a fresh shell
+per pane, a damaged or hollow one opening a single pane; a divider dragged
+changing the neighbours' ratios, keeping the floor and saving on release, its
+button flipping the pair and back, and a pane dragged by its grip onto another's
+bottom edge showing the indicator and splitting with both shells alive.
+`scripts/desktop-terminal-panes-live.sh` (macOS, loki, jq; the running dev app)
+makes a throwaway project, opens its Terminal tab (one `terminal-grid`, one more
+shell process under the app), clicks `terminal-pane-split-right-0` (two grids,
+one more shell, `2 panes`), runs `export NARUX=<pid>` in the second pane, goes to
+the Board tab and back (still two grids, the same shell count, `echo GOT-$NARUX-END`
+prints `GOT-<pid>-END`: the same shell survived) and closes the second pane
+(one grid, one shell fewer). It deletes the project and the folder on exit. Not
+part of `desktop-check.sh`.
 
 ## Tests
 

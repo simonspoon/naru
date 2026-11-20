@@ -1,19 +1,22 @@
 //! The Terminal: the global screen (`terminal`, a shell in `~/.naru/workspace`)
 //! and a project's tab (`projects/<id>/terminal`, a shell in the project's
 //! `local_path`), each a real `$SHELL` in a pty drawn natively (task 2935).
-//! One session lives per scope and survives navigation, as the web's shells
-//! do; dropping it kills the shell. See `docs/desktop.md`, "Terminal
-//! (phase 9)".
+//! A scope holds a split tree of panes (task 2937), a session each, and they
+//! survive navigation, as the web's shells do; dropping one kills its shell.
+//! See `docs/desktop.md`, "Terminal (phase 9)".
 //!
 //! `pty` is the shell and its emulator (threads, no GPUI); `grid` the pure
-//! rules (cells into styled runs, keys into bytes, the resize frame). This
-//! file is the GPUI side: the view with the grid element, the keyboard and
-//! the input method, and the per-scope sessions in `Main`. `selection` and
-//! `input` (task 2936) are the pure rules of mouse selection, Cmd-C / Cmd-V,
-//! the scrollback keys and the wheel.
+//! rules (cells into styled runs, keys into bytes, the resize frame); `panes`
+//! the pure split tree; `pool` the panes' screen and the shells `Main` keeps
+//! per scope. This file is the GPUI side of one shell: the view with the grid
+//! element, the keyboard and the input method, and the route hooks in `Main`.
+//! `selection` and `input` (task 2936) are the pure rules of mouse selection,
+//! Cmd-C / Cmd-V, the scrollback keys and the wheel.
 
 pub mod grid;
 pub mod input;
+pub mod panes;
+mod pool;
 pub mod pty;
 pub mod selection;
 
@@ -22,7 +25,7 @@ use crate::{Main, route};
 use alacritty_terminal::grid::Scroll;
 use alacritty_terminal::term::TermMode;
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, ClipboardItem, Context, ElementInputHandler, Entity,
+    AnyElement, App, Bounds, ClipboardItem, Context, ElementInputHandler, Entity,
     EntityInputHandler, FocusHandle, Focusable, FontStyle, FontWeight, InteractiveElement,
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels,
     Render, Role, ScrollEvent, StatefulInteractiveElement, StrikethroughStyle, Styled,
@@ -57,9 +60,10 @@ pub enum Scope {
     Project(i64),
 }
 
-/// What a scope holds: a shell on screen, or why there is none.
+/// What a scope holds: its panes with a shell each (`pool.rs`), or why there
+/// is none.
 enum Entry {
-    Live(Entity<TerminalView>),
+    Live(pool::Panes),
     /// The project has no usable folder (the text `terminal_attach` rejects
     /// with), or the shell would not start.
     Unavailable(String),
@@ -74,6 +78,8 @@ pub struct Terminal {
     loading: HashSet<i64>,
     /// The scope whose grid was handed the keyboard when it opened.
     focused: Option<Scope>,
+    /// What the panes measure and the pointer is doing.
+    ui: pool::Ui,
 }
 
 /// `terminal_attach`'s refusals for a project without a usable folder.
@@ -763,10 +769,11 @@ impl Main {
             .flatten()
     }
 
-    /// The shell of a scope, if it has one.
+    /// The shell of a scope's active pane (the one that last had the
+    /// keyboard, else the first), if it has one.
     pub fn terminal_view(&self, scope: Scope) -> Option<Entity<TerminalView>> {
         match self.terminal.sessions.get(&scope)? {
-            Entry::Live(view) => Some(view.clone()),
+            Entry::Live(panes) => panes.active_view(),
             Entry::Unavailable(_) => None,
         }
     }
@@ -776,19 +783,6 @@ impl Main {
         match self.terminal.sessions.get(&scope)? {
             Entry::Unavailable(why) => Some(why),
             Entry::Live(_) => None,
-        }
-    }
-
-    /// Starts a shell in `cwd`, or records why it would not.
-    fn start_terminal(scope: Scope, cwd: PathBuf, cx: &mut Context<Self>) -> Entry {
-        match Session::spawn(&cwd) {
-            Ok((session, wake)) => {
-                Entry::Live(cx.new(|cx| TerminalView::new(cwd, session, wake, cx)))
-            }
-            Err(e) => {
-                eprintln!("naru-desktop: terminal {scope:?}: {e}");
-                Entry::Unavailable(e)
-            }
         }
     }
 
@@ -820,7 +814,7 @@ impl Main {
         }
         match scope {
             Scope::Global => {
-                let entry = Self::start_terminal(scope, workspace_dir(), cx);
+                let entry = self.start_terminal(scope, workspace_dir(), cx);
                 self.terminal.sessions.insert(scope, entry);
                 self.focus_terminal(scope, window, cx);
             }
@@ -841,7 +835,7 @@ impl Main {
                         this.terminal.loading.remove(&id);
                         let scope = Scope::Project(id);
                         let entry = match folder {
-                            Ok(cwd) => Self::start_terminal(scope, cwd, cx),
+                            Ok(cwd) => this.start_terminal(scope, cwd, cx),
                             Err(why) => Entry::Unavailable(why),
                         };
                         this.terminal.sessions.insert(scope, entry);
@@ -859,7 +853,7 @@ impl Main {
 }
 
 /// The Terminal screen when its route is open.
-pub fn render(_main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElement> {
+pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElement> {
     let scope = state.terminal_scope()?;
     let screen = tagged("terminal-screen".to_string(), "Terminal")
         .role(Role::Group)
@@ -869,7 +863,9 @@ pub fn render(_main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyEle
         .flex()
         .flex_col();
     Some(match state.terminal.sessions.get(&scope) {
-        Some(Entry::Live(view)) => screen.child(view.clone()).into_any_element(),
+        Some(Entry::Live(panes)) => screen
+            .child(pool::render(main, state, scope, panes, cx))
+            .into_any_element(),
         Some(Entry::Unavailable(why)) => screen
             .child(
                 tagged("terminal-error".to_string(), why.clone())
