@@ -5073,6 +5073,7 @@ dependencies = [
  "global-hotkey",
  "gpui-component",
  "gpui-pre",
+ "gpui-pre-apple",
  "gpui-pre-platform",
  "gpui-webview",
  "lb-wry",

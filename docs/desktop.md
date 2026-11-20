@@ -29,6 +29,7 @@ scripts/desktop-files-ops-live.sh    # loki check: new a.txt, rename to b.txt, d
 scripts/desktop-files-watch-live.sh  # loki check: touch new.txt shows its row in 2 s, an outside overwrite reloads a clean file in 2 s, unsaved edits raise the changed-on-disk bar (see Files below)
 scripts/desktop-terminal-live.sh     # loki check: the Terminal tab echoes a marker into terminal-grid in 2 s, pwd is the local_path, tput cols follows a window resize, exit shows the closed banner and reconnect restarts (see Terminal below)
 scripts/desktop-terminal-panes-live.sh # loki check: split right makes 2 terminal-grid and one more shell, an exported variable survives a trip to the Board tab, close leaves 1 grid and one shell fewer (see Terminal below)
+scripts/desktop-fonts-live.sh     # loki check: two bundled launches crop the nav identically, one with NARU_DESKTOP_SYSTEM_FONTS=1 differs (see Styling tokens below)
 scripts/desktop-settings-live.sh  # loki check: the project Settings tab's writes reach `naru project show` (see Project settings below)
 scripts/desktop-prefs-live.sh     # loki check: the global Settings tabs and their writes reach the dev config and db (see Settings below)
 scripts/desktop-library-live.sh   # loki check: the Library's items and scripts reach the db and a run streams from dev serve (see Library below)
@@ -178,7 +179,25 @@ Every web token, natively, in `theme.rs`. A screen reads colours from
   "Type scale", a range at its top); weights `WEIGHT_BODY` 400,
   `WEIGHT_BUTTON` 500, `WEIGHT_HEADING` 600, `WEIGHT_STRONG` 700.
 - **`apply`** also sets gpui-component's `radius` to `RADIUS_SM`, `radius_lg`
-  to `RADIUS_LG` and `font_size` to `TEXT_BODY`.
+  to `RADIUS_LG` and `font_size` to `TEXT_BODY`, and (`set_fonts`)
+  `font_family` to `FONT_SANS` (Inter) and `mono_font_family` to `FONT_MONO`
+  (Share Tech Mono); `Theme::change` reloads gpui-component's config, so
+  every reload names them again.
+- **Fonts** (task 2941): the web's @fontsource families as the upstream OFL
+  TTFs in `crates/naru-desktop/assets/fonts` (each with its licence): Inter
+  400/500/600 (rsms/inter 4.1 static), Share Tech Mono 400 and Orbitron's
+  unmodified variable font (google/fonts; its Reserved Font Name rules out
+  cutting static weights). `theme::register_fonts` embeds and adds them to
+  the text system in `main.rs` before the first window;
+  `NARU_DESKTOP_SYSTEM_FONTS=1` skips that (the live check's fallback run).
+  `FONT_BRAND` (Orbitron) is registered for the wordmark. `tests/fonts.rs`
+  uses the real macOS text system (the test platform's is a no-op): the three
+  families are listed and resolve to themselves, and the families hold after
+  each reload. `scripts/desktop-fonts-live.sh` starts three copies of the
+  running app's binary, each under a throwaway `HOME` (a first launch, the
+  person's layout untouched), crops each one's nav below the title bar, and
+  asserts the two bundled crops are identical and the
+  `NARU_DESKTOP_SYSTEM_FONTS=1` one differs.
 
 `tests/theme.rs` checks, for each built-in, that every slot and derived
 variable core produces is consumed by at least one palette or `ThemeColor`

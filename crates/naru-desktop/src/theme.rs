@@ -61,6 +61,38 @@ pub mod tokens {
     pub const WEIGHT_BUTTON: FontWeight = FontWeight::MEDIUM;
     pub const WEIGHT_HEADING: FontWeight = FontWeight::SEMIBOLD;
     pub const WEIGHT_STRONG: FontWeight = FontWeight::BOLD;
+
+    /// The web's families (`index.css`): body, mono, and the wordmark's.
+    pub const FONT_SANS: &str = "Inter";
+    pub const FONT_MONO: &str = "Share Tech Mono";
+    pub const FONT_BRAND: &str = "Orbitron";
+}
+
+/// The fonts the web loads from @fontsource (`main.tsx`), as the upstream
+/// OFL TTFs under `assets/fonts` (task 2941): Inter 400/500/600, Share Tech
+/// Mono 400, and Orbitron's variable font (its Reserved Font Name keeps it
+/// unmodified, so it is not cut into static weights).
+const FONTS: [&[u8]; 5] = [
+    include_bytes!("../assets/fonts/Inter-Regular.ttf"),
+    include_bytes!("../assets/fonts/Inter-Medium.ttf"),
+    include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/ShareTechMono-Regular.ttf"),
+    include_bytes!("../assets/fonts/Orbitron-VariableFont_wght.ttf"),
+];
+
+/// Adds the bundled fonts to the app's text system; once per app, before the
+/// first window.
+pub fn register_fonts(cx: &App) -> Result<(), String> {
+    cx.text_system()
+        .add_fonts(FONTS.iter().map(|f| (*f).into()).collect())
+        .map_err(|e| e.to_string())
+}
+
+/// Names the bundled families on gpui-component's theme. [`apply`] calls it
+/// after every reload, since `Theme::change` reloads the mode's theme config.
+pub fn set_fonts(t: &mut Theme) {
+    t.font_family = tokens::FONT_SANS.into();
+    t.mono_font_family = tokens::FONT_MONO.into();
 }
 
 /// The workflow builder's per-kind node tints (`--wf-*`).
@@ -432,7 +464,7 @@ pub fn colors(c: &mut ThemeColor, theme: &CoreTheme) {
 }
 
 /// Makes `theme` the app's theme in every window: gpui-component's colours,
-/// radius and base font size, and the [`palette`] screens read.
+/// radius, base font size and font families, and the [`palette`] screens read.
 pub fn apply(cx: &mut App, theme: &CoreTheme) {
     Theme::change(mode(theme), None, cx);
     Theme::update(cx, |t| {
@@ -440,6 +472,7 @@ pub fn apply(cx: &mut App, theme: &CoreTheme) {
         t.radius = tokens::RADIUS_SM;
         t.radius_lg = tokens::RADIUS_LG;
         t.font_size = tokens::TEXT_BODY;
+        set_fonts(t);
     });
     if let Some(p) = Palette::new(theme) {
         cx.set_global(p);

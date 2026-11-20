@@ -10,6 +10,16 @@ fn main() {
     };
     gpui_platform::application().run(|cx| {
         gpui_component::init(cx);
+        // The web's fonts (task 2941); a failure leaves the system fonts.
+        // NARU_DESKTOP_SYSTEM_FONTS skips them: desktop-fonts-live.sh's
+        // fallback run.
+        if std::env::var_os("NARU_DESKTOP_SYSTEM_FONTS").is_none()
+            && let Err(why) = naru_desktop::theme::register_fonts(cx)
+        {
+            eprintln!("naru-desktop: bundled fonts not registered: {why}");
+        }
+        // Named now for anything drawn before the first theme load applies.
+        gpui_component::theme::Theme::update(cx, naru_desktop::theme::set_fonts);
         let data = naru_desktop::data::Data::open_default();
         let (window, main) =
             naru_desktop::open_main(cx, data, layout_path).expect("open the main window");
