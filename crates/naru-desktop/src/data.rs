@@ -45,10 +45,14 @@ pub type Changes = mpsc::UnboundedReceiver<()>;
 
 type Job = Box<dyn FnOnce(std::result::Result<&mut Store, &str>) + Send>;
 
+/// Opens a store the way the data thread did (guard included).
+type Opener = std::sync::Arc<dyn Fn() -> std::result::Result<Store, String> + Send + Sync>;
+
 /// A handle to the data thread. Dropping every clone stops it.
 #[derive(Clone)]
 pub struct Data {
     jobs: std::sync::mpsc::Sender<Job>,
+    opener: Opener,
 }
 
 impl Data {
@@ -68,14 +72,16 @@ impl Data {
     }
 
     fn start(
-        open: impl FnOnce() -> std::result::Result<Store, String> + Send + 'static,
+        open: impl Fn() -> std::result::Result<Store, String> + Send + Sync + 'static,
     ) -> (Data, Changes) {
+        let opener: Opener = std::sync::Arc::new(open);
+        let thread_opener = opener.clone();
         let (jobs, inbox) = std::sync::mpsc::channel::<Job>();
         let (changed, changes) = mpsc::unbounded();
         std::thread::Builder::new()
             .name("naru-data".into())
             .spawn(move || {
-                let mut store = open();
+                let mut store = thread_opener();
                 let version = |s: &Store| s.data_version().ok();
                 let mut seen = store.as_ref().ok().and_then(version);
                 loop {
@@ -93,7 +99,15 @@ impl Data {
                 }
             })
             .expect("spawn the data thread");
-        (Data { jobs }, changes)
+        (Data { jobs, opener }, changes)
+    }
+
+    /// A second connection to the same store, opened as the data thread opened
+    /// its own (the dev guard included). For work too long to hold the shared
+    /// thread (the CC index reset): run it off the main thread, and let SQLite's
+    /// busy timeout order its writes against the data thread's.
+    pub fn open_store(&self) -> std::result::Result<Store, String> {
+        (self.opener)()
     }
 
     /// Runs `f` against the store on the data thread; await the answer.

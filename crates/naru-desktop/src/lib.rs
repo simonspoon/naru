@@ -10,7 +10,8 @@
 //! phase 8 (task 2906): the Agent watcher (`watcher`, `orbit_layout`); task 2907: Ambient
 //! (`ambient`); task 2908: the project's Artifacts tab (`artifacts`, with a
 //! native tab row on every project screen); task 2909: the project's Settings
-//! tab (`settings`); every other screen is still a placeholder. See `docs/desktop.md`.
+//! tab (`settings`); task 2910: the global Settings screen (`prefs`); every other
+//! screen is still a placeholder. See `docs/desktop.md`.
 
 pub mod ambient;
 pub mod artifacts;
@@ -29,6 +30,7 @@ pub mod layout;
 pub mod live;
 pub mod orbit_layout;
 mod panels;
+pub mod prefs;
 pub mod resample;
 pub mod route;
 pub mod serve;
@@ -128,6 +130,7 @@ pub struct Main {
     ambient: ambient::Ambient,
     artifacts: artifacts::Artifacts,
     settings: settings::Settings,
+    prefs: prefs::Prefs,
     dock: Entity<DockArea>,
     /// The nav's focus; `Shell` hands the same handle to the nav panel.
     nav_focus: FocusHandle,
@@ -211,6 +214,7 @@ impl Main {
             ambient: ambient::Ambient::default(),
             artifacts: artifacts::Artifacts::new(),
             settings: settings::Settings::default(),
+            prefs: prefs::Prefs::default(),
             dock,
             nav_focus,
             cursor: None,
@@ -226,6 +230,7 @@ impl Main {
         // The kb is files, not the db: `reload` leaves it alone.
         this.load_kb(window, cx);
         this.load_dashboard(window, cx);
+        this.load_prefs(prefs::Source::Open, window, cx);
         this
     }
 
@@ -255,6 +260,7 @@ impl Main {
         self.load_ambient(cx);
         self.load_artifacts(window, cx);
         self.load_settings(window, cx);
+        self.load_prefs(prefs::Source::Changes, window, cx);
         let projects = self.data.call(|store| store.list_projects());
         let appearance = self
             .data
@@ -375,6 +381,7 @@ impl Main {
         self.load_ambient(cx);
         self.load_artifacts(window, cx);
         self.load_settings(window, cx);
+        self.load_prefs(prefs::Source::Open, window, cx);
         cx.notify();
     }
 

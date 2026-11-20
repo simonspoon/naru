@@ -21,6 +21,7 @@ scripts/desktop-agent-watcher-live.sh  # loki check: the watcher's jobs and queu
 scripts/desktop-ambient-live.sh   # loki check: the Ambient rows equal dev serve's ambient log (see Ambient below)
 scripts/desktop-artifacts-live.sh # loki check of the project Artifacts tab (see Artifacts below)
 scripts/desktop-settings-live.sh  # loki check: the project Settings tab's writes reach `naru project show` (see Project settings below)
+scripts/desktop-prefs-live.sh     # loki check: the global Settings tabs and their writes reach the dev config and db (see Settings below)
 ```
 
 ## Rules
@@ -816,6 +817,81 @@ folder and its conflict, use, last folder remembered), Clear, the shared toggle,
 the parent picker's exclusions and moves, another connection's edit and
 archiving, each checked in the db.
 
+## Settings (phase 8, task 2910)
+
+`settings[/<tab>]` (`prefs/`, one file per tab; the web page is
+`SettingsView.tsx` with `AppearanceSection`, `ThemeEditor`, `WakeWordsSection`
+and `VoicePeopleSection`) is the global Settings screen. Tabs in the web's order
+(`route::SETTINGS_TABS`): Hooks, Keyboard, Appearance, Voice, Memory, Pricing,
+System; bare `settings` and an unknown segment (case ignored) are Hooks, as
+`settingsTab.ts`. A tab opens through `Main::open` (saved like any screen); the
+nav row is `nav-settings` on every tab. Gestures (the old Mac app's camera) has
+no tab.
+
+- **Data**: every config read and write is the `core::config` / `core::theme`
+  function the matching `api.rs` handler calls, with the same keys
+  (`config::settings` / `save_commands` with `library::prompts`, `watchers`,
+  `keymap`, `pricing`, `live`, `speech`, `audio`, `listen`, `ambient`,
+  `serve_settings` and their `save_*`; `theme::save_appearance`, `create_from`,
+  `update`, `delete`, `delete_mark_skin`, `Store::create_mark_skin`). Memory is
+  the live notebook through `Store::list_notebook` / `add_notebook_entry` /
+  `replace_notebook_entry` / `delete_notebook_entry`; Reset CC index is
+  `cc::reset_and_sync` (what `naru cc reset` runs); the people library is
+  `audio::speaker_request` against the audio daemon, as every `/api/voice/*`
+  handler does; the audio test is `config::resolve_audio_test_url` +
+  `audio::check`; the System host strip is `system::snapshot`, polled every 3 s
+  while the tab is open. Only serve's own state goes over HTTP: what serve is
+  running with (`GET /api/config/serve`: effective values, flag pins, restart
+  required; `prefs-serve-unavailable` and the stored values alone when serve is
+  down) and Restart server (`POST /api/restart`, armed then confirmed).
+- **Config is a file**, so another process's edit sends no `Changes`: a config
+  section reloads when its tab opens and after each of its own saves; Memory
+  also reloads on `Changes`. All config writes take one process-wide lock (the
+  config layer is a read-modify-write of the whole file). One write at a time
+  per section; a failure shows under it as `<code>: <message>`.
+- **Drafts** live in the screen, not the render, so an unsaved edit survives a
+  tab switch (the web keeps its sections mounted for the same reason); a reload
+  re-seeds only a clean section. The web's draft modules (`settingsDraft.ts`,
+  `watchersDraft.ts`, `keymap.ts`, `keymapDraft.ts`, `memoryDraft.ts`,
+  `pricingDraft.ts`, `speechSpeed.ts`, `systemMeter.ts`, the vocabulary and
+  wake-word rules) are ported and unit tested in their tab's file. Keymap saves
+  only changed actions and a default drafted back as `null`; a blank hook is the
+  default.
+- **Guards**: on top of `guard.rs`'s startup check, `guard::check_config`
+  refuses (debug build) a `NARU_CONFIG_FILE` in a real data location, and
+  `guard::check_serve` refuses port 7777, on every config call and every serve
+  call (headless tests skip the startup guard).
+- **Not ported**: the Gestures tab; the chord recorder (chords are typed as
+  space-separated text); pricing tier editing (a row's tiers are kept through a
+  save and dropped only when it is cleared); mark previews, skin export, colour
+  pickers and live theme preview (hex text, applied on save); Test my wake word,
+  voice clip recording and playback, rename, moving "me" and copying a
+  pre-instance person; speech sample playback, voice add/export/import/clone,
+  the voice design panel, the engine status line; the header's Restart (it is in
+  System) and the live-context report (`useLiveContext`).
+
+| Id | Element |
+| --- | --- |
+| `settings-tab-<tab>` | The tab row; ` (selected)` on the open tab |
+| `prefs-hooks`, `prefs-hook-<action>[-default\|-reset\|-error]`, `prefs-hook-prompts` | Hooks rows and the prompt placeholder list |
+| `prefs-watchers`, `prefs-watchers-queue[-error]` | Watchers (queue concurrency) |
+| `prefs-keys`, `prefs-key-<action>[-chords\|-reset\|-error]`, `prefs-keys-reset-all` | Keyboard |
+| `prefs-appearance`, `prefs-theme-system`, `prefs-theme-<id>[-copy]`, `prefs-theme-delete`, `prefs-theme-name`, `prefs-theme-slot-<key>`, `prefs-theme-save`, `prefs-skin-<id>[-delete]`, `prefs-skin-import`, `prefs-nav-mark` | Appearance |
+| `prefs-live`, `prefs-speech`, `prefs-audio`, `prefs-audio-test`, `prefs-listen` | Voice config forms; a field is `<form>-<field>`, a choice `<form>-<field>-choice-<value>` |
+| `prefs-wake`, `prefs-wake-on`, `prefs-wake-<i>[-primary\|-remove]`, `prefs-wake-entry`, `prefs-wake-add` | Wake words |
+| `prefs-people`, `prefs-people-name`, `prefs-people-owner`, `prefs-people-add`, `prefs-person-<id>[-delete]`, `prefs-clip-<id>-<clip>-delete`, `prefs-guard` | People library and voice guard |
+| `prefs-memory`, `prefs-memory-add-input`, `prefs-memory-add`, `prefs-memory-<id>[-edit\|-input\|-save\|-cancel\|-delete]`, `prefs-memory-meter` | Memory |
+| `prefs-pricing`, `prefs-price-<prefix>-<field>`, `prefs-price-<prefix>-clear`, `prefs-price-add`, `prefs-price-new<n>-*`, `prefs-cc-reset`, `prefs-cc-confirm`, `prefs-cc-report` | Pricing and Reset CC index |
+| `prefs-serve`, `prefs-serve-<id>[-pin]`, `prefs-serve-port`, `prefs-serve-hosts`, `prefs-serve-unavailable`, `prefs-sys-<id>`, `prefs-restart`, `prefs-restart-confirm` | System |
+| `<section>-save`, `<section>-state`, `<section>-error`, `<section>-load-error` | Each section's Save, saved/unsaved, write error, load error |
+
+`tests/prefs.rs` (alone in its binary: it sets `NARU_CONFIG_FILE`, `NARU_HOME`
+and a loopback stub as both serve and naru-audio) checks tab routing, hooks /
+watchers / keymap / pricing / live / speech / listen / wake-word / serve saves
+landing in the config file, a validation error shown, memory and people
+add/edit/delete, a theme change re-theming the shell, and a draft surviving a
+tab switch.
+
 ## Tests
 
 Headless tests use GPUI's `TestAppContext`; because the data thread is a real
@@ -825,6 +901,6 @@ is the only test in its binary because it sets `NARU_DB` for the process.
 `tests/kb.rs` is alone in its binary too (it sets `NARU_KB_DIR`), `tests/watcher.rs` sets `NARU_CLAUDE_BIN` for its binary and drives its 5 s poll with `advance_clock`, and the
 inbox tests drive the dwell with `advance_clock`. `tests/live.rs` runs against one loopback stub that is both serve (HTTP) and
 naru-audio (a WebSocket), and drives the 1.5 s poll (and Ambient's 1 s one) with `advance_clock`.
-`tests/shell.rs`, `tests/board.rs`, `tests/artifacts.rs`, `tests/settings.rs`,
+`tests/shell.rs`, `tests/board.rs`, `tests/artifacts.rs`, `tests/settings.rs`, `tests/prefs.rs`,
 `tests/inbox.rs`, `tests/kb.rs`, `tests/live.rs` and `tests/watcher.rs` find elements by the ids above (as GPUI debug selectors, set
 beside each AX id) and clicks and types through the test platform.

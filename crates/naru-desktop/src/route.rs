@@ -24,6 +24,51 @@ pub const PROJECT_TABS: [(&str, &str); 3] = [
     ("settings", "Settings"),
 ];
 
+/// The global Settings screen's tabs (`frontend/src/settingsTab.ts`, minus
+/// `gestures`, the old Mac app's camera), in tab-row order: route suffix,
+/// label. `hooks` is the bare `settings` route; every other tab is
+/// `settings/<tab>`.
+pub const SETTINGS_TABS: [(&str, &str); 7] = [
+    ("hooks", "Hooks"),
+    ("keyboard", "Keyboard"),
+    ("appearance", "Appearance"),
+    ("voice", "Voice"),
+    ("memory", "Memory"),
+    ("pricing", "Pricing"),
+    ("system", "System"),
+];
+
+/// The tab a `settings` or `settings/<segment>` route is on, or `None` for
+/// any other route. As `settingsTabFromPath`: an unknown segment (a stale
+/// link) is the first tab, and a segment matches case-insensitively.
+pub fn settings_tab(route: &str) -> Option<&'static str> {
+    let first = SETTINGS_TABS[0].0;
+    if route == "settings" {
+        return Some(first);
+    }
+    let seg = route.strip_prefix("settings/")?;
+    if seg.is_empty() || seg.contains('/') {
+        return None;
+    }
+    let seg = seg.to_lowercase();
+    Some(
+        SETTINGS_TABS
+            .iter()
+            .find(|(t, _)| *t == seg)
+            .map_or(first, |(t, _)| *t),
+    )
+}
+
+/// The route of Settings tab `tab`: the first tab is the bare route, as the
+/// web's `settingsTabHref`.
+pub fn settings_tab_route(tab: &str) -> String {
+    if tab == SETTINGS_TABS[0].0 {
+        "settings".to_string()
+    } else {
+        format!("settings/{tab}")
+    }
+}
+
 pub fn project_route(id: i64) -> String {
     format!("projects/{id}")
 }
@@ -37,10 +82,12 @@ pub fn project_tab_route(id: i64, tab: &str) -> String {
     }
 }
 
-/// The nav row a route belongs to: a project's tabs all sit on its row.
+/// The nav row a route belongs to: a project's tabs all sit on its row, and
+/// so do Settings' (`nav-settings`).
 pub fn nav_route(route: &str) -> String {
     match project_id(route) {
         Some(id) => project_route(id),
+        None if settings_tab(route).is_some() => "settings".to_string(),
         None => route.to_string(),
     }
 }
@@ -50,7 +97,7 @@ pub fn nav_route(route: &str) -> String {
 pub fn nav_id(route: &str) -> String {
     match project_id(route) {
         Some(id) => format!("nav-project-{id}"),
-        None => format!("nav-{route}"),
+        None => format!("nav-{}", nav_route(route)),
     }
 }
 
@@ -84,6 +131,9 @@ pub fn title(route: &str, projects: &[Project]) -> Option<String> {
     if let Some((_, label)) = GLOBALS.iter().find(|(r, _)| *r == route) {
         return Some((*label).to_string());
     }
+    if settings_tab(route).is_some() {
+        return Some("Settings".to_string());
+    }
     let id = project_id(route)?;
     projects.iter().find(|p| p.id == id).map(|p| p.name.clone())
 }
@@ -95,7 +145,7 @@ pub fn effective(saved: &str, projects: Option<&[Project]>) -> String {
         (Some(_), _) if project_tab(saved).is_none() => false,
         (Some(id), Some(projects)) => projects.iter().any(|p| p.id == id),
         (Some(_), None) => true,
-        (None, _) => GLOBALS.iter().any(|(r, _)| *r == saved),
+        (None, _) => GLOBALS.iter().any(|(r, _)| *r == saved) || settings_tab(saved).is_some(),
     };
     if known {
         saved.to_string()
@@ -188,6 +238,39 @@ mod tests {
         assert_eq!(
             title("projects/2/artifacts", &projects).as_deref(),
             Some("Alpha")
+        );
+    }
+
+    #[test]
+    fn settings_has_tabs_and_an_unknown_one_is_the_first() {
+        assert_eq!(settings_tab("settings"), Some("hooks"));
+        assert_eq!(settings_tab("settings/hooks"), Some("hooks"));
+        assert_eq!(settings_tab("settings/keyboard"), Some("keyboard"));
+        assert_eq!(settings_tab("settings/Pricing"), Some("pricing"));
+        // Gestures is the old Mac app's camera: not a tab here.
+        assert_eq!(settings_tab("settings/gestures"), Some("hooks"));
+        assert_eq!(settings_tab("settings/mystery"), Some("hooks"));
+        assert_eq!(settings_tab("settings/"), None);
+        assert_eq!(settings_tab("settings/a/b"), None);
+        assert_eq!(settings_tab("settingsx"), None);
+        assert_eq!(settings_tab("inbox"), None);
+        assert_eq!(settings_tab("projects/2/settings"), None);
+        assert_eq!(settings_tab_route("hooks"), "settings");
+        assert_eq!(settings_tab_route("memory"), "settings/memory");
+        // Every tab sits on the one nav row.
+        assert_eq!(nav_id("settings/memory"), "nav-settings");
+        assert_eq!(nav_route("settings/memory"), "settings");
+        assert_eq!(nav_id("settings"), "nav-settings");
+        assert_eq!(nav_id("kb"), "nav-kb");
+        let projects = projects(&["Zero"]);
+        assert_eq!(
+            effective("settings/memory", Some(&projects)),
+            "settings/memory"
+        );
+        assert_eq!(effective("settings/a/b", Some(&projects)), "dashboard");
+        assert_eq!(
+            title("settings/pricing", &projects).as_deref(),
+            Some("Settings")
         );
     }
 

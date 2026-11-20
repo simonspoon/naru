@@ -26,7 +26,7 @@ Exempt: `#/templates` (hidden gallery), `#/projects` (phone-only page), the
 | `#/ambient` | `ambient.rs` | `scripts/desktop-ambient-live.sh` (Listening state checked headless only) | 2907 | [x] |
 | `#/projects/<id>/artifacts` (+ the project tab row) | `artifacts.rs`, `route.rs` | `scripts/desktop-artifacts-live.sh` (live-context focus and delete confirmation not ported) | 2908 | [x] |
 | `#/projects/<id>/settings` | `settings.rs` | `scripts/desktop-settings-live.sh` (unarchive and live-context focus not ported) | 2909 | [x] |
-| `#/settings[/<tab>]` | — | — | 2910 | [ ] |
+| `#/settings[/<tab>]` | `prefs/` | `scripts/desktop-prefs-live.sh` (Gestures tab, chord recorder, pricing tiers, mark previews, voice recording/playback/cloning and voice design not ported) | 2910 | [x] |
 | `#/library...` (Claude Code items, Scripts) | — | — | 2911 | [ ] |
 | `#/workflows[/<id>]`, `#/projects/<id>/workflows[/<id>]` (list + builder canvas) | — | — | 2912 | [ ] |
 | `#/projects/<id>/files` | — | — | 2899 | [ ] |
