@@ -20,6 +20,7 @@ scripts/desktop-cc-live.sh        # loki check: dashboard totals equal `naru cc 
 scripts/desktop-agent-watcher-live.sh  # loki check: the watcher's jobs and queue equal dev serve's feed (see Agent watcher below)
 scripts/desktop-ambient-live.sh   # loki check: the Ambient rows equal dev serve's ambient log (see Ambient below)
 scripts/desktop-artifacts-live.sh # loki check of the project Artifacts tab (see Artifacts below)
+scripts/desktop-files-tree-live.sh # loki check: the project Files tab's tree rows equal tree_level, expand works, a file's first line shows (see Files below)
 scripts/desktop-settings-live.sh  # loki check: the project Settings tab's writes reach `naru project show` (see Project settings below)
 scripts/desktop-prefs-live.sh     # loki check: the global Settings tabs and their writes reach the dev config and db (see Settings below)
 scripts/desktop-library-live.sh   # loki check: the Library's items and scripts reach the db and a run streams from dev serve (see Library below)
@@ -1331,6 +1332,64 @@ screen, and `nav-terminal` between `nav-inbox` and `nav-kb` opening
 `desktop-check.sh`.
 
 ## Files (phase 9)
+
+`projects/<id>/files` (`files/mod.rs`, pure rules in `files/tree.rs`; the web tab
+is `FilesView.tsx`) is the project's folder (`local_path`) as a tree on the left
+and the open file on the right. This is the read-only first half: no editing,
+tabs, previews, search or file operations.
+
+- **Reads** are the core functions behind the web's routes, run on the
+  background executor (never the UI thread; the project's `local_path` comes
+  through `Data::call(get_project)`): `core::files::tree_level(root, rel)`, one
+  level per expand (excluded directories left out, directories first, the
+  per-directory cap), and `core::files::read_file(root, rel)` for a file. Not
+  `list_dir`, the directories-only folder picker. The tab reads again on every
+  open and on every change from another process (the root, each expanded
+  directory and the open file); there is no file watcher, so a change on disk
+  shows on the next open or change.
+- **State** is per project in `Main`'s `Files` (`projects: HashMap<project id,
+  ProjectFiles>`): the loaded levels, the expanded directories, the open file
+  and its text, so all of it survives a tab switch and a trip to another
+  project (not a relaunch). A project whose `local_path` changes starts over.
+  The tree's width is one setting for every project (`filesTreeWidth.ts`
+  ported: default 304, floor 160, a stored value below the floor is the
+  default), dragged on `files-tree-resize` (a double press resets it and forgets
+  the stored value) and kept in `Layout::panels["files-tree-width"]`; the width,
+  stored or dragged, is clamped at render to the Files screen's own painted width
+  less 320 points for the view (the sidebar is not counted). The collapse toggle is not ported.
+- **Words** are the web's: `This folder is empty.`, `This folder is larger than
+  what's shown here.` under a capped directory (`... here — the tree was capped.`
+  above the tree for the root), `Loading…`, `Failed to load.`, `Select a file to
+  see its content.`, `Binary file — cannot display.`, `tooLargeNotice` (`fileLimit.ts`'s
+  `limitLabel`/`tooLargeNotice`, ported and unit tested) for a truncated file,
+  `NOT_UTF8_NOTICE`, and the two placeholders (no linked folder, naming `mesa
+  project resolve`/`update`; the folder no longer exists or is not readable).
+- **The file view** is a virtualised list of fixed-height monospace lines (a tab
+  is four spaces, no wrapping or horizontal scroll). `file-view`'s label is the
+  first 2000 characters of the text, which is what loki reads.
+
+| Id | Element |
+| --- | --- |
+| `files-screen` | The tab (also the wrapper of `files-loading` and `files-empty`, the loading line and the placeholders / a failed project read) |
+| `files-tree` | The tree column; `files-tree-truncated` is the root's cap note |
+| `file-row-<path>` | A tree row, dir or file, `<path>` relative to the root; label = the name, ` (selected)` on the open file |
+| `files-tree-note-<dir>` | A muted line under a directory (empty, loading, failed, capped) |
+| `files-tree-resize` | The drag handle |
+| `file-view-empty` | `Select a file to see its content.` |
+| `file-view-path` | The open file's path |
+| `file-view-notice` | The binary / too large / not UTF-8 line, or a failed read |
+| `file-view` | The text (group); label = its first 2000 characters |
+
+`tests/files.rs` checks, on a temp folder, the root rows equal `tree_level`
+(excluded directories absent), an expand and a fold, a click showing the text,
+the binary, too-large and not-UTF-8 notices, the open file and the expanded
+directory surviving a tab switch, the two placeholders, the width drag and its
+stored value, and the width, limit, line and row rules.
+`scripts/desktop-files-tree-live.sh` (macOS, loki, jq; the running dev app)
+creates a throwaway project over a temp folder and checks the same on the real
+window: the root rows against the fixture's listing, expand and fold, the
+exact first line in `file-view`, and the open file surviving a tab switch. It
+deletes the project and the folder on exit. Not part of `desktop-check.sh`.
 
 ## Git (phase 9)
 

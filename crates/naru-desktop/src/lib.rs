@@ -289,7 +289,7 @@ impl Main {
         self.load_library(window, cx);
         self.load_scripts(window, cx);
         self.load_workflows(window, cx);
-        self.sync_files();
+        self.load_files(window, cx);
         self.sync_git();
         self.sync_terminal();
         let projects = self.data.call(|store| store.list_projects());
@@ -418,7 +418,7 @@ impl Main {
         self.load_library(window, cx);
         self.load_scripts(window, cx);
         self.load_workflows(window, cx);
-        self.sync_files();
+        self.load_files(window, cx);
         self.sync_git();
         self.sync_terminal();
         cx.notify();
