@@ -2103,18 +2103,8 @@ the picked file (task 2929, `git_view/diff.rs`), and the commit box (task
   - **Worktrees** are read-only: `git-worktree-row-<path>` (branch or short
     head, main / current / detached / locked / prunable / bare marks, the
     path).
-- **Not ported**: previous /
-  next change, the diff's own syntax colour and word-level marks beyond what
-  `Diff` draws, opening a new commit's sha in History, branching from a History commit,
-  a branch scope for History, the `Create branch here` note under a
-  detached HEAD (New branch already starts there), the worktree selector and
-  worktree actions, the per-worktree changed / ahead / behind numbers and
-  relative times of the Refs panel (a `worktree_details_of` per worktree is a
-  `git status` each, too slow for the tab's one read), the branch filter box
-  and remote grouping, the files' filter box, collapsible sections, Flat /
-  Tree layout, multi-select and the 500-row cap. A failed form write closes
-  the form and shows in `git-alert`; the web keeps the form open with the
-  failure inline.
+- A failed form write closes the form and shows in `git-alert`; the web
+  keeps the form open with the failure inline.
 
 `tests/git_history.rs` ports `gitGraph.test.ts`'s lane tests and checks the
 history, refs, totals and filter rules, then headless over temp repos: the
@@ -2188,6 +2178,31 @@ stashes a modified file (exactly 1 stash line, clean tree) and pops it (0
 lines, the change back), switches to main and deletes the branch (gone from
 `git branch`), printing `ok:` lines and `desktop-git-refs-live: PASS`. It
 touches no repo but its own. Not part of `desktop-check.sh`.
+
+The whole tab is checked by the six live scripts run one after another in one
+app session (task 2934): `desktop-git-status-live.sh`, `-diff-`, `-hunks-`,
+`-commit-`, `-history-` and `-refs-live.sh`; each makes and deletes its own
+temp repo and project, so their order does not matter.
+
+### Not ported
+
+- **Worktrees**: the worktree selector (the tab acts in the repo's own
+  checkout) and worktree actions; the Refs panel lists worktrees read-only,
+  without the per-worktree changed / ahead / behind numbers and relative
+  times (a `worktree_details_of` per worktree is a `git status` each, too
+  slow for the tab's one read).
+- **Working tree list**: the files' filter box, collapsible sections, Flat /
+  Tree layout, multi-select and the 500-row cap.
+- **Diff**: previous / next change, the diff's own syntax colour and
+  word-level marks beyond what `Diff` draws.
+- **History**: relative times (the day is shown), go to commit by sha, the
+  commit file filter, hunting unloaded parents, Create branch here / Copy,
+  branching from a History commit, a branch scope for History (from the side
+  panel), opening a new commit's sha in History, keyboard keys.
+- **Refs panel**: the branch filter box and remote grouping, the `Create
+  branch here` note under a detached HEAD (New branch already starts there),
+  a failed form write kept inline in the form (it shows in `git-alert`).
+- **Phone layout** (phone is out of scope).
 
 ## Terminal (phase 9)
 
