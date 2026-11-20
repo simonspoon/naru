@@ -9921,23 +9921,8 @@ async fn fork_library_builtin(
 ) -> ApiResult<Response> {
     require_agent_access(&state, &addr, &headers)?;
     let Json(body) = body?;
-    let builtin = library::builtin(&builtin_id)
-        .ok_or_else(|| Error::NotFound(format!("no built-in library item {builtin_id:?}")))?;
     let mut store = state.store.lock().unwrap();
-    if store.find_library_fork(&builtin_id)?.is_some() {
-        return Err(
-            Error::Conflict(format!("built-in {builtin_id:?} has already been forked")).into(),
-        );
-    }
-    let item = store.create_library_item(
-        builtin.kind,
-        builtin.scope,
-        None,
-        builtin.name,
-        &body.body,
-        Some(&builtin_id),
-        body.export_command.unwrap_or(builtin.export_command),
-    )?;
+    let item = library::fork_builtin(&mut store, &builtin_id, &body.body, body.export_command)?;
     Ok((StatusCode::CREATED, Json(item)).into_response())
 }
 

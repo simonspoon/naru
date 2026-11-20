@@ -27,7 +27,7 @@ Exempt: `#/templates` (hidden gallery), `#/projects` (phone-only page), the
 | `#/projects/<id>/artifacts` (+ the project tab row) | `artifacts.rs`, `route.rs` | `scripts/desktop-artifacts-live.sh` (live-context focus and delete confirmation not ported) | 2908 | [x] |
 | `#/projects/<id>/settings` | `settings.rs` | `scripts/desktop-settings-live.sh` (unarchive and live-context focus not ported) | 2909 | [x] |
 | `#/settings[/<tab>]` | `prefs/` | `scripts/desktop-prefs-live.sh` (Gestures tab, chord recorder, pricing tiers, mark previews, voice recording/playback/cloning and voice design not ported) | 2910 | [x] |
-| `#/library...` (Claude Code items, Scripts) | — | — | 2911 | [ ] |
+| `#/library...` (Claude Code items, Scripts, run pane) | `library.rs`, `scripts.rs` | `scripts/desktop-library-live.sh` (not driven live: sync, agent model, history, fork, delete confirm; not ported: skill sibling files, hooks, built-in review/merge, diff vs built-in, bundle export/import, panel open/revoke, code highlighting, live-context report; the Workflows tab is task 2912) | 2911 | [x] |
 | `#/workflows[/<id>]`, `#/projects/<id>/workflows[/<id>]` (list + builder canvas) | — | — | 2912 | [ ] |
 | `#/projects/<id>/files` | — | — | 2899 | [ ] |
 | `#/projects/<id>/git` | — | — | 2899 | [ ] |

@@ -5,7 +5,8 @@
 
 use crate::{Main, NavDown, NavOpen, NavUp};
 use crate::{
-    ambient, artifacts, board, cc, cc_session, inbox, kb, live, prefs, route, settings, watcher,
+    ambient, artifacts, board, cc, cc_session, inbox, kb, library, live, prefs, route, settings,
+    watcher,
 };
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -214,6 +215,7 @@ impl Render for ScreenPanel {
                 .or_else(|| artifacts::render(&self.main, state, cx))
                 .or_else(|| settings::render(&self.main, state, cx))
                 .or_else(|| prefs::render(&self.main, state, cx))
+                .or_else(|| library::render(&self.main, state, cx))
         });
         let tabs = main_tabs(&self.main, cx);
         let theme = cx.theme();

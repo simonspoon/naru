@@ -1377,6 +1377,36 @@ pub fn update_item(store: &mut Store, id: i64, patch: LibraryPatch) -> StoreResu
     store.clear_library_synced(id)
 }
 
+/// Forks built-in `builtin_id` into a db row carrying `body` (what editing an
+/// unshadowed built-in does): the id must name a real built-in (`not_found`
+/// otherwise) with no existing fork (`conflict` — a built-in forks at most
+/// once). `export_command` defaults to the built-in's own. The one
+/// implementation behind `POST /api/library/builtins/{id}/fork` and the
+/// desktop app's edit of a built-in.
+pub fn fork_builtin(
+    store: &mut Store,
+    builtin_id: &str,
+    body: &str,
+    export_command: Option<bool>,
+) -> StoreResult<LibraryItem> {
+    let builtin = builtin(builtin_id)
+        .ok_or_else(|| Error::NotFound(format!("no built-in library item {builtin_id:?}")))?;
+    if store.find_library_fork(builtin_id)?.is_some() {
+        return Err(Error::Conflict(format!(
+            "built-in {builtin_id:?} has already been forked"
+        )));
+    }
+    store.create_library_item(
+        builtin.kind,
+        builtin.scope,
+        None,
+        builtin.name,
+        body,
+        Some(builtin_id),
+        export_command.unwrap_or(builtin.export_command),
+    )
+}
+
 /// A file over this size, when read for a sync comparison, is treated as
 /// absent — the same bound [`scan_disk`] applies when it walks a directory.
 fn read_sync_side(path: &Path) -> Option<(String, Option<String>)> {
@@ -6110,6 +6140,35 @@ mod tests {
             ..Default::default()
         };
         assert!(store.update_library_item(id, patch).is_err());
+    }
+
+    #[test]
+    fn fork_builtin_forks_a_real_built_in_once_and_refuses_the_rest() {
+        let (mut store, _dir) = temp_store();
+        let fork = fork_builtin(&mut store, "live-summary-prompt", "mine", None).unwrap();
+        assert_eq!(fork.builtin_id.as_deref(), Some("live-summary-prompt"));
+        assert_eq!(
+            (fork.name.as_str(), fork.body.as_str()),
+            ("live-summary-prompt", "mine")
+        );
+        assert!(!fork.export_command);
+        // The effective list now shows the fork, not the built-in behind it.
+        let shown = effective_items(&store, None).unwrap();
+        assert_eq!(
+            shown
+                .iter()
+                .filter(|i| i.name == "live-summary-prompt")
+                .count(),
+            1
+        );
+        assert!(matches!(
+            fork_builtin(&mut store, "live-summary-prompt", "again", None),
+            Err(Error::Conflict(_))
+        ));
+        assert!(matches!(
+            fork_builtin(&mut store, "no-such-builtin", "x", None),
+            Err(Error::NotFound(_))
+        ));
     }
 
     /// `naru` is `mesa`'s new spelling (mesa task 1302): it writes the same

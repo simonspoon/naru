@@ -10,7 +10,7 @@
 //! phase 8 (task 2906): the Agent watcher (`watcher`, `orbit_layout`); task 2907: Ambient
 //! (`ambient`); task 2908: the project's Artifacts tab (`artifacts`, with a
 //! native tab row on every project screen); task 2909: the project's Settings
-//! tab (`settings`); task 2910: the global Settings screen (`prefs`); every other
+//! tab (`settings`); task 2910: the global Settings screen (`prefs`); task 2911: the Library (`library`, `scripts`); every other
 //! screen is still a placeholder. See `docs/desktop.md`.
 
 pub mod ambient;
@@ -27,12 +27,14 @@ pub mod hotkey;
 pub mod inbox;
 pub mod kb;
 pub mod layout;
+pub mod library;
 pub mod live;
 pub mod orbit_layout;
 mod panels;
 pub mod prefs;
 pub mod resample;
 pub mod route;
+pub mod scripts;
 pub mod serve;
 pub mod settings;
 pub mod theme;
@@ -131,6 +133,8 @@ pub struct Main {
     artifacts: artifacts::Artifacts,
     settings: settings::Settings,
     prefs: prefs::Prefs,
+    library: library::Library,
+    scripts: scripts::Scripts,
     dock: Entity<DockArea>,
     /// The nav's focus; `Shell` hands the same handle to the nav panel.
     nav_focus: FocusHandle,
@@ -215,6 +219,8 @@ impl Main {
             artifacts: artifacts::Artifacts::new(),
             settings: settings::Settings::default(),
             prefs: prefs::Prefs::default(),
+            library: library::Library::default(),
+            scripts: scripts::Scripts::default(),
             dock,
             nav_focus,
             cursor: None,
@@ -231,6 +237,8 @@ impl Main {
         this.load_kb(window, cx);
         this.load_dashboard(window, cx);
         this.load_prefs(prefs::Source::Open, window, cx);
+        this.load_library(window, cx);
+        this.load_scripts(window, cx);
         this
     }
 
@@ -261,6 +269,8 @@ impl Main {
         self.load_artifacts(window, cx);
         self.load_settings(window, cx);
         self.load_prefs(prefs::Source::Changes, window, cx);
+        self.load_library(window, cx);
+        self.load_scripts(window, cx);
         let projects = self.data.call(|store| store.list_projects());
         let appearance = self
             .data
@@ -382,6 +392,8 @@ impl Main {
         self.load_artifacts(window, cx);
         self.load_settings(window, cx);
         self.load_prefs(prefs::Source::Open, window, cx);
+        self.load_library(window, cx);
+        self.load_scripts(window, cx);
         cx.notify();
     }
 

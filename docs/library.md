@@ -193,8 +193,9 @@ a real row's is.
 That split is the whole point:
 
 - **Editing a built-in forks it.** The API's `POST /api/library/builtins/{id}/fork`
-  and the CLI's edit path both go through `Store::create_library_item` with
-  `builtin_id: Some(id)` — a real db row appears, carrying the new body, and
+  (and the desktop app's edit) go through `core::library::fork_builtin` (the
+  built-in lookup, the `find_library_fork` conflict, then `Store::create_library_item` with
+  `builtin_id: Some(id)`, task 2911) — a real db row appears, carrying the new body, and
   from then on Naru **never updates it on its own**. A Naru upgrade that
   improves a built-in's shipped text changes only the *unshadowed* ones; a
   user's fork is theirs to keep — but it is **flagged** for review rather than

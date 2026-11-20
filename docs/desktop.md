@@ -22,6 +22,7 @@ scripts/desktop-ambient-live.sh   # loki check: the Ambient rows equal dev serve
 scripts/desktop-artifacts-live.sh # loki check of the project Artifacts tab (see Artifacts below)
 scripts/desktop-settings-live.sh  # loki check: the project Settings tab's writes reach `naru project show` (see Project settings below)
 scripts/desktop-prefs-live.sh     # loki check: the global Settings tabs and their writes reach the dev config and db (see Settings below)
+scripts/desktop-library-live.sh   # loki check: the Library's items and scripts reach the db and a run streams from dev serve (see Library below)
 ```
 
 ## Rules
@@ -32,7 +33,7 @@ scripts/desktop-prefs-live.sh     # loki check: the global Settings tabs and the
   its own task, before a screen relies on it. Recon every write path before
   porting a screen.
 - **Only what stays in serve goes over HTTP** (`serve.rs`): live sessions,
-  leases, pushes, listen, audio. The URL is `NARU_SERVE_URL`, else
+  leases, pushes, listen, audio, detached script runs (start, stream, stop). The URL is `NARU_SERVE_URL`, else
   `http://127.0.0.1:7777`.
 - **A debug build never runs on the real install** (`guard.rs`). It exits 1
   before opening anything when the db or the naru home it would open is (or
@@ -54,7 +55,7 @@ scripts/desktop-prefs-live.sh     # loki check: the global Settings tabs and the
 | --- | --- |
 | `guard.rs` | The dev guard above. |
 | `data.rs` | One thread (`naru-data`) owns the `Store` (`Store::open_default`); the UI sends it closures with `Data::call` and awaits the answer. It polls `PRAGMA data_version` (`Store::data_version`) every 500 ms and sends on `Changes` when **another** connection committed. The number does not move for the app's own writes: a screen that writes reloads itself. |
-| `serve.rs` | `Serve::get` / `Serve::post`: blocking `ureq` (no default features, as `core::audio`), JSON in and out, serve's `error.message` in the error. Call it off the main thread. |
+| `serve.rs` | `Serve::get` / `Serve::post`: blocking `ureq` (no default features, as `core::audio`), JSON in and out, serve's `error.message` in the error; `Serve::stream_lines` reads an NDJSON body line by line as it arrives over a plain `TcpStream` (chunked bodies decoded; a 250 ms read timeout so a stop check runs even while the body is quiet; a script run's log). Call it off the main thread. |
 | `layout.rs` | `<naru home>/desktop/layout.json`: the screen to reopen (`dashboard` on the first launch ever), the window bounds, and a free-form `panels` map each screen fills. Missing or damaged = first-launch layout; saved by temp file + rename. The window's position and content size are saved whenever they change while it is windowed (not maximized or fullscreen) and used at the next launch, unless the saved rect is under 200 pt a side or touches no display, which opens it centered. |
 
 ## Shell (phase 3, task 2893)
@@ -67,7 +68,7 @@ and, until its screen is built, "Not built yet"; a project shows its board,
 
 | Module | What |
 | --- | --- |
-| `route.rs` | The routes (`dashboard`, `inbox`, `kb`, `ambient`, `library`, `workflows`, `agent-watcher`, `settings`, `projects/<id>[/<tab>]`, as the web UI names them), their labels, a project's tabs (`PROJECT_TABS`: the board is the bare route, `artifacts`), the saved-route fallback and the switcher's filter. Pure. |
+| `route.rs` | The routes (`dashboard`, `inbox`, `kb`, `ambient`, `library[/<tab>]`, `library/scripts/runs/<id>`, `workflows`, `agent-watcher`, `settings[/<tab>]`, `projects/<id>[/<tab>]`, as the web UI names them), their labels, a project's tabs (`PROJECT_TABS`: the board is the bare route, `artifacts`, `settings`), Settings' and the Library's tabs, the saved-route fallback and the switcher's filter. Pure. |
 | `panels.rs` | `NavPanel` and `ScreenPanel`, registered with `register_panel` so a saved dock can rebuild them. They only draw what `Main` holds. |
 | `theme.rs` | `resolve` (the setting to a `naru::core::Theme`), `colors` (its nine slots and core's derived `--edge-rgb`, `--panel-raised`, `--on-accent` onto gpui-component's `ThemeColor`) and `apply`. Core derives; this only maps. |
 
@@ -892,15 +893,172 @@ landing in the config file, a validation error shown, memory and people
 add/edit/delete, a theme change re-theming the shell, and a draft surviving a
 tab switch.
 
+## Library (phase 8, task 2911)
+
+`library[/<tab>]` and `library/scripts/runs/<id>` (`library.rs` the frame and the
+Claude Code tab, `scripts.rs` the Scripts tab and a run's pane; the web page is
+`LibraryView.tsx` with `ScriptsView.tsx` and `ScriptRunPane.tsx`) is the Library
+screen. Tabs as `libraryTab.ts` (`route::LIBRARY_TABS`): Claude Code (the bare
+`library`), Scripts, Workflows; an unknown segment is the first tab, a segment
+matches case-insensitively, `library/scripts/runs/<id>` is a run inside Scripts.
+A tab opens through `Main::open` (saved like any screen); every route sits on
+`nav-library`. **Workflows is task 2912**: its tab shows "Not built yet".
+
+### Claude Code tab
+
+- **List** = `core::library::effective_items(store, None)` (what `GET /api/library`
+  returns with no project: every stored row plus each built-in no fork shadows),
+  grouped by kind in `LIBRARY_KINDS` order. A row: name, scope (+ the project's
+  name), path, a prompt's `{prompt:<name>}`, and the badges `slash command`,
+  `built-in`, `+N files`, `differs from built-in` (`builtinReview`'s condition) and
+  `overrides built-in` (`foldOverrides`: a built-in a purely user-authored row
+  shadows by name folds into that badge). The draft rules (`libraryDraft.ts`),
+  the model choices (`libraryModel.ts`), the history entries (`libraryHistory.ts`,
+  over `core::library::diff_lines`), the sync decisions (`librarySync.ts`) and
+  `itemKey` / `foldOverrides` are ported in `library.rs` and unit tested.
+- **Writes**, all `core`, on the data thread, the call the API handler makes:
+  `+ new item` is `Store::create_library_item`; an edit of a stored row is
+  `core::library::update_item` (name, body, `export_command`; a skill's sibling
+  `files` are never sent, so they are left as they are); an edit of an unshadowed
+  built-in **forks** it through `core::library::fork_builtin` (the lookup, the
+  `find_library_fork` conflict, then `create_library_item` with `builtin_id`; moved
+  out of the `fork_library_builtin` handler in `api.rs` into `core` for this
+  screen, the handler calls it now); delete is `Store::delete_library_item`, armed
+  then confirmed (`library-item-<k>-delete`, then `-delete-confirm` or
+  `-delete-cancel`); an agent's model is `core::library::set_agent_model`, an
+  unshadowed built-in forked first exactly as `changeModel` does; Restore is an
+  ordinary body update through `update_item`. A failed write shows `<code>:
+  <message>` under the form (`library-form-error`), the list's
+  (`library-error`) or the sync pane's.
+- **Reloads**: when the tab opens, after each write of its own (also a failed one)
+  and on every `Changes`. A failed reload keeps the list shown. The form, the
+  history panel and the sync pane are held by the screen, not the render, so a
+  half-typed draft survives a reload and a switch of tab or screen; a row that
+  vanished (deleted elsewhere) closes its form, history and armed delete.
+- **Form** (kind, scope and project are buttons and fixed once an item exists; the
+  name and body are inputs; a prompt offers the slash-command switch): the first
+  error shows live in `library-draft-error`, Save does nothing unless there is none
+  and the draft differs from the stored row. Create, fork or Save closes it.
+- **History**: `Store::list_library_versions`, newest first, each with its source and
+  `+added -removed` against the next-older body (none for the oldest, which reads
+  `created`, nor for a truncated diff); a pick shows its diff (`-`/`+` marked plain
+  lines) or full text, and Restore appends a version.
+- **Sync**: a project picker (`user-scoped only`, or a project) and
+  `core::library::sync_status`; each row that is not in sync shows its path, a status
+  label, the three choices mesa / disk / skip (the default is the side that changed;
+  a conflict and a new file on disk default to skip) and, when the row has one, its
+  mesa-vs-disk diff (`-` only in mesa, `+` only on disk, 100 lines at most); Apply is
+  `core::library::sync_apply` with every row's choice and shows each result
+  (`applied`, `skipped`, `failed — …`), then scans again. The user scope's files are
+  under `$HOME/.claude`, so **Sync Apply and the agent-model write go to
+  `$HOME/.claude`, as the web page does, outside `guard.rs`'s coverage** (a debug
+  build's guard covers the db, the naru home and serve's port, not `$HOME`); a dev
+  session that clicks them touches the real Claude config.
+
+### Scripts tab
+
+- **List** = `Store::list_scripts(None)` (what the page passes) by name; a row: name,
+  `● running` while a run of it is live, where it runs (`cwdFor`: the bound
+  project's folder, else the workspace) and its declared arguments, the description
+  and its last five runs (`Store::list_script_runs`) as chips labelled
+  `HH:MM:SS · exit 0 · 0.8s` (`formatRunLabel`; clock in UTC, the stored stamps'
+  own text, where the web shows local time). Create / edit / delete are
+  `Store::create_script` / `update_script` (every field, as the page sends them) /
+  `delete_script` (armed then confirmed); the form (`scriptDraft.ts` ported: name,
+  description, project, body, an argument editor with name, kind
+  text|number|bool|choice, label, default, choices and required, each argument's own
+  error) and its first error in `scripts-draft-error`.
+- **Run**: the run form is generated from the declared arguments (a text or number
+  input, a bool switch, a choice's buttons; choosing the chosen one again is "not
+  supplied"), validated live with the `valueError` rules and again with
+  `core::scripts::validate_values` before anything is sent (`scripts-run-error`). A
+  run is **owned by serve** (its `script_runs` registry pumps the process and
+  buffers its output), so it goes over HTTP like live, off the main thread through
+  `serve.rs` (with `guard::check_serve`): `POST /api/scripts/{id}/run/detach` with
+  `{values}` returns the `ScriptRunRecord` and the app opens
+  `library/scripts/runs/<id>`; the pane reads the record (`Store::get_script_run`,
+  reloaded on every `Changes` and when the stream ends) and follows
+  `GET /api/script-runs/{id}/stream` (NDJSON of `ScriptRunEvent`, replay then
+  follow) on its own thread through `Serve::stream_lines`, line by line, until the
+  body ends or the pane is left; Stop is `POST /api/script-runs/{id}/stop`. The pane
+  shows the state word, the summary (`last run 14:03:22 · exit 0 · 0.8s`), the cwd
+  the run used, the equivalent CLI call (`--set k=v`) and the log (stderr in the
+  danger colour). A run id nothing knows (pruned, or typed) is `No run <id>.`. The
+  form is keyed on the script, so what was typed survives starting a run, and a run
+  reopened from a chip restores the form from that run's values
+  (`draftFromRun`).
+- **Serve down** is a clear line, `scripts-run-unavailable` (`unavailable: <url>:
+  <why>`), for the start, the stream and (`scripts-run-stop-error`) the stop; the
+  list, the authoring form and the stored runs keep working.
+- **Not ticked**: a running run's elapsed clock is computed when the pane draws, not
+  on a timer.
+
+### Not ported
+
+The skill sibling-file editor (`files` are left untouched), the hooks switch, panel
+and orphan adoption, built-in review and merge (only the badge), diff vs built-in,
+bundle export and import, panel "open as panel" and revoke, code-editor syntax
+highlighting (plain inputs), the live-context report (`useLiveContext`), the log's
+copy / follow / wrap toggles and resizable split, and the Workflows tab (task 2912).
+
+| Id | Element |
+| --- | --- |
+| `library` | The screen (group) |
+| `library-tab-<claude-code\|scripts\|workflows>` | The tab row; ` (selected)` on the open tab |
+| `library-new`, `library-sync` | `+ new item`, `sync` (marked selected while the pane is open) |
+| `library-error`, `library-empty` | A failed load or write outside the form; no items |
+| `library-group-<kind>` | A kind's heading (`agent`, `skill`, `hook`, `prompt`, `claude-md`, `tool`, `panel`) |
+| `library-item-<k>` | A row (group; label = the name); `<k>` is the id, or `builtin-<builtin id>` for an unshadowed built-in |
+| `library-item-<k>-name`, `-meta`, `-placeholder` | Name; `Scope · project · path`; a prompt's `{prompt:<name>}` |
+| `library-item-<k>-badge-<command\|builtin\|files\|differs\|overrides>` | The badges |
+| `library-item-<k>-edit`, `-history`, `-delete`, `-delete-confirm`, `-delete-cancel` | Row actions (a built-in has no history or delete) |
+| `library-item-<k>-model`, `library-item-<k>-model-<inherit\|opus\|sonnet\|haiku\|fable\|other>` | An agent's model button (`model: sonnet`) and its picker |
+| `library-form`, `library-kind-<kind>`, `library-scope-<user\|project>`, `library-project-<id>` | The form and its buttons |
+| `library-name`, `library-body`, `library-export` | Inputs and the slash-command switch |
+| `library-save`, `library-cancel`, `library-draft-error`, `library-form-error` | Create / Fork / Save, Cancel, the draft's first error, a failed write |
+| `library-history`, `library-version-<id>`, `library-history-tab-<diff\|full>`, `library-history-diff`, `library-history-body`, `library-history-restore`, `library-history-error` | History |
+| `library-sync-pane`, `library-sync-project-<none\|id>`, `library-sync-summary`, `library-sync-row-<n>`, `library-sync-<n>-<mesa\|disk\|skip>`, `library-sync-diff-<n>`, `library-sync-apply`, `library-sync-result-<n>`, `library-sync-error`, `library-sync-scan-error` | Sync (rows are the ones needing a decision, numbered from 0) |
+| `scripts-new`, `scripts-empty`, `scripts-error` | `+ new script`, no scripts, a failed load or write |
+| `scripts-item-<id>`, `-name`, `-meta`, `-description`, `-cwd`, `-running`, `-run`, `-edit`, `-delete`, `-delete-confirm`, `-delete-cancel` | A script's row |
+| `scripts-run-chip-<run id>` | A past run (label = `HH:MM:SS · exit 0 · 0.8s`) |
+| `scripts-form`, `scripts-name`, `scripts-description`, `scripts-body`, `scripts-project-<none\|id>`, `scripts-save`, `scripts-cancel`, `scripts-draft-error`, `scripts-form-error` | The authoring form |
+| `scripts-arg-add`, `scripts-arg-<i>-<name\|label\|default\|choices\|required\|remove\|error>`, `scripts-arg-<i>-kind-<text\|number\|bool\|choice>` | The argument editor |
+| `scripts-run` | The run page (group) |
+| `scripts-run-back`, `scripts-run-name`, `scripts-run-start`, `scripts-run-stop` | Back, the script's name, RUN, Stop |
+| `scripts-run-arg-<name>`, `scripts-run-arg-<name>-<choice>`, `scripts-run-arg-<name>-error` | A run-form field (input, switch or choice group), a choice, its error |
+| `scripts-run-state`, `scripts-run-summary`, `scripts-run-cwd`, `scripts-run-command` | The run's state word, summary, cwd and command line |
+| `scripts-run-line-<n>`, `scripts-run-output-empty` | The n-th log line (label = its text); no output yet |
+| `scripts-run-error`, `scripts-run-unavailable`, `scripts-run-stream-error`, `scripts-run-stop-error`, `scripts-run-missing` | A refused start (validation), serve unreachable, the stream's `error` event, a failed stop, an unknown run |
+
+`tests/library.rs` (alone in its binary: it sets `HOME`, `NARU_HOME` and a loopback
+stub as `NARU_SERVE_URL`, the stub starting runs in the test db and streaming
+their output) checks tab routing and a run's route, the list grouped by kind with
+built-ins, create with each draft error and a duplicate's `conflict`, edit, the
+fork of a built-in, delete (armed, cancelled, confirmed; a fork's delete bringing
+the built-in back), an agent's model in the body and the file (and a built-in
+forked by it), history and restore, a sync scan and apply against a temp
+`.claude` (one mesa-new file written, one disk-new file adopted), script
+create / edit / delete with arguments, the run form's refusals before anything is
+sent, a run streaming its output with Stop and finish and its chip replaying it,
+serve down, and a draft surviving a tab switch.
+
+`scripts/desktop-library-live.sh` (macOS, loki, jq, curl; the running dev app and
+dev serve :7771) makes an agent in the app and checks `naru library list` / `show`
+(also an edit, and `naru library update --name` showing in the row), then a script
+with an argument, runs it on dev serve and checks the streamed line, the
+`finished` state and serve's own record. It deletes both on exit. Sync and an
+agent's model are not driven (they write under the real `$HOME/.claude`). Not part
+of `desktop-check.sh`.
+
 ## Tests
 
 Headless tests use GPUI's `TestAppContext`; because the data thread is a real
 thread, each calls `cx.executor().allow_parking()` first, and a test that
 waits for data polls `run_until_parked` against a deadline. `tests/data.rs`
 is the only test in its binary because it sets `NARU_DB` for the process.
-`tests/kb.rs` is alone in its binary too (it sets `NARU_KB_DIR`), `tests/watcher.rs` sets `NARU_CLAUDE_BIN` for its binary and drives its 5 s poll with `advance_clock`, and the
+`tests/kb.rs` is alone in its binary too (it sets `NARU_KB_DIR`), and so is `tests/library.rs` (`HOME`, `NARU_HOME`, `NARU_SERVE_URL`), `tests/watcher.rs` sets `NARU_CLAUDE_BIN` for its binary and drives its 5 s poll with `advance_clock`, and the
 inbox tests drive the dwell with `advance_clock`. `tests/live.rs` runs against one loopback stub that is both serve (HTTP) and
 naru-audio (a WebSocket), and drives the 1.5 s poll (and Ambient's 1 s one) with `advance_clock`.
-`tests/shell.rs`, `tests/board.rs`, `tests/artifacts.rs`, `tests/settings.rs`, `tests/prefs.rs`,
+`tests/shell.rs`, `tests/board.rs`, `tests/artifacts.rs`, `tests/settings.rs`, `tests/prefs.rs`, `tests/library.rs`,
 `tests/inbox.rs`, `tests/kb.rs`, `tests/live.rs` and `tests/watcher.rs` find elements by the ids above (as GPUI debug selectors, set
 beside each AX id) and clicks and types through the test platform.

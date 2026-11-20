@@ -69,6 +69,74 @@ pub fn settings_tab_route(tab: &str) -> String {
     }
 }
 
+/// The Library screen's tabs (`frontend/src/libraryTab.ts`), in tab-row order:
+/// route suffix, label. `claude-code` is the bare `library` route; every other
+/// tab is `library/<tab>`.
+pub const LIBRARY_TABS: [(&str, &str); 3] = [
+    ("claude-code", "Claude Code"),
+    ("scripts", "Scripts"),
+    ("workflows", "Workflows"),
+];
+
+/// Where a Library route is: a tab, and for a detached script run
+/// (`library/scripts/runs/<id>`) the run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LibraryRoute {
+    pub tab: &'static str,
+    pub run: Option<i64>,
+}
+
+/// The Library position of `route`, or `None` for any other route. As
+/// `libraryRouteFromPath`: `library/scripts/runs/<digits>` is a run inside the
+/// Scripts tab, an unknown segment (a stale link) is the first tab, and a
+/// segment matches case-insensitively.
+pub fn library_route(route: &str) -> Option<LibraryRoute> {
+    let rest = route.strip_prefix("library")?;
+    let rest = rest.strip_suffix('/').unwrap_or(rest);
+    if rest.is_empty() {
+        return Some(LibraryRoute {
+            tab: LIBRARY_TABS[0].0,
+            run: None,
+        });
+    }
+    let rest = rest.strip_prefix('/')?;
+    if let Some(id) = rest.strip_prefix("scripts/runs/")
+        && !id.is_empty()
+        && id.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Some(LibraryRoute {
+            tab: "scripts",
+            run: id.parse().ok(),
+        });
+    }
+    if rest.is_empty() || rest.contains('/') {
+        return None;
+    }
+    let seg = rest.to_lowercase();
+    Some(LibraryRoute {
+        tab: LIBRARY_TABS
+            .iter()
+            .find(|(t, _)| *t == seg)
+            .map_or(LIBRARY_TABS[0].0, |(t, _)| *t),
+        run: None,
+    })
+}
+
+/// The route of Library tab `tab`: the first tab is the bare route
+/// (`libraryTabHref`).
+pub fn library_tab_route(tab: &str) -> String {
+    if tab == LIBRARY_TABS[0].0 {
+        "library".to_string()
+    } else {
+        format!("library/{tab}")
+    }
+}
+
+/// The route of one detached script run (`libraryRunHref`).
+pub fn library_run_route(run: i64) -> String {
+    format!("library/scripts/runs/{run}")
+}
+
 pub fn project_route(id: i64) -> String {
     format!("projects/{id}")
 }
@@ -83,11 +151,12 @@ pub fn project_tab_route(id: i64, tab: &str) -> String {
 }
 
 /// The nav row a route belongs to: a project's tabs all sit on its row, and
-/// so do Settings' (`nav-settings`).
+/// so do Settings' (`nav-settings`) and the Library's (`nav-library`).
 pub fn nav_route(route: &str) -> String {
     match project_id(route) {
         Some(id) => project_route(id),
         None if settings_tab(route).is_some() => "settings".to_string(),
+        None if library_route(route).is_some() => "library".to_string(),
         None => route.to_string(),
     }
 }
@@ -134,6 +203,9 @@ pub fn title(route: &str, projects: &[Project]) -> Option<String> {
     if settings_tab(route).is_some() {
         return Some("Settings".to_string());
     }
+    if library_route(route).is_some() {
+        return Some("Library".to_string());
+    }
     let id = project_id(route)?;
     projects.iter().find(|p| p.id == id).map(|p| p.name.clone())
 }
@@ -145,7 +217,11 @@ pub fn effective(saved: &str, projects: Option<&[Project]>) -> String {
         (Some(_), _) if project_tab(saved).is_none() => false,
         (Some(id), Some(projects)) => projects.iter().any(|p| p.id == id),
         (Some(_), None) => true,
-        (None, _) => GLOBALS.iter().any(|(r, _)| *r == saved) || settings_tab(saved).is_some(),
+        (None, _) => {
+            GLOBALS.iter().any(|(r, _)| *r == saved)
+                || settings_tab(saved).is_some()
+                || library_route(saved).is_some()
+        }
     };
     if known {
         saved.to_string()
@@ -271,6 +347,51 @@ mod tests {
         assert_eq!(
             title("settings/pricing", &projects).as_deref(),
             Some("Settings")
+        );
+    }
+
+    #[test]
+    fn library_has_tabs_and_runs_and_an_unknown_tab_is_the_first() {
+        let at = |tab, run| Some(LibraryRoute { tab, run });
+        assert_eq!(library_route("library"), at("claude-code", None));
+        assert_eq!(library_route("library/"), at("claude-code", None));
+        assert_eq!(library_route("library/scripts"), at("scripts", None));
+        assert_eq!(library_route("library/Workflows"), at("workflows", None));
+        assert_eq!(library_route("library/mystery"), at("claude-code", None));
+        assert_eq!(
+            library_route("library/claude-code"),
+            at("claude-code", None)
+        );
+        assert_eq!(
+            library_route("library/scripts/runs/12"),
+            at("scripts", Some(12))
+        );
+        assert_eq!(
+            library_route("library/scripts/runs/12/"),
+            at("scripts", Some(12))
+        );
+        // Not a run: the segment is not all digits, or is empty.
+        assert_eq!(library_route("library/scripts/runs/x"), None);
+        assert_eq!(library_route("library/scripts/runs/"), None);
+        assert_eq!(library_route("library/a/b"), None);
+        assert_eq!(library_route("libraryx"), None);
+        assert_eq!(library_route("workflows"), None);
+        assert_eq!(library_tab_route("claude-code"), "library");
+        assert_eq!(library_tab_route("scripts"), "library/scripts");
+        assert_eq!(library_run_route(7), "library/scripts/runs/7");
+        // Every tab and a run sit on the one nav row.
+        assert_eq!(nav_id("library/scripts/runs/7"), "nav-library");
+        assert_eq!(nav_id("library/workflows"), "nav-library");
+        assert_eq!(nav_id("workflows"), "nav-workflows");
+        let projects = projects(&["Zero"]);
+        assert_eq!(
+            effective("library/scripts/runs/7", Some(&projects)),
+            "library/scripts/runs/7"
+        );
+        assert_eq!(effective("library/a/b", Some(&projects)), "dashboard");
+        assert_eq!(
+            title("library/scripts", &projects).as_deref(),
+            Some("Library")
         );
     }
 
