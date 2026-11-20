@@ -14,6 +14,7 @@
 //! when it opens, when the window comes to the front, on every db change from
 //! another process and after every write.
 
+pub mod commit;
 pub mod diff;
 pub mod status;
 
@@ -21,16 +22,18 @@ use crate::panels::tagged;
 use crate::{Main, route};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement, Role, ScrollHandle, StatefulInteractiveElement, Styled, WeakEntity,
-    Window, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement, Role, ScrollHandle,
+    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div, px,
 };
 use gpui_component::ActiveTheme;
+use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use naru::core::files::safe_path;
 use naru::core::git::{
-    WriteOp, apply_write, check_write, discover_repos, eligible_for_all, pick_entry, view_of,
+    WriteOp, apply_write, check_write, commit_info_of, discover_repos, eligible_for_all,
+    pick_entry, view_of,
 };
-use naru::core::{GitFile, GitRepo, GitRepoView, Project};
+use naru::core::{GitCommitInfo, GitFile, GitRepo, GitRepoView, Project};
 use status::{DiscardPlan, Section, Target};
 use std::collections::HashMap;
 use std::path::Path;
@@ -62,14 +65,42 @@ enum Repo {
     Live {
         dir: String,
         view: GitRepoView,
+        /// What the commit box needs (`core::git::commit_info_of`).
+        info: Option<Box<GitCommitInfo>>,
     },
 }
 
-/// A discard waiting on the person's answer.
+/// What a yes in the confirm dialog runs.
+enum Then {
+    /// The discard, with the verb its failure is reported with (`discard` or
+    /// `delete`).
+    Discard(&'static str),
+    /// An amend of a published HEAD or a merge commit, confirmed.
+    Amend(commit::Request),
+}
+
+/// A write waiting on the person's answer.
 struct Pending {
     plan: DiscardPlan,
-    /// The verb its failure is reported with (`discard` or `delete`).
-    verb: &'static str,
+    then: Then,
+}
+
+/// The commit box of one worktree (task 2931): its draft and the two fields.
+struct CommitBox {
+    /// The worktree it is for; another one gets a fresh box.
+    dir: String,
+    draft: commit::Draft,
+    subject: Entity<InputState>,
+    body: Entity<TextareaState>,
+    /// Git's prepared message was offered once.
+    prepared_done: bool,
+    /// This box's commit is running.
+    sending: bool,
+    /// The last commit made here: `(short hash, amended)`.
+    success: Option<(String, bool)>,
+    /// The last commit's failure: what was attempted, then git's message.
+    error: Option<(String, String)>,
+    _subs: Vec<Subscription>,
 }
 
 /// What one project's Git tab holds.
@@ -83,9 +114,13 @@ struct ProjectGit {
     state: Option<Repo>,
     /// A write is running: every write control is off.
     busy: bool,
+    /// A commit finished and `busy` stays on until the read after it lands,
+    /// so nothing acts on the HEAD from before it.
+    reload_after_commit: bool,
     /// The last write's failure: what was attempted, then git's message.
     alert: Option<(String, String)>,
     pending: Option<Pending>,
+    commit: Option<CommitBox>,
     /// Bumped by every read; an answer for an earlier one is dropped.
     refresh: u64,
     scroll: ScrollHandle,
@@ -101,8 +136,10 @@ impl ProjectGit {
             repo: None,
             state: None,
             busy: false,
+            reload_after_commit: false,
             alert: None,
             pending: None,
+            commit: None,
             refresh: 0,
             scroll: ScrollHandle::new(),
             diff: diff::DiffSlot::default(),
@@ -111,7 +148,14 @@ impl ProjectGit {
 
     fn view(&self) -> Option<(&str, &GitRepoView)> {
         match &self.state {
-            Some(Repo::Live { dir, view }) => Some((dir, view)),
+            Some(Repo::Live { dir, view, .. }) => Some((dir, view)),
+            _ => None,
+        }
+    }
+
+    fn info(&self) -> Option<&GitCommitInfo> {
+        match &self.state {
+            Some(Repo::Live { info, .. }) => info.as_deref(),
             _ => None,
         }
     }
@@ -165,6 +209,31 @@ impl GitView {
     pub fn busy(&self, project: i64) -> bool {
         self.projects.get(&project).is_some_and(|p| p.busy)
     }
+
+    /// The commit info `project`'s commit box reads.
+    pub fn commit_info(&self, project: i64) -> Option<&GitCommitInfo> {
+        self.projects.get(&project)?.info()
+    }
+
+    /// The commit box's draft on `project`'s tab.
+    pub fn commit_draft(&self, project: i64) -> Option<&commit::Draft> {
+        Some(&self.projects.get(&project)?.commit.as_ref()?.draft)
+    }
+
+    /// The last commit made from `project`'s box: `(short hash, amended)`.
+    pub fn commit_success(&self, project: i64) -> Option<&(String, bool)> {
+        self.projects
+            .get(&project)?
+            .commit
+            .as_ref()?
+            .success
+            .as_ref()
+    }
+
+    /// The commit failure shown on `project`'s box.
+    pub fn commit_error(&self, project: i64) -> Option<&(String, String)> {
+        self.projects.get(&project)?.commit.as_ref()?.error.as_ref()
+    }
 }
 
 /// What a read found.
@@ -214,7 +283,10 @@ fn fetch(project: Result<Project, String>, picked: Option<String>) -> Fetched {
     let repo = status::effective_repo(&repos, picked.as_deref());
     let state = match repo_dir(&path, &repos, repo.as_deref()) {
         Some(dir) => match view_of(&dir) {
-            Some(view) => Repo::Live { dir, view },
+            Some(view) => {
+                let info = commit_info_of(&dir).map(Box::new);
+                Repo::Live { dir, view, info }
+            }
             None => Repo::NotARepo(dir),
         },
         None => Repo::NotARepo(path.clone()),
@@ -316,7 +388,7 @@ impl Main {
         cx.spawn_in(window, async move |this, cx| {
             let read = read.await.map_err(|e| e.to_string());
             let found = executor.spawn(async move { fetch(read, picked) }).await;
-            this.update(cx, |this, cx| {
+            this.update_in(cx, |this, window, cx| {
                 let Some(p) = this.git.projects.get_mut(&project) else {
                     return;
                 };
@@ -336,7 +408,12 @@ impl Main {
                 p.repos = found.repos;
                 p.repo = found.repo;
                 p.state = found.state;
+                if p.reload_after_commit {
+                    p.reload_after_commit = false;
+                    p.busy = false;
+                }
                 this.reconcile_selection(project, cx);
+                this.sync_commit_box(project, window, cx);
                 cx.notify();
             })
             .ok();
@@ -431,7 +508,10 @@ impl Main {
             "discard"
         };
         let plan = status::discard_plan(&items, dir, &view.status.branch);
-        p.pending = Some(Pending { plan, verb });
+        p.pending = Some(Pending {
+            plan,
+            then: Then::Discard(verb),
+        });
         p.alert = None;
         if let Some(f) = &self.git.focus {
             window.focus(f, cx);
@@ -439,7 +519,8 @@ impl Main {
         cx.notify();
     }
 
-    /// The dialog's answer: a yes discards exactly the paths it listed.
+    /// The dialog's answer: a yes discards exactly the paths it listed, or
+    /// sends the amend it described.
     fn answer_discard(
         &mut self,
         project: i64,
@@ -456,8 +537,13 @@ impl Main {
             return;
         };
         if ok {
-            let target = Target::Paths(pending.plan.paths);
-            self.run_git_write(project, WriteOp::Discard, target, pending.verb, window, cx);
+            match pending.then {
+                Then::Discard(verb) => {
+                    let target = Target::Paths(pending.plan.paths);
+                    self.run_git_write(project, WriteOp::Discard, target, verb, window, cx);
+                }
+                Then::Amend(req) => self.run_commit(project, req, window, cx),
+            }
         }
         cx.notify();
     }
@@ -507,11 +593,291 @@ impl Main {
         cx.notify();
     }
 
+    /// After a read: a fresh box for a worktree the box was not for, git's
+    /// prepared message once, and the fields showing the draft's active half.
+    fn sync_commit_box(&mut self, project: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.git.projects.get_mut(&project) else {
+            return;
+        };
+        let Some((dir, _)) = p.view() else {
+            p.commit = None;
+            return;
+        };
+        if p.commit.as_ref().map(|b| b.dir.as_str()) != Some(dir) {
+            let dir = dir.to_string();
+            let subject = cx.new(|cx| InputState::new(window, cx).placeholder("Commit subject"));
+            let body = cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .auto_grow(3, 10)
+                    .placeholder("Body (optional)")
+            });
+            let typed = move |this: &mut Main,
+                              e: &InputEvent,
+                              window: &mut Window,
+                              cx: &mut Context<Main>| {
+                match e {
+                    InputEvent::Change => this.commit_edited(project, cx),
+                    InputEvent::PressEnter {
+                        secondary: true, ..
+                    } => this.submit_commit(project, window, cx),
+                    _ => {}
+                }
+            };
+            let subs = vec![
+                cx.subscribe_in(&subject, window, move |this, _, e, window, cx| {
+                    typed(this, e, window, cx)
+                }),
+                cx.subscribe_in(&body, window, move |this, _, e, window, cx| {
+                    typed(this, e, window, cx)
+                }),
+            ];
+            p.commit = Some(CommitBox {
+                dir,
+                draft: commit::Draft::default(),
+                subject,
+                body,
+                prepared_done: false,
+                sending: false,
+                success: None,
+                error: None,
+                _subs: subs,
+            });
+        }
+        let info = p.info().cloned();
+        let b = p.commit.as_mut().expect("made above");
+        if let Some(info) = &info
+            && !b.prepared_done
+        {
+            b.prepared_done = true;
+            b.draft = commit::apply_prepared(&b.draft, info);
+        }
+        show_commit_fields(b, info.as_ref(), window, cx);
+    }
+
+    /// A field changed: the draft's active half takes both fields' text.
+    fn commit_edited(&mut self, project: i64, cx: &mut Context<Self>) {
+        let Some(p) = self.git.projects.get_mut(&project) else {
+            return;
+        };
+        let amending = {
+            let Some(b) = &p.commit else { return };
+            commit::amending_now(&b.draft, p.info())
+        };
+        let b = p.commit.as_mut().expect("checked above");
+        let fields = commit::Fields {
+            subject: b.subject.read(cx).value().replace(['\r', '\n'], " "),
+            body: b.body.read(cx).value().to_string(),
+        };
+        if fields != commit::active_fields(&b.draft, amending) {
+            b.success = None;
+            b.draft = commit::with_fields(&b.draft, amending, fields);
+        }
+        cx.notify();
+    }
+
+    /// Replaces the box's draft by `f(draft, info)` and shows it.
+    fn edit_commit_draft(
+        &mut self,
+        project: i64,
+        f: impl FnOnce(&commit::Draft, &GitCommitInfo) -> commit::Draft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(p) = self.git.projects.get_mut(&project) else {
+            return;
+        };
+        let Some(info) = p.info().cloned() else {
+            return;
+        };
+        let off = p.busy || p.pending.is_some();
+        let Some(b) = p.commit.as_mut().filter(|_| !off) else {
+            return;
+        };
+        b.success = None;
+        b.draft = f(&b.draft, &info);
+        show_commit_fields(b, Some(&info), window, cx);
+        cx.notify();
+    }
+
+    /// The Amend switch: on loads HEAD's message (or the kept amend text),
+    /// off brings the ordinary draft back.
+    fn toggle_amend(&mut self, project: i64, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit_commit_draft(
+            project,
+            |d, info| {
+                let Some(head) = &info.head else {
+                    return d.clone();
+                };
+                let a = commit::amend_state(Some(info));
+                if commit::amending_now(d, Some(info)) {
+                    commit::stop_amend(d, Some(head))
+                } else if a.offered && !a.disabled && commit::stale_amend(d, Some(info)).is_none() {
+                    commit::start_amend(d, head)
+                } else {
+                    d.clone()
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// The commit button and Cmd-Enter: the web's checks, then the write, or
+    /// the confirm dialog first for a published or merge HEAD's amend.
+    fn submit_commit(&mut self, project: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.git.projects.get_mut(&project) else {
+            return;
+        };
+        let (Some((dir, view)), Some(info), Some(b)) = (p.view(), p.info(), p.commit.as_ref())
+        else {
+            return;
+        };
+        if p.pending.is_some() {
+            return;
+        }
+        let amending = commit::amending_now(&b.draft, Some(info));
+        let fields = commit::active_fields(&b.draft, amending);
+        let sections = status::split_sections(&view.files);
+        let count = |s: Section| {
+            sections
+                .iter()
+                .find(|(k, _)| *k == s)
+                .map_or(0, |(_, e)| e.len())
+        };
+        let state = commit::commit_state(&commit::StateIn {
+            busy: p.busy || b.sending,
+            info: Some(info),
+            has_conflicts: count(Section::Conflicts) > 0,
+            staged: count(Section::Staged),
+            subject: &fields.subject,
+            amending,
+        });
+        if !state.can_commit {
+            return;
+        }
+        let head = info.head.as_ref().filter(|_| amending);
+        let req = commit::Request {
+            message: commit::compose_message(&fields.subject, &fields.body),
+            staged_digest: view.staged_digest.clone(),
+            amend: amending,
+            expected_head: head.map(|h| h.hash.clone()),
+            allow_published: amending && info.head_published,
+            allow_merge: head.is_some_and(|h| h.is_merge),
+        };
+        let plan = amending
+            .then(|| commit::amend_confirm_plan(info, dir, &view.status.branch))
+            .flatten();
+        match plan {
+            Some(plan) => {
+                p.pending = Some(Pending {
+                    plan,
+                    then: Then::Amend(req),
+                });
+                if let Some(b) = p.commit.as_mut() {
+                    b.error = None;
+                }
+                if let Some(f) = &self.git.focus {
+                    window.focus(f, cx);
+                }
+                cx.notify();
+            }
+            None => self.run_commit(project, req, window, cx),
+        }
+    }
+
+    /// Runs one commit off the UI thread, then reads the tab again whatever
+    /// happened (never retried).
+    fn run_commit(
+        &mut self,
+        project: i64,
+        req: commit::Request,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(p) = self.git.projects.get_mut(&project) else {
+            return;
+        };
+        let Some((dir, view)) = p.view() else {
+            return;
+        };
+        let (dir, branch) = (dir.to_string(), view.status.branch.clone());
+        let Some(b) = p.commit.as_mut().filter(|b| b.dir == dir) else {
+            return;
+        };
+        p.busy = true;
+        p.alert = None;
+        b.sending = true;
+        b.success = None;
+        b.error = None;
+        let amend = req.amend;
+        let job = cx.background_executor().spawn({
+            let dir = dir.clone();
+            async move { commit::write(&dir, &req) }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let done = job.await;
+            this.update_in(cx, |this, window, cx| {
+                if let Some(p) = this.git.projects.get_mut(&project) {
+                    // Off once the read below lands (`load_git`).
+                    p.reload_after_commit = true;
+                    if let Some(b) = p.commit.as_mut().filter(|b| b.dir == dir) {
+                        b.sending = false;
+                        match done {
+                            Ok((_, short)) => {
+                                b.draft = commit::after_success(&b.draft, amend);
+                                b.success = Some((short, amend));
+                            }
+                            Err(m) => {
+                                b.error = Some((commit::failure_prefix(amend, &branch, &dir), m))
+                            }
+                        }
+                    }
+                }
+                this.load_git(window, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn dismiss_commit_error(&mut self, project: i64, cx: &mut Context<Self>) {
+        if let Some(b) = self
+            .git
+            .projects
+            .get_mut(&project)
+            .and_then(|p| p.commit.as_mut())
+        {
+            b.error = None;
+            cx.notify();
+        }
+    }
+
     fn dismiss_git_alert(&mut self, project: i64, cx: &mut Context<Self>) {
         if let Some(p) = self.git.projects.get_mut(&project) {
             p.alert = None;
             cx.notify();
         }
+    }
+}
+
+/// Puts the draft's active half into the two fields where they differ
+/// (`set_value` emits no change, so the draft is not written back).
+fn show_commit_fields(
+    b: &CommitBox,
+    info: Option<&GitCommitInfo>,
+    window: &mut Window,
+    cx: &mut Context<Main>,
+) {
+    let f = commit::active_fields(&b.draft, commit::amending_now(&b.draft, info));
+    if b.subject.read(cx).value() != f.subject.as_str() {
+        b.subject
+            .update(cx, |s, cx| s.set_value(f.subject.clone(), window, cx));
+    }
+    if b.body.read(cx).value() != f.body.as_str() {
+        b.body
+            .update(cx, |s, cx| s.set_value(f.body.clone(), window, cx));
     }
 }
 
@@ -732,7 +1098,12 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
             .child("Working tree clean — no changed files."),
         );
     }
+    let mut commit = commit_box(main, project, p, &sections, cx);
     for (section, entries) in &sections {
+        // The commit box sits under the Staged section, shown or not.
+        if *section == Section::Changes {
+            body = body.children(commit.take());
+        }
         if entries.is_empty() {
             continue;
         }
@@ -816,6 +1187,297 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
             .children(dialog)
             .into_any_element(),
     )
+}
+
+/// The commit box under the Staged section (the web's `GitCommitBox`):
+/// where it commits, the identity, subject with its length guide, body, the
+/// staged count, the Amend switch, the warnings, the button with why it is
+/// off, and the last commit's success or failure.
+fn commit_box(
+    main: &WeakEntity<Main>,
+    project: i64,
+    p: &ProjectGit,
+    sections: &[(Section, Vec<status::Entry>)],
+    cx: &App,
+) -> Option<AnyElement> {
+    let b = p.commit.as_ref()?;
+    let theme = cx.theme();
+    let muted = theme.muted_foreground;
+    let info = p.info();
+    let count = |s: Section| {
+        sections
+            .iter()
+            .find(|(k, _)| *k == s)
+            .map_or(0, |(_, e)| e.len())
+    };
+    let staged = count(Section::Staged);
+    let amending = commit::amending_now(&b.draft, info);
+    let amend = commit::amend_state(info);
+    let stale = commit::stale_amend(&b.draft, info);
+    let off = p.busy || p.pending.is_some();
+    let fields = commit::active_fields(&b.draft, amending);
+    let (_, level, guide) = commit::subject_guide(&fields.subject);
+    let state = commit::commit_state(&commit::StateIn {
+        busy: p.busy || b.sending,
+        info,
+        has_conflicts: count(Section::Conflicts) > 0,
+        staged,
+        subject: &fields.subject,
+        amending,
+    });
+    let label = commit::button_label(&b.dir, amending, staged, info);
+    let line = |id: String, text: String| tagged(id, text.clone()).role(Role::Label).child(text);
+    let edit = |f: fn(&commit::Draft, &GitCommitInfo) -> commit::Draft| -> Option<Handler> {
+        if off {
+            return None;
+        }
+        let main = main.clone();
+        Some(Box::new(move |window, cx| {
+            main.update(cx, |m, cx| m.edit_commit_draft(project, f, window, cx))
+                .ok();
+        }))
+    };
+
+    let target = match info {
+        Some(i) if i.detached => format!(
+            "detached at {}",
+            i.head.as_ref().map_or("HEAD", |h| h.short_hash.as_str())
+        ),
+        Some(i) => i.branch.clone().unwrap_or_default(),
+        None => String::new(),
+    };
+    let mut col = tagged("git-commit".to_string(), "Commit".to_string())
+        .role(Role::Group)
+        .flex()
+        .flex_col()
+        .gap_1()
+        .p_2()
+        .border_1()
+        .border_color(theme.border)
+        .rounded(theme.radius)
+        .child(
+            tagged(
+                "git-commit-target".to_string(),
+                format!("{target} {}", b.dir).trim().to_string(),
+            )
+            .role(Role::Label)
+            .flex()
+            .gap_2()
+            .child(
+                div()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .child(target.clone()),
+            )
+            .child(div().text_color(muted).truncate().child(b.dir.clone())),
+        );
+    if let Some(i) = info {
+        let who = match (&i.author_name, &i.author_email) {
+            (Some(n), Some(e)) => format!("{n} <{e}>"),
+            _ => "No author identity set".to_string(),
+        };
+        col = col.child(line("git-commit-identity".into(), who).text_color(muted));
+    }
+    let tone = match level {
+        commit::GuideLevel::Ok => muted,
+        commit::GuideLevel::Long => theme.warning,
+        commit::GuideLevel::Over => theme.danger,
+    };
+    col = col
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .debug_selector(|| "git-commit-subject".to_string())
+                        .child(
+                            Input::new(&b.subject)
+                                .accessibility_id("git-commit-subject")
+                                .aria_label("Commit subject"),
+                        ),
+                )
+                .child(line("git-commit-count".into(), guide).text_color(tone)),
+        )
+        .child(
+            div()
+                .debug_selector(|| "git-commit-body".to_string())
+                .child(
+                    Textarea::new(&b.body)
+                        .accessibility_id("git-commit-body")
+                        .aria_label("Commit body"),
+                ),
+        )
+        .child(
+            line(
+                "git-commit-staged".into(),
+                format!("{} staged", status::plural(staged, "file")),
+            )
+            .text_color(muted),
+        );
+    if amend.offered {
+        let short = info
+            .and_then(|i| i.head.as_ref())
+            .map(|h| format!(" ({})", h.short_hash))
+            .unwrap_or_default();
+        let text = format!("Amend last commit{short}");
+        let toggle = (!(amend.disabled || stale.is_some() || off)).then(|| {
+            let main = main.clone();
+            Box::new(move |window: &mut Window, cx: &mut App| {
+                main.update(cx, |m, cx| m.toggle_amend(project, window, cx))
+                    .ok();
+            }) as Handler
+        });
+        let mark = if amending { "☑" } else { "☐" };
+        let label = if amending {
+            format!("{text} (on)")
+        } else {
+            format!("{text} (off)")
+        };
+        col = col.child(div().flex().child(button(
+            "git-commit-amend".into(),
+            label,
+            &format!("{mark} {text}"),
+            false,
+            toggle,
+            cx,
+        )));
+        let reason = if stale.is_some() {
+            Some(commit::STALE_AMEND_REASON.to_string())
+        } else {
+            amend.reason.clone()
+        };
+        if let Some(r) = reason {
+            col = col.child(line("git-commit-amend-reason".into(), r).text_color(muted));
+        }
+    }
+    if let Some(a) = stale {
+        let mut actions = div().flex().gap_2();
+        if amend.offered && !amend.disabled {
+            actions = actions.child(button(
+                "git-commit-stale-use".into(),
+                "Use my text for the new commit".into(),
+                "Use my text for the new commit",
+                false,
+                edit(|d, i| match &i.head {
+                    Some(h) => commit::adopt_stale_amend(d, h),
+                    None => d.clone(),
+                }),
+                cx,
+            ));
+        }
+        actions = actions.child(button(
+            "git-commit-stale-drop".into(),
+            "Discard it".into(),
+            "Discard it",
+            false,
+            edit(|d, _| commit::drop_stale_amend(d)),
+            cx,
+        ));
+        col = col.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    line("git-commit-stale".into(), commit::stale_amend_text(a))
+                        .text_color(theme.warning),
+                )
+                .child(actions),
+        );
+    }
+    for (i, w) in state.warnings.iter().enumerate() {
+        col =
+            col.child(line(format!("git-commit-warning-{i}"), w.clone()).text_color(theme.warning));
+    }
+    let submit = (state.can_commit && !b.sending).then(|| {
+        let main = main.clone();
+        Box::new(move |window: &mut Window, cx: &mut App| {
+            main.update(cx, |m, cx| m.submit_commit(project, window, cx))
+                .ok();
+        }) as Handler
+    });
+    let text = if b.sending {
+        if amending {
+            "Amending…"
+        } else {
+            "Committing…"
+        }
+        .to_string()
+    } else {
+        label.clone()
+    };
+    col = col.child(
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(button(
+                "git-commit-button".into(),
+                label,
+                &text,
+                false,
+                submit,
+                cx,
+            ))
+            .children(
+                state
+                    .reason
+                    .map(|r| line("git-commit-reason".into(), r).text_color(muted)),
+            ),
+    );
+    if let Some((short, amended)) = &b.success {
+        col = col.child(
+            line(
+                "git-commit-success".into(),
+                commit::success_text(*amended, short),
+            )
+            .text_color(theme.success),
+        );
+    }
+    if let Some((prefix, message)) = &b.error {
+        let close = main.clone();
+        col = col.child(
+            tagged(
+                "git-commit-error".to_string(),
+                format!("{prefix} {message}"),
+            )
+            .role(Role::Label)
+            .flex()
+            .gap_2()
+            .items_start()
+            .text_color(theme.danger)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .flex()
+                    .flex_col()
+                    .child(prefix.clone())
+                    .child(
+                        div()
+                            .font_family(theme.mono_font_family.clone())
+                            .child(message.clone()),
+                    ),
+            )
+            .child(button(
+                "git-commit-error-close".into(),
+                "Dismiss".into(),
+                "×",
+                false,
+                Some(Box::new(move |_, cx| {
+                    close
+                        .update(cx, |m, cx| m.dismiss_commit_error(project, cx))
+                        .ok();
+                })),
+                cx,
+            )),
+        );
+    }
+    Some(col.into_any_element())
 }
 
 /// One changed file in one section: badge, name, status word and its

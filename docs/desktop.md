@@ -1801,9 +1801,9 @@ Gathered from the notes above (task 2927); the web UI keeps all of them.
 `projects/<id>/git` (`git_view/mod.rs`, pure rules in `git_view/status.rs`;
 the web tab is `GitView.tsx` with `GitWorkingTree.tsx`) is the working tree
 of the project's repo (task 2928): the repo picker, the branch line and the
-changed files with stage / unstage / discard and, beside the list, the diff
-of the picked file (task 2929, `git_view/diff.rs`). Commit (9G4) and refs
-(9G6) are later tasks.
+changed files with stage / unstage / discard, beside the list the diff of
+the picked file (task 2929, `git_view/diff.rs`), and the commit box (task
+2931, `git_view/commit.rs`). Refs (9G6) are a later task.
 
 - **Reads** are the core functions behind the web's routes, on the background
   executor (`local_path` through `Data::call(get_project)`):
@@ -1852,6 +1852,36 @@ of the picked file (task 2929, `git_view/diff.rs`). Commit (9G4) and refs
   the consequences and `This cannot be undone.`; `git-confirm-cancel`,
   Escape and the scrim say no, `git-confirm-confirm` (the plan's label)
   discards exactly the listed paths. There is no discard-all.
+- **Commit box** (task 2931; `GitCommitBox.tsx` with `gitCommit.ts`'s rules
+  ported in `git_view/commit.rs`), `git-commit`, between Staged and Changes
+  whether or not anything is staged: `git-commit-target` (branch or
+  `detached at <short>`, the directory), `git-commit-identity`, the subject
+  `git-commit-subject` with its guide `git-commit-count` (`n/50`; 51–72
+  warns, more is danger; never blocks), the body `git-commit-body`,
+  `git-commit-staged` (`N files staged`), the Amend switch `git-commit-amend`
+  (label ends `(on)` / `(off)`; offered only with a HEAD, off mid-operation
+  with `git-commit-amend-reason`), `git-commit-warning-<i>` (detached,
+  operation, a published or merge HEAD's amend), `git-commit-button` (label
+  `Commit N files to <branch> in …/a/b` or `Amend last commit <short> on …`;
+  off with `git-commit-reason`, the first of `commitState`'s reasons), then
+  `git-commit-success` (`Committed <short>` / `Amended <short>`) or
+  `git-commit-error` (`commitFailurePrefix`, then git's and the hooks'
+  output; `git-commit-error-close`). Cmd-Enter in either field commits (the
+  input's `PressEnter { secondary }`). Amend loads HEAD's message into the
+  fields and sets the ordinary draft aside; off brings it back, keeping the
+  amend text for that HEAD only when edited; a HEAD that moved under an amend
+  draft shows `git-commit-stale` with `git-commit-stale-use` /
+  `git-commit-stale-drop`. Git's prepared message (a merge's) fills an empty
+  draft once. Amending a published HEAD or a merge commit asks first in
+  `git-confirm` (`amendConfirmPlan`, `Amend commit`). The write
+  (`commit::write`) is the route's steps (`post_project_git_commit` in
+  `api.rs`) on a fresh `view_of` / `commit_info_of`: message, conflicts,
+  identity, amend / nothing-staged rules, a moved HEAD, a changed staged
+  digest, an unconfirmed published / merge amend, HEAD and digest read again,
+  then `core::git::commit` (hooks run). After it the tab stays busy until the
+  next read lands, so nothing acts on the old HEAD. The draft lives in memory
+  per worktree: unlike the web's localStorage draft it does not survive a
+  relaunch or a repo switch.
 - **Diff pane** (`DiffView.tsx` / `diffModel.ts` ported, drawn by
   gpui-component's `Diff`): a click on a row (not on its buttons) picks it
   (kept per project, the row highlighted) and `git-diff` (label `Diff of
@@ -1876,7 +1906,7 @@ of the picked file (task 2929, `git_view/diff.rs`). Commit (9G4) and refs
   cut the text (the shown part is parsed with truncated hunks accepted).
 - **Not ported**: hunk and line staging (the web's `DiffStaging`), previous /
   next change, the diff's own syntax colour and word-level marks beyond what
-  `Diff` draws, the commit box (9G4), the side panel (worktrees, branches, stashes; 9G6), History, the
+  `Diff` draws, opening a new commit's sha in History, the side panel (worktrees, branches, stashes; 9G6), History, the
   filter box, Flat / Tree layout, multi-select, collapsible sections and the
   500-row cap.
 
@@ -1900,6 +1930,21 @@ modified and one untracked file in a throwaway project and checks exactly two
 --porcelain` within 2 s, and a confirmed Delete (after a Cancel that kept the
 file) leaving the working tree clean. It touches no repo but its own and
 deletes the project and the folder on exit. Not part of `desktop-check.sh`.
+
+`tests/git_commit.rs` checks the ported commit rules (compose / split, the
+guide, the amend draft, prepared message, `commitState` reasons,
+`amendState`, `amendConfirmPlan`, labels) and, headless over temp repos with
+an empty `core.hooksPath`, Cmd-Enter committing the typed subject, Amend
+loading HEAD's message and replacing HEAD with the count unchanged, a
+published HEAD's amend asking first (Cancel keeps HEAD), and a failing
+pre-commit hook in `git-commit-error` with nothing committed.
+`scripts/desktop-git-commit-live.sh` (macOS, loki, jq, git; the running dev
+app; `NARU_DESKTOP_PID`) makes a temp repo with local identity, no signing
+and an empty hooks directory, one staged change, in a throwaway project:
+types `desktop commit <pid>`, Cmd-Enter, and `git log -1 --format=%s` must
+read it within 2 s; then Amend with a new subject must change `log -1`
+within 2 s with the commit count unchanged. Deletes the project and the
+folder on exit. Not part of `desktop-check.sh`.
 
 ## Terminal (phase 9)
 
