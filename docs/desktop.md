@@ -26,6 +26,7 @@ scripts/desktop-files-tabs-live.sh   # loki check: three files make three tabs, 
 scripts/desktop-files-find-live.sh   # loki check: Cmd-F ZEBRA reads 1 of 3, Replace all with OKAPI and Cmd-S leave 0 ZEBRA and 3 OKAPI on disk (see Files below)
 scripts/desktop-files-search-live.sh # loki check: Cmd-P zeb lists zebra.txt first, Cmd-Shift-F OKAPI-<pid> lists exactly the 2 fixture hits and a click opens the file at its line (see Files below)
 scripts/desktop-files-ops-live.sh    # loki check: new a.txt, rename to b.txt, drag into sub/, delete; disk and tree rows agree within 2 s after each (see Files below)
+scripts/desktop-git-status-live.sh   # loki check: 1 modified + 1 untracked make 2 git-file rows in Changes / Untracked; Stage shows in git status within 2 s; a confirmed Delete leaves the working tree clean (see Git below)
 scripts/desktop-files-watch-live.sh  # loki check: touch new.txt shows its row in 2 s, an outside overwrite reloads a clean file in 2 s, unsaved edits raise the changed-on-disk bar (see Files below)
 scripts/desktop-terminal-live.sh     # loki check: the Terminal tab echoes a marker into terminal-grid in 2 s, pwd is the local_path, tput cols follows a window resize, exit shows the closed banner and reconnect restarts (see Terminal below)
 scripts/desktop-terminal-panes-live.sh # loki check: split right makes 2 terminal-grid and one more shell, an exported variable survives a trip to the Board tab, close leaves 1 grid and one shell fewer (see Terminal below)
@@ -1759,6 +1760,77 @@ exact first line in `file-view`, and the open file surviving a tab switch. It
 deletes the project and the folder on exit. Not part of `desktop-check.sh`.
 
 ## Git (phase 9)
+
+`projects/<id>/git` (`git_view/mod.rs`, pure rules in `git_view/status.rs`;
+the web tab is `GitView.tsx` with `GitWorkingTree.tsx`) is the working tree
+of the project's repo (task 2928): the repo picker, the branch line and the
+changed files with stage / unstage / discard. Diffs (9G2), commit (9G4) and
+refs (9G6) are later tasks.
+
+- **Reads** are the core functions behind the web's routes, on the background
+  executor (`local_path` through `Data::call(get_project)`):
+  `core::git::discover_repos(local_path)`, then `core::git::view_of` on the
+  picked repo's directory. A repo other than `.` is read only when
+  `discover_repos` listed it and `core::files::safe_path` keeps it inside the
+  folder (the route's `resolve_repo_dir`). The tab reads again when it opens,
+  when the window comes to the front (`observe_window_activation` in
+  `lib.rs`), on every db change from another process (`reload`) and after
+  every write; there is no file watcher, so a commit made in a terminal shows
+  when the window next comes to the front. An answer for an older read is dropped.
+- **Repo picker** (`gitRepos.ts` ported): chips `git-repo-<path>` (label
+  `path (branch)`, `(selected)` on the open one) under `git-repos`, shown only
+  for more than one repo; the default is `.` when it is a repo, else the
+  first; a stale pick falls back. The pick is kept per project in
+  `Layout::panels["git-repos"]` (`{"<project id>": "<path>"}`), where the web
+  uses `?repo=`. The worktree selector is not ported: the tab acts in the
+  repo's own checkout.
+- **Header**: `git-header` (branch, `↑ahead ↓behind` when non-zero, the
+  directory) with `git-branch`; `git-banner` when a merge / rebase /
+  cherry-pick / revert / bisect is in progress (the web's words).
+- **Sections** (`gitWorktree.ts`'s `entriesOf` / `splitSections`,
+  `statusWord`, `badgeOf` ported): Conflicts, Staged, Changes, Untracked, each
+  shown when non-empty with heading `git-section-<key>` (`Changes (2)`); a
+  file staged and changed is in both. Rows are `git-file-<key>-<path>`
+  (label: the path, `orig → path` for a rename, then the status word). The
+  clean tree reads `git-clean`, `Working tree clean — no changed files.`; a
+  folder that is no repo `git-empty` (the web's not-a-repo and no-linked-folder
+  words).
+- **Writes** are the route's steps (`git_write` in `api.rs`) on a fresh
+  `view_of`, all in core: `pick_entry` per path (a path gone from the list is
+  the web's `Some of these files are no longer in the list…` alert, nothing
+  written) or `eligible_for_all` for a whole section, `check_write`, then
+  `apply_write` (`stage` / `unstage` / `discard`). Row buttons are
+  `git-stage-<key>-<path>`, `git-unstage-staged-<path>` and
+  `git-discard-<key>-<path>` (labelled Delete for an untracked file); section
+  buttons `git-bulk-<key>` are `bulkAction`'s (Stage all / Unstage all speak
+  for the repo unless there is a conflict; Untracked's stages its own paths;
+  Unstage all is off mid-operation, and the write refuses it then too). While
+  a write runs or the dialog is up every write control is off (its label
+  ends `(unavailable)`). A failure shows `git-alert` (`failurePrefix`, then
+  git's message), dismissed with `git-alert-close`.
+- **Discard asks first** (`GitConfirmDialog.tsx` with `discardPlan` ported
+  word for word): `git-confirm` (label: the title, e.g. `Delete untracked
+  file?`) lists the worktree and branch, up to 10 paths then `and N more`,
+  the consequences and `This cannot be undone.`; `git-confirm-cancel`,
+  Escape and the scrim say no, `git-confirm-confirm` (the plan's label)
+  discards exactly the listed paths. There is no discard-all.
+- **Not ported**: the diff pane and hunk / line staging (9G2), the commit box
+  (9G4), the side panel (worktrees, branches, stashes; 9G6), History, the
+  filter box, Flat / Tree layout, multi-select, collapsible sections and the
+  500-row cap.
+
+`tests/git.rs` checks the ported rules (sections, words, badges, the picker,
+`bulkAction`, `discardPlan`, `failurePrefix`) and, headless over temp repos,
+the rows in their sections, stage and unstage matching `git status`, a
+discard's Cancel and confirm (untracked and modified), Stage all / Unstage
+all after an outside change, the repo picker switching to a nested repo, and
+the no-folder / not-a-repo words. `scripts/desktop-git-status-live.sh`
+(macOS, loki, jq, git; the running dev app) makes a temp repo with one
+modified and one untracked file in a throwaway project and checks exactly two
+`git-file-*` rows in the right groups, Stage showing in `git status
+--porcelain` within 2 s, and a confirmed Delete (after a Cancel that kept the
+file) leaving the working tree clean. It touches no repo but its own and
+deletes the project and the folder on exit. Not part of `desktop-check.sh`.
 
 ## Terminal (phase 9)
 

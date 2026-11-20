@@ -199,6 +199,10 @@ impl Main {
             }),
             // `system` follows the window.
             cx.observe_window_appearance(window, |this, window, cx| this.apply_theme(window, cx)),
+            // The Git tab reads again when the window comes to the front.
+            cx.observe_window_activation(window, |this, window, cx| {
+                this.git_window_active(window, cx)
+            }),
         ];
         // The panels the dock builds (now, or from the saved layout) find
         // this shell here.
@@ -292,7 +296,7 @@ impl Main {
         self.load_scripts(window, cx);
         self.load_workflows(window, cx);
         self.load_files(window, cx);
-        self.sync_git();
+        self.load_git(window, cx);
         self.sync_terminal(window, cx);
         let projects = self.data.call(|store| store.list_projects());
         let appearance = self
@@ -421,7 +425,7 @@ impl Main {
         self.load_scripts(window, cx);
         self.load_workflows(window, cx);
         self.load_files(window, cx);
-        self.sync_git();
+        self.load_git(window, cx);
         self.sync_terminal(window, cx);
         cx.notify();
     }
