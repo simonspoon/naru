@@ -95,6 +95,14 @@ fn open(cx: &mut TestAppContext, db: &Path, dir: &Path) -> Shell {
     let layout = dir.join("layout.json");
     Layout {
         screen: "projects/1/git".into(),
+        // Tall enough for the stash rows under the shell header (task 2942),
+        // as tests/git.rs.
+        window: Some(naru_desktop::layout::Rect {
+            x: 0.,
+            y: 0.,
+            w: 1000.,
+            h: 800.,
+        }),
         ..Layout::default()
     }
     .save(&layout)
