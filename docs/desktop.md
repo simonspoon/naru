@@ -1722,7 +1722,8 @@ caret at `3:1`, match case narrows to `No results`, and Escape brings the tree
 back. `scripts/desktop-files-search-live.sh` (macOS, loki, jq; the running dev
 app) does the same on the real window: Cmd-P `zeb` puts `zebra.txt` in row 0,
 Cmd-Shift-F `OKAPI-<pid>` reads `2 results in 2 files` with exactly the two
-`file-search-hit-*` rows, and clicking one opens that file at its line.
+`file-search-hit-*` rows, and clicking one opens that file at its line (the `.md` hit with Source
+on, since it opens as its preview).
 `tests/files_watch.rs` checks the watch is up only while the tab is open, a
 new entry appearing and a removed one going (an expanded level too), a clean
 file reloading, unsaved edits raising the bar with the draft kept, a save under
@@ -1758,6 +1759,23 @@ creates a throwaway project over a temp folder and checks the same on the real
 window: the root rows against the fixture's listing, expand and fold, the
 exact first line in `file-view`, and the open file surviving a tab switch. It
 deletes the project and the folder on exit. Not part of `desktop-check.sh`.
+
+### Not ported
+
+Gathered from the notes above (task 2927); the web UI keeps all of them.
+
+- Tree: the tree's collapse toggle; dragging a file out to Finder
+  (`fileDragOut.ts`; GPUI has no OS drag source); the per-row Download; the
+  upload's Replace question for a taken name.
+- Editor: the guard on quitting with unsaved edits (`beforeunload`); syntax
+  highlighting for xml, scss, less, objective-c, dart, perl, r, haskell,
+  dockerfile, ini, powershell and groovy (edited as plain text); the revert-file
+  and download buttons; the 3 s poll of the open file behind the watch and the
+  re-read on window focus.
+- Previews: audio and video (`file-media` points to the web UI); image zoom by
+  keys (`+ - 0 1`) and pinch; an svg zoomed past 100% stays soft (rasterised at
+  its own size) and its Preview shows the file as last read, not an unsaved
+  draft.
 
 ## Git (phase 9)
 

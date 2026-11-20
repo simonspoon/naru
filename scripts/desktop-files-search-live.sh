@@ -12,7 +12,8 @@
 #   - Cmd-P, types zeb: the first row is zebra.txt; Escape closes the box;
 #   - Cmd-Shift-F, types OKAPI-<pid>, Return: the summary reads
 #     `2 results in 2 files` and exactly the two fixture hits are listed;
-#   - clicking the sub/b.md hit opens that file with the caret at 3:1;
+#   - clicking the sub/b.md hit opens that file (its markdown preview) and,
+#     with Source on, the caret is at 3:1;
 #   - Escape closes the panel and the tree is back.
 # The project and the temp dir are deleted on exit. Every naru command carries
 # the dev NARU_HOME/NARU_DB.
@@ -118,6 +119,9 @@ echo "ok: project search $needle lists exactly the 2 fixture hits"
 
 click file-search-hit-sub/b.md-0
 wait_for 5 "sub/b.md to open" label_is file-view-path "sub/b.md"
+# A .md opens as its preview (task 2926); the caret shows once Source is on.
+wait_for 5 "the toggle to read Source" label_is file-preview-toggle Source
+click file-preview-toggle
 wait_for 5 "the caret at 3:1" label_is file-status-caret "3:1"
 echo "ok: clicking the hit opened sub/b.md at line 3"
 
