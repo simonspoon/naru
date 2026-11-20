@@ -15,15 +15,14 @@
 //! returns to `projects/<id>`, as on the web.
 
 use crate::panels::tagged;
-use crate::theme;
+use crate::theme::{self, tokens};
 use crate::{Main, route};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement,
-    IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled, Subscription, WeakEntity,
-    Window, div, px,
+    AnyElement, App, AppContext as _, BoxShadow, Context, Div, Entity, FocusHandle, Hsla,
+    InteractiveElement, IntoElement, ParentElement, Role, Stateful, StatefulInteractiveElement,
+    Styled, Subscription, WeakEntity, Window, div, px, relative,
 };
-use gpui_component::ActiveTheme;
 use gpui_component::input::{Escape, Input, InputEvent, InputState, Textarea, TextareaState};
 use naru::core::{Priority, Status, Task, TaskPatch};
 
@@ -517,6 +516,15 @@ impl Main {
     }
 }
 
+/// A status as the board words it (`statusLabel` in
+/// `frontend/src/taskStatus.ts`): the stored word, `todo` as "queued".
+fn status_word(status: Status) -> &'static str {
+    match status {
+        Status::Todo => "queued",
+        other => other.as_str(),
+    }
+}
+
 fn status_label(status: Status) -> &'static str {
     match status {
         Status::Backlog => "Backlog",
@@ -527,9 +535,166 @@ fn status_label(status: Status) -> &'static str {
     }
 }
 
+/// A column's cards with each subtask directly under its parent and marked
+/// `true` (`nestColumn` in `frontend/src/KanbanBoard.tsx`). A subtask whose
+/// parent is not among `cards` stays where it was, at the top level; a
+/// subtask's own subtasks follow it at the same one-level indent, so no card
+/// is ever left out.
+pub fn nested<'a>(cards: &[&'a Task]) -> Vec<(&'a Task, bool)> {
+    fn under<'a>(parent: i64, cards: &[&'a Task], out: &mut Vec<(&'a Task, bool)>) {
+        for &child in cards.iter().filter(|c| c.parent_id == Some(parent)) {
+            out.push((child, true));
+            under(child.id, cards, out);
+        }
+    }
+    let here = |id: i64| cards.iter().any(|t| t.id == id);
+    let mut out = Vec::with_capacity(cards.len());
+    for &task in cards {
+        if !task.parent_id.is_some_and(here) {
+            out.push((task, false));
+            under(task.id, cards, &mut out);
+        }
+    }
+    out
+}
+
+/// A soft glow: a box-shadow with no offset.
+fn glow(color: Hsla, blur: f32) -> BoxShadow {
+    let mut s = BoxShadow::new(px(0.), px(0.), color);
+    s.blur_radius = px(blur);
+    s
+}
+
 /// A small tagged button.
-fn button(id: String, label: &str, on: bool, cx: &App) -> gpui::Stateful<gpui::Div> {
+fn button(id: String, label: &str, on: bool, cx: &App) -> Stateful<Div> {
     theme::button(tagged(id, label.to_string()), on, true, cx).child(label.to_string())
+}
+
+/// The panel head's close button (`.panel-close`): the web's ✕ at
+/// `.1rem .5rem`, still labelled "Close".
+fn close_button(id: &str, cx: &App) -> Stateful<Div> {
+    theme::button(tagged(id.to_string(), "Close"), false, true, cx)
+        .px(tokens::SPACE_0_5)
+        .py(px(1.6))
+        .child("✕")
+}
+
+/// The web's `.badge`: 0.8rem in `color` on `--surface-raised`, `--r-sm`,
+/// with a 1px `edge`.
+fn badge(label: &'static str, color: Hsla, edge: Hsla, cx: &App) -> Div {
+    div()
+        .px(px(6.4))
+        .rounded(tokens::RADIUS_SM)
+        .border_1()
+        .border_color(edge)
+        .bg(theme::palette(cx).surface_raised)
+        .text_size(px(12.8))
+        .text_color(color)
+        .child(label)
+}
+
+/// A card's priority badge (`.badge.priority-*`).
+fn priority_badge(priority: Priority, cx: &App) -> Div {
+    let p = theme::palette(cx);
+    let (color, edge) = match priority {
+        Priority::High => (p.red, p.red.opacity(0.6)),
+        Priority::Medium => (p.amber, p.amber.opacity(0.5)),
+        Priority::Low => (p.muted, p.border),
+    };
+    badge(priority.as_str(), color, edge, cx)
+}
+
+/// A section heading inside a panel: the web's `h2`.
+fn heading(text: &'static str, cx: &App) -> Div {
+    theme::h2_scale(div())
+        .text_color(theme::palette(cx).text_h)
+        .child(text)
+}
+
+/// The box both panels share (`.task-modal` / `.create-task-modal`):
+/// `--panel`, `--border`, `--r-md`, the 32px cyan glow and
+/// `.75rem 1rem 1.5rem` padding, with `.panel-form`'s 0.75rem between rows.
+fn panel_box(el: Stateful<Div>, cx: &App) -> Stateful<Div> {
+    let p = theme::palette(cx);
+    el.role(Role::Group)
+        .w(px(360.))
+        .h_full()
+        .overflow_y_scroll()
+        .px(tokens::SPACE_1)
+        .pt(tokens::SPACE_0_75)
+        .pb(tokens::SPACE_1_5)
+        .flex()
+        .flex_col()
+        .gap(tokens::SPACE_0_75)
+        .rounded(tokens::RADIUS_MD)
+        .border_1()
+        .border_color(p.border)
+        .bg(p.panel)
+        .shadow(vec![glow(p.cyan.opacity(0.2), 32.)])
+}
+
+/// A panel's error line (`.error`).
+fn error_line(id: &str, error: String, cx: &App) -> Stateful<Div> {
+    tagged(id.to_string(), error.clone())
+        .role(Role::Label)
+        .text_color(theme::palette(cx).red)
+        .child(error)
+}
+
+/// One board card (`.kanban-card`, `CardBody`): `--surface-raised` with the
+/// `--edge-cyan` left edge, the small id over the cyan name over its badges.
+fn card(main: &WeakEntity<Main>, task: &Task, sub: bool, open: bool, cx: &App) -> Stateful<Div> {
+    let p = theme::palette(cx);
+    let (id, main) = (task.id, main.clone());
+    let hover = p.surface_hover;
+    let edge = BoxShadow::new(px(2.), px(0.), p.edge_cyan).inset();
+    tagged(format!("task-card-{id}"), task.name.clone())
+        .px(tokens::SPACE_0_5)
+        .py(px(6.4))
+        .flex()
+        .flex_col()
+        .gap(tokens::SPACE_0_25)
+        .rounded(tokens::RADIUS_MD)
+        .bg(p.surface_raised)
+        .border_1()
+        .border_color(Hsla::transparent_black())
+        .shadow(vec![edge.clone()])
+        // `.subtask-card`: a 1rem indent and a 2px `--cyan-dim` left border.
+        .when(sub, |d| {
+            d.ml(tokens::SPACE_1)
+                .border_0()
+                .border_l_2()
+                .border_color(p.cyan_dim)
+        })
+        // The open card wears the web's keyboard-focus ring (a cyan line and
+        // a 16px `--cyan-dim` glow): the panel stays beside the board, so the
+        // card it belongs to stays marked.
+        .when(open, |d| {
+            d.border_color(p.cyan)
+                .shadow(vec![edge, glow(p.cyan_dim, 16.)])
+        })
+        .hover(move |s| s.bg(hover))
+        .on_click(move |_, window, cx| {
+            main.update(cx, |m, cx| m.select_task(id, window, cx)).ok();
+        })
+        .child(
+            div()
+                .text_size(px(11.2))
+                .line_height(relative(1.))
+                .text_color(p.muted)
+                .child(format!("#{id}")),
+        )
+        .child(div().text_color(p.cyan).child(task.name.clone()))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(tokens::SPACE_0_25)
+                .child(priority_badge(task.priority, cx))
+                .when(task.blocked, |d| {
+                    d.child(badge("blocked", p.magenta, p.magenta.opacity(0.6), cx))
+                }),
+        )
 }
 
 /// The board of the open `projects/<id>` screen with its task panel, or
@@ -539,69 +704,66 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
         return None;
     }
     let board = &state.board;
-    let theme = cx.theme();
-    let muted = theme.muted_foreground;
+    let p = theme::palette(cx);
     let body = match &board.tasks {
-        None => div().child("Loading…").into_any_element(),
+        None => div()
+            .flex_1()
+            .text_color(p.muted)
+            .child("Loading…")
+            .into_any_element(),
         Some(Err(e)) => div()
+            .flex_1()
+            .text_color(p.red)
             .child(format!("Could not load tasks: {e}"))
             .into_any_element(),
         Some(Ok(tasks)) => {
             let columns = columns(tasks).into_iter().map(|column| {
                 let label = format!("{} ({})", status_label(column.status), column.total);
-                let cards = column.cards.into_iter().map(|task| {
-                    let id = task.id;
-                    let main = main.clone();
-                    let open = board.selected() == Some(id);
-                    theme::surface(tagged(format!("task-card-{id}"), task.name.clone()), cx)
-                        .p_2()
-                        .gap_1()
-                        .flex()
-                        .flex_col()
-                        .when(open, |d| d.border_color(theme.primary))
-                        .hover(|s| s.bg(theme.list_active))
-                        .on_click(move |_, window, cx| {
-                            main.update(cx, |m, cx| m.select_task(id, window, cx)).ok();
-                        })
-                        .child(
-                            theme::mono_meta(div().flex().gap_2(), cx)
-                                .child(format!("#{id}"))
-                                .child(task.priority.as_str())
-                                .when(task.blocked, |d| {
-                                    d.child(div().text_color(theme.danger).child("blocked"))
-                                }),
-                        )
-                        .child(task.name.clone())
+                let cards = nested(&column.cards).into_iter().map(|(task, sub)| {
+                    card(main, task, sub, board.selected() == Some(task.id), cx)
                 });
-                tagged(
-                    format!("board-column-{}", column.status.as_str()),
-                    label.clone(),
-                )
-                .role(Role::Group)
-                .flex_1()
-                .min_w(px(0.))
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(div().text_color(muted).child(label))
-                .child(
-                    div()
-                        .id(format!("board-list-{}", column.status.as_str()))
-                        .flex_1()
-                        .min_h(px(0.))
-                        .overflow_y_scroll()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .children(cards),
-                )
+                // `.kanban-column`: a `--surface` box, `--r-lg`, 0.5rem
+                // padding, at least 8rem tall, on a 14rem basis so the row
+                // wraps when the board is narrow (`.kanban`'s auto-fit grid).
+                tagged(format!("board-column-{}", column.status.as_str()), label)
+                    .role(Role::Group)
+                    .flex_grow(1.)
+                    .flex_shrink(1.)
+                    .flex_basis(px(224.))
+                    .min_w(px(0.))
+                    .min_h(px(128.))
+                    .p(tokens::SPACE_0_5)
+                    .rounded(tokens::RADIUS_LG)
+                    .bg(p.surface)
+                    .flex()
+                    .flex_col()
+                    .gap(tokens::SPACE_0_5)
+                    .child(
+                        // `.kanban-column h2`: 0.75rem / 600 in `--text-h`,
+                        // the count muted beside the status word.
+                        div()
+                            .flex()
+                            .gap(tokens::SPACE_0_25)
+                            .text_size(tokens::TEXT_XS)
+                            .font_weight(tokens::WEIGHT_HEADING)
+                            .line_height(relative(1.25))
+                            .text_color(p.text_h)
+                            .child(status_word(column.status))
+                            .child(div().text_color(p.muted).child(column.total.to_string())),
+                    )
+                    .children(cards)
             });
+            // The whole board scrolls, as the web's page does; a wrapped row
+            // is as tall as its tallest column.
             tagged("board".to_string(), "Board")
                 .role(Role::Group)
                 .flex_1()
                 .min_w(px(0.))
+                .overflow_y_scroll()
                 .flex()
-                .gap_3()
+                .flex_wrap()
+                .content_start()
+                .gap(tokens::SPACE_0_75)
                 .children(columns)
                 .into_any_element()
         }
@@ -618,7 +780,7 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
             .flex_1()
             .min_h(px(0.))
             .flex()
-            .gap_3()
+            .gap(tokens::SPACE_0_75)
             .child(body)
             .children(panel)
             .into_any_element(),
@@ -627,8 +789,7 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
 
 /// The create-task form in the panel's place.
 fn create_panel(main: &WeakEntity<Main>, board: &Board, form: &CreateForm, cx: &App) -> AnyElement {
-    let theme = cx.theme();
-    let (border, muted, popover) = (theme.border, theme.muted_foreground, theme.popover);
+    let p = theme::palette(cx);
     let ready = !form.submitting && can_create(&form.description.read(cx).value());
     let priorities = PRIORITIES.iter().map(|&priority| {
         let main = main.clone();
@@ -643,14 +804,21 @@ fn create_panel(main: &WeakEntity<Main>, board: &Board, form: &CreateForm, cx: &
                 .ok();
         })
     });
-    let submit = |id: &str, label: &str, status: Status| {
+    // `enabled` is only the look (the web's `button:disabled` pair): a click
+    // that cannot create is still dropped in `create_task`.
+    let submit = |id: &str, label: &str, text: &'static str, status: Status, enabled: bool| {
         let main = main.clone();
-        button(id.to_string(), label, false, cx)
-            .when(!ready, |d| d.opacity(0.5))
-            .on_click(move |_, window, cx| {
-                main.update(cx, |m, cx| m.create_task(status, window, cx))
-                    .ok();
-            })
+        theme::button(
+            tagged(id.to_string(), label.to_string()),
+            false,
+            enabled,
+            cx,
+        )
+        .child(text)
+        .on_click(move |_, window, cx| {
+            main.update(cx, |m, cx| m.create_task(status, window, cx))
+                .ok();
+        })
     };
     let (close, escape) = (main.clone(), main.clone());
     div()
@@ -665,73 +833,66 @@ fn create_panel(main: &WeakEntity<Main>, board: &Board, form: &CreateForm, cx: &
             cx.stop_propagation();
         })
         .child(
-            tagged("create-task".to_string(), "New task")
-                .role(Role::Group)
-                .w(px(360.))
-                .h_full()
-                .overflow_y_scroll()
-                .p_3()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .rounded(theme.radius_lg)
-                .border_1()
-                .border_color(border)
-                .bg(popover)
-                .child(
-                    div()
-                        .flex()
-                        .justify_between()
-                        .child(div().text_lg().child("New task"))
-                        .child(
-                            button("create-task-close".to_string(), "Close", false, cx).on_click(
-                                move |_, window, cx| {
-                                    close
-                                        .update(cx, |m, cx| m.close_create_form(window, cx))
-                                        .ok();
-                                },
-                            ),
-                        ),
-                )
+            panel_box(tagged("create-task".to_string(), "New task"), cx)
+                .child(div().flex().justify_end().child(
+                    close_button("create-task-close", cx).on_click(move |_, window, cx| {
+                        close
+                            .update(cx, |m, cx| m.close_create_form(window, cx))
+                            .ok();
+                    }),
+                ))
+                .child(heading("New task", cx))
                 .child(
                     div()
                         .debug_selector(|| "create-task-description".to_string())
                         .child(
                             Textarea::new(&form.description)
                                 .accessibility_id("create-task-description")
-                                .aria_label("Description"),
-                        ),
-                )
-                .child(div().text_color(muted).child("Priority"))
-                .child(div().flex().flex_wrap().gap_1().children(priorities))
-                .child(
-                    div()
-                        .debug_selector(|| "create-task-tags".to_string())
-                        .child(
-                            Input::new(&form.tags)
-                                .accessibility_id("create-task-tags")
-                                .aria_label("Tags"),
+                                .aria_label("Description")
+                                .bg(p.surface_field)
+                                .text_size(tokens::TEXT_CONTROL),
                         ),
                 )
                 .child(
                     div()
                         .flex()
                         .flex_wrap()
-                        .gap_1()
-                        .child(submit("create-task-submit", "Create", Status::Backlog))
+                        .gap(tokens::SPACE_0_25)
+                        .children(priorities),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "create-task-tags".to_string())
+                        .child(
+                            Input::new(&form.tags)
+                                .accessibility_id("create-task-tags")
+                                .aria_label("Tags")
+                                .bg(p.surface_field)
+                                .text_size(tokens::TEXT_CONTROL),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(tokens::SPACE_0_5)
+                        .child(submit(
+                            "create-task-submit",
+                            "Create",
+                            "create",
+                            Status::Backlog,
+                            !form.submitting,
+                        ))
                         .child(submit(
                             "create-task-submit-todo",
                             "Create + send to queued",
+                            "create + send to queued",
                             Status::Todo,
+                            ready,
                         )),
                 )
                 .when_some(board.error.clone(), |d, error| {
-                    d.child(
-                        tagged("create-task-error".to_string(), error.clone())
-                            .role(Role::Label)
-                            .text_color(theme.danger)
-                            .child(error),
-                    )
+                    d.child(error_line("create-task-error", error, cx))
                 }),
         )
         .into_any_element()
@@ -744,16 +905,16 @@ fn task_panel(
     task: &Task,
     cx: &App,
 ) -> AnyElement {
-    let theme = cx.theme();
-    let (border, muted, popover) = (theme.border, theme.muted_foreground, theme.popover);
+    let p = theme::palette(cx);
     let statuses = STATUSES.iter().map(|&status| {
         let main = main.clone();
-        button(
-            format!("task-status-{}", status.as_str()),
-            status.as_str(),
+        theme::button(
+            tagged(format!("task-status-{}", status.as_str()), status.as_str()),
             task.status == status,
+            true,
             cx,
         )
+        .child(status_word(status))
         .on_click(move |_, window, cx| {
             main.update(cx, |m, cx| m.set_status(status, window, cx))
                 .ok();
@@ -784,85 +945,90 @@ fn task_panel(
             cx.stop_propagation();
         })
         .child(
-            tagged("task-panel".to_string(), format!("Task {}", task.id))
-                .role(Role::Group)
-                .w(px(360.))
-                .h_full()
-                .overflow_y_scroll()
-                .p_3()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .rounded(theme.radius_lg)
-                .border_1()
-                .border_color(border)
-                .bg(popover)
-                .child(
-                    div()
-                        .flex()
-                        .justify_between()
-                        .child(div().text_color(muted).child(format!("#{}", task.id)))
-                        .child(
-                            button("task-panel-close".to_string(), "Close", false, cx).on_click(
-                                move |_, window, cx| {
-                                    close.update(cx, |m, cx| m.close_task(window, cx)).ok();
-                                },
-                            ),
-                        ),
-                )
-                .when_some(board.error.clone(), |d, error| {
-                    d.child(
-                        tagged("task-panel-error".to_string(), error.clone())
-                            .role(Role::Label)
-                            .text_color(theme.danger)
-                            .child(error),
-                    )
-                })
-                .child(div().text_color(muted).child("Description"))
-                .child(
-                    div()
-                        .debug_selector(|| "task-description".to_string())
-                        .child(
-                            Textarea::new(&editor.description)
-                                .accessibility_id("task-description")
-                                .aria_label("Description"),
-                        ),
-                )
-                .child(
-                    button("task-description-save".to_string(), "Save", false, cx).on_click(
-                        move |_, window, cx| {
-                            save_description
-                                .update(cx, |m, cx| m.save_description(window, cx))
-                                .ok();
-                        },
+            panel_box(
+                tagged("task-panel".to_string(), format!("Task {}", task.id)),
+                cx,
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .child(
+                        close_button("task-panel-close", cx).on_click(move |_, window, cx| {
+                            close.update(cx, |m, cx| m.close_task(window, cx)).ok();
+                        }),
                     ),
-                )
-                .child(div().text_color(muted).child("Status"))
-                .child(
-                    tagged("task-panel-status".to_string(), task.status.as_str())
-                        .role(Role::Group)
-                        .flex()
-                        .flex_wrap()
-                        .gap_1()
-                        .children(statuses),
-                )
-                .child(div().text_color(muted).child("Priority"))
-                .child(div().flex().flex_wrap().gap_1().children(priorities))
-                .child(div().text_color(muted).child("Tags (comma separated)"))
-                .child(
-                    div().debug_selector(|| "task-tags".to_string()).child(
-                        Input::new(&editor.tags)
-                            .accessibility_id("task-tags")
-                            .aria_label("Tags"),
+            )
+            // The modal's title, the muted id then the task's name, at the
+            // `h2` scale: the panel is 360px wide, not the modal's 64rem. The
+            // status and priority chips and the description carry no label,
+            // like the modal's selects and its rendered description.
+            .child(
+                theme::h2_scale(div())
+                    .text_color(p.text_h)
+                    .flex()
+                    .flex_wrap()
+                    .gap_x(tokens::SPACE_0_5)
+                    .child(div().text_color(p.muted).child(format!("#{}", task.id)))
+                    .child(div().min_w(px(0.)).child(task.name.clone())),
+            )
+            .when_some(board.error.clone(), |d, error| {
+                d.child(error_line("task-panel-error", error, cx))
+            })
+            .child(
+                div()
+                    .debug_selector(|| "task-description".to_string())
+                    .child(
+                        Textarea::new(&editor.description)
+                            .accessibility_id("task-description")
+                            .aria_label("Description")
+                            .bg(p.surface_field)
+                            .text_size(tokens::TEXT_CONTROL),
                     ),
-                )
-                .child(
-                    button("task-tags-save".to_string(), "Save", false, cx).on_click(
-                        move |_, window, cx| {
-                            save_tags.update(cx, |m, cx| m.save_tags(window, cx)).ok();
-                        },
-                    ),
+            )
+            .child(div().flex().child(
+                button("task-description-save".to_string(), "Save", false, cx).on_click(
+                    move |_, window, cx| {
+                        save_description
+                            .update(cx, |m, cx| m.save_description(window, cx))
+                            .ok();
+                    },
                 ),
+            ))
+            .child(
+                tagged("task-panel-status".to_string(), task.status.as_str())
+                    .role(Role::Group)
+                    .flex()
+                    .flex_wrap()
+                    .gap(tokens::SPACE_0_25)
+                    .children(statuses),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(tokens::SPACE_0_25)
+                    .children(priorities),
+            )
+            .child(heading("Tags (comma separated)", cx))
+            .child(
+                div().debug_selector(|| "task-tags".to_string()).child(
+                    Input::new(&editor.tags)
+                        .accessibility_id("task-tags")
+                        .aria_label("Tags")
+                        .bg(p.surface_field)
+                        .text_size(tokens::TEXT_CONTROL),
+                ),
+            )
+            // A Save sits at the start of its row (`.panel-form
+            // button[type='submit']`), not stretched like a field.
+            .child(div().flex().child(
+                button("task-tags-save".to_string(), "Save", false, cx).on_click(
+                    move |_, window, cx| {
+                        save_tags.update(cx, |m, cx| m.save_tags(window, cx)).ok();
+                    },
+                ),
+            )),
         )
         .into_any_element()
 }
@@ -927,6 +1093,30 @@ mod tests {
         assert_eq!(done.cards.len(), DONE_SHOWN);
         assert_eq!(done.cards[0].id, 25);
         assert_eq!(done.cards[DONE_SHOWN - 1].id, 6);
+    }
+
+    #[test]
+    fn a_subtask_sits_under_its_parent_unless_the_parent_is_elsewhere() {
+        let at = "2026-01-01 00:00:00";
+        let child = |id, parent| Task {
+            parent_id: Some(parent),
+            ..task(id, Status::Todo, at)
+        };
+        // 2 is 4's child, 3's parent (9) is in another column.
+        let tasks = [
+            child(2, 4),
+            child(3, 9),
+            task(4, Status::Todo, at),
+            task(5, Status::Todo, at),
+        ];
+        let cards: Vec<&Task> = tasks.iter().collect();
+        let got: Vec<(i64, bool)> = nested(&cards).iter().map(|(t, s)| (t.id, *s)).collect();
+        assert_eq!(got, [(3, false), (4, false), (2, true), (5, false)]);
+        // A subtask's own subtask is kept, under it.
+        let chain = [task(1, Status::Todo, at), child(2, 1), child(3, 2)];
+        let cards: Vec<&Task> = chain.iter().collect();
+        let got: Vec<(i64, bool)> = nested(&cards).iter().map(|(t, s)| (t.id, *s)).collect();
+        assert_eq!(got, [(1, false), (2, true), (3, true)]);
     }
 
     #[test]
