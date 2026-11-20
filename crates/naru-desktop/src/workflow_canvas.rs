@@ -1302,7 +1302,7 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> AnyElement {
             .rounded(theme.radius)
             .border_1()
             .border_color(if on { theme.primary } else { border })
-            .bg(theme.background)
+            .bg(crate::theme::palette(cx).bg)
             .text_size(px(10.))
             .child(if e.pill.is_empty() {
                 "·".to_string()
@@ -1450,7 +1450,7 @@ fn card(
         .h(px(r * 2.))
         .rounded_full()
         .border_1()
-        .border_color(theme.background)
+        .border_color(crate::theme::palette(cx).bg)
         .bg(color)
         .on_mouse_down(MouseButton::Left, {
             let main = main.clone();

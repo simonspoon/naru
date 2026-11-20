@@ -12,6 +12,7 @@
 use crate::Main;
 use crate::board::describe;
 use crate::panels::tagged;
+use crate::theme;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, Role,
@@ -327,18 +328,7 @@ impl Main {
 
 /// A small tagged button.
 pub(crate) fn button(id: String, label: &str, cx: &App) -> gpui::Stateful<gpui::Div> {
-    let theme = cx.theme();
-    let (hot, border) = (theme.list_active, theme.border);
-    tagged(id, label.to_string())
-        .px_2()
-        .h(px(24.))
-        .flex()
-        .items_center()
-        .rounded(theme.radius)
-        .border_1()
-        .border_color(border)
-        .hover(move |s| s.bg(hot))
-        .child(label.to_string())
+    theme::button(tagged(id, label.to_string()), false, true, cx).child(label.to_string())
 }
 
 /// The inbox screen, or `None` on any other screen.

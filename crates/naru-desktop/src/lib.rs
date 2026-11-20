@@ -593,7 +593,8 @@ impl Render for Main {
         self.sync_artifacts(window, cx);
         self.sync_files_web(window, cx);
         let theme = cx.theme();
-        let (bg, fg) = (theme.background, theme.foreground);
+        let fg = theme.foreground;
+        let bg = theme::palette(cx).bg;
         let switcher = self.render_switcher(cx);
         div()
             .id("shell")
@@ -605,6 +606,7 @@ impl Render for Main {
             .size_full()
             .bg(bg)
             .text_color(fg)
+            .child(theme::grid_backdrop(cx))
             .child(self.dock.clone())
             .children(switcher)
     }

@@ -3,6 +3,7 @@
 //! the person chose, so the layout can be rebuilt from the saved dock state
 //! without either of them carrying any of it.
 
+use crate::theme;
 use crate::{Main, NavDown, NavOpen, NavUp};
 use crate::{
     ambient, artifacts, board, cc, cc_session, files, git_view, inbox, kb, library, live, prefs,
@@ -108,6 +109,7 @@ impl Render for NavPanel {
                 .rounded(theme.radius)
                 .truncate()
                 .when(is_cursor, |d| d.bg(hot))
+                .when(is_screen && !is_cursor, |d| theme::selected_row(d, cx))
                 .text_color(if is_screen { accent } else { theme.foreground })
                 .hover(move |s| s.bg(hot))
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -230,9 +232,8 @@ impl Render for ScreenPanel {
             .flex_col()
             .gap_2()
             .child(
-                tagged("screen-title".to_string(), title.clone())
+                theme::h1(tagged("screen-title".to_string(), title.clone()), cx)
                     .role(Role::Label)
-                    .text_xl()
                     .child(title),
             )
             .children(tabs)
@@ -254,8 +255,6 @@ fn main_tabs(main: &WeakEntity<Main>, cx: &App) -> Option<AnyElement> {
     let state = main.upgrade()?;
     let screen = state.read(cx).screen();
     let (id, current) = (route::project_id(&screen)?, route::project_tab(&screen)?);
-    let theme = cx.theme();
-    let (border, accent, hot) = (theme.border, theme.primary, theme.list_active);
     let tabs = route::PROJECT_TABS.iter().map(|&(tab, label)| {
         let on = tab == current;
         let main = main.clone();
@@ -265,16 +264,7 @@ fn main_tabs(main: &WeakEntity<Main>, cx: &App) -> Option<AnyElement> {
         } else {
             label.to_string()
         };
-        tagged(format!("project-tab-{slug}"), aria)
-            .px_2()
-            .h(px(26.))
-            .flex()
-            .items_center()
-            .rounded(theme.radius)
-            .border_1()
-            .border_color(if on { accent } else { border })
-            .when(on, |d| d.bg(hot))
-            .hover(move |s| s.bg(hot))
+        theme::button(tagged(format!("project-tab-{slug}"), aria), on, true, cx)
             .on_click(move |_, window, cx| {
                 let to = route::project_tab_route(id, tab);
                 main.update(cx, |m, cx| m.open(to, window, cx)).ok();
@@ -284,20 +274,17 @@ fn main_tabs(main: &WeakEntity<Main>, cx: &App) -> Option<AnyElement> {
     // The web's "add task" beside the tabs: the create-task form over the board.
     let add = {
         let main = main.clone();
-        tagged("project-add-task".to_string(), "Add task".to_string())
-            .px_2()
-            .h(px(26.))
-            .flex()
-            .items_center()
-            .rounded(theme.radius)
-            .border_1()
-            .border_color(border)
-            .hover(move |s| s.bg(hot))
-            .on_click(move |_, window, cx| {
-                let to = route::create_task_route(id);
-                main.update(cx, |m, cx| m.open(to, window, cx)).ok();
-            })
-            .child("Add task")
+        theme::button(
+            tagged("project-add-task".to_string(), "Add task".to_string()),
+            false,
+            true,
+            cx,
+        )
+        .on_click(move |_, window, cx| {
+            let to = route::create_task_route(id);
+            main.update(cx, |m, cx| m.open(to, window, cx)).ok();
+        })
+        .child("Add task")
     };
     Some(
         // Wraps on a narrow window: eight tabs and Add task, never wider

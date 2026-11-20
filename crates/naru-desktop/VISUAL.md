@@ -45,28 +45,28 @@ Gaps that show on every screen are listed here once and not repeated below.
    full alpha, rgb(42,106,138)); the web draws `--border` =
    `rgba(edge, .28)` and `--hairline` = `rgba(edge, .16)`
    (`frontend/src/index.css:30`, `:63`). Every native card, tab and input
-   outline is much brighter and bluer than the web's.
+   outline is much brighter and bluer than the web's. *Addressed by task 2953: borders map to `--border` .28 / `--hairline` .16 in `theme.rs` (task 2940) and the shared styles use them.*
 2. **colour / surfaces**: native cards, lists and panels are opaque
    `--panel`/`--bg`; the web's cards and panels are translucent cyan
    `--surface` / `--surface-raised` / `--surface-hover`
    (`index.css:59-61`) over the 32px `--grid-line` backdrop
-   (`index.css:151-154`), which the native app does not draw.
+   (`index.css:151-154`), which the native app does not draw. *Addressed by task 2953: `theme::grid_backdrop` + translucent backdrops, `theme::surface` for cards (cc panel only; others not yet moved).*
 3. **type**: native uses the system font at gpui-component's default size;
    the web uses `--font-sans` Inter at 14.5px / 1.5 (`index.css:48`,
    `:144-158`), Share Tech Mono (`--font-mono`, `:50`) for meta and code,
-   and `h1` 1.5rem / 600 in `--text-h` (`:175-189`).
+   and `h1` 1.5rem / 600 in `--text-h` (`:175-189`). *Addressed by task 2953: Inter / Share Tech Mono / 14.5px since 2941; `theme::h1` on the screen title, `h2_scale` on prefs headings, `mono_meta` on board card meta.*
 4. **radius**: native radii are gpui-component's defaults (about 4-6px);
    the web uses `--r-sm` 8px (chips, buttons, inputs), `--r-md` 12px
-   (cards, panels) and `--r-lg` 16px (bubbles, modals) (`index.css:53-56`).
+   (cards, panels) and `--r-lg` 16px (bubbles, modals) (`index.css:53-56`). *Addressed by task 2953: `apply` sets 8/16 and the shared styles use `RADIUS_SM/MD`.*
 5. **hover/focus**: from `theme.rs`, `primary_hover` and `primary_active`
    equal `primary` and list hover/active is opaque `--panel-raised`; the
    web's `button:hover` raises the fill to `rgba(cyan, .16)` with a 12px
    glow (`index.css:228`), inputs focus with `--ring-focus`
    (`index.css:65`, `:268`) and a selected row carries `--edge-cyan`
-   (`index.css:83`).
+   (`index.css:83`). *Addressed by task 2953: `theme::button` hover fill and glow; inputs keep gpui-component's focus ring in `ring_focus`; `selected_row` edge on the nav's open screen.*
 6. **buttons**: native buttons are outlined text; the web's `button` is
    `--cyan` text on a `rgba(cyan, .08)` fill with no visible border,
-   `--r-sm`, `.3rem .9rem` padding, 0.9rem / 500 (`index.css:215`).
+   `--r-sm`, `.3rem .9rem` padding, 0.9rem / 500 (`index.css:215`). *Addressed by task 2953: `theme::button`, delegated to by every screen's button/chip helper.*
 
 ## Shell (nav, header, tab row, switcher)
 

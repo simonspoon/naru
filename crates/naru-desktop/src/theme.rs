@@ -8,7 +8,11 @@
 
 use std::sync::LazyLock;
 
-use gpui::{App, Global, Hsla, rgb};
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    App, BoxShadow, Global, Hsla, IntoElement, StatefulInteractiveElement, Styled, canvas, fill,
+    point, px, relative, rgb, size,
+};
 use gpui_component::theme::{Theme, ThemeColor, ThemeMode, try_parse_color};
 use naru::core::Theme as CoreTheme;
 
@@ -48,12 +52,20 @@ pub mod tokens {
     pub const TEXT_CHAT: Pixels = px(14.);
     /// Body, line-height 1.5.
     pub const TEXT_BODY: Pixels = px(14.5);
-    /// 0.9-0.95rem: buttons, inputs.
+    /// 0.9rem: buttons (`button`).
+    pub const TEXT_BUTTON: Pixels = px(14.4);
+    /// 0.95rem: inputs.
     pub const TEXT_CONTROL: Pixels = px(15.2);
     /// `h2`, line-height 1.25.
     pub const TEXT_H2: Pixels = px(16.);
     /// `h1`, line-height 1.25.
     pub const TEXT_H1: Pixels = px(24.);
+
+    /// A button's padding, `.3rem .9rem`.
+    pub const BUTTON_PAD_Y: Pixels = px(4.8);
+    pub const BUTTON_PAD_X: Pixels = px(14.4);
+    /// The `--grid-line` backdrop's cell.
+    pub const GRID_CELL: Pixels = px(32.);
 
     /// 400 body, 500 buttons, 600 headings, row titles and unread previews,
     /// 700 only the tiny uppercase `.live-who`.
@@ -165,6 +177,18 @@ pub struct Palette {
     pub surface_raised: Hsla,
     pub surface_hover: Hsla,
     pub surface_field: Hsla,
+    /// `--grid-line`, the 32px backdrop's 1px lines.
+    pub grid_line: Hsla,
+    /// The translucent fills of true backdrops (task 2953): `bg` and `panel`
+    /// at the alpha that lets the grid show through faintly. Never a popover.
+    pub bg_glass: Hsla,
+    pub panel_glass: Hsla,
+    /// `button`: the fill, the `:hover` fill, the hover's 12px glow, and the
+    /// `:disabled` fill (muted at .1).
+    pub button: Hsla,
+    pub button_hover: Hsla,
+    pub button_glow: Hsla,
+    pub button_off: Hsla,
     pub wf: WorkflowTints,
 }
 
@@ -264,6 +288,13 @@ impl Palette {
             surface_raised: cyan.opacity(0.07),
             surface_hover: cyan.opacity(0.11),
             surface_field: var("--surface-field")?,
+            grid_line: cyan.opacity(0.05),
+            bg_glass: slot(&s.bg)?.opacity(0.6),
+            panel_glass: slot(&s.panel)?.opacity(0.85),
+            button: cyan.opacity(0.08),
+            button_hover: cyan.opacity(0.16),
+            button_glow: cyan.opacity(0.15),
+            button_off: slot(&s.muted)?.opacity(0.1),
             wf: WorkflowTints {
                 trigger: var("--wf-trigger")?,
                 schedule: var("--wf-schedule")?,
@@ -315,13 +346,15 @@ pub fn colors(c: &mut ThemeColor, theme: &CoreTheme) {
     let Some(p) = Palette::new(theme) else {
         return;
     };
-    c.background = p.bg;
+    c.background = p.bg_glass;
     c.foreground = p.text;
     c.muted = p.panel_raised;
     c.muted_foreground = p.muted;
+    // Popovers and menus stay opaque; the true backdrops are translucent so
+    // the shell's grid shows through (see `grid_backdrop`).
+    c.popover = p.panel;
     for surface in [
         &mut c.sidebar,
-        &mut c.popover,
         &mut c.list,
         &mut c.list_even,
         &mut c.list_head,
@@ -334,7 +367,7 @@ pub fn colors(c: &mut ThemeColor, theme: &CoreTheme) {
         &mut c.table_head,
         &mut c.table_foot,
     ] {
-        *surface = p.panel;
+        *surface = p.panel_glass;
     }
     for ink in [
         &mut c.sidebar_foreground,
@@ -463,6 +496,125 @@ pub fn colors(c: &mut ThemeColor, theme: &CoreTheme) {
     c.selection = p.cyan.opacity(0.3);
 }
 
+// ---- shared styles (task 2953): the web's button, card, field, selected row,
+// headings and grid backdrop, in one place for every screen ----
+
+fn shadow(color: Hsla, blur: f32, spread: f32) -> BoxShadow {
+    let mut s = BoxShadow::new(px(0.), px(0.), color);
+    s.blur_radius = px(blur);
+    s.spread_radius = px(spread);
+    s
+}
+
+/// The web's `button`: `--cyan` text on a cyan .08 fill, a transparent 1px
+/// border, `--r-sm`, `.3rem .9rem` padding, 0.9rem / 500; hover raises the fill
+/// to .16 with a 12px cyan .15 glow; disabled is muted text on muted .1 with no
+/// hover. `on` (a selected tab or chip, no web equivalent) holds the hover
+/// fill with a 1px `--edge-cyan` border. The glow is a box-shadow, which no
+/// built-in theme turns off (themes.css only drops the `--text-glow*` shadows).
+pub fn button<E: Styled + StatefulInteractiveElement + FluentBuilder>(
+    el: E,
+    on: bool,
+    enabled: bool,
+    cx: &App,
+) -> E {
+    let p = palette(cx).clone();
+    let (fill, text, edge) = match (enabled, on) {
+        (false, _) => (p.button_off, p.muted, Hsla::transparent_black()),
+        (true, true) => (p.button_hover, p.cyan, p.edge_cyan),
+        (true, false) => (p.button, p.cyan, Hsla::transparent_black()),
+    };
+    let (hover, glow) = (p.button_hover, vec![shadow(p.button_glow, 12., 0.)]);
+    el.px(tokens::BUTTON_PAD_X)
+        .py(tokens::BUTTON_PAD_Y)
+        .flex()
+        .items_center()
+        .rounded(tokens::RADIUS_SM)
+        .border_1()
+        .border_color(edge)
+        .bg(fill)
+        .text_color(text)
+        .text_size(tokens::TEXT_BUTTON)
+        .font_weight(tokens::WEIGHT_BUTTON)
+        .line_height(relative(1.5))
+        .when(enabled, move |d| {
+            d.hover(move |s| s.bg(hover).shadow(glow.clone()))
+        })
+}
+
+/// A card or panel: `--surface` fill, `--border`, `--r-md`.
+pub fn surface<E: Styled>(el: E, cx: &App) -> E {
+    let p = palette(cx);
+    el.bg(p.surface)
+        .border_1()
+        .border_color(p.border)
+        .rounded(tokens::RADIUS_MD)
+}
+
+/// A selected row: `--surface-raised` wash and `--edge-cyan`, an inset 2px
+/// cyan .55 line on the left.
+pub fn selected_row<E: Styled>(el: E, cx: &App) -> E {
+    let p = palette(cx);
+    el.bg(p.surface_raised)
+        .shadow(vec![BoxShadow::new(px(2.), px(0.), p.edge_cyan).inset()])
+}
+
+/// `h1`: 1.5rem / 600 / `--text-h`, line-height 1.25.
+pub fn h1<E: Styled>(el: E, cx: &App) -> E {
+    el.text_size(tokens::TEXT_H1)
+        .font_weight(tokens::WEIGHT_HEADING)
+        .text_color(palette(cx).text_h)
+        .line_height(relative(1.25))
+}
+
+/// `h2`: 1rem / 600, line-height 1.25, keeping the inherited text colour (its
+/// caller, prefs' `heading`, has no `cx`).
+pub fn h2_scale<E: Styled>(el: E) -> E {
+    el.text_size(tokens::TEXT_H2)
+        .font_weight(tokens::WEIGHT_HEADING)
+        .line_height(relative(1.25))
+}
+
+/// Meta text: `--font-mono` (Share Tech Mono) at the hint size in `--muted`.
+pub fn mono_meta<E: Styled>(el: E, cx: &App) -> E {
+    el.font_family(tokens::FONT_MONO)
+        .text_size(tokens::TEXT_XS)
+        .text_color(palette(cx).muted)
+}
+
+/// The static grid backdrop (`body`'s `--grid-line` 1px lines every 32px),
+/// drawn once behind the dock; the translucent panels let it show.
+pub fn grid_backdrop(cx: &App) -> impl IntoElement {
+    let line = palette(cx).grid_line;
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let cell = f32::from(tokens::GRID_CELL);
+            let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+            let mut x = 0.;
+            while x < w {
+                let at = point(bounds.origin.x + px(x), bounds.origin.y);
+                window.paint_quad(fill(
+                    gpui::Bounds::new(at, size(px(1.), bounds.size.height)),
+                    line,
+                ));
+                x += cell;
+            }
+            let mut y = 0.;
+            while y < h {
+                let at = point(bounds.origin.x, bounds.origin.y + px(y));
+                window.paint_quad(fill(
+                    gpui::Bounds::new(at, size(bounds.size.width, px(1.))),
+                    line,
+                ));
+                y += cell;
+            }
+        },
+    )
+    .absolute()
+    .size_full()
+}
+
 /// Makes `theme` the app's theme in every window: gpui-component's colours,
 /// radius, base font size and font families, and the [`palette`] screens read.
 pub fn apply(cx: &mut App, theme: &CoreTheme) {
@@ -493,15 +645,17 @@ mod tests {
         let mut c = ThemeColor::default();
         colors(&mut c, &light);
         assert_eq!(mode(&light), ThemeMode::Light);
-        assert_eq!(c.background, colour("#f4f7fa"));
+        // The background is the slot at the translucent backdrop alpha.
+        assert_eq!(c.background, colour("#f4f7fa").opacity(0.6));
         assert_eq!(c.foreground, colour("#162634"));
         assert_eq!(c.muted_foreground, colour("#546a7a"));
         assert_eq!(c.primary, colour("#00668a"));
         assert_eq!(c.success, colour("#0e7440"));
         assert_eq!(c.warning, colour("#965600"));
         assert_eq!(c.danger, colour("#be1c38"));
-        // The panel slot is the surface of the sidebar and popovers.
-        assert_eq!(c.sidebar, colour("#ffffff"));
+        // The panel slot is the surface of the sidebar (translucent) and
+        // popovers (opaque).
+        assert_eq!(c.sidebar, colour("#ffffff").opacity(0.85));
         assert_eq!(c.popover, colour("#ffffff"));
         // The border is core's derived `--edge-rgb` at the web's alpha.
         let edge = triplet(&light.vars["--edge-rgb"]).unwrap();
@@ -514,7 +668,7 @@ mod tests {
         let mut c = ThemeColor::default();
         colors(&mut c, &dark);
         assert_eq!(mode(&dark), ThemeMode::Dark);
-        assert_eq!(c.background, colour("#060a10"));
+        assert_eq!(c.background, colour("#060a10").opacity(0.6));
         let mut broken = dark.clone();
         broken.slots.bg = "nope".into();
         let mut untouched = ThemeColor::default();

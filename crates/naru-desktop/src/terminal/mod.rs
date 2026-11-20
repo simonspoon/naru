@@ -480,7 +480,7 @@ impl Render for TerminalView {
         let theme = cx.theme();
         let palette = Palette {
             fg: theme.foreground,
-            bg: theme.background,
+            bg: crate::theme::palette(cx).bg,
             cursor: theme.primary,
         };
         let tint = theme.selection;

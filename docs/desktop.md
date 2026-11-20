@@ -179,6 +179,25 @@ Every web token, natively, in `theme.rs`. A screen reads colours from
   14.5, `TEXT_CONTROL` 15.2, `TEXT_H2` 16, `TEXT_H1` 24 (docs/style-guide.md
   "Type scale", a range at its top); weights `WEIGHT_BODY` 400,
   `WEIGHT_BUTTON` 500, `WEIGHT_HEADING` 600, `WEIGHT_STRONG` 700.
+- **Shared styles** (task 2953), in `theme.rs`, so a screen never hand-rolls them:
+  `button(el, on, enabled, cx)` is the web `button` (cyan text on `Palette::button`
+  cyan 0.08, transparent 1px border, `RADIUS_SM`, `.3rem .9rem` padding,
+  `TEXT_BUTTON` 14.4 / 500; hover `button_hover` 0.16 plus a 12px `button_glow`
+  cyan 0.15 shadow; `enabled` false is muted text on `button_off`, no hover;
+  `on` holds the hover fill with a 1px `edge_cyan` border; no fixed height, the
+  padding sets it). Every screen's `button`/`chip` helper, the project tab row
+  and Add task delegate to it. `surface` is a card (`surface` fill, `border`,
+  `RADIUS_MD`; board cards and the CC panels); inputs are gpui-component's,
+  focused with `ring` = `ring_focus`; `selected_row` the `edge_cyan` inset 2px
+  left line over `surface_raised` (the nav's open screen); `h1` (24 / 600 /
+  `text_h` / 1.25, the screen title), `h2_scale` (16 / 600, prefs' `heading`)
+  and `mono_meta` (Share Tech Mono, `TEXT_XS`, muted; a board card's id line).
+  Box-shadow glows are not dropped in light themes (`themes.css` only turns off
+  the `--text-glow*` shadows). `grid_backdrop` paints `grid_line` (cyan 0.05)
+  1px lines every `GRID_CELL` 32 px once at the shell root, behind the dock;
+  the true backdrops are translucent (`background` `bg_glass` bg 0.6; sidebar,
+  lists, tab bars, tables `panel_glass` panel 0.85) so it shows faintly, while
+  `popover` (dropdowns, menus, the switcher) stays opaque `panel`.
 - **`apply`** also sets gpui-component's `radius` to `RADIUS_SM`, `radius_lg`
   to `RADIUS_LG` and `font_size` to `TEXT_BODY`, and (`set_fonts`)
   `font_family` to `FONT_SANS` (Inter) and `mono_font_family` to `FONT_MONO`

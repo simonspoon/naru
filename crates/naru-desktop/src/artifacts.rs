@@ -20,6 +20,7 @@
 
 use crate::board::describe;
 use crate::panels::tagged;
+use crate::theme;
 use crate::whiteboard::{Surface, SurfaceFactory};
 use crate::{Main, route};
 use gpui::prelude::FluentBuilder as _;
@@ -671,24 +672,12 @@ impl Main {
 /// A small tagged button; `on` marks it (a border and the ` (selected)` label
 /// suffix of the cc chips).
 fn button(id: String, label: &str, on: bool, cx: &App) -> gpui::Stateful<gpui::Div> {
-    let theme = cx.theme();
-    let (hot, border, accent) = (theme.list_active, theme.border, theme.primary);
     let aria = if on {
         format!("{label} (selected)")
     } else {
         label.to_string()
     };
-    tagged(id, aria)
-        .px_2()
-        .h(px(24.))
-        .flex()
-        .items_center()
-        .rounded(theme.radius)
-        .border_1()
-        .border_color(if on { accent } else { border })
-        .when(on, |d| d.bg(hot))
-        .hover(move |s| s.bg(hot))
-        .child(label.to_string())
+    theme::button(tagged(id, aria), on, true, cx).child(label.to_string())
 }
 
 /// The Artifacts tab of the open project, or `None` on any other screen.

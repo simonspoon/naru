@@ -15,6 +15,7 @@
 //! returns to `projects/<id>`, as on the web.
 
 use crate::panels::tagged;
+use crate::theme;
 use crate::{Main, route};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -528,19 +529,7 @@ fn status_label(status: Status) -> &'static str {
 
 /// A small tagged button.
 fn button(id: String, label: &str, on: bool, cx: &App) -> gpui::Stateful<gpui::Div> {
-    let theme = cx.theme();
-    let (hot, border, accent) = (theme.list_active, theme.border, theme.primary);
-    tagged(id, label.to_string())
-        .px_2()
-        .h(px(24.))
-        .flex()
-        .items_center()
-        .rounded(theme.radius)
-        .border_1()
-        .border_color(if on { accent } else { border })
-        .when(on, |d| d.bg(hot))
-        .hover(move |s| s.bg(hot))
-        .child(label.to_string())
+    theme::button(tagged(id, label.to_string()), on, true, cx).child(label.to_string())
 }
 
 /// The board of the open `projects/<id>` screen with its task panel, or
@@ -551,7 +540,7 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
     }
     let board = &state.board;
     let theme = cx.theme();
-    let (border, muted) = (theme.border, theme.muted_foreground);
+    let muted = theme.muted_foreground;
     let body = match &board.tasks {
         None => div().child("Loading…").into_any_element(),
         Some(Err(e)) => div()
@@ -564,23 +553,18 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
                     let id = task.id;
                     let main = main.clone();
                     let open = board.selected() == Some(id);
-                    tagged(format!("task-card-{id}"), task.name.clone())
+                    theme::surface(tagged(format!("task-card-{id}"), task.name.clone()), cx)
                         .p_2()
                         .gap_1()
                         .flex()
                         .flex_col()
-                        .rounded(theme.radius)
-                        .border_1()
-                        .border_color(if open { theme.primary } else { border })
+                        .when(open, |d| d.border_color(theme.primary))
                         .hover(|s| s.bg(theme.list_active))
                         .on_click(move |_, window, cx| {
                             main.update(cx, |m, cx| m.select_task(id, window, cx)).ok();
                         })
                         .child(
-                            div()
-                                .flex()
-                                .gap_2()
-                                .text_color(muted)
+                            theme::mono_meta(div().flex().gap_2(), cx)
                                 .child(format!("#{id}"))
                                 .child(task.priority.as_str())
                                 .when(task.blocked, |d| {

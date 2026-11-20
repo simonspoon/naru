@@ -15,6 +15,7 @@
 
 use crate::Main;
 use crate::panels::tagged;
+use crate::theme;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,
@@ -255,19 +256,7 @@ impl Main {
 }
 
 fn chip(id: String, label: &str, on: bool, cx: &App) -> gpui::Stateful<gpui::Div> {
-    let theme = cx.theme();
-    let (hot, border, accent) = (theme.list_active, theme.border, theme.primary);
-    tagged(id, label.to_string())
-        .px_2()
-        .h(px(24.))
-        .flex()
-        .items_center()
-        .rounded(theme.radius)
-        .border_1()
-        .border_color(if on { accent } else { border })
-        .when(on, |d| d.bg(hot))
-        .hover(move |s| s.bg(hot))
-        .child(label.to_string())
+    theme::button(tagged(id, label.to_string()), on, true, cx).child(label.to_string())
 }
 
 /// The knowledge base screen, or `None` on any other screen.

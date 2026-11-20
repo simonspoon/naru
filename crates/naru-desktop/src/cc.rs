@@ -16,6 +16,7 @@
 use crate::Main;
 use crate::inbox::button;
 use crate::panels::tagged;
+use crate::theme;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Hsla, InteractiveElement, IntoElement,
@@ -1030,33 +1031,17 @@ impl Main {
 // ---- render ----
 
 fn chip(id: String, label: &str, on: bool, cx: &App) -> Stateful<Div> {
-    let theme = cx.theme();
-    let (hot, accent, border) = (theme.list_active, theme.primary, theme.border);
     let aria = if on {
         format!("{label} (selected)")
     } else {
         label.to_string()
     };
-    tagged(id, aria)
-        .px_2()
-        .h(px(24.))
-        .flex()
-        .items_center()
-        .rounded(theme.radius)
-        .border_1()
-        .border_color(if on { accent } else { border })
-        .when(on, |d| d.bg(hot))
-        .hover(move |s| s.bg(hot))
-        .child(label.to_string())
+    theme::button(tagged(id, aria), on, true, cx).child(label.to_string())
 }
 
 fn panel(title: &str, cx: &App) -> Div {
-    let theme = cx.theme();
-    div()
+    theme::surface(div(), cx)
         .p_3()
-        .rounded(theme.radius)
-        .border_1()
-        .border_color(theme.border)
         .flex()
         .flex_col()
         .gap_2()

@@ -45,14 +45,10 @@ fn expected(core: &CoreTheme, value: &str) -> Option<Hsla> {
 fn consumers(key: &str, p: &Palette, c: &ThemeColor) -> Vec<(&'static str, Hsla)> {
     let w = &p.wf;
     match key {
-        "bg" | "--bg-rgb" => vec![("palette.bg", p.bg), ("background", c.background)],
-        "panel" | "--panel" => vec![
-            ("palette.panel", p.panel),
-            ("sidebar", c.sidebar),
-            ("popover", c.popover),
-            ("tab_bar", c.tab_bar),
-            ("table", c.table),
-        ],
+        // `background`, `sidebar`, `tab_bar` and `table` are the translucent
+        // `bg_glass` / `panel_glass` (pinned below); a popover stays opaque.
+        "bg" | "--bg-rgb" => vec![("palette.bg", p.bg)],
+        "panel" | "--panel" => vec![("palette.panel", p.panel), ("popover", c.popover)],
         "text" | "--text-rgb" => vec![
             ("palette.text", p.text),
             ("foreground", c.foreground),
@@ -231,6 +227,38 @@ fn the_web_only_tints_are_cores_edge_and_accent_at_the_stylesheets_alphas() {
 }
 
 #[test]
+fn the_shared_styles_use_the_stylesheets_alphas_and_backdrops_are_translucent() {
+    let at = |c: Hsla, a: f32| Hsla { a, ..c };
+    for b in &BUILTIN_THEMES {
+        let core = CoreTheme::builtin(b.id).unwrap();
+        let p = Palette::new(&core).unwrap();
+        let mut c = ThemeColor::default();
+        theme::colors(&mut c, &core);
+        let id = b.id;
+        // `--grid-line`, and `button`'s fill, hover fill, glow and disabled fill.
+        assert_eq!(p.grid_line, at(p.cyan, 0.05), "{id}");
+        assert_eq!(p.button, at(p.cyan, 0.08), "{id}");
+        assert_eq!(p.button_hover, at(p.cyan, 0.16), "{id}");
+        assert_eq!(p.button_glow, at(p.cyan, 0.15), "{id}");
+        assert_eq!(p.button_off, at(p.muted, 0.1), "{id}");
+        // Backdrops are the slot at a translucent alpha; popovers are opaque.
+        assert_eq!(p.bg_glass, at(p.bg, 0.6), "{id}");
+        assert_eq!(p.panel_glass, at(p.panel, 0.85), "{id}");
+        assert_eq!(c.background, p.bg_glass, "{id}");
+        for (name, f) in [
+            ("sidebar", c.sidebar),
+            ("tab_bar", c.tab_bar),
+            ("list", c.list),
+            ("table", c.table),
+        ] {
+            assert_eq!(f, p.panel_glass, "{id} {name}");
+        }
+        assert_eq!(c.popover, p.panel, "{id}");
+        assert_eq!(c.popover.a, 1.0, "{id}");
+    }
+}
+
+#[test]
 fn the_tokens_are_the_style_guides_ladder_radii_and_type_scale() {
     let rem = |r: f32| px(r * 16.);
     let ladder = [0.25, 0.35, 0.5, 0.75, 1., 1.5, 2.5].map(rem);
@@ -242,6 +270,13 @@ fn the_tokens_are_the_style_guides_ladder_radii_and_type_scale() {
     assert_eq!(tokens::TEXT_BODY, px(14.5));
     assert_eq!(tokens::TEXT_H1, rem(1.5));
     assert_eq!(tokens::TEXT_H2, rem(1.));
+    // `button`: 0.9rem / 500, padding .3rem .9rem; `h1` / `h2`: 600.
+    assert_eq!(tokens::TEXT_BUTTON, rem(0.9));
+    assert_eq!(tokens::BUTTON_PAD_Y, rem(0.3));
+    assert_eq!(tokens::BUTTON_PAD_X, rem(0.9));
+    assert_eq!(tokens::WEIGHT_BUTTON, gpui::FontWeight::MEDIUM);
+    assert_eq!(tokens::WEIGHT_HEADING, gpui::FontWeight::SEMIBOLD);
+    assert_eq!(tokens::GRID_CELL, px(32.));
 }
 
 #[gpui::test]
@@ -255,7 +290,10 @@ fn apply_sets_the_colours_radius_font_size_and_palette(cx: &mut TestAppContext) 
         theme::apply(cx, &light);
         let t = cx.theme();
         assert_eq!(t.mode, ThemeMode::Light);
-        assert_eq!(t.colors.background, try_parse_color("#f4f7fa").unwrap());
+        assert_eq!(
+            t.colors.background,
+            try_parse_color("#f4f7fa").unwrap().opacity(0.6)
+        );
         assert_eq!(t.radius, tokens::RADIUS_SM);
         assert_eq!(t.radius_lg, tokens::RADIUS_LG);
         assert_eq!(t.font_size, tokens::TEXT_BODY);
@@ -265,7 +303,7 @@ fn apply_sets_the_colours_radius_font_size_and_palette(cx: &mut TestAppContext) 
         assert_eq!(cx.theme().radius, tokens::RADIUS_SM);
         assert_eq!(
             cx.theme().colors.background,
-            try_parse_color("#0f0608").unwrap()
+            try_parse_color("#0f0608").unwrap().opacity(0.6)
         );
     });
 }

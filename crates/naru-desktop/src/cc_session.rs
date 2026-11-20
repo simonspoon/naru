@@ -1652,7 +1652,7 @@ fn timeline_by_agent(d: &CcSessionDetail, cx: &App) -> AnyElement {
                                 .when(n.anchor_end, |d| d.right(relative(1. - at)))
                                 .when(!n.anchor_end, |d| d.left(relative(at)))
                                 .when(!n.inside, |d| d.text_color(muted))
-                                .when(n.inside, |d| d.text_color(theme.background))
+                                .when(n.inside, |d| d.text_color(crate::theme::palette(cx).bg))
                                 .child(n.text),
                         )
                     }

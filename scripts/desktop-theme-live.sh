@@ -8,7 +8,7 @@
 # For the dark and the light built-in: `naru theme use <id>` in the dev config,
 # then a write to a throwaway project so the app's `Changes` fires and it
 # re-reads the appearance; then, within 5 s, the window's background pixel (a
-# bare spot of the open project's board) must equal core's `bg` slot (`naru
+# bare spot of the open project's board) must equal core's `bg` and `panel` slots composited as the app stacks them (`naru
 # theme show <id>`), to within the display's colour conversion (see pixel()). The prior theme setting is
 # restored and the project deleted on exit. Every naru command carries the dev
 # NARU_HOME/NARU_DB/NARU_CONFIG_FILE.
@@ -51,7 +51,7 @@ sleep 1
 # it to the display's space (Display P3 here); an 8-bit capture cannot be
 # converted back exactly (sRGB f4 is P3 244.6, captured f5; ColorSync and the
 # compositor even round some channels differently), so a channel within 1/255
-# of core's value counts as equal. Panel or another slot is several units away.
+# of the expected value counts as equal. Bare bg or bare panel is several units away.
 # `loki screenshot` re-converts and lands further off, so it is not used.
 pixel() {
   screencapture -x -o -l "$W" "$TMP/shot.png" || return 1
@@ -76,7 +76,10 @@ near() {
 
 n=0
 for id in dark light; do
-  want=$(naru_dev theme show "$id" | jq -r .slots.bg)
+  # Since task 2953 the screen panel is translucent over the shell's opaque
+  # bg: `background` (bg at .6) over the dock's panel fill (panel at .85),
+  # which leaves bg x .66 + panel x .34.
+  want=$(naru_dev theme show "$id" | jq -r '.slots | "\(.bg) \(.panel)"' | python3 -c 'import sys; b, p = (bytes.fromhex(v.lstrip("#")) for v in sys.stdin.read().split()); print("#" + "".join("%02x" % round(x * 0.66 + y * 0.34) for x, y in zip(b, p)))')
   naru_dev theme use "$id" >/dev/null
   n=$((n + 1))
   naru_dev project update "$project" --description "theme $id ($n)" >/dev/null
@@ -87,7 +90,7 @@ for id in dark light; do
     sleep 0.5
   done
   { [ -n "$got" ] && near "$got" "$want"; } ||
-    fail "$id: the window's background pixel is '$got' 5 s after naru theme use, want core's bg $want (within 1/255 a channel)"
-  echo "ok: $id background pixel $got = core bg $want (within 1/255 a channel)"
+    fail "$id: the window's background pixel is '$got' 5 s after naru theme use, want core's bg/panel composite $want (within 1/255 a channel)"
+  echo "ok: $id background pixel $got = core bg/panel composite $want (within 1/255 a channel)"
 done
 echo "desktop-theme-live: PASS"

@@ -35,6 +35,7 @@ pub mod wake;
 
 use crate::board::describe;
 use crate::panels::tagged;
+use crate::theme;
 use crate::{Main, route};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -229,25 +230,13 @@ pub(crate) fn button(
     enabled: bool,
     cx: &App,
 ) -> gpui::Stateful<Div> {
-    let theme = cx.theme();
-    let (hot, border, accent) = (theme.list_active, theme.border, theme.primary);
     let aria = if on {
         format!("{label} (selected)")
     } else {
         label.to_string()
     };
-    tagged(id, aria)
-        .px_2()
-        .h(px(24.))
-        .flex()
-        .items_center()
+    theme::button(tagged(id, aria), on, enabled, cx)
         .flex_none()
-        .rounded(theme.radius)
-        .border_1()
-        .border_color(if on { accent } else { border })
-        .when(on, |d| d.bg(hot))
-        .when(!enabled, |d| d.opacity(0.5))
-        .hover(move |s| s.bg(hot))
         .child(label.to_string())
 }
 
@@ -294,7 +283,7 @@ pub(crate) fn error_label(id: &str, text: String, cx: &App) -> gpui::Stateful<Di
 }
 
 pub(crate) fn heading(text: &str) -> Div {
-    div().text_lg().child(text.to_string())
+    theme::h2_scale(div()).child(text.to_string())
 }
 
 /// A multi-line input, found by `id` in the accessibility tree and by the
