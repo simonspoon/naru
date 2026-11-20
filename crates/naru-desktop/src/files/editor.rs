@@ -2,8 +2,8 @@
 //! UTF-8, not binary) opens in gpui-component's `EditorState` (its
 //! code-editor kind) instead of the read-only list: highlighting by the
 //! file's language tag, line numbers, a soft-wrap toggle, Cmd-S saving
-//! through `core::files::write_file`, a dirty marker with a guard before
-//! another file replaces unsaved work, and a status bar (caret `line:col`,
+//! through `core::files::write_file`, a dirty marker with a guard before a
+//! dirty file's last tab closes, and a status bar (caret `line:col`,
 //! line count, language) whose caret readout, or Ctrl-G, opens go to line.
 //! See `docs/desktop.md`, "Files (phase 9)".
 //!
@@ -185,10 +185,10 @@ pub(super) struct OpenEditor {
     language: Option<String>,
     saving: bool,
     error: Option<String>,
+    /// Counts the edits seen, for the unfocused pane's cached mirror.
+    pub(super) edits: u64,
     /// The go-to-line prompt, while open, and its subscription.
     goto: Option<(Entity<InputState>, Subscription)>,
-    /// Another file asked for while this one is dirty: the guard is up.
-    pub(super) pending: Option<String>,
     /// The find bar (`find.rs`), once opened.
     pub(super) find: Option<super::find::FindBar>,
     _subs: Vec<Subscription>,
@@ -201,6 +201,7 @@ pub fn key_bindings() -> Vec<gpui::KeyBinding> {
         gpui::KeyBinding::new("ctrl-g", GoToLine, Some(CONTEXT)),
     ];
     keys.extend(super::find::key_bindings());
+    keys.extend(super::panes::key_bindings());
     keys
 }
 
@@ -231,14 +232,16 @@ impl Main {
             state.set_value(text.clone(), window, cx);
             state
         });
+        let watched = path.clone();
         let subs = vec![
             cx.subscribe(&state, move |this, state, e: &InputEvent, cx| {
                 if matches!(e, InputEvent::Change) {
                     let value = state.read(cx).value();
-                    if let Some(ed) = this.editor_mut(project)
+                    if let Some(ed) = this.editor_at(project, &watched)
                         && ed.state == state
                     {
                         ed.dirty = value.as_ref() != ed.baseline;
+                        ed.edits += 1;
                         this.refresh_find(project, cx);
                     }
                 }
@@ -247,8 +250,13 @@ impl Main {
             // The caret moves without a Change: the status bar follows it.
             cx.observe(&state, |_, _, cx| cx.notify()),
         ];
-        if let Some(p) = self.files.projects.get_mut(&project) {
-            p.editor = Some(OpenEditor {
+        if let Some(doc) = self
+            .files
+            .projects
+            .get_mut(&project)
+            .and_then(|p| p.docs.get_mut(&path))
+        {
+            doc.editor = Some(OpenEditor {
                 path,
                 state,
                 baseline: text,
@@ -256,16 +264,28 @@ impl Main {
                 language: view.language.clone(),
                 saving: false,
                 error: None,
+                edits: 0,
                 goto: None,
-                pending: None,
                 find: None,
                 _subs: subs,
             });
         }
     }
 
+    /// The focused pane's active file's editor.
     fn editor_mut(&mut self, project: i64) -> Option<&mut OpenEditor> {
-        self.files.projects.get_mut(&project)?.editor.as_mut()
+        self.files.projects.get_mut(&project)?.active_editor_mut()
+    }
+
+    /// The editor of open file `path`, whichever pane shows it.
+    fn editor_at(&mut self, project: i64, path: &str) -> Option<&mut OpenEditor> {
+        self.files
+            .projects
+            .get_mut(&project)?
+            .docs
+            .get_mut(path)?
+            .editor
+            .as_mut()
     }
 
     /// Writes the editor's text to disk through `core::files::write_file`,
@@ -279,7 +299,9 @@ impl Main {
         let Root::Live(root) = p.root.clone() else {
             return;
         };
-        let Some(ed) = p.editor.as_mut() else { return };
+        let Some(ed) = p.active_editor_mut() else {
+            return;
+        };
         if ed.saving {
             return;
         }
@@ -294,21 +316,19 @@ impl Main {
         cx.spawn(async move |this, cx| {
             let wrote = write.await;
             this.update(cx, |this, cx| {
-                let Some(ed) = this.editor_mut(project) else {
+                let Some(ed) = this.editor_at(project, &path) else {
                     return;
                 };
                 if ed.state != state {
                     return;
                 }
                 ed.saving = false;
+                let mut clean = false;
                 match wrote {
                     Ok(()) => {
                         ed.dirty = ed.state.read(cx).value().as_ref() != text;
                         ed.baseline = text;
-                        // Nothing unsaved is left for the guard to protect.
-                        if !ed.dirty {
-                            ed.pending = None;
-                        }
+                        clean = !ed.dirty;
                     }
                     Err(e) => {
                         ed.error = Some(match e {
@@ -316,6 +336,13 @@ impl Main {
                             _ => SAVE_FAILED.to_string(),
                         })
                     }
+                }
+                // Nothing unsaved is left for the guard to protect.
+                if clean
+                    && let Some(p) = this.files.projects.get_mut(&project)
+                    && p.guard.as_ref().is_some_and(|g| g.path == path)
+                {
+                    p.guard = None;
                 }
                 cx.notify();
             })
@@ -402,7 +429,7 @@ impl Main {
             .insert(WRAP_KEY.to_string(), serde_json::Value::Bool(wrap));
         self.save();
         for p in self.files.projects.values() {
-            if let Some(ed) = &p.editor {
+            for ed in p.docs.values().filter_map(|d| d.editor.as_ref()) {
                 ed.state
                     .update(cx, |s, cx| s.set_soft_wrap(wrap, window, cx));
             }
@@ -410,8 +437,8 @@ impl Main {
         cx.notify();
     }
 
-    /// The guard's answer: drop the draft and open the file asked for, or
-    /// keep editing.
+    /// The guard's answer: drop the draft and run the action that raised it
+    /// again (it may ask about the next dirty file), or keep editing.
     pub(super) fn answer_guard(
         &mut self,
         project: i64,
@@ -422,12 +449,12 @@ impl Main {
         let Some(p) = self.files.projects.get_mut(&project) else {
             return;
         };
-        let Some(next) = p.editor.as_mut().and_then(|ed| ed.pending.take()) else {
+        let Some(mut guard) = p.guard.take() else {
             return;
         };
         if discard {
-            p.editor = None;
-            self.select_file(project, next, window, cx);
+            guard.discarded.push(guard.path.clone());
+            self.run_action(project, guard.action, guard.discarded, window, cx);
         }
         cx.notify();
     }
@@ -437,13 +464,13 @@ impl Main {
         self.files
             .projects
             .get(&project)
-            .and_then(|p| p.editor.as_ref())
+            .and_then(|p| p.active_editor())
             .is_some_and(|ed| ed.dirty)
     }
 
     /// The editor's text for `project`'s open file, if it is in the editor.
     pub fn editor_text(&self, project: i64, cx: &App) -> Option<String> {
-        let ed = self.files.projects.get(&project)?.editor.as_ref()?;
+        let ed = self.files.projects.get(&project)?.active_editor()?;
         Some(ed.state.read(cx).value().to_string())
     }
 
@@ -453,8 +480,7 @@ impl Main {
             self.files
                 .projects
                 .get(&project)?
-                .editor
-                .as_ref()?
+                .active_editor()?
                 .state
                 .clone(),
         )
@@ -462,14 +488,14 @@ impl Main {
 
     /// The status bar's caret readout for `project`'s open file.
     pub fn file_caret(&self, project: i64, cx: &App) -> Option<String> {
-        let ed = self.files.projects.get(&project)?.editor.as_ref()?;
+        let ed = self.files.projects.get(&project)?.active_editor()?;
         let at = ed.state.read(cx).cursor_position();
         Some(caret_label(at.line, at.character))
     }
 }
 
 /// The open file in the editor: header (path, dirty marker, Save, a save
-/// error), the guard when another file waits, the editor, the status bar.
+/// error), the editor, the status bar.
 pub(super) fn render(
     main: &WeakEntity<Main>,
     project: i64,
@@ -525,35 +551,6 @@ pub(super) fn render(
         })
         .child(div().flex_1())
         .child(save);
-    let guard = ed.pending.as_ref().map(|_| {
-        let (discard, keep) = (main.clone(), main.clone());
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .child(
-                tagged("file-guard".to_string(), guard_message(&ed.path))
-                    .role(Role::Label)
-                    .text_color(danger)
-                    .child(guard_message(&ed.path)),
-            )
-            .child(
-                button("file-guard-discard", "discard and close".into())
-                    .text_color(danger)
-                    .on_click(move |_, window, cx| {
-                        discard
-                            .update(cx, |m, cx| m.answer_guard(project, true, window, cx))
-                            .ok();
-                    }),
-            )
-            .child(button("file-guard-keep", "keep editing".into()).on_click(
-                move |_, window, cx| {
-                    keep.update(cx, |m, cx| m.answer_guard(project, false, window, cx))
-                        .ok();
-                },
-            ))
-    });
     let (on_save, on_goto) = (main.clone(), main.clone());
     let (on_search, on_find, on_replace) = (main.clone(), main.clone(), main.clone());
     let find_bar = ed
@@ -674,8 +671,59 @@ pub(super) fn render(
                     .child(e),
             )
         })
-        .when_some(guard, |d, g| d.child(g))
         .child(editor)
         .child(status)
+        .into_any_element()
+}
+
+/// The guard over a dirty file whose last tab was asked to close: discard
+/// the draft and close, or keep editing.
+pub(super) fn render_guard(
+    main: &WeakEntity<Main>,
+    project: i64,
+    path: &str,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let (danger, border) = (theme.danger, theme.border);
+    let button = |id: &str, text: &str| {
+        tagged(id.to_string(), text.to_string())
+            .flex_none()
+            .px_2()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(border)
+            .cursor_pointer()
+            .hover(|s| s.bg(theme.list_active))
+            .child(text.to_string())
+    };
+    let (discard, keep) = (main.clone(), main.clone());
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_2()
+        .pl_2()
+        .child(
+            tagged("file-guard".to_string(), guard_message(path))
+                .role(Role::Label)
+                .text_color(danger)
+                .child(guard_message(path)),
+        )
+        .child(
+            button("file-guard-discard", "discard and close")
+                .text_color(danger)
+                .on_click(move |_, window, cx| {
+                    discard
+                        .update(cx, |m, cx| m.answer_guard(project, true, window, cx))
+                        .ok();
+                }),
+        )
+        .child(
+            button("file-guard-keep", "keep editing").on_click(move |_, window, cx| {
+                keep.update(cx, |m, cx| m.answer_guard(project, false, window, cx))
+                    .ok();
+            }),
+        )
         .into_any_element()
 }

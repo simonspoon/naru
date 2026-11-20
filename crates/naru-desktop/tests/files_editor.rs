@@ -1,8 +1,8 @@
 //! Headless (GPUI TestPlatform) checks of the Files tab's code editor (task
 //! 2920): an editable file opens in the editor, typing marks it dirty, Cmd-S
 //! writes it through `core::files::write_file` and clears the marker, Ctrl-G
-//! moves the caret and the status bar follows, the guard before another file
-//! replaces unsaved work, the wrap setting, read-only files staying out of the
+//! moves the caret and the status bar follows, the guard before a dirty tab
+//! closes (task 2922), the wrap setting, read-only files staying out of the
 //! editor, and the ported rules (`editorLanguage.ts`, `wordWrap.ts`,
 //! `editorStatus.ts`, `goToLine.ts`, `fileDirty.ts`).
 
@@ -242,7 +242,7 @@ fn ctrl_g_moves_the_caret_and_the_status_bar_follows(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn another_file_over_unsaved_work_asks_first(cx: &mut TestAppContext) {
+fn closing_a_dirty_tab_asks_first(cx: &mut TestAppContext) {
     let tmp = tempfile::tempdir().unwrap();
     let (db, folder) = (tmp.path().join("naru.db"), tmp.path().join("proj"));
     fixture(&folder);
@@ -258,8 +258,21 @@ fn another_file_over_unsaved_work_asks_first(cx: &mut TestAppContext) {
     shell.type_text(cx, "draft ");
     shell.wait(cx, "dirty", |s, cx| s.dirty(cx));
 
+    // Another file just opens a tab beside it: no guard, the draft stays.
     shell.click(cx, "file-row-notes.txt");
+    shell.wait(cx, "notes.txt open", |s, cx| {
+        s.main
+            .read_with(cx, |m, _| m.files().selected(1) == Some("notes.txt"))
+            && s.find(cx, "file-tab-src/main.rs").is_some()
+    });
+    assert!(shell.find(cx, "file-guard").is_none());
+    shell.click(cx, "file-tab-src/main.rs");
+    shell.wait(cx, "main.rs back", |s, cx| s.dirty(cx));
+
+    // Closing the dirty tab asks first.
+    shell.click(cx, "file-tab-close-src/main.rs");
     shell.wait(cx, "the guard", |s, cx| s.find(cx, "file-guard").is_some());
+    assert!(shell.find(cx, "file-tab-src/main.rs").is_some());
     assert_eq!(
         shell
             .main
@@ -280,14 +293,20 @@ fn another_file_over_unsaved_work_asks_first(cx: &mut TestAppContext) {
         s.find(cx, "file-dirty").is_some()
     });
 
-    shell.click(cx, "file-row-notes.txt");
+    shell.click(cx, "file-tab-close-src/main.rs");
     shell.wait(cx, "the guard", |s, cx| s.find(cx, "file-guard").is_some());
     shell.click(cx, "file-guard-discard");
     shell.wait(cx, "notes.txt in the editor", |s, cx| {
         s.main
             .read_with(cx, |m, _| m.files().selected(1) == Some("notes.txt"))
             && s.main.read_with(cx, |m, _| m.file_editor(1).is_some())
+            && s.find(cx, "file-tab-src/main.rs").is_none()
     });
+    assert!(
+        !shell
+            .main
+            .read_with(cx, |m, _| m.files().has_doc(1, "src/main.rs"))
+    );
     assert!(!shell.dirty(cx), "a CRLF file opens clean");
     assert_eq!(
         shell.main.read_with(cx, |m, cx| m.editor_text(1, cx)),

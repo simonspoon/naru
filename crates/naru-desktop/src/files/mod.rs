@@ -17,24 +17,28 @@
 
 pub mod editor;
 pub mod find;
+pub mod panes;
+pub mod tabs;
 pub mod tree;
 
 use crate::panels::tagged;
 use crate::{Main, route};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Role, SharedString, StatefulInteractiveElement,
-    Styled, UniformListScrollHandle, WeakEntity, Window, canvas, div, px, uniform_list,
+    AnyElement, App, Bounds, Context, FocusHandle, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Role, SharedString,
+    StatefulInteractiveElement, Styled, UniformListScrollHandle, WeakEntity, Window, canvas, div,
+    px, uniform_list,
 };
 use gpui_component::ActiveTheme;
 use naru::core::files::{read_file, tree_level};
 use naru::core::{FileContentView, Project};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
+use tabs::{TabRect, TabsState};
 use tree::{Level, Row};
 
 /// The route suffix of this tab.
@@ -75,7 +79,6 @@ enum Root {
 /// The open file.
 #[derive(Clone)]
 enum View {
-    None,
     Loading,
     Failed(String),
     Text {
@@ -84,35 +87,109 @@ enum View {
     },
 }
 
+/// One open file (a path in some pane's strip): what was read of it, its
+/// editor when it is editable (task 2920) and its read-only scroll. Kept per
+/// path, so the same file open in both panes is one document.
+struct Doc {
+    view: View,
+    editor: Option<editor::OpenEditor>,
+    scroll: UniformListScrollHandle,
+    /// The scroll of the read-only copy in the unfocused pane (its own, so
+    /// two lists never share one handle).
+    alt_scroll: UniformListScrollHandle,
+    /// The editor's text as display lines for that mirror, with the editor's
+    /// edit counter it was built at; rebuilt only when the counter moves.
+    mirror: RefCell<Option<(u64, Arc<Vec<SharedString>>)>>,
+}
+
+impl Doc {
+    fn loading() -> Self {
+        Doc {
+            view: View::Loading,
+            editor: None,
+            scroll: UniformListScrollHandle::new(),
+            alt_scroll: UniformListScrollHandle::new(),
+            mirror: RefCell::new(None),
+        }
+    }
+}
+
 /// What one project's Files tab holds.
 struct ProjectFiles {
     root: Root,
     /// Listings by directory path relative to the root (`""` is the root).
     levels: HashMap<String, Level>,
     expanded: BTreeSet<String>,
-    selected: Option<String>,
-    view: View,
-    /// The open file in the editor, when it is editable (task 2920).
-    editor: Option<editor::OpenEditor>,
+    /// The open tabs and the split (task 2922); kept in the layout file.
+    tabs: TabsState,
+    /// A document per `tabs::open_paths`; closing a path's last tab drops it.
+    docs: HashMap<String, Doc>,
+    /// Closing would lose a dirty file's draft: the guard is up for it.
+    guard: Option<panes::Guard>,
+    /// Whether a restored split has been checked against the room (the room
+    /// is unknown until the screen has been painted).
+    folded: bool,
+    /// The tab context menu, while open.
+    menu: Option<panes::TabMenu>,
     /// Bumped by every refresh; an answer for an earlier one is dropped.
     refresh: u64,
     tree_scroll: UniformListScrollHandle,
-    view_scroll: UniformListScrollHandle,
 }
 
 impl ProjectFiles {
     fn new() -> Self {
+        Self::restored(tabs::empty())
+    }
+
+    /// A tab with `tabs` open (read from the layout), every file still to be
+    /// read.
+    fn restored(tabs: TabsState) -> Self {
+        let docs = tabs::open_paths(&tabs)
+            .into_iter()
+            .map(|path| (path, Doc::loading()))
+            .collect();
         ProjectFiles {
             root: Root::Loading,
             levels: HashMap::new(),
             expanded: BTreeSet::new(),
-            selected: None,
-            view: View::None,
-            editor: None,
+            tabs,
+            docs,
+            guard: None,
+            folded: false,
+            menu: None,
             refresh: 0,
             tree_scroll: UniformListScrollHandle::new(),
-            view_scroll: UniformListScrollHandle::new(),
         }
+    }
+
+    /// The focused pane's active path.
+    fn active_path(&self) -> Option<&str> {
+        tabs::pane_of(&self.tabs, self.tabs.focused)?
+            .active
+            .as_deref()
+    }
+
+    /// The focused pane's active document.
+    fn active_doc(&self) -> Option<&Doc> {
+        self.docs.get(self.active_path()?)
+    }
+
+    /// The focused pane's active file's editor, when it is in one.
+    fn active_editor(&self) -> Option<&editor::OpenEditor> {
+        self.active_doc()?.editor.as_ref()
+    }
+
+    fn active_editor_mut(&mut self) -> Option<&mut editor::OpenEditor> {
+        let path = self.active_path()?.to_string();
+        self.docs.get_mut(&path)?.editor.as_mut()
+    }
+
+    /// Whether `path` has unsaved edits.
+    fn is_dirty(&self, path: &str) -> bool {
+        self.docs
+            .get(path)
+            .and_then(|d| d.editor.as_ref())
+            .is_some_and(|ed| ed.dirty)
     }
 }
 
@@ -128,6 +205,17 @@ pub struct Files {
     /// The Files screen's own width as last painted (0 until the first
     /// paint): the tree may take all of it but the view's room.
     room: Rc<Cell<f32>>,
+    /// The Files screen's bounds as last painted (the tab menu's frame).
+    area: Rc<Cell<Bounds<Pixels>>>,
+    /// The panes' area as last painted (the divider's frame).
+    content: Rc<Cell<Bounds<Pixels>>>,
+    /// Each strip's tabs as last painted, left to right (drop targets);
+    /// indexed by [`panes::side_index`].
+    rects: [Rc<RefCell<Vec<TabRect>>>; 2],
+    /// Whether the panes' divider is being dragged.
+    split_drag: bool,
+    /// What the Files keys (Cmd-W, Ctrl-Tab) dispatch from.
+    focus: Option<FocusHandle>,
 }
 
 impl Files {
@@ -148,14 +236,27 @@ impl Files {
         }
     }
 
-    /// The file open in `project`'s tab, as its path under the root.
+    /// The file open in `project`'s tab (the focused pane's active one), as
+    /// its path under the root.
     pub fn selected(&self, project: i64) -> Option<&str> {
-        self.projects.get(&project)?.selected.as_deref()
+        self.projects.get(&project)?.active_path()
+    }
+
+    /// `project`'s open tabs and split.
+    pub fn tabs(&self, project: i64) -> Option<&TabsState> {
+        Some(&self.projects.get(&project)?.tabs)
+    }
+
+    /// Whether `path` of `project` has a document (an open tab) now.
+    pub fn has_doc(&self, project: i64, path: &str) -> bool {
+        self.projects
+            .get(&project)
+            .is_some_and(|p| p.docs.contains_key(path))
     }
 
     /// The text shown for `project`'s open file, once it has been read.
     pub fn open_text(&self, project: i64) -> Option<String> {
-        match &self.projects.get(&project)?.view {
+        match &self.projects.get(&project)?.active_doc()?.view {
             View::Text { lines, .. } => Some(
                 lines
                     .iter()
@@ -170,7 +271,7 @@ impl Files {
     /// The notice shown with `project`'s open file (binary, too large, not
     /// UTF-8, or a failed read).
     pub fn open_notice(&self, project: i64) -> Option<String> {
-        match &self.projects.get(&project)?.view {
+        match &self.projects.get(&project)?.active_doc()?.view {
             View::Text { view, .. } => tree::notice(view),
             View::Failed(e) => Some(e.clone()),
             _ => None,
@@ -188,15 +289,16 @@ impl Files {
 /// What a refresh reads, taken from the state when it starts.
 struct Plan {
     expanded: Vec<String>,
-    selected: Option<String>,
+    /// Every open file.
+    opened: Vec<String>,
 }
 
 /// What a refresh found.
 struct Fetched {
     root: Root,
     levels: Vec<(String, Level)>,
-    /// The open file's view; `None` when nothing was open.
-    view: Option<View>,
+    /// Each open file's view.
+    views: Vec<(String, View)>,
 }
 
 fn level_of(root: &str, dir: &str) -> Level {
@@ -222,12 +324,12 @@ fn view_of(root: &str, path: &str) -> View {
     }
 }
 
-/// Reads the root, every expanded directory and the open file of a tab.
+/// Reads the root, every expanded directory and every open file of a tab.
 fn fetch(project: Result<Project, String>, plan: Plan) -> Fetched {
     let none = |root| Fetched {
         root,
         levels: Vec::new(),
-        view: None,
+        views: Vec::new(),
     };
     let project = match project {
         Ok(p) => p,
@@ -245,11 +347,18 @@ fn fetch(project: Result<Project, String>, plan: Plan) -> Fetched {
             .iter()
             .map(|dir| (dir.clone(), level_of(&path, dir))),
     );
-    let view = plan.selected.as_deref().map(|file| view_of(&path, file));
+    let views = plan
+        .opened
+        .into_iter()
+        .map(|file| {
+            let view = view_of(&path, &file);
+            (file, view)
+        })
+        .collect();
     Fetched {
         root: Root::Live(path),
         levels,
-        view,
+        views,
     }
 }
 
@@ -279,11 +388,20 @@ impl Main {
             let stored = self.layout.panels.get(WIDTH_KEY);
             self.files.width = Some(tree::stored_tree_width(stored));
         }
+        if self.files.focus.is_none() {
+            self.files.focus = Some(cx.focus_handle());
+        }
+        if !self.files.projects.contains_key(&project) {
+            let tabs = tabs::load_open_files(&self.layout.panels, project, false);
+            self.files
+                .projects
+                .insert(project, ProjectFiles::restored(tabs));
+        }
         let p = self
             .files
             .projects
-            .entry(project)
-            .or_insert_with(ProjectFiles::new);
+            .get_mut(&project)
+            .expect("inserted above");
         p.refresh += 1;
         let generation = p.refresh;
         let read = self.data.call(move |store| store.get_project(project));
@@ -294,13 +412,12 @@ impl Main {
                 .update(cx, |this, _| {
                     this.files.projects.get(&project).map(|p| Plan {
                         expanded: p.expanded.iter().cloned().collect(),
-                        selected: p.selected.clone(),
+                        opened: p.docs.keys().cloned().collect(),
                     })
                 })
                 .ok()
                 .flatten();
             let Some(plan) = plan else { return };
-            let asked = plan.selected.clone();
             let found = executor.spawn(async move { fetch(read, plan) }).await;
             this.update_in(cx, |this, window, cx| {
                 let Some(p) = this.files.projects.get_mut(&project) else {
@@ -311,21 +428,30 @@ impl Main {
                 }
                 // The project moved to another folder: what the state holds
                 // belongs to the old one.
-                if let (Root::Live(old), Root::Live(new)) = (&p.root, &found.root)
-                    && old != new
-                {
+                let moved = matches!((&p.root, &found.root),
+                    (Root::Live(old), Root::Live(new)) if old != new);
+                if moved {
                     *p = ProjectFiles::new();
+                    this.persist_tabs(project);
                 }
+                let Some(p) = this.files.projects.get_mut(&project) else {
+                    return;
+                };
                 p.root = found.root;
                 for (dir, level) in found.levels {
                     p.levels.insert(dir, level);
                 }
-                // Only the file still open takes the answer.
-                if let Some(view) = found.view
-                    && let Some(path) = asked
-                    && p.selected.as_ref() == Some(&path)
-                {
-                    this.show_view(project, &path, view, window, cx);
+                this.fold_restored(project);
+                // Only the files still open take their answers.
+                for (path, view) in found.views {
+                    if this
+                        .files
+                        .projects
+                        .get(&project)
+                        .is_some_and(|p| p.docs.contains_key(&path))
+                    {
+                        this.show_view(project, &path, view, window, cx);
+                    }
                 }
                 cx.notify();
             })
@@ -369,30 +495,15 @@ impl Main {
         cx.notify();
     }
 
-    /// Opens file `path` of `project` in the view.
-    fn select_file(&mut self, project: i64, path: String, window: &Window, cx: &mut Context<Self>) {
-        let Some(p) = self.files.projects.get_mut(&project) else {
+    /// Reads the file of an open tab that has no read yet (a tab just
+    /// opened); a tab whose root is still loading waits for the refresh.
+    fn read_doc(&mut self, project: i64, path: String, window: &Window, cx: &mut Context<Self>) {
+        let Some(p) = self.files.projects.get(&project) else {
             return;
         };
         let Root::Live(root) = p.root.clone() else {
             return;
         };
-        if let Some(ed) = p.editor.as_mut() {
-            // The file is already in the editor: nothing to read.
-            if ed.path == path {
-                return;
-            }
-            // Unsaved work is never replaced without asking.
-            if ed.dirty {
-                ed.pending = Some(path);
-                cx.notify();
-                return;
-            }
-        }
-        p.editor = None;
-        p.selected = Some(path.clone());
-        p.view = View::Loading;
-        p.view_scroll = UniformListScrollHandle::new();
         let read = cx.background_executor().spawn({
             let (root, path) = (root.clone(), path.clone());
             async move { view_of(&root, &path) }
@@ -402,7 +513,7 @@ impl Main {
             this.update_in(cx, |this, window, cx| {
                 if let Some(p) = this.files.projects.get(&project)
                     && p.root == Root::Live(root)
-                    && p.selected.as_deref() == Some(path.as_str())
+                    && p.docs.contains_key(&path)
                 {
                     this.show_view(project, &path, view, window, cx);
                     cx.notify();
@@ -411,7 +522,6 @@ impl Main {
             .ok();
         })
         .detach();
-        cx.notify();
     }
 
     /// Takes a read of `project`'s open file `path`: an editable file with no
@@ -425,19 +535,27 @@ impl Main {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(p) = self.files.projects.get_mut(&project) else {
+        let Some(doc) = self
+            .files
+            .projects
+            .get_mut(&project)
+            .and_then(|p| p.docs.get_mut(path))
+        else {
             return;
         };
-        if p.editor.as_ref().is_none_or(|ed| ed.path != path) {
-            p.editor = None;
-            if let View::Text { view: v, .. } = &view
-                && editor::editable(v)
-            {
-                self.open_editor(project, path.to_string(), v, window, cx);
-            }
+        if doc.editor.is_none()
+            && let View::Text { view: v, .. } = &view
+            && editor::editable(v)
+        {
+            self.open_editor(project, path.to_string(), v, window, cx);
         }
-        if let Some(p) = self.files.projects.get_mut(&project) {
-            p.view = view;
+        if let Some(doc) = self
+            .files
+            .projects
+            .get_mut(&project)
+            .and_then(|p| p.docs.get_mut(path))
+        {
+            doc.view = view;
         }
     }
 
@@ -530,13 +648,15 @@ fn tree_row(
                 .when(on, |d| d.bg(hot))
                 .hover(move |s| s.bg(hot))
                 .child(format!("{glyph}{name}"))
-                .on_click(move |_, window, cx| {
+                .on_click(move |e, window, cx| {
                     let path = path.clone();
+                    // Cmd- or Alt-click opens the file beside the focused pane.
+                    let beside = e.modifiers().platform || e.modifiers().alt;
                     main.update(cx, |m, cx| {
                         if is_dir {
                             m.toggle_dir(project, path, window, cx)
                         } else {
-                            m.select_file(project, path, window, cx)
+                            m.open_tab(project, path, beside, window, cx)
                         }
                     })
                     .ok();
@@ -609,7 +729,7 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
             ..
         })
     );
-    let selected = p.selected.clone();
+    let selected = p.active_path().map(String::from);
     let list = {
         let (main, rows, selected) = (main.clone(), rows.clone(), selected.clone());
         uniform_list("files-tree-rows", rows.len(), move |range, _, cx| {
@@ -651,33 +771,41 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
             down.update(cx, |m, cx| m.tree_edge_down(x, clicks, cx))
                 .ok();
         });
-    let pane = match &p.editor {
-        Some(ed) => {
-            let wrap = editor::stored_wrap(state.layout.panels.get(WRAP_KEY));
-            editor::render(main, project, ed, wrap, cx)
-        }
-        None => view_pane(p, cx),
-    };
-    let room = state.files.room.clone();
+    let pane = panes::render(main, state, project, p, cx);
+    let (room, area) = (state.files.room.clone(), state.files.area.clone());
+    let menu = panes::menu(main, state, project, p, cx);
     Some(
-        screen()
+        panes::keyed(screen(), main, project, state.files.focus.as_ref())
             .on_mouse_move(move |e: &MouseMoveEvent, _, cx| {
                 if e.pressed_button != Some(MouseButton::Left) {
                     return;
                 }
                 let x = f32::from(e.position.x);
-                mv.update(cx, |m, cx| m.tree_edge_move(x, cx)).ok();
+                mv.update(cx, |m, cx| {
+                    m.tree_edge_move(x, cx);
+                    m.split_edge_move(x, cx);
+                })
+                .ok();
             })
             .on_mouse_up(MouseButton::Left, move |_: &MouseUpEvent, _, cx| {
-                up.update(cx, |m, cx| m.tree_edge_up(cx)).ok();
+                up.update(cx, |m, cx| {
+                    m.tree_edge_up(cx);
+                    m.split_edge_up(cx);
+                })
+                .ok();
             })
             .on_mouse_up_out(MouseButton::Left, move |_: &MouseUpEvent, _, cx| {
-                out.update(cx, |m, cx| m.tree_edge_up(cx)).ok();
+                out.update(cx, |m, cx| {
+                    m.tree_edge_up(cx);
+                    m.split_edge_up(cx);
+                })
+                .ok();
             })
             .relative()
             .child(
                 canvas(
                     move |bounds, window, _| {
+                        area.set(bounds);
                         let width = f32::from(bounds.size.width);
                         if (room.get() - width).abs() > 0.5 {
                             room.set(width);
@@ -692,15 +820,32 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
             .child(tree_col)
             .child(handle)
             .child(pane)
+            .children(menu)
             .into_any_element(),
     )
 }
 
-/// The right half: the open file's path, its notice and its text.
-fn view_pane(p: &ProjectFiles, cx: &App) -> AnyElement {
+/// A pane's file when it is not in an editor: its path, its notice and its
+/// text, read-only and monospace. `text` replaces the read's lines (the
+/// editor's current text); `alt` suffixes the ids, for a pane that mirrors a
+/// file the other one edits.
+fn view_pane(
+    path: &str,
+    doc: Option<&Doc>,
+    text: Option<Arc<Vec<SharedString>>>,
+    alt: bool,
+    cx: &App,
+) -> AnyElement {
     let theme = cx.theme();
     let (muted, danger, border) = (theme.muted_foreground, theme.danger, theme.border);
     let mono = theme.mono_font_family.clone();
+    let id = |base: &str| {
+        if alt {
+            format!("{base}-alt")
+        } else {
+            base.to_string()
+        }
+    };
     let pane = div()
         .flex_1()
         .min_w(px(0.))
@@ -709,60 +854,64 @@ fn view_pane(p: &ProjectFiles, cx: &App) -> AnyElement {
         .flex_col()
         .gap_1()
         .pl_2();
-    let Some(path) = p.selected.clone() else {
+    let head = tagged(id("file-view-path"), path.to_string())
+        .role(Role::Label)
+        .child(path.to_string());
+    let Some(doc) = doc else {
         return pane
-            .child(
-                tagged("file-view-empty".to_string(), tree::SELECT_A_FILE)
-                    .role(Role::Label)
-                    .text_color(muted)
-                    .child(tree::SELECT_A_FILE),
-            )
+            .child(head)
+            .child(div().text_color(muted).child("Loading…"))
             .into_any_element();
     };
-    let head = tagged("file-view-path".to_string(), path.clone())
-        .role(Role::Label)
-        .child(path);
-    match &p.view {
-        View::None | View::Loading => pane
+    match &doc.view {
+        View::Loading => pane
             .child(head)
             .child(div().text_color(muted).child("Loading…"))
             .into_any_element(),
         View::Failed(e) => pane
             .child(head)
             .child(
-                tagged("file-view-notice".to_string(), e.clone())
+                tagged(id("file-view-notice"), e.clone())
                     .role(Role::Label)
                     .text_color(danger)
                     .child(e.clone()),
             )
             .into_any_element(),
         View::Text { view, lines } => {
-            let lines = lines.clone();
+            let lines = match text {
+                Some(t) => t,
+                None => lines.clone(),
+            };
             let label = tree::head(&view.content, LABEL_CHARS);
-            let body = uniform_list("file-view-lines", lines.len(), move |range, _, _| {
-                range
-                    .map(|i| {
-                        div()
-                            .h(px(LINE_H))
-                            .flex_none()
-                            .whitespace_nowrap()
-                            .child(lines[i].clone())
-                    })
-                    .collect::<Vec<_>>()
-            })
+            let list_id = id("file-view-lines");
+            let body = uniform_list(
+                SharedString::from(list_id),
+                lines.len(),
+                move |range, _, _| {
+                    range
+                        .map(|i| {
+                            div()
+                                .h(px(LINE_H))
+                                .flex_none()
+                                .whitespace_nowrap()
+                                .child(lines[i].clone())
+                        })
+                        .collect::<Vec<_>>()
+                },
+            )
             .size_full()
-            .track_scroll(&p.view_scroll);
+            .track_scroll(if alt { &doc.alt_scroll } else { &doc.scroll });
             pane.child(head)
                 .when_some(tree::notice(view), |d, text| {
                     d.child(
-                        tagged("file-view-notice".to_string(), text.clone())
+                        tagged(id("file-view-notice"), text.clone())
                             .role(Role::Label)
                             .text_color(muted)
                             .child(text),
                     )
                 })
                 .child(
-                    tagged("file-view".to_string(), label)
+                    tagged(id("file-view"), label)
                         .role(Role::Group)
                         .flex_1()
                         .min_h(px(0.))

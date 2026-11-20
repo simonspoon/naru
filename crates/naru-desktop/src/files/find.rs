@@ -352,7 +352,7 @@ pub fn key_bindings() -> Vec<gpui::KeyBinding> {
 
 impl Main {
     fn find_bar(&mut self, project: i64) -> Option<(&Entity<EditorState>, &mut FindBar)> {
-        let ed = self.files.projects.get_mut(&project)?.editor.as_mut()?;
+        let ed = self.files.projects.get_mut(&project)?.active_editor_mut()?;
         Some((&ed.state, ed.find.as_mut()?))
     }
 
@@ -369,7 +369,7 @@ impl Main {
             .files
             .projects
             .get_mut(&project)
-            .and_then(|p| p.editor.as_mut())
+            .and_then(|p| p.active_editor_mut())
         else {
             return;
         };
@@ -625,8 +625,7 @@ impl Main {
             .files
             .projects
             .get(&project)?
-            .editor
-            .as_ref()?
+            .active_editor()?
             .find
             .as_ref()?;
         bar.open

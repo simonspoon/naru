@@ -22,6 +22,7 @@ scripts/desktop-ambient-live.sh   # loki check: the Ambient rows equal dev serve
 scripts/desktop-artifacts-live.sh # loki check of the project Artifacts tab (see Artifacts below)
 scripts/desktop-files-tree-live.sh # loki check: the project Files tab's tree rows equal tree_level, expand works, a file's first line shows (see Files below)
 scripts/desktop-files-editor-live.sh # loki check: the Files editor types, marks dirty, Cmd-S writes the file and clears it, Ctrl-G 3 reads 3:1 (see Files below)
+scripts/desktop-files-tabs-live.sh   # loki check: three files make three tabs, a close leaves two, Split makes files-pane-right, the tabs survive a tab switch (see Files below)
 scripts/desktop-files-find-live.sh   # loki check: Cmd-F ZEBRA reads 1 of 3, Replace all with OKAPI and Cmd-S leave 0 ZEBRA and 3 OKAPI on disk (see Files below)
 scripts/desktop-settings-live.sh  # loki check: the project Settings tab's writes reach `naru project show` (see Project settings below)
 scripts/desktop-prefs-live.sh     # loki check: the global Settings tabs and their writes reach the dev config and db (see Settings below)
@@ -1339,7 +1340,9 @@ screen, and `nav-terminal` between `nav-inbox` and `nav-kb` opening
 is `FilesView.tsx`) is the project's folder (`local_path`) as a tree on the left
 and the open file on the right, in the code editor when it is editable
 (`files/editor.rs`, task 2920) with find and replace (`files/find.rs`, task
-2921). No tabs, previews, project search or file operations yet.
+2921) and open files as tabs over one level of split (`files/tabs.rs`,
+`files/panes.rs`, task 2922). No previews, project search or file operations
+yet.
 
 - **Reads** are the core functions behind the web's routes, run on the
   background executor (never the UI thread; the project's `local_path` comes
@@ -1382,9 +1385,9 @@ and the open file on the right, in the code editor when it is editable
   meanwhile; a refusal is shown in `file-save-error` and the draft stays.
   **Dirty** is the text differing from the baseline (`fileDirty.ts`): `file-dirty`
   shows `● unsaved changes` and `file-view-path`'s label gains ` — unsaved
-  changes`. Picking another file over unsaved work raises the guard (`a.rs has
-  unsaved changes.`, `discard and close` / `keep editing`); the draft survives a
-  tab switch or a trip to another project (not a relaunch), and a refresh never
+  changes`. Closing a dirty file's last tab raises the guard (`a.rs has
+  unsaved changes.`, `discard and close` / `keep editing`; opening another file
+  just opens a tab); the draft survives a tab switch or a trip to another project (not a relaunch), and a refresh never
   reloads it. The **status bar** is the caret as `line:col` (1-based; a click or
   **Ctrl-G** opens the go-to-line prompt, `line` or `line:column` clamped into
   the file as `goToLine.ts` does, Enter jumps, Escape closes), the line count
@@ -1411,6 +1414,38 @@ and the open file on the right, in the code editor when it is editable
   toggles, and hands the caret back to the code. gpui-component's own search
   panel is off (`searchable(false)`: no whole-word or regex, counts `1/3`); its
   Cmd-Shift-F `Replace` is left unbound here for project search (9F6).
+- **Tabs and split** (task 2922; `files/tabs.rs` is `fileTabs.ts` and
+  `openFiles.ts`' storage rules ported one for one and unit tested, `files/panes.rs`
+  the host). A tree click opens the file as a tab in the focused pane (already
+  open there: it is activated; open only in the other pane: that pane is focused);
+  **Cmd- or Alt-click** opens it beside (`open_file_beside`: a new right pane
+  holding just that file, or the other pane of a split), and `files-split` copies
+  the active tab into a right pane (`files-unsplit` folds back onto the focused
+  pane). Each pane has a tab strip (file name, a `●` while dirty, a close ×);
+  clicking in a pane focuses it, **Cmd-W** closes the focused pane's active tab,
+  **Ctrl-Tab** / **Ctrl-Shift-Tab** step it (wrapping). Right-click a tab for
+  *Close*, *Close others*, *Close to the right*, *Close all* (an item with
+  nothing to close is disabled). A close, Close all/others/right or Unsplit that
+  would drop a dirty file's last tab raises the guard for the first such file
+  (the dirty tabs of a bulk close stay open meanwhile); *discard and close*
+  gives that draft up and runs the action again, so it may ask about the next. Drag a tab to reorder it, onto the other
+  strip to move it (`move_tab`), or, unsplit, onto the content area's right edge to
+  split with it. The divider (`files-split-resize`) drags the ratio (clamped
+  0.15 to 0.85, a double press resets it). There is one document per open path
+  (its read, its editor and draft, its scroll), dropped with the path's last
+  tab; a refresh reads every one again, an editor keeping its draft. One gpui
+  `Editor` renders a given editor, so the **focused pane** holds the editor and
+  the other pane a read-only mirror of the file's current text (focusing that
+  pane moves the editor there); a mirror's ids are suffixed `-alt`
+  (`file-view-alt`, `file-view-path-alt`, ...). Each project's tabs, split and
+  ratio are kept machine-locally in `Layout::panels["files-open-files"]` (a
+  project-id to state map, sanitised on read as `openFiles.ts` does, an empty
+  state deleting its entry) and restored when the project's Files state is
+  first made. Not the web's: the split (button, drop edge, Cmd-click) is offered
+  whenever each pane would have at least 180 points (the web's gate is its
+  narrow tier); a restored split the screen has no room for is folded after the
+  first paint, in memory only; and the rename/delete re-pointing of tabs (`rename_subtree`, `close_subtree`
+  are ported but nothing renames or deletes files here yet).
 - **Not ported** (editor): a guard on quitting the app with unsaved edits (the
   web's `beforeunload`); highlighting for the tags gpui-component ships no
   grammar for (xml, scss, less, objective-c, dart, perl, r, haskell,
@@ -1424,6 +1459,10 @@ and the open file on the right, in the code editor when it is editable
 | `file-row-<path>` | A tree row, dir or file, `<path>` relative to the root; label = the name, ` (selected)` on the open file |
 | `files-tree-note-<dir>` | A muted line under a directory (empty, loading, failed, capped) |
 | `files-tree-resize` | The drag handle |
+| `files-pane-left`, `files-pane-right` | The panes (the right only while split); `files-strip-left` / `files-strip-right` their tab strips |
+| `file-tab-<path>`, `file-tab-right-<path>` | A tab in the left / right strip; label = the path; `file-tab-close-<path>` / `file-tab-close-right-<path>` its close × |
+| `files-split`, `files-unsplit`, `files-split-resize`, `files-split-drop` | The split button (`files-unsplit` while split), the divider, the right-edge drop zone (only during a tab drag) |
+| `file-tab-menu` | The tab menu: `file-tab-menu-close`, `-others`, `-right`, `-all`; `file-tab-menu-backdrop` dismisses it |
 | `file-view-empty` | `Select a file to see its content.` |
 | `file-view-path` | The open file's path |
 | `file-view-notice` | The binary / too large / not UTF-8 line, or a failed read |
@@ -1449,6 +1488,16 @@ out of the editor, and the ported language, wrap, status and go-to-line rules.
 opens a fixture `.rs` in a throwaway project, types a marker line, sees
 `file-dirty`, presses Cmd-S, finds the marker on disk within 2 s with the marker
 cleared, and Ctrl-G 3 puts `file-status-caret` at `3:1`.
+`tests/files_tabs.rs` has one test per case of `fileTabs.test.ts` (59) and
+`openFiles.test.ts` (13) over the ported rules, then headless checks: three
+files make three tabs and a close leaves two (and the layout file holds them),
+Cmd-click opens beside in a right pane, the split button, the tabs and split
+surviving a trip to the Board tab, a restore from a seeded layout, Cmd-W and
+Ctrl-Tab, and the tab menu's Close others with a disabled item.
+`scripts/desktop-files-tabs-live.sh` (macOS, loki, jq; the running dev app)
+opens three files (three `file-tab-*`), closes one (two), splits
+(`files-pane-right` holds the file) and checks the tabs survive a tab switch;
+loki cannot Cmd-click, so open-beside is the headless test's.
 `tests/files_find.rs` checks Cmd-F's count, the toggles, Enter / Shift-Enter
 stepping and wrapping, regex and an invalid pattern, Escape, Replace then
 Replace all and Cmd-S writing the file, and the ported `fileFind.ts` rules.
