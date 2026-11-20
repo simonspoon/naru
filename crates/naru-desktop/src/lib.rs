@@ -501,9 +501,16 @@ impl Main {
             window.appearance(),
             WindowAppearance::Dark | WindowAppearance::VibrantDark
         );
+        // The theme editor's unsaved draft stands in for the active custom
+        // theme it was opened on (prefs/appearance.rs).
+        let preview = self
+            .prefs
+            .appearance()
+            .preview()
+            .filter(|p| self.theme_setting.as_deref() == Some(p.id.as_str()));
         let theme = theme::resolve(
             self.theme_setting.as_deref(),
-            self.theme_custom.as_ref(),
+            preview.or(self.theme_custom.as_ref()),
             system_dark,
         );
         if self.applied.as_ref() != Some(&theme) {

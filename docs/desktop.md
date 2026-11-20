@@ -1135,10 +1135,22 @@ no tab.
   refuses (debug build) a `NARU_CONFIG_FILE` in a real data location, and
   `guard::check_serve` refuses port 7777, on every config call and every serve
   call (headless tests skip the startup guard).
+- **Theme editor** (task 2949): each colour box has a gpui-component colour
+  picker beside it (`prefs-theme-pick-<key>`, synced both ways). A change that
+  leaves all nine boxes complete colours is derived by core
+  (`Theme::from_slots`, i.e. `theme::preview`) and applied to the window at
+  once, contrast warnings included, with nothing written; a box mid-edit keeps
+  the last preview. `prefs-theme-cancel` puts the boxes back to the stored theme
+  and drops the preview; `prefs-theme-save` stores it (`theme::update`) and the
+  window keeps it. Unlike the web, which stores each change 400 ms after it,
+  nothing is stored before Save. The theme picker draws each theme as the web's
+  `.theme-option` card (swatch above the name, Duplicate under it).
+  `tests/prefs_appearance.rs` and `scripts/desktop-theme-editor-live.sh` check
+  preview before Save, Cancel and Save.
 - **Not ported**: the Gestures tab; the chord recorder (chords are typed as
   space-separated text); pricing tier editing (a row's tiers are kept through a
-  save and dropped only when it is cleared); mark previews, skin export, colour
-  pickers and live theme preview (hex text, applied on save); Test my wake word,
+  save and dropped only when it is cleared); mark previews and skin export;
+  Test my wake word,
   voice clip recording and playback, rename, moving "me" and copying a
   pre-instance person; speech sample playback, voice add/export/import/clone,
   the voice design panel, the engine status line; the header's Restart (it is in
@@ -1150,7 +1162,7 @@ no tab.
 | `prefs-hooks`, `prefs-hook-<action>[-default\|-reset\|-error]`, `prefs-hook-prompts` | Hooks rows and the prompt placeholder list |
 | `prefs-watchers`, `prefs-watchers-queue[-error]` | Watchers (queue concurrency) |
 | `prefs-keys`, `prefs-key-<action>[-chords\|-reset\|-error]`, `prefs-keys-reset-all` | Keyboard |
-| `prefs-appearance`, `prefs-theme-system`, `prefs-theme-<id>[-copy]`, `prefs-theme-delete`, `prefs-theme-name`, `prefs-theme-slot-<key>`, `prefs-theme-save`, `prefs-skin-<id>[-delete]`, `prefs-skin-import`, `prefs-nav-mark` | Appearance |
+| `prefs-appearance`, `prefs-theme-system`, `prefs-theme-<id>[-copy]`, `prefs-theme-delete`, `prefs-theme-name`, `prefs-theme-slot-<key>`, `prefs-theme-pick-<key>` (headless only; the picker has no AX id), `prefs-theme-save`, `prefs-theme-cancel`, `prefs-skin-<id>[-delete]`, `prefs-skin-import`, `prefs-nav-mark` | Appearance |
 | `prefs-live`, `prefs-speech`, `prefs-audio`, `prefs-audio-test`, `prefs-listen` | Voice config forms; a field is `<form>-<field>`, a choice `<form>-<field>-choice-<value>` |
 | `prefs-wake`, `prefs-wake-on`, `prefs-wake-<i>[-primary\|-remove]`, `prefs-wake-entry`, `prefs-wake-add` | Wake words |
 | `prefs-people`, `prefs-people-name`, `prefs-people-owner`, `prefs-people-add`, `prefs-person-<id>[-delete]`, `prefs-clip-<id>-<clip>-delete`, `prefs-guard` | People library and voice guard |

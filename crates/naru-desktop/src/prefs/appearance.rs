@@ -17,23 +17,38 @@
 //!   `Store::create_mark_skin` for an import, the nav mark `save_appearance` with
 //!   `nav-mark` (`off` stored, on removes the key).
 //!
+//! The editor previews live: a change to a colour box or to its picker (a
+//! gpui-component `ColorPicker` beside each box) that leaves all nine boxes
+//! complete colours is derived by `Theme::from_slots` (core's `theme::preview`)
+//! and applied to the window at once, with nothing written; while a box is not
+//! a colour the last preview stays. Cancel puts the boxes back to the stored
+//! theme and drops the preview; Save writes the change and the preview becomes
+//! the theme the shell holds until its re-read. Picking or deleting a theme
+//! drops the preview. Unlike the web (which stores each change 400 ms after
+//! it) nothing is stored before Save.
+//!
+//! The theme picker draws each theme as the web's `.theme-option` card: a
+//! `--surface` card with a `--ring` line (`--ring-focus` and `--surface-raised`
+//! when selected) holding the `.theme-swatch` strip and the name, Duplicate
+//! below it.
+//!
 //! The pure parts are `theme.ts`'s `parseSetting`, `normalizeHex`, `SLOT_ROWS`,
 //! `warningText` and `themeSwatch`, and `markSkinCustom.ts`'s `importName`.
 //!
-//! **Not ported**: the mark previews (web canvases and sandboxed iframes), the
-//! skin export (a browser download), and the editor's live preview while typing
-//! (the colours apply when saved, not per keystroke), and its colour pickers
-//! (hex text only).
+//! **Not ported**: the mark previews (web canvases and sandboxed iframes) and
+//! the skin export (a browser download).
 
 use super::{button, core_err, error_label, heading, label, line_input, muted, switch};
 use crate::Main;
+use crate::theme::{palette, tokens};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement,
-    PathPromptOptions, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div,
-    px,
+    AnyElement, App, AppContext as _, BoxShadow, Context, Entity, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement, PathPromptOptions, Rgba, StatefulInteractiveElement, Styled,
+    Subscription, WeakEntity, Window, div, px,
 };
 use gpui_component::ActiveTheme;
+use gpui_component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::theme::try_parse_color;
 use naru::core::config;
@@ -214,6 +229,39 @@ pub fn editor_patch(
     Ok(((name != theme.name).then(|| name.to_string()), patch))
 }
 
+/// The live preview of what the editor's boxes hold: `None` while a box is not
+/// a complete colour (the last preview stays), `Some(None)` when they hold the
+/// theme's own colours (no preview), else the theme with the typed slots,
+/// derived by core.
+pub fn editor_preview(
+    theme: &Theme,
+    texts: &HashMap<&'static str, String>,
+) -> Option<Option<Theme>> {
+    let slots = typed_slots(texts)?;
+    if slots == theme.slots {
+        return Some(None);
+    }
+    Some(
+        Theme::from_slots(
+            &theme.id,
+            &theme.name,
+            false,
+            &slots,
+            theme.created_at.clone(),
+            theme.updated_at.clone(),
+        )
+        .ok(),
+    )
+}
+
+/// A picked colour as the server's lowercase `#rrggbb` (alpha dropped),
+/// rounded per channel.
+pub fn hex_of(color: Hsla) -> String {
+    let c = Rgba::from(color);
+    let ch = |v: f32| (v.clamp(0., 1.) * 255.).round() as u8;
+    format!("#{:02x}{:02x}{:02x}", ch(c.r), ch(c.g), ch(c.b))
+}
+
 /// True when a patch changes no slot.
 pub fn patch_is_empty(p: &CustomThemeSlotsPatch) -> bool {
     [
@@ -306,6 +354,8 @@ struct Editor {
     id: String,
     name: Entity<InputState>,
     slots: Vec<(&'static str, Entity<InputState>)>,
+    /// The colour picker beside each box, in `slots`' order.
+    pickers: Vec<Entity<ColorPickerState>>,
     _subs: Vec<Subscription>,
 }
 
@@ -316,6 +366,20 @@ impl Editor {
             .map(|(k, i)| (*k, i.read(cx).value().to_string()))
             .collect()
     }
+
+    /// Puts the name, every box and every picker back to `theme`, emitting
+    /// no change event.
+    fn reset(&self, theme: &Theme, window: &mut Window, cx: &mut App) {
+        self.name
+            .update(cx, |i, cx| i.set_value(theme.name.clone(), window, cx));
+        for ((k, i), p) in self.slots.iter().zip(&self.pickers) {
+            let v = slot_of(&theme.slots, k).to_string();
+            if let Ok(c) = try_parse_color(&v) {
+                p.update(cx, |p, cx| p.set_value(c, window, cx));
+            }
+            i.update(cx, |i, cx| i.set_value(v, window, cx));
+        }
+    }
 }
 
 /// The Appearance tab's state.
@@ -324,6 +388,11 @@ pub struct Appearance {
     seq: u64,
     loaded: Option<Result<View, String>>,
     editor: Option<Editor>,
+    /// The editor's draft as a theme, applied to the window in place of the
+    /// stored one; never written.
+    preview: Option<Theme>,
+    /// The theme as the editor's Save in flight will store it.
+    saving: Option<Theme>,
     busy: bool,
     error: Option<(Part, String)>,
 }
@@ -341,6 +410,10 @@ impl Appearance {
     pub fn busy(&self) -> bool {
         self.busy
     }
+    /// The editor's live preview, while it differs from the stored theme.
+    pub fn preview(&self) -> Option<&Theme> {
+        self.preview.as_ref()
+    }
     pub fn error(&self) -> Option<(Part, &str)> {
         self.error.as_ref().map(|(p, e)| (*p, e.as_str()))
     }
@@ -353,6 +426,12 @@ impl Appearance {
             .iter()
             .find(|(k, _)| *k == key)?;
         Some(i.read(cx).value().to_string())
+    }
+    /// The editor's colour picker for slot `key`.
+    pub fn picker(&self, key: &str) -> Option<Entity<ColorPickerState>> {
+        let e = self.editor.as_ref()?;
+        let at = e.slots.iter().position(|(k, _)| *k == key)?;
+        e.pickers.get(at).cloned()
     }
 }
 
@@ -403,18 +482,92 @@ impl Main {
                         if !same {
                             a.editor = Some(new_editor(&theme, window, cx));
                         } else if clean && let Some(e) = &a.editor {
-                            e.name
-                                .update(cx, |i, cx| i.set_value(theme.name.clone(), window, cx));
-                            for (k, i) in &e.slots {
-                                let v = slot_of(&theme.slots, k).to_string();
-                                i.update(cx, |i, cx| i.set_value(v, window, cx));
-                            }
+                            e.reset(&theme, window, cx);
+                        }
+                        // A draft survives a re-read only while it is unsaved.
+                        if !same || clean {
+                            a.preview = None;
                         }
                     }
                 }
+                if self.prefs.appearance.editor.is_none() {
+                    self.prefs.appearance.preview = None;
+                }
                 self.prefs.appearance.loaded = Some(Ok(view));
+                // A draft that survived follows the theme as now stored.
+                self.appearance_preview(window, cx);
+                self.apply_theme(window, cx);
             }
         }
+        cx.notify();
+    }
+
+    /// Re-derives the live preview from the editor's boxes and applies it.
+    fn appearance_preview(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let a = &mut self.prefs.appearance;
+        let Some(e) = &a.editor else {
+            return;
+        };
+        let Some(theme) = theme_of(&a.loaded, &e.id) else {
+            return;
+        };
+        if let Some(next) = editor_preview(theme, &e.texts(cx))
+            && a.preview != next
+        {
+            a.preview = next;
+            self.apply_theme(window, cx);
+        }
+    }
+
+    /// A box changed: its picker follows when it is a colour, then the preview.
+    fn appearance_box_changed(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(e) = &self.prefs.appearance.editor
+            && let (Some((_, i)), Some(p)) = (e.slots.get(index), e.pickers.get(index))
+            && let Some(c) =
+                normalize_hex(&i.read(cx).value()).and_then(|h| try_parse_color(&h).ok())
+        {
+            p.update(cx, |p, cx| p.set_value(c, window, cx));
+        }
+        self.appearance_preview(window, cx);
+        cx.notify();
+    }
+
+    /// A picker committed a colour: its box takes the hex, then the preview.
+    fn appearance_picked(
+        &mut self,
+        index: usize,
+        color: Hsla,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(e) = &self.prefs.appearance.editor
+            && let Some((_, i)) = e.slots.get(index)
+        {
+            let hex = hex_of(color);
+            i.update(cx, |i, cx| i.set_value(hex, window, cx));
+        }
+        self.appearance_preview(window, cx);
+        cx.notify();
+    }
+
+    /// Cancel: the boxes back to the stored theme, the preview dropped.
+    fn cancel_theme_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let a = &mut self.prefs.appearance;
+        if let Some(e) = &a.editor
+            && let Some(theme) = theme_of(&a.loaded, &e.id)
+        {
+            e.reset(theme, window, cx);
+        }
+        a.preview = None;
+        if a.error.as_ref().is_some_and(|(p, _)| *p == Part::Editor) {
+            a.error = None;
+        }
+        self.apply_theme(window, cx);
         cx.notify();
     }
 
@@ -438,8 +591,28 @@ impl Main {
             let done = write.await;
             this.update_in(cx, |this, window, cx| {
                 this.prefs.appearance.busy = false;
-                if let Err(e) = done {
-                    this.prefs.appearance.error = Some((part, e));
+                let saving = this.prefs.appearance.saving.take();
+                match done {
+                    Err(e) => this.prefs.appearance.error = Some((part, e)),
+                    // A saved draft is the stored theme now, here and in the
+                    // shell, before their re-reads land: the window does not
+                    // flick back, and the editor compares against it (so a
+                    // draft typed meanwhile stays a preview, and Cancel goes
+                    // back to what was saved).
+                    Ok(()) if part == Part::Editor => match saving {
+                        Some(saved) => {
+                            if let Some(Ok(v)) = &mut this.prefs.appearance.loaded
+                                && let Some(t) = v.themes.iter_mut().find(|t| t.id == saved.id)
+                            {
+                                *t = saved.clone();
+                            }
+                            this.theme_custom = Some(saved);
+                            this.appearance_preview(window, cx);
+                        }
+                        // A delete: its theme is gone with its draft.
+                        None => this.prefs.appearance.preview = None,
+                    },
+                    Ok(()) => {}
                 }
                 // Success or failure, show what the db and file hold: `reload`
                 // applies the theme and reloads this tab (the open one).
@@ -515,10 +688,22 @@ impl Main {
         match editor_patch(theme, &name, &editor.texts(cx)) {
             Err(e) => self.prefs.appearance.error = Some((Part::Editor, e)),
             Ok((new_name, patch)) => {
-                if new_name.is_none() && patch_is_empty(&patch) {
+                if a.busy || (new_name.is_none() && patch_is_empty(&patch)) {
                     return;
                 }
                 let id = theme.id.clone();
+                let saving = typed_slots(&editor.texts(cx)).and_then(|slots| {
+                    Theme::from_slots(
+                        &theme.id,
+                        new_name.as_deref().unwrap_or(&theme.name),
+                        false,
+                        &slots,
+                        theme.created_at.clone(),
+                        theme.updated_at.clone(),
+                    )
+                    .ok()
+                });
+                self.prefs.appearance.saving = saving;
                 self.appearance_op(
                     Part::Editor,
                     move |store| {
@@ -614,13 +799,40 @@ fn theme_of<'a>(loaded: &'a Option<Result<View, String>>, id: &str) -> Option<&'
 fn new_editor(theme: &Theme, window: &mut Window, cx: &mut Context<Main>) -> Editor {
     let name = cx.new(|cx| InputState::new(window, cx).default_value(theme.name.clone()));
     let mut subs = vec![cx.subscribe(&name, |_, _, _: &InputEvent, cx| cx.notify())];
+    let mut pickers = Vec::new();
     let slots = SLOT_ROWS
         .iter()
-        .map(|(key, _)| {
-            let i = cx.new(|cx| {
-                InputState::new(window, cx).default_value(slot_of(&theme.slots, key).to_string())
+        .enumerate()
+        .map(|(index, (key, _))| {
+            let hex = slot_of(&theme.slots, key).to_string();
+            let i = cx.new(|cx| InputState::new(window, cx).default_value(hex.clone()));
+            subs.push(
+                cx.subscribe_in(&i, window, move |this, _, e: &InputEvent, window, cx| {
+                    if matches!(e, InputEvent::Change) {
+                        this.appearance_box_changed(index, window, cx);
+                    } else {
+                        cx.notify();
+                    }
+                }),
+            );
+            let p = cx.new(|cx| {
+                let p = ColorPickerState::new(window, cx);
+                match try_parse_color(&hex) {
+                    Ok(c) => p.default_value(c),
+                    Err(_) => p,
+                }
             });
-            subs.push(cx.subscribe(&i, |_, _, _: &InputEvent, cx| cx.notify()));
+            subs.push(cx.subscribe_in(
+                &p,
+                window,
+                move |this, _, e: &ColorPickerEvent, window, cx| {
+                    let ColorPickerEvent::Change(Some(c)) = e else {
+                        return;
+                    };
+                    this.appearance_picked(index, *c, window, cx);
+                },
+            ));
+            pickers.push(p);
             (*key, i)
         })
         .collect();
@@ -628,6 +840,7 @@ fn new_editor(theme: &Theme, window: &mut Window, cx: &mut Context<Main>) -> Edi
         id: theme.id.clone(),
         name,
         slots,
+        pickers,
         _subs: subs,
     }
 }
@@ -658,17 +871,68 @@ pub fn render(main: &WeakEntity<Main>, prefs: &super::Prefs, cx: &App) -> AnyEle
             .filter(|(at, _)| *at == p)
             .map(|(_, e)| e.to_string())
     };
+    let p = palette(cx).clone();
+    // `.theme-swatch`: 7rem x 2.2rem, `--r-sm`, a 1px grey .4 ring, the
+    // themes' own literal colours side by side.
     let swatch = |colors: Vec<String>| {
         div()
             .flex()
-            .w(px(56.))
-            .h(px(14.))
-            .rounded(theme.radius)
+            .w(px(112.))
+            .h(px(35.2))
+            .rounded(tokens::RADIUS_SM)
             .overflow_hidden()
+            .border_1()
+            .border_color(gpui::rgba(0x8080_8066))
             .children(colors.into_iter().map(|c| {
                 let fill = try_parse_color(&c).unwrap_or(theme.muted);
                 div().flex_1().bg(fill)
             }))
+    };
+    // `.theme-option`: a column card, `.6rem` padding, `--r-md`, `--surface`
+    // with the `--ring` line; selected is `--surface-raised` with
+    // `--ring-focus` (its 1px line and 18px glow). The id and the label (with
+    // " (selected)") are the button's, as before.
+    let card = |id: String, name: &str, on: bool, colors: Vec<String>| {
+        let aria = if on {
+            format!("{name} (selected)")
+        } else {
+            name.to_string()
+        };
+        crate::panels::tagged(id, aria)
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(px(6.4))
+            .p(px(9.6))
+            .rounded(tokens::RADIUS_MD)
+            .border_1()
+            .map(|d| {
+                if busy {
+                    d.opacity(0.6)
+                } else {
+                    d.cursor_pointer()
+                }
+            })
+            .map(|d| {
+                if on {
+                    d.bg(p.surface_raised)
+                        .border_color(p.ring_focus)
+                        .shadow(vec![{
+                            let mut s = BoxShadow::new(px(0.), px(0.), p.ring_glow);
+                            s.blur_radius = px(18.);
+                            s
+                        }])
+                } else {
+                    d.bg(p.surface).border_color(p.ring)
+                }
+            })
+            .child(swatch(colors))
+            .child(
+                div()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(p.text_h)
+                    .child(name.to_string()),
+            )
     };
     let system = {
         let main = main.clone();
@@ -683,41 +947,37 @@ pub fn render(main: &WeakEntity<Main>, prefs: &super::Prefs, cx: &App) -> AnyEle
             .iter()
             .find(|t| t.id == "light")
             .map(|t| t.slots.bg.clone());
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(
-                button("prefs-theme-system".to_string(), "System", on, !busy, cx).on_click(
-                    move |_, window, cx| {
-                        main.update(cx, |m, cx| m.pick_theme("system".to_string(), window, cx))
-                            .ok();
-                    },
-                ),
-            )
-            .child(swatch(dark.into_iter().chain(light).collect()))
+        card(
+            "prefs-theme-system".to_string(),
+            "System",
+            on,
+            dark.into_iter().chain(light).collect(),
+        )
+        .on_click(move |_, window, cx| {
+            main.update(cx, |m, cx| m.pick_theme("system".to_string(), window, cx))
+                .ok();
+        })
     };
     let options = view.themes.iter().map(|t| {
         let (pick, copy) = (main.clone(), main.clone());
         let (a, b) = (t.id.clone(), t.id.clone());
+        // `.theme-option-wrap`: the card, Duplicate under it.
         div()
             .flex()
-            .items_center()
-            .gap_2()
+            .flex_col()
+            .gap(px(4.8))
             .child(
-                button(
+                card(
                     format!("prefs-theme-{}", t.id),
                     &t.name,
                     t.id == current,
-                    !busy,
-                    cx,
+                    theme_swatch(t).to_vec(),
                 )
                 .on_click(move |_, window, cx| {
                     let a = a.clone();
                     pick.update(cx, |m, cx| m.pick_theme(a, window, cx)).ok();
                 }),
             )
-            .child(swatch(theme_swatch(t).to_vec()))
             .child(
                 button(
                     format!("prefs-theme-{}-copy", t.id),
@@ -745,9 +1005,13 @@ pub fn render(main: &WeakEntity<Main>, prefs: &super::Prefs, cx: &App) -> AnyEle
                 Some(slots) => naru::core::theme::preview(&slots)
                     .map(|p| p.warnings)
                     .unwrap_or_default(),
-                None => active.warnings.clone(),
+                // A box mid-edit: the last preview's, else the stored theme's.
+                None => a
+                    .preview
+                    .as_ref()
+                    .map_or_else(|| active.warnings.clone(), |p| p.warnings.clone()),
             };
-            let (save, delete) = (main.clone(), main.clone());
+            let (save, delete, cancel) = (main.clone(), main.clone(), main.clone());
             let id = active.id.clone();
             Some(
                 div()
@@ -784,48 +1048,72 @@ pub fn render(main: &WeakEntity<Main>, prefs: &super::Prefs, cx: &App) -> AnyEle
                                 }),
                             ),
                     )
-                    .children(
-                        SLOT_ROWS
-                            .iter()
-                            .zip(&e.slots)
-                            .map(|((key, text), (_, input))| {
-                                let ok = normalize_hex(texts.get(key).map_or("", String::as_str))
-                                    .is_some();
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(div().w(px(120.)).child(*text))
-                                    .child(div().w(px(110.)).child(line_input(
-                                        &format!("prefs-theme-slot-{key}"),
-                                        &format!("{text} hex"),
-                                        input,
-                                    )))
-                                    .when(!ok, |d| {
-                                        d.child(error_label(
-                                            &format!("prefs-theme-slot-{key}-error"),
-                                            "not a #rgb or #rrggbb colour".to_string(),
-                                            cx,
-                                        ))
-                                    })
-                            }),
-                    )
+                    .children(SLOT_ROWS.iter().zip(e.slots.iter().zip(&e.pickers)).map(
+                        |((key, text), ((_, input), picker))| {
+                            let ok =
+                                normalize_hex(texts.get(key).map_or("", String::as_str)).is_some();
+                            let selector = format!("prefs-theme-pick-{key}");
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(div().w(px(120.)).child(*text))
+                                .child(
+                                    div().debug_selector(move || selector).child(
+                                        ColorPicker::new(picker)
+                                            .accessibility_label(format!("{text} colour")),
+                                    ),
+                                )
+                                .child(div().w(px(110.)).child(line_input(
+                                    &format!("prefs-theme-slot-{key}"),
+                                    &format!("{text} hex"),
+                                    input,
+                                )))
+                                .when(!ok, |d| {
+                                    d.child(error_label(
+                                        &format!("prefs-theme-slot-{key}-error"),
+                                        "not a #rgb or #rrggbb colour".to_string(),
+                                        cx,
+                                    ))
+                                })
+                        },
+                    ))
                     .children(warnings.iter().enumerate().map(|(i, w)| {
                         label(&format!("prefs-theme-warning-{i}"), warning_text(w))
                             .text_color(theme.warning)
                     }))
                     .child(
-                        button(
-                            "prefs-theme-save".to_string(),
-                            "save theme",
-                            false,
-                            dirty && !busy,
-                            cx,
-                        )
-                        .on_click(move |_, window, cx| {
-                            save.update(cx, |m, cx| m.save_theme_editor(window, cx))
-                                .ok();
-                        }),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                button(
+                                    "prefs-theme-save".to_string(),
+                                    "save theme",
+                                    false,
+                                    dirty && !busy,
+                                    cx,
+                                )
+                                .on_click(move |_, window, cx| {
+                                    save.update(cx, |m, cx| m.save_theme_editor(window, cx))
+                                        .ok();
+                                }),
+                            )
+                            .child(
+                                button(
+                                    "prefs-theme-cancel".to_string(),
+                                    "Cancel",
+                                    false,
+                                    dirty && !busy,
+                                    cx,
+                                )
+                                .on_click(move |_, window, cx| {
+                                    cancel
+                                        .update(cx, |m, cx| m.cancel_theme_editor(window, cx))
+                                        .ok();
+                                }),
+                            ),
                     )
                     .when_some(error_in(Part::Editor), |d, e| {
                         d.child(error_label("prefs-theme-editor-error", e, cx))
@@ -888,8 +1176,16 @@ pub fn render(main: &WeakEntity<Main>, prefs: &super::Prefs, cx: &App) -> AnyEle
              operating system's light or dark setting.",
             cx,
         ))
-        .child(system)
-        .children(options)
+        // `.theme-picker`: the cards wrap in a row, .75rem apart.
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_start()
+                .gap(px(12.))
+                .child(system)
+                .children(options),
+        )
         .when_some(error_in(Part::Theme), |d, e| {
             d.child(error_label("prefs-theme-error", e, cx))
         })
@@ -1065,6 +1361,36 @@ mod tests {
         assert!(editor_dirty(&t, "Mine", &texts));
         assert!(typed_slots(&texts).is_none());
         assert!(typed_slots(&texts_of(&t)).is_some());
+    }
+
+    #[test]
+    fn the_preview_is_the_typed_slots_derived_or_nothing() {
+        let t = theme("custom-1", "Mine");
+        let mut texts = texts_of(&t);
+        // The stored colours (however spelled) are no preview.
+        texts.insert("bg", t.slots.bg.to_uppercase());
+        assert_eq!(editor_preview(&t, &texts), Some(None));
+        texts.insert("bg", "#123".to_string());
+        let p = editor_preview(&t, &texts).unwrap().unwrap();
+        assert_eq!(
+            (p.id.as_str(), p.slots.bg.as_str()),
+            ("custom-1", "#112233")
+        );
+        assert_eq!(p.vars, naru::core::theme::preview(&p.slots).unwrap().vars);
+        // A box that is not a colour yet: keep whatever preview there is.
+        texts.insert("bg", "#12".to_string());
+        assert_eq!(editor_preview(&t, &texts), None);
+    }
+
+    #[test]
+    fn a_picked_colour_is_lowercase_hex_rounded() {
+        for hex in ["#102030", "#ff8800", "#000000", "#ffffff", "#7f7f80"] {
+            assert_eq!(hex_of(try_parse_color(hex).unwrap()), hex);
+        }
+        assert_eq!(
+            hex_of(try_parse_color("#102030").unwrap().opacity(0.5)),
+            "#102030"
+        );
     }
 
     #[test]
