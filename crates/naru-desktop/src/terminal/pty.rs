@@ -29,6 +29,9 @@ use std::time::{Duration, Instant};
 pub const START_COLS: u16 = 120;
 pub const START_ROWS: u16 = 40;
 
+/// Lines of scrollback kept above the screen (the web's xterm `scrollback`).
+pub const SCROLLBACK: usize = 5000;
+
 /// A grid size, as the emulator wants it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Size {
@@ -167,7 +170,10 @@ impl Session {
             shared: shared.clone(),
         };
         let term = Arc::new(FairMutex::new(Term::new(
-            Config::default(),
+            Config {
+                scrolling_history: SCROLLBACK,
+                ..Config::default()
+            },
             &size,
             listener,
         )));

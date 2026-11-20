@@ -8,23 +8,30 @@
 //! `pty` is the shell and its emulator (threads, no GPUI); `grid` the pure
 //! rules (cells into styled runs, keys into bytes, the resize frame). This
 //! file is the GPUI side: the view with the grid element, the keyboard and
-//! the input method, and the per-scope sessions in `Main`.
+//! the input method, and the per-scope sessions in `Main`. `selection` and
+//! `input` (task 2936) are the pure rules of mouse selection, Cmd-C / Cmd-V,
+//! the scrollback keys and the wheel.
 
 pub mod grid;
+pub mod input;
 pub mod pty;
+pub mod selection;
 
 use crate::panels::tagged;
 use crate::{Main, route};
+use alacritty_terminal::grid::Scroll;
+use alacritty_terminal::term::TermMode;
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, ClipboardItem, Context, ElementInputHandler, Entity,
     EntityInputHandler, FocusHandle, Focusable, FontStyle, FontWeight, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Render, Role,
-    StatefulInteractiveElement, StrikethroughStyle, Styled, Subscription, Task, TextAlign, TextRun,
-    UTF16Selection, UnderlineStyle, WeakEntity, Window, canvas, div, fill, font, outline, point,
-    px, size,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels,
+    Render, Role, ScrollEvent, StatefulInteractiveElement, StrikethroughStyle, Styled,
+    Subscription, Task, TextAlign, TextRun, UTF16Selection, UnderlineStyle, WeakEntity, Window,
+    canvas, div, fill, font, outline, point, px, size,
 };
 use gpui_component::ActiveTheme;
 use grid::{Geometry, Palette, Snapshot, key_bytes, next_resize_frame, paste_bytes, snapshot};
+use input::{Clip, Wheel, clipboard_key, scroll_key, wheel, wheel_lines};
 use naru::core::config::workspace_dir;
 use pty::{Session, Size};
 use std::collections::{HashMap, HashSet};
@@ -105,6 +112,10 @@ pub struct TerminalView {
     marked: Option<String>,
     /// Why a reconnect failed.
     error: Option<String>,
+    /// A left-button press is dragging out a selection.
+    selecting: bool,
+    /// The wheel's pixels not yet a whole line.
+    wheel_carry: f32,
     /// Wakes this view once per frame the shell's output changed.
     _pump: Task<()>,
     _quit: Subscription,
@@ -131,6 +142,8 @@ impl TerminalView {
             last: None,
             marked: None,
             error: None,
+            selecting: false,
+            wheel_carry: 0.0,
             _pump: Self::pump(wake, cx),
             _quit: quit,
         }
@@ -187,7 +200,99 @@ impl TerminalView {
 
     /// Sends text to the shell as typed.
     pub fn send(&self, text: &str) {
-        self.session.write(text.as_bytes());
+        self.input(text.as_bytes());
+    }
+
+    /// The person's input for the shell: the view jumps back to the newest
+    /// output first (xterm.js's scroll-on-input), then the bytes go.
+    fn input(&self, bytes: &[u8]) {
+        self.to_bottom();
+        self.session.write(bytes);
+    }
+
+    /// Scrolls the view back to the newest output, where the cursor is.
+    fn to_bottom(&self) {
+        let mut term = self.session.term.lock();
+        if term.grid().display_offset() != 0 {
+            term.scroll_display(Scroll::Bottom);
+        }
+    }
+
+    /// The selected text, if any.
+    pub fn selected_text(&self) -> Option<String> {
+        selection::selected_text(&self.session.term.lock())
+    }
+
+    /// How many lines the view is scrolled back from the newest output.
+    pub fn scrolled_back(&self) -> usize {
+        self.session.term.lock().grid().display_offset()
+    }
+
+    fn mode(&self) -> TermMode {
+        *self.session.term.lock().mode()
+    }
+
+    /// Pasted text, bracketed when the program asked for it.
+    fn paste_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        let bracketed = self.mode().contains(TermMode::BRACKETED_PASTE);
+        self.marked = None;
+        self.input(&paste_bytes(text, bracketed));
+        cx.notify();
+    }
+
+    /// The visible cell under a window position, `(row, col, side)`.
+    fn cell_at(
+        &self,
+        at: gpui::Point<Pixels>,
+    ) -> Option<(usize, usize, alacritty_terminal::index::Side)> {
+        let m = self.metrics?;
+        let size = self.session.size();
+        Some(selection::cell_at(
+            f32::from(at.x - m.origin.x),
+            f32::from(at.y - m.origin.y),
+            f32::from(m.cell.width),
+            f32::from(m.cell.height),
+            size.cols as usize,
+            size.rows as usize,
+        ))
+    }
+
+    /// A left press: takes the keyboard and starts a selection (a word on a
+    /// double click, a line on a triple).
+    fn on_press(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        let Some((row, col, side)) = self.cell_at(event.position) else {
+            return;
+        };
+        let kind = selection::kind(event.click_count);
+        selection::begin(&mut self.session.term.lock(), kind, row, col, side);
+        self.selecting = true;
+        cx.notify();
+    }
+
+    fn on_drag(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.selecting || event.pressed_button != Some(MouseButton::Left) {
+            return;
+        }
+        let Some((row, col, side)) = self.cell_at(event.position) else {
+            return;
+        };
+        selection::extend(&mut self.session.term.lock(), row, col, side);
+        cx.notify();
+    }
+
+    fn on_wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let dy = f32::from(event.delta.pixel_delta(px(LINE_HEIGHT)).y);
+        let lines = wheel_lines(&mut self.wheel_carry, dy, LINE_HEIGHT);
+        match wheel(self.mode(), lines) {
+            Some(Wheel::Display(n)) => {
+                self.session.term.lock().scroll_display(Scroll::Delta(n));
+                cx.notify();
+            }
+            Some(Wheel::Keys(bytes)) => self.session.write(&bytes),
+            None => {}
+        }
+        cx.stop_propagation();
     }
 
     /// Starts a fresh shell in the same folder, after the old one closed.
@@ -207,21 +312,47 @@ impl TerminalView {
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let clip = clipboard_key(&event.keystroke);
+        if clip == Some(Clip::Copy) {
+            // A closed shell's text can still be copied.
+            // With nothing selected Cmd-C does nothing, as in xterm.js on a
+            // Mac; it is never the shell's.
+            if let Some(text) = self.selected_text() {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
+            return cx.stop_propagation();
+        }
         // The input method has the keys while it composes (Enter commits,
         // Backspace edits the composition).
         if self.session.is_closed() || self.marked.is_some() {
             return;
         }
-        let app_cursor = self
-            .session
-            .term
-            .lock()
-            .mode()
-            .contains(alacritty_terminal::term::TermMode::APP_CURSOR);
-        if let Some(bytes) = key_bytes(&event.keystroke, app_cursor) {
-            self.session.write(&bytes);
+        if clip == Some(Clip::Paste) {
+            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                self.paste_text(&text, cx);
+            }
+            return cx.stop_propagation();
+        }
+        let mode = self.mode();
+        if let Some(scroll) = scroll_key(&event.keystroke, mode) {
+            self.session.term.lock().scroll_display(scroll);
+            cx.notify();
+            return cx.stop_propagation();
+        }
+        if let Some(bytes) = key_bytes(&event.keystroke, mode.contains(TermMode::APP_CURSOR)) {
+            self.input(&bytes);
             cx.stop_propagation();
         }
+    }
+
+    /// The centre of a visible cell, in window pixels, once the grid has
+    /// been laid out.
+    pub fn cell_center(&self, row: usize, col: usize) -> Option<gpui::Point<Pixels>> {
+        let m = self.metrics?;
+        Some(point(
+            m.origin.x + m.cell.width * (col as f32 + 0.5),
+            m.origin.y + m.cell.height * (row as f32 + 0.5),
+        ))
     }
 
     /// The cell the cursor sits in, in window pixels.
@@ -285,15 +416,7 @@ impl EntityInputHandler for TerminalView {
 
     fn paste(&mut self, item: ClipboardItem, _: &mut Window, cx: &mut Context<Self>) {
         let Some(text) = item.text() else { return };
-        let bracketed = self
-            .session
-            .term
-            .lock()
-            .mode()
-            .contains(alacritty_terminal::term::TermMode::BRACKETED_PASTE);
-        self.marked = None;
-        self.session.write(&paste_bytes(&text, bracketed));
-        cx.notify();
+        self.paste_text(&text, cx);
     }
 
     fn replace_text_in_range(
@@ -307,7 +430,7 @@ impl EntityInputHandler for TerminalView {
             cx.notify();
         }
         if !self.session.is_closed() {
-            self.session.write(text.as_bytes());
+            self.input(text.as_bytes());
         }
     }
 
@@ -320,6 +443,9 @@ impl EntityInputHandler for TerminalView {
         cx: &mut Context<Self>,
     ) {
         self.marked = (!new_text.is_empty()).then(|| new_text.to_string());
+        // The composition is drawn, and its candidate box placed, at the
+        // cursor: bring it into view.
+        self.to_bottom();
         cx.notify();
     }
 
@@ -351,6 +477,7 @@ impl Render for TerminalView {
             bg: theme.background,
             cursor: theme.primary,
         };
+        let tint = theme.selection;
         let (family, muted, border, hot) = (
             theme.mono_font_family.clone(),
             theme.muted_foreground,
@@ -414,10 +541,17 @@ impl Render for TerminalView {
                     .key_context("Terminal")
                     .track_focus(&self.focus)
                     .on_key_down(cx.listener(Self::on_key))
-                    .on_mouse_down(
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::on_press))
+                    .on_mouse_move(cx.listener(Self::on_drag))
+                    .on_mouse_up(
                         MouseButton::Left,
-                        cx.listener(|this, _, window, cx| window.focus(&this.focus, cx)),
+                        cx.listener(|this, _, _, _| this.selecting = false),
                     )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, _| this.selecting = false),
+                    )
+                    .on_scroll(cx.listener(Self::on_wheel))
                     .flex_1()
                     .min_h(px(0.))
                     .overflow_hidden()
@@ -437,6 +571,7 @@ impl Render for TerminalView {
                                     &snap,
                                     marked.as_deref(),
                                     &palette,
+                                    tint,
                                     metrics,
                                     family,
                                     bounds,
@@ -501,7 +636,8 @@ fn measure(
     )
 }
 
-/// Draws the snapshot: backgrounds, then every run at its own column (so a
+/// Draws the snapshot: backgrounds, the selection's tint, then every run at
+/// its own column (so a
 /// fallback glyph's width cannot push the rest of a row out of its cells),
 /// the hollow cursor, the uncommitted input-method text, and registers the
 /// input handler.
@@ -511,6 +647,7 @@ fn paint(
     snap: &Snapshot,
     marked: Option<&str>,
     palette: &Palette,
+    tint: gpui::Hsla,
     measured: Measured,
     family: gpui::SharedString,
     bounds: Bounds<Pixels>,
@@ -573,11 +710,12 @@ fn paint(
     };
     for (row, runs) in snap.rows.iter().enumerate() {
         for run in runs {
+            let cells = Bounds::new(at(row, run.col), size(cw * run.cells as f32, lh));
             if let Some(bg) = run.style.bg {
-                window.paint_quad(fill(
-                    Bounds::new(at(row, run.col), size(cw * run.cells as f32, lh)),
-                    bg,
-                ));
+                window.paint_quad(fill(cells, bg));
+            }
+            if run.style.selected {
+                window.paint_quad(fill(cells, tint));
             }
         }
     }
@@ -602,6 +740,7 @@ fn paint(
             italic: false,
             underline: true,
             strike: false,
+            selected: false,
         };
         let width = text.chars().count();
         window.paint_quad(fill(

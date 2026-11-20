@@ -1695,12 +1695,14 @@ real `$SHELL` (else `/bin/sh`, `TERM=xterm-256color`) in a pty, drawn natively
 project with no `local_path`, or one that is not a directory, shows
 `terminal_attach`'s own message in `terminal-error` instead of a shell. The
 `local_path` comes through `Data::call(get_project)` and is checked on the
-background executor. Out: selection, scrollback and copy (9T2), several panes
-(9T3).
+background executor. Selection, the clipboard and scrollback are task 2936;
+out: several panes (9T3).
 
 - **Files**: `terminal/pty.rs` is the shell and its emulator (no GPUI),
-  `terminal/grid.rs` the pure rules, `terminal/mod.rs` the view, the keyboard,
-  the input method and the per-scope sessions `Main` keeps.
+  `terminal/grid.rs` the pure rules, `terminal/selection.rs` and
+  `terminal/input.rs` the selection, clipboard-key, scrollback-key and wheel
+  rules, `terminal/mod.rs` the view, the keyboard, the mouse, the input method
+  and the per-scope sessions `Main` keeps.
 - **Threads and the emulator**: `portable-pty` spawns the shell; one reader
   thread owns the pty's read side, locks the `alacritty_terminal` `Term`
   (`Arc<FairMutex<Term<Listener>>>`), advances a `vte::ansi::Processor` and
@@ -1772,7 +1774,43 @@ background executor. Out: selection, scrollback and copy (9T2), several panes
   when the program asked for bracketed paste, else turns `\r\n` and `\n` into
   `\r`. While an input method holds uncommitted text the key handler writes
   nothing: Enter, Backspace and the rest are the composition's.
-- **Known gaps**: the cursor over a wide character is one cell wide; bold does not
+- **Selection and the clipboard** (task 2936): a left press starts an
+  `alacritty_terminal` `Selection` at the cell under the pointer (the half of
+  the cell picks its side): one click a character range (a bare click is
+  empty, so it clears the old one), a double click the word around it (the
+  emulator's semantic search, its default break characters), a triple click
+  the line; dragging with the button held moves its free end, until the button
+  comes up (inside the grid or out). The selection is held in grid points, so
+  it stays on its text as the view scrolls or output pushes it up. Selected
+  cells are marked in the snapshot (`Style::selected`) and painted over with
+  the theme's `selection` tint after the backgrounds, before the text. Cmd-C
+  (`input::clipboard_key`) puts the selected text on the clipboard
+  (`Term::selection_to_string`; nothing when nothing is selected, and a closed
+  shell's text can still be copied); Cmd-V reads the clipboard and pastes it
+  as `paste` does (macOS GPUI never calls the input handler's `paste` itself).
+  No copy-on-select and no auto-copy, as xterm.js on a Mac.
+- **Scrollback** (task 2936): the emulator keeps 5000 lines above the screen
+  (`pty::SCROLLBACK`, the web's xterm `scrollback`). The snapshot reads the
+  rows on screen through the display offset (`grid[Line(row - offset)]`), so
+  the accessibility label is what is shown; a cursor scrolled out of view is
+  not drawn. The wheel or trackpad (`on_scroll`) adds pixels up to whole 17 px
+  lines (`input::wheel_lines`, the remainder carried) and scrolls the view
+  (`Scroll::Delta`); on a full-screen program's alternate screen with
+  alternate scroll on and no mouse reporting, it is that many `ESC O A` /
+  `ESC O B` instead (alacritty's and xterm.js's rule). Shift-PageUp and
+  Shift-PageDown page the view (`input::scroll_key`), except on the alternate
+  screen, where they go to the program. Any input for the shell (a key, typed
+  or composed text, a paste) first scrolls the view back to the newest output
+  (xterm.js's scroll-on-input), as does an input method starting a
+  composition, which is drawn at the cursor.
+- **Font size**: 13 px, the web's `--pty-font-size` default; the web has no
+  zoom keys for its terminal, so neither does the app.
+- **Known gaps**: no mouse reporting (a program asking for mouse events, such
+  as `vim` with `mouse=a`, gets none: a click selects and the wheel scrolls
+  the empty alternate-screen history); no Shift-click extend or block
+  selection; a drag that leaves the grid stops extending the selection (a
+  div's mouse-move listener runs only while it is hovered) and does not
+  auto-scroll; the cursor over a wide character is one cell wide; bold does not
   brighten the named colors; a project deleted while its shell lives keeps the
   session (no eviction); prompt Nerd Font icons draw as tofu (the web bundles
   Pure Nerd Font, the app does not); Alt-Shift with a composed Option character
@@ -1802,7 +1840,16 @@ size following a window resize and `tput cols` agreeing, the global shell
 surviving a trip to a project's tab, a project without a folder showing why,
 `exit` then `terminal-closed` then reconnect (a new pid, the old one gone), and
 a shutdown (`App::shutdown`, which runs the quit hooks) leaving no shell. It
-sets `SHELL=/bin/sh` for its binary. A dropped window in the headless platform
+sets `SHELL=/bin/sh` for its binary. `tests/terminal_select.rs` (task 2936)
+checks the click counts (a range, a word with `-` inside it, a line, a bare
+click empty, an upward drag across lines), the pointer-to-cell mapping and its
+clamping, the snapshot read through the scrollback (the scrolled rows as text,
+no cursor out of view, only the selected word marked, the selection kept as
+the view moves), the clipboard and scrollback keys, the wheel's carried pixels
+and alternate-screen arrows; then in a headless window: `seq 1 300` and a
+wheel upward shows `1`, typing returns to the bottom, Shift-PageUp and
+Shift-PageDown page, a double click selects `SEL-WORD` and Cmd-C puts it on the
+clipboard, and Cmd-V pastes `echo PASTE-$((40+2))` that the shell runs. A dropped window in the headless platform
 keeps the view alive through the test window's input handler, so the drop of
 `Main` itself is not asserted there. `scripts/desktop-terminal-live.sh`
 (macOS, loki, jq, osascript; the running dev app) makes a throwaway project over
@@ -1813,6 +1860,16 @@ within 2 s, `pwd -P` prints the project's `local_path`, shrinking the window
 `terminal-closed` with the shell process gone from `pgrep -P <app pid>`, and
 reconnect starts one that answers. It deletes the project and the folder on
 exit and restores the window size. Not part of `desktop-check.sh`.
+`scripts/desktop-terminal-select-live.sh` (macOS, loki, jq, pbcopy; the
+running dev app) saves the clipboard's text, makes a throwaway project, runs
+`seq 1 500` and turns a real wheel upward (`loki wheel`) until `1` is in
+`terminal-grid`'s text, types a space and sees the newest output again, puts
+`echo PASTE-<pid>` on the clipboard and presses Cmd-V and Return until
+`PASTE-<pid>` shows, then double-clicks a printed word (its row from the
+label, the 17 pt line, the cell width from the grid's width over `tput cols`)
+and presses Cmd-C until `pbpaste` is that word. It deletes the project and puts
+the clipboard's text back on exit (only text: a clipboard holding an image or
+files saves as empty and is not restored). Not part of `desktop-check.sh`.
 
 ## Tests
 

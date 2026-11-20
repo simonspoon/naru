@@ -5,9 +5,9 @@
 //! each is testable on its own. See `docs/desktop.md`, "Terminal (phase 9)".
 
 use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::index::{Column, Line};
+use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::cell::Flags;
-use alacritty_terminal::term::{Term, TermMode};
+use alacritty_terminal::term::{Term, TermMode, point_to_viewport};
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor};
 use gpui::{Hsla, Keystroke};
 
@@ -31,6 +31,8 @@ pub struct Style {
     pub italic: bool,
     pub underline: bool,
     pub strike: bool,
+    /// Inside the selection: the screen lays its selection tint over it.
+    pub selected: bool,
 }
 
 /// Adjacent cells of one row with identical style, drawn from column `col`.
@@ -47,6 +49,7 @@ impl Run {
     /// Whether drawing it shows nothing the screen's fill does not.
     pub fn is_blank(&self) -> bool {
         self.style.bg.is_none()
+            && !self.style.selected
             && !self.style.underline
             && !self.style.strike
             && self.text.chars().all(|c| c == ' ')
@@ -127,8 +130,10 @@ fn is_default_bg(color: Color) -> bool {
     matches!(color, Color::Named(NamedColor::Background))
 }
 
-/// Reads the visible grid of `term`. `filled` draws the cursor as a block;
-/// otherwise it is reported as `hollow_cursor`.
+/// Reads the visible grid of `term`, through its scrollback offset (the rows
+/// on screen, not always the newest). `filled` draws the cursor as a block;
+/// otherwise it is reported as `hollow_cursor`. A cursor scrolled out of view
+/// is not drawn.
 pub fn snapshot<T: alacritty_terminal::event::EventListener>(
     term: &Term<T>,
     palette: &Palette,
@@ -136,13 +141,20 @@ pub fn snapshot<T: alacritty_terminal::event::EventListener>(
 ) -> Snapshot {
     let grid = term.grid();
     let (cols, lines) = (term.columns(), term.screen_lines());
-    let cursor = term.renderable_content().cursor;
-    let shown = cursor.shape != CursorShape::Hidden;
-    let at = (cursor.point.line.0.max(0) as usize, cursor.point.column.0);
+    let content = term.renderable_content();
+    let (cursor, selection) = (content.cursor, content.selection);
+    let offset = grid.display_offset();
+    let in_view = point_to_viewport(offset, cursor.point).filter(|p| p.line < lines);
+    let shown = cursor.shape != CursorShape::Hidden && in_view.is_some();
+    let at = in_view.map_or(
+        (cursor.point.line.0.max(0) as usize, cursor.point.column.0),
+        |p| (p.line, p.column.0),
+    );
     let mut rows = Vec::with_capacity(lines);
     let mut plain = Vec::with_capacity(lines);
     for line in 0..lines {
-        let row = &grid[Line(line as i32)];
+        let grid_line = Line(line as i32 - offset as i32);
+        let row = &grid[grid_line];
         let mut runs: Vec<Run> = Vec::new();
         let mut text = String::new();
         for c in 0..cols {
@@ -174,6 +186,7 @@ pub fn snapshot<T: alacritty_terminal::event::EventListener>(
                 italic: flags.intersects(Flags::ITALIC),
                 underline: flags.intersects(Flags::ALL_UNDERLINES),
                 strike: flags.intersects(Flags::STRIKEOUT),
+                selected: selection.is_some_and(|s| s.contains(Point::new(grid_line, Column(c)))),
             };
             let mut ch = String::new();
             if !spacer {
