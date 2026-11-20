@@ -1801,8 +1801,9 @@ Gathered from the notes above (task 2927); the web UI keeps all of them.
 `projects/<id>/git` (`git_view/mod.rs`, pure rules in `git_view/status.rs`;
 the web tab is `GitView.tsx` with `GitWorkingTree.tsx`) is the working tree
 of the project's repo (task 2928): the repo picker, the branch line and the
-changed files with stage / unstage / discard. Diffs (9G2), commit (9G4) and
-refs (9G6) are later tasks.
+changed files with stage / unstage / discard and, beside the list, the diff
+of the picked file (task 2929, `git_view/diff.rs`). Commit (9G4) and refs
+(9G6) are later tasks.
 
 - **Reads** are the core functions behind the web's routes, on the background
   executor (`local_path` through `Data::call(get_project)`):
@@ -1851,10 +1852,41 @@ refs (9G6) are later tasks.
   the consequences and `This cannot be undone.`; `git-confirm-cancel`,
   Escape and the scrim say no, `git-confirm-confirm` (the plan's label)
   discards exactly the listed paths. There is no discard-all.
-- **Not ported**: the diff pane and hunk / line staging (9G2), the commit box
-  (9G4), the side panel (worktrees, branches, stashes; 9G6), History, the
+- **Diff pane** (`DiffView.tsx` / `diffModel.ts` ported, drawn by
+  gpui-component's `Diff`): a click on a row (not on its buttons) picks it
+  (kept per project, the row highlighted) and `git-diff` (label `Diff of
+  <path> (<side>)`) appears to the right of the list; with nothing picked
+  `git-diff-empty` reads `Select a file to see its diff.`. The text is
+  `core::git::diff_of_file` on a fresh `view_of` (the route
+  `get_project_git_diff`'s steps; a missing file or failed git is `""`), on
+  the background executor, whenever the pick changes and whenever the tab
+  reads again; an older answer is dropped. The side follows the section:
+  Staged the index's, Conflicts against HEAD, Changes and Untracked the
+  working tree's. A pick whose file moved to another section (Stage, Unstage)
+  follows it there (`reconcileSelection`); one whose file is gone is cleared.
+  Inside it: `git-diff-mode-split` / `git-diff-mode-inline` (`Split` /
+  `Inline`, `(selected)` on the active one; the pick is kept in
+  `Layout::panels["git-diff-mode"]`, `"split"` by default like the web on
+  desktop), then `git-diff-split` or `git-diff-unified` around the diff; the
+  source lines carry their text as their label. `git-diff-note` says
+  `Loading diff…`, `No diff.`, or why a diff has no hunks (`emptyDiffReason`:
+  binary, renamed, mode change, empty file added / deleted), or the
+  untracked-folder message for a path ending in `/`; `git-diff-truncated`
+  warns `Diff truncated at 256 KiB; only the first part is shown.` when core
+  cut the text (the shown part is parsed with truncated hunks accepted).
+- **Not ported**: hunk and line staging (the web's `DiffStaging`), previous /
+  next change, the diff's own syntax colour and word-level marks beyond what
+  `Diff` draws, the commit box (9G4), the side panel (worktrees, branches, stashes; 9G6), History, the
   filter box, Flat / Tree layout, multi-select, collapsible sections and the
   500-row cap.
+
+`tests/git_diff.rs` checks the pure diff rules (side, empty reasons,
+truncation, mode, following a pick) and, headless over temp repos, the pane
+after a row click (split by default, inline after the toggle, kept in the
+layout), the staged and unstaged sides, a binary note and a pick whose file
+went. `scripts/desktop-git-diff-live.sh` (loki, the running dev app) clicks a
+modified file's row, switches Inline and back to Split and asserts the
+removed and added lines are on screen in both; not part of `desktop-check.sh`.
 
 `tests/git.rs` checks the ported rules (sections, words, badges, the picker,
 `bulkAction`, `discardPlan`, `failurePrefix`) and, headless over temp repos,

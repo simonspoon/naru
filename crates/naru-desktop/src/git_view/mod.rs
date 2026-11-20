@@ -3,6 +3,7 @@
 //! behind line, and the working tree's changed files grouped Conflicts /
 //! Staged / Changes / Untracked, each with stage / unstage / discard, per file
 //! and for a whole section; discard asks first in the web's confirm dialog.
+//! Picking a row shows its diff beside the list ([`diff`], task 2929).
 //! See `docs/desktop.md`, "Git (phase 9)". Pure rules are in [`status`].
 //!
 //! The reads and writes are the core functions behind the web's routes, run
@@ -13,6 +14,7 @@
 //! when it opens, when the window comes to the front, on every db change from
 //! another process and after every write.
 
+pub mod diff;
 pub mod status;
 
 use crate::panels::tagged;
@@ -87,6 +89,8 @@ struct ProjectGit {
     /// Bumped by every read; an answer for an earlier one is dropped.
     refresh: u64,
     scroll: ScrollHandle,
+    /// The picked file and its diff.
+    diff: diff::DiffSlot,
 }
 
 impl ProjectGit {
@@ -101,6 +105,7 @@ impl ProjectGit {
             pending: None,
             refresh: 0,
             scroll: ScrollHandle::new(),
+            diff: diff::DiffSlot::default(),
         }
     }
 
@@ -331,6 +336,7 @@ impl Main {
                 p.repos = found.repos;
                 p.repo = found.repo;
                 p.state = found.state;
+                this.reconcile_selection(project, cx);
                 cx.notify();
             })
             .ok();
@@ -532,8 +538,11 @@ fn button(
         .flex_none()
         .when(danger && !off, |d| d.text_color(theme.danger))
         .when_some(on, |d, on| {
-            d.cursor_pointer()
-                .on_click(move |_, window, cx| on(window, cx))
+            d.cursor_pointer().on_click(move |_, window, cx| {
+                // A button inside a row is not the row's click.
+                cx.stop_propagation();
+                on(window, cx)
+            })
         })
         .child(text.to_string())
         .into_any_element()
@@ -769,7 +778,13 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
             );
         }
         for e in entries {
-            group = group.child(file_row(e, &act, cx));
+            let picked = p
+                .diff
+                .sel
+                .as_ref()
+                .is_some_and(|s| s.section == e.section && s.path == e.file.path);
+            let select = diff::on_select(main, project, e.section, &e.file.path);
+            group = group.child(file_row(e, picked, select, &act, cx));
         }
         body = body.child(group);
     }
@@ -779,6 +794,9 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
         .as_ref()
         .map(|pending| confirm_dialog(main, project, &pending.plan, state.git.focus.as_ref(), cx));
     let picker = repo_picker(main, project, p, cx);
+    // The list beside the diff of the picked row (the web's git-diff-pane).
+    let pane = (!view.files.is_empty()).then(|| diff::render_pane(main, p, state.diff_mode(), cx));
+    let body = body.when(pane.is_some(), |b| b.flex_none().w(px(420.)));
     Some(
         screen()
             .p_2()
@@ -786,7 +804,15 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
             .child(header)
             .children(banner)
             .children(alert)
-            .child(body)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .flex()
+                    .gap_2()
+                    .child(body)
+                    .children(pane),
+            )
             .children(dialog)
             .into_any_element(),
     )
@@ -796,6 +822,8 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
 /// buttons. Its label is the path and the word, which loki reads.
 fn file_row(
     e: &status::Entry,
+    picked: bool,
+    select: Handler,
     act: &dyn Fn(WriteOp, Target) -> Option<Handler>,
     cx: &App,
 ) -> AnyElement {
@@ -851,7 +879,10 @@ fn file_row(
         .items_center()
         .gap_2()
         .pl_2()
+        .when(picked, |d| d.bg(theme.list_active))
         .hover(|s| s.bg(theme.list_active))
+        .cursor_pointer()
+        .on_click(move |_, window, cx| select(window, cx))
         .child(
             div()
                 .w(px(14.))

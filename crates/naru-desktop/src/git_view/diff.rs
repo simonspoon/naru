@@ -1,0 +1,560 @@
+//! The Git tab's diff pane (task 2929): the picked file's diff of one side,
+//! in gpui-component's `Diff` (split or inline), with the web's notes (no
+//! hunks, truncated). See `docs/desktop.md`, "Git (phase 9)". The rules are
+//! pure (`diffModel.ts`'s `emptyDiffReason` and `initialDiffMode`,
+//! `gitWorktree.ts`'s `reconcileSelection`, the side choice of
+//! `GitWorkingTree.tsx`) and covered by `tests/git_diff.rs`; the rest is the
+//! pane's state and its render.
+//!
+//! The diff is `core::git::diff_of_file` on a fresh `view_of` (the route
+//! `get_project_git_diff`'s steps), read on the background executor whenever
+//! the selection changes and whenever the tab reads again; an answer for an
+//! earlier read is dropped.
+
+use super::status::{Entry, Section};
+use super::{Handler, ProjectGit};
+use crate::Main;
+use crate::panels::tagged;
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement, IntoElement,
+    ParentElement, Role, StatefulInteractiveElement, Styled, WeakEntity, div, px,
+};
+use gpui_component::ActiveTheme;
+use gpui_component::diff::{Diff, DiffFile, DiffMode, DiffParseOptions, DiffState};
+use naru::core::git::{diff_of_file, view_of};
+
+/// Where the picked mode lives in `Layout::panels` (`"split"` / `"inline"`),
+/// where the web keeps `naru-git-diff-mode`.
+pub const MODE_KEY: &str = "git-diff-mode";
+
+/// The line `git.rs::capped` appends when it cuts a diff.
+pub const TRUNCATED_NOTICE: &str = "[diff truncated]";
+
+pub const TRUNCATED_WARNING: &str = "Diff truncated at 256 KiB; only the first part is shown.";
+pub const NO_SELECTION: &str = "Select a file to see its diff.";
+pub const UNTRACKED_FOLDER: &str =
+    "An untracked folder: its files are listed once it is staged. Stage it to see them.";
+pub const NO_DIFF: &str = "No diff.";
+pub const LOADING: &str = "Loading diff…";
+
+/// Split (old | new) or inline (one column).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Split,
+    Inline,
+}
+
+impl Mode {
+    /// A stored word; anything else is the default, split.
+    pub fn parse(stored: Option<&str>) -> Mode {
+        match stored {
+            Some("inline") => Mode::Inline,
+            _ => Mode::Split,
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Mode::Split => "split",
+            Mode::Inline => "inline",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Mode::Split => "Split",
+            Mode::Inline => "Inline",
+        }
+    }
+
+    fn diff_mode(self) -> DiffMode {
+        match self {
+            Mode::Split => DiffMode::Split,
+            Mode::Inline => DiffMode::Unified,
+        }
+    }
+}
+
+/// The side of the file a section's diff shows, as `diff_of_file`'s
+/// `staged`: Staged the index's, Conflicts none (against HEAD), Changes and
+/// Untracked the working tree's.
+pub fn side_of(section: Section) -> Option<bool> {
+    match section {
+        Section::Staged => Some(true),
+        Section::Conflicts => None,
+        Section::Changes | Section::Untracked => Some(false),
+    }
+}
+
+/// The word a pane's label gives the side.
+pub fn side_word(section: Section) -> &'static str {
+    match section {
+        Section::Staged => "staged",
+        Section::Conflicts => "conflict",
+        Section::Changes => "unstaged",
+        Section::Untracked => "untracked",
+    }
+}
+
+/// The file whose diff is shown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Selection {
+    pub section: Section,
+    pub path: String,
+}
+
+/// The selection after the file list changed: the same when its path is
+/// still in its section; a file that moved to another section (a staged file
+/// now only in Changes) is followed there; gone, `None`.
+pub fn reconcile(sel: &Selection, sections: &[(Section, Vec<Entry>)]) -> Option<Selection> {
+    let has = |s: Section| {
+        sections
+            .iter()
+            .any(|(k, es)| *k == s && es.iter().any(|e| e.file.path == sel.path))
+    };
+    if has(sel.section) {
+        return Some(sel.clone());
+    }
+    sections
+        .iter()
+        .map(|(k, _)| *k)
+        .find(|k| has(*k))
+        .map(|section| Selection {
+            section,
+            path: sel.path.clone(),
+        })
+}
+
+/// Whether the text has a hunk header.
+fn has_hunk(diff: &str) -> bool {
+    diff.lines().any(|l| l.starts_with("@@"))
+}
+
+/// What a diff with no hunk says about the file (`emptyDiffReason`): the
+/// header lines before where a hunk would be. Binary wins over the rest.
+pub fn empty_reason(diff: &str) -> Option<String> {
+    if has_hunk(diff) {
+        return None;
+    }
+    let (mut binary, mut new, mut deleted) = (false, false, false);
+    let (mut rename_from, mut rename_to) = (false, false);
+    let (mut old_mode, mut new_mode): (Option<&str>, Option<&str>) = (None, None);
+    for l in diff.lines() {
+        if (l.starts_with("Binary files ") && l.ends_with(" differ"))
+            || l.starts_with("GIT binary patch")
+        {
+            binary = true;
+        } else if l.starts_with("new file mode") {
+            new = true;
+        } else if l.starts_with("deleted file mode") {
+            deleted = true;
+        } else if l.starts_with("rename from ") {
+            rename_from = true;
+        } else if l.starts_with("rename to ") {
+            rename_to = true;
+        } else if let Some(m) = l.strip_prefix("old mode ") {
+            old_mode = Some(m.trim());
+        } else if let Some(m) = l.strip_prefix("new mode ") {
+            new_mode = Some(m.trim());
+        }
+    }
+    if binary {
+        Some("Binary file, no text diff.".into())
+    } else if rename_from && rename_to {
+        Some("Renamed without content changes.".into())
+    } else if let (Some(a), Some(b)) = (old_mode, new_mode) {
+        Some(format!(
+            "File mode changed from {a} to {b}, no content change."
+        ))
+    } else if new {
+        Some("Empty file added.".into())
+    } else if deleted {
+        Some("Empty file deleted.".into())
+    } else {
+        None
+    }
+}
+
+/// Whether `capped` cut the diff.
+pub fn is_truncated(diff: &str) -> bool {
+    diff.ends_with(&format!("\n{TRUNCATED_NOTICE}")) || diff == TRUNCATED_NOTICE
+}
+
+/// A diff read, ready to show.
+pub struct Parsed {
+    /// The text read.
+    pub text: String,
+    /// Said instead of a diff: `No diff.`, the empty reason, or why the text
+    /// could not be read.
+    pub note: Option<String>,
+    pub truncated: bool,
+    /// Empty when there is a note.
+    pub files: Vec<DiffFile>,
+}
+
+/// Parses the text of one file's diff.
+pub fn analyze(diff: &str) -> Parsed {
+    let truncated = is_truncated(diff);
+    let body = diff
+        .strip_suffix(TRUNCATED_NOTICE)
+        .unwrap_or(diff)
+        .trim_end_matches('\n');
+    let note = |note: String| Parsed {
+        text: diff.to_string(),
+        note: Some(note),
+        truncated,
+        files: Vec::new(),
+    };
+    if body.trim().is_empty() {
+        return note(NO_DIFF.into());
+    }
+    if !has_hunk(body) {
+        return note(empty_reason(body).unwrap_or_else(|| NO_DIFF.into()));
+    }
+    let patch = format!("{body}\n");
+    match DiffFile::parse_with(&patch, DiffParseOptions::new().truncated_hunks(true)) {
+        Ok(files) if !files.is_empty() => Parsed {
+            text: diff.to_string(),
+            note: None,
+            truncated,
+            files,
+        },
+        Ok(_) => note(NO_DIFF.into()),
+        Err(e) => note(format!("Could not read this diff: {e}")),
+    }
+}
+
+/// The diff of `path` on one side of a fresh status; `""` when the file is
+/// not in it or git failed (the route's `diff: ""`).
+fn read_diff(dir: &str, path: &str, staged: Option<bool>) -> String {
+    let Some(view) = view_of(dir) else {
+        return String::new();
+    };
+    let Some(file) = view
+        .files
+        .iter()
+        .find(|f| f.path == path || f.orig_path.as_deref() == Some(path))
+    else {
+        return String::new();
+    };
+    diff_of_file(dir, file, path, staged).unwrap_or_default()
+}
+
+/// What the pane shows for one project.
+#[derive(Default)]
+pub(super) struct DiffSlot {
+    pub sel: Option<Selection>,
+    /// The note, truncation and whether hunks show, once read.
+    shown: Option<Shown>,
+    state: Option<Entity<DiffState>>,
+    /// Bumped by every read; an answer for an earlier one is dropped.
+    generation: u64,
+}
+
+struct Shown {
+    text: String,
+    note: Option<String>,
+    truncated: bool,
+}
+
+impl DiffSlot {
+    /// Whether the diff (not a note) is showing.
+    pub fn showing(&self) -> bool {
+        self.shown.as_ref().is_some_and(|s| s.note.is_none())
+    }
+}
+
+impl Main {
+    /// The picked mode, from the layout.
+    pub fn diff_mode(&self) -> Mode {
+        Mode::parse(self.layout.panels.get(MODE_KEY).and_then(|v| v.as_str()))
+    }
+
+    /// The file whose diff `project`'s tab shows.
+    pub fn git_selection(&self, project: i64) -> Option<&Selection> {
+        self.git.projects.get(&project)?.diff.sel.as_ref()
+    }
+
+    /// Whether `project`'s diff pane is showing a diff (not a note).
+    pub fn git_diff_showing(&self, project: i64) -> bool {
+        self.git
+            .projects
+            .get(&project)
+            .is_some_and(|p| p.diff.showing())
+    }
+
+    /// The text of the diff read for `project`'s pick, for the tests.
+    pub fn git_diff_text(&self, project: i64) -> Option<&str> {
+        Some(
+            self.git
+                .projects
+                .get(&project)?
+                .diff
+                .shown
+                .as_ref()?
+                .text
+                .as_str(),
+        )
+    }
+
+    /// Picks the row `section` / `path` and reads its diff.
+    pub(super) fn select_file(
+        &mut self,
+        project: i64,
+        section: Section,
+        path: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(p) = self.git.projects.get_mut(&project) else {
+            return;
+        };
+        let sel = Selection { section, path };
+        if p.diff.sel.as_ref() == Some(&sel) {
+            return;
+        }
+        p.diff.sel = Some(sel);
+        p.diff.shown = None;
+        self.load_diff(project, cx);
+    }
+
+    /// After a read of the tree: follows or drops the selection, then reads
+    /// its diff again.
+    pub(super) fn reconcile_selection(&mut self, project: i64, cx: &mut Context<Self>) {
+        let Some(p) = self.git.projects.get_mut(&project) else {
+            return;
+        };
+        // A failed or non-repo read keeps the pick; only a read tree moves it.
+        let Some((_, view)) = p.view() else {
+            return;
+        };
+        let next = p
+            .diff
+            .sel
+            .as_ref()
+            .and_then(|sel| reconcile(sel, &super::status::split_sections(&view.files)));
+        if next != p.diff.sel {
+            p.diff.shown = None;
+        }
+        p.diff.sel = next;
+        self.load_diff(project, cx);
+    }
+
+    /// Reads the selected file's diff off the UI thread.
+    fn load_diff(&mut self, project: i64, cx: &mut Context<Self>) {
+        let mode = self.diff_mode();
+        let Some(p) = self.git.projects.get_mut(&project) else {
+            return;
+        };
+        p.diff.generation += 1;
+        let generation = p.diff.generation;
+        let (Some(sel), Some((dir, _))) = (p.diff.sel.clone(), p.view()) else {
+            p.diff.shown = None;
+            cx.notify();
+            return;
+        };
+        if sel.path.ends_with('/') {
+            // An untracked folder has no diff to read.
+            p.diff.shown = None;
+            cx.notify();
+            return;
+        }
+        let dir = dir.to_string();
+        let side = side_of(sel.section);
+        let job = cx.background_executor().spawn(async move {
+            let text = read_diff(&dir, &sel.path, side);
+            analyze(&text)
+        });
+        cx.spawn(async move |this, cx| {
+            let parsed = job.await;
+            this.update(cx, |this, cx| {
+                let Some(p) = this.git.projects.get_mut(&project) else {
+                    return;
+                };
+                if p.diff.generation != generation {
+                    return;
+                }
+                // The same text again (a re-read): keep the view's scroll and
+                // expansions, which `set_files` would reset.
+                let same = p.diff.state.is_some()
+                    && p.diff.shown.as_ref().is_some_and(|s| s.text == parsed.text);
+                p.diff.shown = Some(Shown {
+                    text: parsed.text,
+                    note: parsed.note,
+                    truncated: parsed.truncated,
+                });
+                if same {
+                    cx.notify();
+                    return;
+                }
+                let files = parsed.files;
+                match p.diff.state.clone() {
+                    Some(s) => s.update(cx, |s, cx| {
+                        s.set_files(files, cx);
+                        s.set_mode(mode.diff_mode(), cx);
+                    }),
+                    None => {
+                        let s = cx.new(|cx| {
+                            let mut s = DiffState::new(files, cx);
+                            s.set_mode(mode.diff_mode(), cx);
+                            s
+                        });
+                        p.diff.state = Some(s);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Picks split or inline (kept in the layout).
+    fn set_diff_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+        self.layout.panels.insert(
+            MODE_KEY.to_string(),
+            serde_json::Value::String(mode.key().into()),
+        );
+        self.save();
+        for p in self.git.projects.values() {
+            if let Some(s) = &p.diff.state {
+                s.update(cx, |s, cx| s.set_mode(mode.diff_mode(), cx));
+            }
+        }
+        cx.notify();
+    }
+}
+
+/// The pane: a placeholder with nothing picked, else the header (path, side,
+/// Split | Inline), the note or the diff, and the truncation warning.
+pub(super) fn render_pane(
+    main: &WeakEntity<Main>,
+    p: &ProjectGit,
+    mode: Mode,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let muted = theme.muted_foreground;
+    let words = |id: &str, text: &str| {
+        tagged(id.to_string(), text.to_string())
+            .role(Role::Label)
+            .text_color(muted)
+            .child(text.to_string())
+    };
+    let pane = || {
+        div()
+            .flex_1()
+            .min_w(px(0.))
+            .min_h(px(0.))
+            .flex()
+            .flex_col()
+            .gap_1()
+    };
+    let Some(sel) = &p.diff.sel else {
+        return pane()
+            .child(words("git-diff-empty", NO_SELECTION))
+            .into_any_element();
+    };
+    let chips = [Mode::Split, Mode::Inline].map(|m| {
+        let on = m == mode;
+        let label = if on {
+            format!("{} (selected)", m.title())
+        } else {
+            m.title().to_string()
+        };
+        let main = main.clone();
+        tagged(format!("git-diff-mode-{}", m.key()), label)
+            .flex_none()
+            .px_2()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(if on { theme.primary } else { theme.border })
+            .when(on, |d| d.bg(theme.list_active))
+            .cursor_pointer()
+            .hover(|s| s.bg(theme.list_active))
+            .on_click(move |_, _, cx| {
+                main.update(cx, |m_, cx| m_.set_diff_mode(m, cx)).ok();
+            })
+            .child(m.title())
+    });
+    let header = div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .truncate()
+                .font_family(theme.mono_font_family.clone())
+                .child(sel.path.clone()),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_color(muted)
+                .child(side_word(sel.section)),
+        )
+        .child(div().flex_none().flex().gap_1().children(chips));
+    let note = if sel.path.ends_with('/') {
+        Some(UNTRACKED_FOLDER.to_string())
+    } else if let Some(shown) = &p.diff.shown {
+        shown.note.clone()
+    } else {
+        Some(LOADING.to_string())
+    };
+    let body = match (&note, &p.diff.state) {
+        (Some(text), _) => words("git-diff-note", text).into_any_element(),
+        (None, Some(state)) => {
+            let id = match mode {
+                Mode::Split => "git-diff-split",
+                Mode::Inline => "git-diff-unified",
+            };
+            tagged(id.to_string(), format!("{} diff", mode.title()))
+                .role(Role::Group)
+                .flex_1()
+                .min_h(px(0.))
+                .child(Diff::new(state).header_visible(false).size_full())
+                .into_any_element()
+        }
+        (None, None) => words("git-diff-note", LOADING).into_any_element(),
+    };
+    let truncated = p.diff.shown.as_ref().is_some_and(|s| s.truncated).then(|| {
+        tagged("git-diff-truncated".to_string(), TRUNCATED_WARNING)
+            .role(Role::Label)
+            .text_color(theme.warning)
+            .child(TRUNCATED_WARNING)
+    });
+    tagged(
+        "git-diff".to_string(),
+        format!("Diff of {} ({})", sel.path, side_word(sel.section)),
+    )
+    .role(Role::Group)
+    .flex_1()
+    .min_w(px(0.))
+    .min_h(px(0.))
+    .flex()
+    .flex_col()
+    .gap_1()
+    .child(header)
+    .children(truncated)
+    .child(body)
+    .into_any_element()
+}
+
+/// The handler a file row's click runs.
+pub(super) fn on_select(
+    main: &WeakEntity<Main>,
+    project: i64,
+    section: Section,
+    path: &str,
+) -> Handler {
+    let (main, path) = (main.clone(), path.to_string());
+    Box::new(move |_, cx| {
+        let path = path.clone();
+        main.update(cx, |m, cx| m.select_file(project, section, path, cx))
+            .ok();
+    })
+}
