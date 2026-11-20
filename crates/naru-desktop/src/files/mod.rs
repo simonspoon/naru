@@ -18,6 +18,7 @@
 pub mod editor;
 pub mod find;
 pub mod panes;
+pub mod preview;
 pub mod quick_open;
 pub mod search;
 pub mod tabs;
@@ -106,6 +107,8 @@ struct Doc {
     /// The editor's text as display lines for that mirror, with the editor's
     /// edit counter it was built at; rebuilt only when the counter moves.
     mirror: RefCell<Option<(u64, Arc<Vec<SharedString>>)>>,
+    /// The preview's toggle, decoded image, zoom and caches (task 2926).
+    preview: preview::DocPreview,
 }
 
 impl Doc {
@@ -116,6 +119,7 @@ impl Doc {
             scroll: UniformListScrollHandle::new(),
             alt_scroll: UniformListScrollHandle::new(),
             mirror: RefCell::new(None),
+            preview: preview::DocPreview::default(),
         }
     }
 }
@@ -234,6 +238,8 @@ pub struct Files {
     split_drag: bool,
     /// What the Files keys (Cmd-W, Ctrl-Tab) dispatch from.
     focus: Option<FocusHandle>,
+    /// The html files' web view (task 2926).
+    web: preview::Web,
     /// The Cmd-P box, while open.
     quick: Option<quick_open::QuickOpen>,
     /// Bumped per listing the box asks for; a stale answer is dropped.
@@ -618,6 +624,10 @@ impl Main {
             .and_then(|p| p.docs.get_mut(path))
         {
             doc.view = view;
+            doc.preview.replaced();
+        }
+        if preview::is_image_path(path) {
+            self.load_image(project, path, window, cx);
         }
         self.land(project, window, cx);
     }

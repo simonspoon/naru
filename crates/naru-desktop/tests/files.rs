@@ -133,7 +133,8 @@ impl Shell {
         self.wait(cx, "the file view", |s, cx| {
             s.main
                 .read_with(cx, |m, _| m.files().selected(1) == Some(path))
-                && s.find(cx, "file-view").is_some()
+                // A markdown file opens as its preview (task 2926).
+                && (s.find(cx, "file-view").is_some() || s.find(cx, "file-markdown").is_some())
         });
     }
 }

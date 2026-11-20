@@ -132,6 +132,11 @@ pub fn navigation_allowed(base: &str, url: &str) -> bool {
 pub trait Surface {
     /// Starts loading `url`; an error means nothing was asked of the view.
     fn load(&mut self, url: &str, cx: &mut App) -> Result<(), String>;
+    /// Shows `html` as the page (the Files tab's html preview, task 2926).
+    fn load_html(&mut self, html: &str, cx: &mut App) -> Result<(), String> {
+        let _ = (html, cx);
+        Err("this view cannot show a page".to_string())
+    }
     fn set_visible(&mut self, visible: bool, cx: &mut App);
     /// What the screen draws in the board area; `None` for a surface with no
     /// drawing of its own (the tests').
@@ -148,6 +153,12 @@ impl Surface for Web {
     fn load(&mut self, url: &str, cx: &mut App) -> Result<(), String> {
         self.0
             .update(cx, |w, _| w.raw().load_url(url).map_err(|e| e.to_string()))
+    }
+
+    fn load_html(&mut self, html: &str, cx: &mut App) -> Result<(), String> {
+        self.0.update(cx, |w, _| {
+            w.raw().load_html(html).map_err(|e| e.to_string())
+        })
     }
 
     fn set_visible(&mut self, visible: bool, cx: &mut App) {

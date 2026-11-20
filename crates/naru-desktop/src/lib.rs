@@ -587,6 +587,7 @@ impl Render for Main {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_whiteboard(window, cx);
         self.sync_artifacts(window, cx);
+        self.sync_files_web(window, cx);
         let theme = cx.theme();
         let (bg, fg) = (theme.background, theme.foreground);
         let switcher = self.render_switcher(cx);

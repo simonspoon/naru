@@ -1402,7 +1402,7 @@ and the open file on the right, in the code editor when it is editable
 `files/panes.rs`, task 2922), the tree's file operations (`files/tree_ops.rs`,
 task 2923), the disk followed live (`files/watch.rs`, task 2925), a Cmd-P
 quick open (`files/quick_open.rs`) and a Cmd-Shift-F project search
-(`files/search.rs`, task 2924). No previews yet.
+(`files/search.rs`, task 2924), and previews (`files/preview.rs`, task 2926).
 
 - **Reads** are the core functions behind the web's routes, run on the
   background executor (never the UI thread; the project's `local_path` comes
@@ -1584,6 +1584,47 @@ quick open (`files/quick_open.rs`) and a Cmd-Shift-F project search
   grammar for (xml, scss, less, objective-c, dart, perl, r, haskell,
   dockerfile, ini, powershell, groovy), which edit as plain text; the web's
   revert-file and download buttons.
+- **Previews** (task 2926, `files/preview.rs`): a file of a rendered type opens
+  as its preview, decided by what the file is (`kind_of`, the web's body order),
+  never by what its text parses to. An editable one has `file-preview-toggle`
+  (Source / Preview, per path, kept with the open file) over it; Source shows
+  the editor. The previews show the editor's draft, cached by the read and the
+  editor's edit counter. The rules are ports, unit-tested against the web's
+  cases: `frontmatter.ts`, `markdownAssets.ts`, `fileImage.ts`, `imageZoom.ts`
+  (not its pinch or keys), `fileCsv.ts`, `fileHtml.ts`, `fileMedia.ts`, and
+  `fileLimit.ts`'s `previewsAt`.
+  - Markdown (up to `PREVIEW_MAX_CHARS`) is gpui-component's `TextView`. A
+    leading frontmatter block shows above it as text. A relative image resolves
+    beside the file and goes through `core::files::safe_path`; a remote, inline
+    or escaping source loads nothing.
+  - An image (svg too) is read by `core::files::read_file_download` and
+    decoded by `gpui::Image::to_image_data`, both on the background executor,
+    again on every new read; the old picture stays up until the new one
+    lands. Each pane of a split has its own stage, and the zoom is per file. The view fits by default, never above 100%. It has a
+    toolbar (−, the percent, +, Fit, 100%, and the pixel size),
+    Cmd/Ctrl-wheel zoom about the pointer, wheel and drag to pan, and
+    double-click to switch between fit and 100%. Bytes that do not decode
+    show `Binary file — cannot display.`
+  - A csv / tsv (`delimiterFor` on the language tag) is a table of the
+    header and the first 1000 rows, with the web's note when it is short. A
+    file with no table in it falls back to the text view.
+  - An `.html` / `.htm` document shows in a second wry web view. Its factory
+    is `whiteboard::confined_factory`, set by `main.rs`, and it is never made
+    headless. `Surface::load_html` gives it a wrapper page holding the file in
+    an `<iframe sandbox="" srcdoc>`: the web's empty sandbox, so no scripts
+    and an opaque origin. A CSP of `default-src 'none'` (inline styles and
+    `data:` images only) means nothing is fetched, and navigation is confined
+    to `about:blank` / `about:srcdoc`, so a link goes nowhere. There is one
+    view per window: the focused pane's html preview gets it, else the other
+    pane's, and the other pane says so. It is hidden off the tab, with no html
+    preview, and while the switcher or the tab menu is open.
+  - **Not ported**: audio and video. GPUI has no player, so `file-media` says
+    to open the file in the web UI. Image zoom by keys (`+ - 0 1`) and pinch
+    are also not ported. An svg is rasterised at its own size, so zooming
+    past 100% is soft. An svg's Preview shows the file as last read, not
+    an unsaved draft. A markdown image source is resolved through
+    `safe_path` once per read, on the UI thread: one canonicalize per image,
+    memoised.
 
 | Id | Element |
 | --- | --- |
@@ -1592,6 +1633,12 @@ quick open (`files/quick_open.rs`) and a Cmd-Shift-F project search
 | `file-row-<path>` | A tree row, dir or file, `<path>` relative to the root; label = the name, ` (selected)` on the open file |
 | `files-tree-note-<dir>` | A muted line under a directory (empty, loading, failed, capped) |
 | `files-tree-resize` | The drag handle |
+| `file-preview-toggle` | Source / Preview over an editable rendered file |
+| `file-markdown` | The markdown preview; label = the body's start (frontmatter left out); `file-frontmatter` the block above |
+| `file-image` | The image stage; label = `<path> <w> × <h> at <n>%`; `file-image-zoom` (the percent), `file-image-zoom-in`, `file-image-zoom-out`, `file-image-fit`, `file-image-actual`; `file-image-failed` |
+| `file-csv` | The table; label = `<path>: <n> columns, <n> rows`; `file-csv-note` |
+| `file-web` | The html preview's web view box; label = the path |
+| `file-media` | The not-ported notice for audio / video |
 | `files-pane-left`, `files-pane-right` | The panes (the right only while split); `files-strip-left` / `files-strip-right` their tab strips |
 | `file-tab-<path>`, `file-tab-right-<path>` | A tab in the left / right strip; label = the path; `file-tab-close-<path>` / `file-tab-close-right-<path>` its close × |
 | `files-split`, `files-unsplit`, `files-split-resize`, `files-split-drop` | The split button (`files-unsplit` while split), the divider, the right-edge drop zone (only during a tab drag) |
@@ -1678,6 +1725,14 @@ in a throwaway project makes `a.txt` and `sub` from the header, renames
 `a.txt` to `b.txt` from its menu, drags it onto `sub` with a real drag, and
 deletes it through the prompt; after each step the folder on disk and the
 `file-row-*` rows list the same entries within 2 s.
+`tests/files_preview.rs` mirrors the web's cases for the ported preview rules
+(skipping pinch, keys and line-mode wheel), then headless checks: markdown with
+its frontmatter and the Source / Preview toggle, a csv table, the html box, the
+media notice, and a PNG decoded off-thread with its zoom and fit.
+`scripts/desktop-files-preview-live.sh` (macOS, loki, jq, python3; the running
+dev app) opens a throwaway project's README.md (`file-markdown` with its
+heading, the frontmatter apart, Source and back), a 40 × 30 PNG (`file-image`),
+a 4-row csv (`file-csv` counts 4 rows) and an .html (`file-web`).
 `scripts/desktop-files-tree-live.sh` (macOS, loki, jq; the running dev app)
 creates a throwaway project over a temp folder and checks the same on the real
 window: the root rows against the fixture's listing, expand and fold, the

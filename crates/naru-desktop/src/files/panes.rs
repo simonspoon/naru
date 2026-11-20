@@ -14,7 +14,7 @@
 //! panes has its editor in the focused one and a read-only mirror of the
 //! current text in the other; so does a split's unfocused pane in general.
 
-use super::{Doc, HANDLE_W, ProjectFiles, Root, WRAP_KEY, editor, tree, view_pane};
+use super::{Doc, HANDLE_W, ProjectFiles, Root, WRAP_KEY, editor, preview, tree, view_pane};
 use crate::Main;
 use crate::panels::tagged;
 use gpui::prelude::FluentBuilder as _;
@@ -713,28 +713,46 @@ fn pane(
             .into_any_element(),
         Some(path) => {
             let doc = p.docs.get(path);
-            match doc.and_then(|d| d.editor.as_ref()) {
-                Some(ed) if focused => {
-                    let wrap = editor::stored_wrap(state.layout.panels.get(WRAP_KEY));
-                    editor::render(main, project, ed, wrap, cx)
-                }
-                // The editor is in the other pane: what it holds now.
-                Some(ed) => {
-                    let doc = doc.expect("an editor has a doc");
-                    let mut cache = doc.mirror.borrow_mut();
-                    if cache.as_ref().is_none_or(|(at, _)| *at != ed.edits) {
-                        let text = ed.state.read(cx).value().to_string();
-                        let lines = tree::display_lines(&text)
-                            .into_iter()
-                            .map(SharedString::from)
-                            .collect();
-                        *cache = Some((ed.edits, Arc::new(lines)));
+            let preview = preview::pane_body(main, state, project, p, side, path, cx);
+            let toggle =
+                doc.and_then(|d| preview::toggle(main, project, path, d, split && !focused, cx));
+            let body = match preview {
+                Some(shown) => shown,
+                None => match doc.and_then(|d| d.editor.as_ref()) {
+                    Some(ed) if focused => {
+                        let wrap = editor::stored_wrap(state.layout.panels.get(WRAP_KEY));
+                        editor::render(main, project, ed, wrap, cx)
                     }
-                    let lines = cache.as_ref().map(|(_, l)| l.clone());
-                    drop(cache);
-                    view_pane(path, Some(doc), lines, true, cx)
-                }
-                None => view_pane(path, doc, None, split && !focused, cx),
+                    // The editor is in the other pane: what it holds now.
+                    Some(ed) => {
+                        let doc = doc.expect("an editor has a doc");
+                        let mut cache = doc.mirror.borrow_mut();
+                        if cache.as_ref().is_none_or(|(at, _)| *at != ed.edits) {
+                            let text = ed.state.read(cx).value().to_string();
+                            let lines = tree::display_lines(&text)
+                                .into_iter()
+                                .map(SharedString::from)
+                                .collect();
+                            *cache = Some((ed.edits, Arc::new(lines)));
+                        }
+                        let lines = cache.as_ref().map(|(_, l)| l.clone());
+                        drop(cache);
+                        view_pane(path, Some(doc), lines, true, cx)
+                    }
+                    None => view_pane(path, doc, None, split && !focused, cx),
+                },
+            };
+            match toggle {
+                Some(bar) => div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .min_h(px(0.))
+                    .flex()
+                    .flex_col()
+                    .child(bar)
+                    .child(body)
+                    .into_any_element(),
+                None => body,
             }
         }
     };
