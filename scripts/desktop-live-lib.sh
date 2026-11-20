@@ -7,8 +7,9 @@
 #   desktop_pid  prints $NARU_DESKTOP_PID, else the target/debug/naru-desktop
 #         whose cwd is ROOT (scripts/dev-desktop.sh cds there before `cargo
 #         run`), never another worktree's app; a script sets PID from it
-#   desktop_place <pid>  moves that app's window where no other Naru window
-#         covers it entirely
+#   desktop_place <pid>  sizes that app's window to NARU_DESKTOP_SIZE
+#         (default 1440x900, shrunk to fit the screen) and moves it where no
+#         other Naru window covers it entirely
 #
 # Reads (windows, tree, find, screenshot, wait-*) are per window and run in
 # parallel. Input (click, click-element, drag, wheel, type, key, menu) is not:
@@ -45,20 +46,48 @@ desktop_pid() {
   return 1
 }
 
-# desktop_place <pid>: moves the app's window to the first screen corner
-# (top-left, top-right, bottom-left, bottom-right) where no other dev app's
-# window (target/debug/naru-desktop) contains it entirely. Every dev app opens at the same frame, and
-# a GPUI window that another window covers entirely is not redrawn: its
-# accessibility tree is not built and does not follow data changes. A
-# corner keeps a strip in view of each of up to four runs. A window of
-# another app (the person's own, say) covering it still freezes it.
+# desktop_place <pid>: sizes the app's window to NARU_DESKTOP_SIZE (WxH
+# points, default 1440x900; a fresh dev dir opens at the app's 1000x680,
+# too cramped for the checks), shrunk to fit the screen below the menu bar,
+# so every run checks the same realistic size (naru task 2960). Then moves it
+# to the first screen corner (top-left, top-right, bottom-left,
+# bottom-right) where no other dev app's window (target/debug/naru-desktop)
+# contains it entirely. A GPUI window that another window covers entirely is
+# not redrawn: its accessibility tree is not built and does not follow data
+# changes. A corner keeps a strip in view of each of up to four runs (at
+# 1440x900 on a 1728x1117 screen, 288 points wide or 184 tall); a window of
+# another app (the person's own, say) covering it still freezes it. Prints
+# the resulting frame.
 desktop_place() {
-  local pos held=$UI_LOCK_HELD screen
+  local pos held=$UI_LOCK_HELD screen sw sh want w h
   screen=$(osascript -e 'tell application "Finder" to get bounds of window of desktop' 2>/dev/null |
     awk -F', ' '{print $3, $4}')
   case "$screen" in [0-9]*" "[0-9]*) ;; *) return 0 ;; esac
+  sw=${screen%% *} sh=${screen##* }
+  want="${NARU_DESKTOP_SIZE:-1440x900}"
+  case "$want" in *[!0-9x]* | *x*x* | x* | *x) echo "FAIL: NARU_DESKTOP_SIZE must be WxH: $want" >&2; return 1 ;; esac
+  case "$want" in *x*) ;; *) echo "FAIL: NARU_DESKTOP_SIZE must be WxH: $want" >&2; return 1 ;; esac
+  w=${want%%x*} h=${want##*x}
+  [ "$w" -le "$sw" ] || w=$sw
+  [ "$h" -le $((sh - 33)) ] || h=$((sh - 33))
   # Under the input lock: two runs placing at once would pick the same corner.
   ui_lock_hold || return 1
+  # Resized where it is; only when that does not take (macOS clamps a window
+  # grown past the screen's edge) is it moved top-left and resized again, as
+  # moving first would briefly cover another run's window parked there.
+  local try size
+  for try in 1 2; do
+    if [ "$try" = 2 ]; then
+      osascript -e "tell application \"System Events\" to tell (first process whose unix id is $1) to set position of window 1 to {0, 33}" >/dev/null 2>&1 || true
+    fi
+    osascript -e "tell application \"System Events\" to tell (first process whose unix id is $1) to set size of window 1 to {$w, $h}" >/dev/null 2>&1 || true
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      size=$(command loki windows --pid "$1" -f json | jq -r '.[0].frame | "\(.width | floor)x\(.height | floor)"')
+      [ "$size" = "${w}x$h" ] && break 2
+      sleep 0.2
+    done
+  done
+  [ "$size" = "${w}x$h" ] || echo "WARN: window is $size, not the wanted ${w}x$h" >&2
   pos=$(command loki windows -f json | python3 -c '
 import json, sys
 pid, sw, sh = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
@@ -84,6 +113,7 @@ print("%d, %d" % (x, y))
     sleep 0.2
   done
   [ -n "$held" ] || { ui_lease; UI_LOCK_HELD=""; }
+  echo "ok: window frame $(command loki windows --pid "$1" -f json | jq -r '.[0].frame | "\(.width | floor)x\(.height | floor) at \(.x | floor),\(.y | floor)"') (NARU_DESKTOP_SIZE ${w}x$h)"
 }
 
 # Locks are directories (mkdir is atomic; macOS has no flock): <lock>/pid is

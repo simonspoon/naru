@@ -158,12 +158,17 @@ several worktrees can live-test their own builds at once. Per run:
 The script then works on that dir's db, config (theme), kb and attachments,
 and drives the `target/debug/naru-desktop` whose working directory is its own
 checkout (`NARU_DESKTOP_PID` overrides), never another worktree's app, and
-first moves that app's window to a screen corner no other dev app's window
-covers entirely (`desktop_place`): every dev app opens at the same frame, and
-a GPUI window covered entirely is not redrawn, so its accessibility tree is
-neither built nor updated (a check then waits for rows that never come). Up
-to four runs keep a strip in view each; a window of another app on top still
-freezes one. A fresh
+first sizes that app's window to `NARU_DESKTOP_SIZE` (default `1440x900`,
+shrunk to fit the screen below the menu bar; task 2960: a fresh dev dir
+opens at the app's 1000x680 default, which pushed content below the fold)
+and moves it to a screen corner no other dev app's window covers entirely
+(`desktop_place`, which prints the frame): a GPUI window covered entirely is
+not redrawn, so its accessibility tree is neither built nor updated (a check
+then waits for rows that never come). Up to four runs keep a strip in view
+each (at 1440x900 on a 1728x1117 screen, 288 points beside or 184 below the
+window on top); a window of another app on top still freezes one. The visual
+audit sizes its web viewport from that frame, and the app saves it to the
+dev dir's layout.json like any resize. A fresh
 dev dir has an empty db; the scripts create what they assert on. Reads
 (`windows`, `tree`, `find`, window screenshots) run in parallel; input cannot,
 since loki activates the app and posts real mouse events and keystrokes to the
