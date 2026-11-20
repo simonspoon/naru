@@ -1,0 +1,1952 @@
+//! The builder's node canvas (task 2912, stage 2): the port of
+//! `frontend/src/WorkflowCanvas.tsx` that fills [`crate::workflows::canvas_slot`].
+//!
+//! The rules (what a card shows, where each handle sits, whether a wire may
+//! exist and as which edge, the generic inspector's fields, the auto layout)
+//! are `wf_model`'s; this file draws them and turns mouse input into `Store`
+//! calls, each on the data thread, the call the API handler makes:
+//! `create_workflow_node` (a palette click), `update_workflow_node` (a card
+//! drag's x/y, the inspector's Save, a parallel / join label edit, auto
+//! layout), `create_workflow_edge_kind` (a wire), `delete_workflow_node` and
+//! `delete_workflow_edge`. A refusal, the model's or the store's, shows in
+//! `wf-canvas-error` (or the inspector's own `wf-inspector-error` for Save).
+//!
+//! Everything is drawn in the stage's own pixel space: a card sits at
+//! `pan + node.x * zoom`, edges are painted with `canvas()` and `PathBuilder`
+//! under the cards, and the handles, the edge label pills and the cards are
+//! plain elements so the accessibility tree and the headless tests can find
+//! them. The state lives in the [`Builder`](crate::workflows::Builder), so it
+//! survives a switch to the run tabs and a reload.
+//!
+//! Mouse model (all with no modifier): a press on a card starts a drag that is
+//! a click until the pointer has moved [`SLOP`] px; a press on a source handle
+//! starts a wire; a press on the background pans; the wheel zooms about the
+//! pointer. The move and the release are taken on the stage, so a drag
+//! survives leaving the element it started on.
+
+use crate::library::{act, group};
+use crate::panels::tagged;
+use crate::prefs::{button, error_label, label, line_input, muted, switch, textarea};
+use crate::wf_model as m;
+use crate::{Main, layout::Layout};
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    AnyElement, App, AppContext as _, Bounds, Context, Entity, Hsla, InteractiveElement,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
+    PathBuilder, Pixels, ScrollEvent, StatefulInteractiveElement, Styled, Subscription, WeakEntity,
+    Window, canvas, div, point, px,
+};
+use gpui_component::ActiveTheme;
+use gpui_component::input::{InputEvent, InputState, TextareaState};
+use naru::core::{
+    WorkflowEdge, WorkflowEdgeKind, WorkflowNode, WorkflowNodeKind, WorkflowNodeNew,
+    WorkflowNodePatch, WorkflowStepStatus, WorkflowView,
+};
+use serde_json::{Value, json};
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+pub const MIN_ZOOM: f32 = 0.3;
+pub const MAX_ZOOM: f32 = 2.0;
+const ZOOM_STEP: f32 = 1.2;
+/// A press that moves less than this many px is a click, not a drag.
+pub const SLOP: f32 = 3.0;
+/// A handle's radius in canvas px (its hit box is the whole circle).
+const HANDLE_R: f32 = 7.0;
+/// A wire dropped within this many screen px of a target handle lands on it.
+const DROP_RADIUS: f32 = 16.0;
+/// How long the wheel must be still before the zoom is written to the layout.
+const WHEEL_SETTLE: std::time::Duration = std::time::Duration::from_millis(400);
+const STAGE_H: f32 = 480.0;
+const PALETTE_W: f32 = 150.0;
+const INSPECTOR_W: f32 = 320.0;
+/// The most inputs a join offers.
+const MAX_INPUTS: usize = 32;
+/// Where the per-workflow pan and zoom live in `Layout::panels`.
+const VIEW_KEY: &str = "wf-view";
+
+type Pt = (f32, f32);
+
+// --- pure ----------------------------------------------------------------------
+
+/// The pan and zoom after zooming by `factor` about `cursor` (stage px): the
+/// canvas point under the cursor stays under it. Zoom is clamped.
+pub fn zoom_about(pan: Pt, zoom: f32, factor: f32, cursor: Pt) -> (Pt, f32) {
+    let next = (zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+    let k = next / zoom;
+    (
+        (
+            cursor.0 - (cursor.0 - pan.0) * k,
+            cursor.1 - (cursor.1 - pan.1) * k,
+        ),
+        next,
+    )
+}
+
+/// A view that shows `bbox` (min x, min y, width, height in canvas px) whole in
+/// a stage of `stage` px, centred, never zoomed in past 1.
+pub fn fit_view(bbox: (f32, f32, f32, f32), stage: Pt) -> (Pt, f32) {
+    let (x, y, w, h) = bbox;
+    let zoom = ((stage.0 - 60.) / w.max(1.))
+        .min((stage.1 - 60.) / h.max(1.))
+        .clamp(MIN_ZOOM, 1.0);
+    (
+        (
+            (stage.0 - w * zoom) / 2. - x * zoom,
+            (stage.1 - h * zoom) / 2. - y * zoom,
+        ),
+        zoom,
+    )
+}
+
+/// Where a palette click puts a node (`addNode`): a little in from the top-left
+/// of what is on screen, staggered by how many nodes there are so a run of
+/// clicks does not stack.
+pub fn free_spot(count: usize, pan: Pt, zoom: f32) -> (f64, f64) {
+    let stagger = (count % 5) as f32 * 40.;
+    (
+        (((80. - pan.0) / zoom) + stagger).round() as f64,
+        (((80. - pan.1) / zoom) + stagger).round() as f64,
+    )
+}
+
+/// An edge's curve in stage px: a cubic with horizontal tangents, flattened.
+pub fn bezier(a: Pt, b: Pt, zoom: f32) -> Vec<Pt> {
+    let dx = ((b.0 - a.0).abs() / 2.).max(40. * zoom);
+    let (c1, c2) = ((a.0 + dx, a.1), (b.0 - dx, b.1));
+    (0..=24)
+        .map(|i| {
+            let t = i as f32 / 24.;
+            let u = 1. - t;
+            let f = |p0: f32, p1: f32, p2: f32, p3: f32| {
+                u * u * u * p0 + 3. * u * u * t * p1 + 3. * u * t * t * p2 + t * t * t * p3
+            };
+            (f(a.0, c1.0, c2.0, b.0), f(a.1, c1.1, c2.1, b.1))
+        })
+        .collect()
+}
+
+/// The status word a card wears for its step in the shown run.
+pub fn status_word(status: Option<WorkflowStepStatus>, handled: bool) -> Option<String> {
+    let s = status?;
+    Some(if s == WorkflowStepStatus::Failed && handled {
+        "failed · handled".to_string()
+    } else {
+        s.as_str().to_string()
+    })
+}
+
+// --- state ---------------------------------------------------------------------
+
+/// What is selected on the canvas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Selection {
+    Node(i64),
+    Edge(i64),
+}
+
+enum Drag {
+    Pan {
+        from: Pt,
+        pan: Pt,
+        moved: bool,
+    },
+    Card {
+        id: i64,
+        from: Pt,
+        delta: Pt,
+        moved: bool,
+    },
+    Wire {
+        node: i64,
+        handle: String,
+        /// The pointer, in stage px.
+        cursor: Pt,
+    },
+}
+
+/// How an inspector field is edited.
+enum Ctl {
+    Line(Entity<InputState>),
+    Area(Entity<TextareaState>),
+    /// A key with a fixed list of values: the chosen one.
+    Pick(String),
+    Flag(bool),
+}
+
+struct FieldRow {
+    key: String,
+    kind: m::FieldKind,
+    ctl: Ctl,
+}
+
+/// The inspector's draft of the selected node.
+struct Inspector {
+    node: i64,
+    title: Entity<InputState>,
+    rows: Vec<FieldRow>,
+    /// What the node held when the draft was built or last saved.
+    base: (String, Value),
+    /// A refused Save.
+    error: Option<String>,
+    saving: bool,
+    _subs: Vec<Subscription>,
+}
+
+/// The canvas's state, held by the builder.
+pub struct Canvas {
+    pan: Pt,
+    zoom: f32,
+    selection: Option<Selection>,
+    inspector: Option<Inspector>,
+    error: Option<String>,
+    drag: Option<Drag>,
+    /// A dropped card's position until the reload that confirms it.
+    moved: HashMap<i64, (f64, f64)>,
+    /// Counts wheel events, so only the last one's timer saves the view.
+    wheel: u64,
+    /// The stage's bounds, as last painted.
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+}
+
+impl Default for Canvas {
+    fn default() -> Self {
+        Canvas {
+            pan: (0., 0.),
+            zoom: 1.,
+            selection: None,
+            inspector: None,
+            error: None,
+            drag: None,
+            moved: HashMap::new(),
+            wheel: 0,
+            bounds: Rc::new(Cell::new(Bounds::default())),
+        }
+    }
+}
+
+impl Canvas {
+    /// The canvas of workflow `id` with the view the layout remembers for it.
+    pub fn restored(layout: &Layout, id: i64) -> Canvas {
+        let mut c = Canvas::default();
+        let saved = layout
+            .panels
+            .get(VIEW_KEY)
+            .and_then(|v| v.get(id.to_string()));
+        if let Some(v) = saved {
+            let n = |k: &str| v.get(k).and_then(Value::as_f64).map(|f| f as f32);
+            if let (Some(tx), Some(ty), Some(scale)) = (n("tx"), n("ty"), n("scale")) {
+                c.pan = (tx, ty);
+                c.zoom = scale.clamp(MIN_ZOOM, MAX_ZOOM);
+            }
+        }
+        c
+    }
+
+    pub fn pan(&self) -> (f32, f32) {
+        self.pan
+    }
+
+    pub fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
+    pub fn selection(&self) -> Option<Selection> {
+        self.selection
+    }
+
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    /// Whether the inspector holds a draft of node `id`.
+    pub fn inspecting(&self, id: i64) -> bool {
+        self.inspector.as_ref().is_some_and(|i| i.node == id)
+    }
+
+    fn stage(&self) -> (Pt, Pt) {
+        let b = self.bounds.get();
+        (
+            (f32::from(b.origin.x), f32::from(b.origin.y)),
+            (f32::from(b.size.width), f32::from(b.size.height)),
+        )
+    }
+
+    /// A window point in stage px.
+    fn rel(&self, p: Pt) -> Pt {
+        let (o, _) = self.stage();
+        (p.0 - o.0, p.1 - o.1)
+    }
+
+    fn to_canvas(&self, stage: Pt) -> Pt {
+        (
+            (stage.0 - self.pan.0) / self.zoom,
+            (stage.1 - self.pan.1) / self.zoom,
+        )
+    }
+}
+
+fn pt_of(p: gpui::Point<Pixels>) -> Pt {
+    (f32::from(p.x), f32::from(p.y))
+}
+
+impl Main {
+    fn canvas_mut(&mut self) -> Option<&mut Canvas> {
+        self.workflows.builder.as_mut().map(|b| &mut b.canvas)
+    }
+
+    fn builder_view(&self) -> Option<&WorkflowView> {
+        self.workflows.builder.as_ref()?.view()
+    }
+
+    fn canvas_read_only(&self) -> bool {
+        self.workflows
+            .builder
+            .as_ref()
+            .is_none_or(|b| b.read_only())
+    }
+
+    /// The nodes as drawn: a dropped card and one being dragged at their new
+    /// positions.
+    fn canvas_nodes(&self) -> Vec<WorkflowNode> {
+        let Some(b) = self.workflows.builder.as_ref() else {
+            return Vec::new();
+        };
+        let (Some(view), c) = (b.view(), &b.canvas) else {
+            return Vec::new();
+        };
+        view.nodes
+            .iter()
+            .cloned()
+            .map(|mut n| {
+                if let Some(&(x, y)) = c.moved.get(&n.id) {
+                    (n.x, n.y) = (x, y);
+                }
+                if let Some(Drag::Card {
+                    id,
+                    delta,
+                    moved: true,
+                    ..
+                }) = &c.drag
+                    && *id == n.id
+                {
+                    n.x += (delta.0 / c.zoom) as f64;
+                    n.y += (delta.1 / c.zoom) as f64;
+                }
+                n
+            })
+            .collect()
+    }
+
+    // --- sync ---
+
+    /// Called after every read of the builder: forgets what is no longer
+    /// there (a deleted node closes its inspector) and builds the inspector of
+    /// the selected node. A draft with unsaved edits is kept when the node
+    /// changed elsewhere; a clean one follows it.
+    pub(crate) fn sync_canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.builder_view().cloned() else {
+            return;
+        };
+        let dirty = self.inspector_dirty(cx);
+        let Some(c) = self.canvas_mut() else {
+            return;
+        };
+        // A dropped card keeps its place until a read shows it there.
+        c.moved.retain(|id, &mut (x, y)| {
+            view.nodes
+                .iter()
+                .any(|n| n.id == *id && (n.x, n.y) != (x, y))
+        });
+        match c.selection {
+            Some(Selection::Node(id)) => match view.nodes.iter().find(|n| n.id == id) {
+                None => {
+                    c.selection = None;
+                    c.inspector = None;
+                }
+                Some(node) => {
+                    let stored = (node.title.clone(), node.config.clone());
+                    let stale = c.inspector.as_ref().is_none_or(|i| i.node != id)
+                        || c.inspector
+                            .as_ref()
+                            .is_some_and(|i| i.base != stored && !dirty);
+                    if stale {
+                        let ins = Self::build_inspector(node, window, cx);
+                        if let Some(c) = self.canvas_mut() {
+                            c.inspector = Some(ins);
+                        }
+                    }
+                }
+            },
+            Some(Selection::Edge(id)) => {
+                c.inspector = None;
+                if !view.edges.iter().any(|e| e.id == id) {
+                    c.selection = None;
+                }
+            }
+            None => c.inspector = None,
+        }
+        cx.notify();
+    }
+
+    fn build_inspector(
+        node: &WorkflowNode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Inspector {
+        let title = cx.new(|cx| InputState::new(window, cx).default_value(node.title.clone()));
+        let mut subs = vec![cx.subscribe(&title, |_, _, _: &InputEvent, cx| cx.notify())];
+        let mut rows = Vec::new();
+        for f in m::config_fields(&node.config) {
+            // A parallel's outputs and a join's inputs have their own add /
+            // remove rows, not a JSON box.
+            if (node.kind == WorkflowNodeKind::Parallel && f.key == "outputs")
+                || (node.kind == WorkflowNodeKind::Join && f.key == "inputs")
+            {
+                continue;
+            }
+            let ctl = match f.kind {
+                m::FieldKind::Bool => Ctl::Flag(f.flag),
+                m::FieldKind::Text if m::choices(node.kind, &f.key).is_some() => Ctl::Pick(f.text),
+                m::FieldKind::Json => {
+                    let t = f.text.clone();
+                    let a = cx.new(|cx| {
+                        TextareaState::new(window, cx)
+                            .auto_grow(2, 8)
+                            .default_value(t)
+                    });
+                    subs.push(cx.subscribe(&a, |_, _, _: &InputEvent, cx| cx.notify()));
+                    Ctl::Area(a)
+                }
+                m::FieldKind::Text if f.text.contains('\n') || f.text.chars().count() > 60 => {
+                    let t = f.text.clone();
+                    let a = cx.new(|cx| {
+                        TextareaState::new(window, cx)
+                            .auto_grow(2, 8)
+                            .default_value(t)
+                    });
+                    subs.push(cx.subscribe(&a, |_, _, _: &InputEvent, cx| cx.notify()));
+                    Ctl::Area(a)
+                }
+                _ => {
+                    let t = f.text.clone();
+                    let i = cx.new(|cx| InputState::new(window, cx).default_value(t));
+                    subs.push(cx.subscribe(&i, |_, _, _: &InputEvent, cx| cx.notify()));
+                    Ctl::Line(i)
+                }
+            };
+            rows.push(FieldRow {
+                key: f.key,
+                kind: f.kind,
+                ctl,
+            });
+        }
+        Inspector {
+            node: node.id,
+            title,
+            rows,
+            base: (node.title.clone(), node.config.clone()),
+            error: None,
+            saving: false,
+            _subs: subs,
+        }
+    }
+
+    /// The inspector's draft as a title and a whole config, or the first
+    /// error (`<key> must be a number`, a bad JSON box, an empty title).
+    fn inspector_draft(&self, cx: &App) -> Option<Result<(i64, String, Value), String>> {
+        let b = self.workflows.builder.as_ref()?;
+        let ins = b.canvas.inspector.as_ref()?;
+        let node = b.view()?.nodes.iter().find(|n| n.id == ins.node)?;
+        let title = ins.title.read(cx).value().to_string();
+        let mut config = node.config.clone();
+        for row in &ins.rows {
+            let applied = match &row.ctl {
+                Ctl::Flag(f) => Ok(m::apply_bool(&config, &row.key, *f)),
+                Ctl::Pick(t) => m::apply_text(&config, &row.key, row.kind, t),
+                Ctl::Line(i) => m::apply_text(&config, &row.key, row.kind, &i.read(cx).value()),
+                Ctl::Area(a) => m::apply_text(&config, &row.key, row.kind, &a.read(cx).value()),
+            };
+            match applied {
+                Ok(c) => config = c,
+                Err(e) => return Some(Err(e)),
+            }
+        }
+        if title.trim().is_empty() {
+            return Some(Err("a node needs a title".to_string()));
+        }
+        Some(Ok((ins.node, title.trim().to_string(), config)))
+    }
+
+    /// The title the inspector's draft holds (for a check that an unsaved
+    /// edit survived).
+    pub fn inspector_draft_title(&self, cx: &App) -> Option<String> {
+        let ins = self.workflows.builder.as_ref()?.canvas.inspector.as_ref()?;
+        Some(ins.title.read(cx).value().to_string())
+    }
+
+    fn inspector_dirty(&self, cx: &App) -> bool {
+        let Some(b) = self.workflows.builder.as_ref() else {
+            return false;
+        };
+        let Some(ins) = b.canvas.inspector.as_ref() else {
+            return false;
+        };
+        match self.inspector_draft(cx) {
+            Some(Ok((_, t, c))) => (t, c) != ins.base,
+            // A draft with an error is an edit in progress.
+            Some(Err(_)) => true,
+            None => false,
+        }
+    }
+
+    // --- writes ---
+
+    /// Runs a canvas write on the data thread: a failure shows in
+    /// `wf-canvas-error`, and whatever happened the builder reads again. A
+    /// built-in is read-only: nothing is sent.
+    fn canvas_call<T: Send + 'static>(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+        call: impl FnOnce(&mut naru::core::Store) -> naru::core::Result<T> + Send + 'static,
+        ok: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        if self.canvas_read_only() {
+            return;
+        }
+        let Some(id) = self.workflows.builder.as_ref().map(|b| b.id()) else {
+            return;
+        };
+        if let Some(c) = self.canvas_mut() {
+            c.error = None;
+        }
+        self.db_call(window, cx, call, move |this, done, window, cx| {
+            let same = this.workflows.builder.as_ref().map(|b| b.id()) == Some(id);
+            if same {
+                match done {
+                    Ok(v) => ok(this, v, window, cx),
+                    Err(e) => {
+                        if let Some(c) = this.canvas_mut() {
+                            c.error = Some(e);
+                            c.moved.clear();
+                        }
+                    }
+                }
+            }
+            this.load_workflows(window, cx);
+            cx.notify();
+        });
+    }
+
+    fn set_canvas_error(&mut self, message: String, cx: &mut Context<Self>) {
+        if let Some(c) = self.canvas_mut() {
+            c.error = Some(message);
+        }
+        cx.notify();
+    }
+
+    /// A palette click: one `create_workflow_node` with the kind's default
+    /// config at a free spot, then selected.
+    pub(crate) fn add_node(
+        &mut self,
+        kind: WorkflowNodeKind,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(b) = self.workflows.builder.as_ref() else {
+            return;
+        };
+        let (wid, count) = (b.id(), b.view().map_or(0, |v| v.nodes.len()));
+        let (x, y) = free_spot(count, b.canvas.pan, b.canvas.zoom);
+        self.canvas_call(
+            window,
+            cx,
+            move |store| {
+                let script = store.list_scripts(None)?.into_iter().next().map(|s| s.name);
+                let agent = naru::core::library::effective_items(store, None)?
+                    .into_iter()
+                    .find(|i| i.kind == naru::core::LibraryKind::Agent)
+                    .map(|i| i.name);
+                let workflow = store
+                    .list_workflows(None)?
+                    .into_iter()
+                    .find(|w| w.id != wid)
+                    .map(|w| w.name);
+                let config = m::default_config(
+                    kind,
+                    script.as_deref(),
+                    agent.as_deref(),
+                    workflow.as_deref(),
+                );
+                store.create_workflow_node(
+                    wid,
+                    &WorkflowNodeNew {
+                        kind,
+                        title: m::kind_info(kind).title.to_string(),
+                        config: Some(config),
+                        x: Some(x),
+                        y: Some(y),
+                    },
+                )
+            },
+            |this, node, _, _| {
+                if let Some(c) = this.canvas_mut() {
+                    c.selection = Some(Selection::Node(node.id));
+                }
+            },
+        );
+    }
+
+    /// The inspector's Save: one `update_workflow_node` of the title and the
+    /// whole config. A refusal shows under the form and keeps the draft.
+    pub(crate) fn save_inspector(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(Ok((id, title, config))) = self.inspector_draft(cx) else {
+            return;
+        };
+        if self.canvas_read_only() || !self.inspector_dirty(cx) {
+            return;
+        }
+        if let Some(i) = self.canvas_mut().and_then(|c| c.inspector.as_mut()) {
+            if i.saving {
+                return;
+            }
+            i.saving = true;
+            i.error = None;
+        }
+        cx.notify();
+        let (t, c) = (title.clone(), config.clone());
+        self.db_call(
+            window,
+            cx,
+            move |store| {
+                store.update_workflow_node(
+                    id,
+                    WorkflowNodePatch {
+                        title: Some(title),
+                        config: Some(config),
+                        ..WorkflowNodePatch::default()
+                    },
+                )
+            },
+            move |this, done, window, cx| {
+                if let Some(i) = this
+                    .canvas_mut()
+                    .and_then(|c| c.inspector.as_mut())
+                    .filter(|i| i.node == id)
+                {
+                    i.saving = false;
+                    match done {
+                        Ok(_) => i.base = (t, c),
+                        Err(e) => i.error = Some(e),
+                    }
+                }
+                this.load_workflows(window, cx);
+                cx.notify();
+            },
+        );
+    }
+
+    /// Adds (`add`) or removes a label of a parallel's `outputs` or a join's
+    /// `inputs`: one node update, as the web does.
+    fn edit_labels(
+        &mut self,
+        node: i64,
+        key: &'static str,
+        labels: Vec<String>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(n) = self
+            .builder_view()
+            .and_then(|v| v.nodes.iter().find(|n| n.id == node))
+        else {
+            return;
+        };
+        let mut config = n.config.clone();
+        config[key] = json!(labels);
+        self.canvas_call(
+            window,
+            cx,
+            move |store| {
+                store.update_workflow_node(
+                    node,
+                    WorkflowNodePatch {
+                        config: Some(config),
+                        ..WorkflowNodePatch::default()
+                    },
+                )
+            },
+            |_, _, _, _| {},
+        );
+    }
+
+    fn delete_node(&mut self, id: i64, window: &Window, cx: &mut Context<Self>) {
+        self.canvas_call(
+            window,
+            cx,
+            move |store| store.delete_workflow_node(id),
+            |this, _, _, _| {
+                if let Some(c) = this.canvas_mut() {
+                    c.selection = None;
+                }
+            },
+        );
+    }
+
+    fn delete_edge(&mut self, id: i64, window: &Window, cx: &mut Context<Self>) {
+        self.canvas_call(
+            window,
+            cx,
+            move |store| store.delete_workflow_edge(id),
+            |this, _, _, _| {
+                if let Some(c) = this.canvas_mut() {
+                    c.selection = None;
+                }
+            },
+        );
+    }
+
+    /// Auto layout: `wf_model::auto_layout`, then one update per node that
+    /// moved.
+    pub(crate) fn auto_layout_nodes(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(view) = self.builder_view() else {
+            return;
+        };
+        let positions = m::auto_layout(&view.nodes, &view.edges, &view.workflow.types);
+        let moves: Vec<(i64, f64, f64)> = view
+            .nodes
+            .iter()
+            .filter_map(|n| {
+                let &(x, y) = positions.get(&n.id)?;
+                (n.x != x || n.y != y).then_some((n.id, x, y))
+            })
+            .collect();
+        if moves.is_empty() {
+            return;
+        }
+        self.canvas_call(
+            window,
+            cx,
+            move |store| {
+                for (id, x, y) in moves {
+                    store.update_workflow_node(
+                        id,
+                        WorkflowNodePatch {
+                            x: Some(x),
+                            y: Some(y),
+                            ..WorkflowNodePatch::default()
+                        },
+                    )?;
+                }
+                Ok(())
+            },
+            |_, _, _, _| {},
+        );
+    }
+
+    // --- selection and view ---
+
+    fn select(&mut self, sel: Option<Selection>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(c) = self.canvas_mut() {
+            c.selection = sel;
+            c.error = None;
+        }
+        self.sync_canvas(window, cx);
+    }
+
+    /// Writes the open workflow's pan and zoom into the layout.
+    fn save_view(&mut self) {
+        let Some(b) = self.workflows.builder.as_ref() else {
+            return;
+        };
+        let (id, c) = (b.id(), &b.canvas);
+        let entry = json!({"tx": c.pan.0, "ty": c.pan.1, "scale": c.zoom});
+        let panels = self
+            .layout
+            .panels
+            .entry(VIEW_KEY.to_string())
+            .or_insert_with(|| json!({}));
+        panels[id.to_string()] = entry;
+        self.save();
+    }
+
+    /// Zooms by `factor` about `at` (the stage's middle by default). A button
+    /// (`settle` false) saves the view at once; the wheel fires many times, so
+    /// it saves when the gesture has been still for [`WHEEL_SETTLE`]. A zoom
+    /// that changed nothing (at its limit) does neither.
+    pub(crate) fn zoom_by(
+        &mut self,
+        factor: f32,
+        at: Option<Pt>,
+        settle: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(c) = self.canvas_mut() else {
+            return;
+        };
+        let (_, size) = c.stage();
+        let at = at.unwrap_or((size.0 / 2., size.1 / 2.));
+        let before = c.zoom;
+        (c.pan, c.zoom) = zoom_about(c.pan, c.zoom, factor, at);
+        if c.zoom == before {
+            return;
+        }
+        cx.notify();
+        if !settle {
+            return self.save_view();
+        }
+        c.wheel += 1;
+        let ticket = c.wheel;
+        let id = self.workflows.builder.as_ref().map(|b| b.id());
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            executor.timer(WHEEL_SETTLE).await;
+            this.update(cx, |this, _| {
+                let still = this
+                    .workflows
+                    .builder
+                    .as_ref()
+                    .is_some_and(|b| Some(b.id()) == id && b.canvas.wheel == ticket);
+                if still {
+                    this.save_view();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(crate) fn zoom_fit(&mut self, cx: &mut Context<Self>) {
+        let nodes = self.canvas_nodes();
+        let types = self
+            .builder_view()
+            .map(|v| v.workflow.types.clone())
+            .unwrap_or_default();
+        let Some(c) = self.canvas_mut() else {
+            return;
+        };
+        let boxes: Vec<(f32, f32, f32, f32)> = nodes
+            .iter()
+            .map(|n| {
+                let g = m::card_geometry(n, &types);
+                (n.x as f32, n.y as f32, g.w, g.h)
+            })
+            .collect();
+        if boxes.is_empty() {
+            (c.pan, c.zoom) = ((0., 0.), 1.);
+        } else {
+            let x0 = boxes.iter().map(|b| b.0).fold(f32::MAX, f32::min);
+            let y0 = boxes.iter().map(|b| b.1).fold(f32::MAX, f32::min);
+            let x1 = boxes.iter().map(|b| b.0 + b.2).fold(f32::MIN, f32::max);
+            let y1 = boxes.iter().map(|b| b.1 + b.3).fold(f32::MIN, f32::max);
+            let (_, mut size) = c.stage();
+            if size.0 < 1. {
+                size = (800., STAGE_H);
+            }
+            (c.pan, c.zoom) = fit_view((x0, y0, x1 - x0, y1 - y0), size);
+        }
+        self.save_view();
+        cx.notify();
+    }
+
+    // --- the mouse ---
+
+    fn card_down(&mut self, id: i64, pos: Pt, cx: &mut Context<Self>) {
+        if let Some(c) = self.canvas_mut() {
+            c.drag = Some(Drag::Card {
+                id,
+                from: pos,
+                delta: (0., 0.),
+                moved: false,
+            });
+        }
+        cx.notify();
+    }
+
+    fn wire_down(&mut self, node: i64, handle: String, pos: Pt, cx: &mut Context<Self>) {
+        if self.canvas_read_only() {
+            return;
+        }
+        if let Some(c) = self.canvas_mut() {
+            let cursor = c.rel(pos);
+            c.drag = Some(Drag::Wire {
+                node,
+                handle,
+                cursor,
+            });
+        }
+        cx.notify();
+    }
+
+    fn background_down(&mut self, pos: Pt, cx: &mut Context<Self>) {
+        if let Some(c) = self.canvas_mut() {
+            c.drag = Some(Drag::Pan {
+                from: pos,
+                pan: c.pan,
+                moved: false,
+            });
+        }
+        cx.notify();
+    }
+
+    fn canvas_move(&mut self, pos: Pt, pressed: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(c) = self.canvas_mut() else {
+            return;
+        };
+        if c.drag.is_none() {
+            return;
+        }
+        // The button went up where nothing saw it: end the drag here.
+        if !pressed {
+            return self.canvas_up(pos, window, cx);
+        }
+        self.drag_to(pos);
+        cx.notify();
+    }
+
+    /// Carries the open drag to `pos`.
+    fn drag_to(&mut self, pos: Pt) {
+        let read_only = self.canvas_read_only();
+        let Some(c) = self.canvas_mut() else {
+            return;
+        };
+        let cursor = c.rel(pos);
+        match c.drag.as_mut() {
+            Some(Drag::Pan { from, pan, moved }) => {
+                let d = (pos.0 - from.0, pos.1 - from.1);
+                *moved |= d.0.hypot(d.1) >= SLOP;
+                if *moved {
+                    c.pan = (pan.0 + d.0, pan.1 + d.1);
+                }
+            }
+            // A built-in's card is not dragged: a press on it is a click.
+            Some(Drag::Card { .. }) if read_only => {}
+            Some(Drag::Card {
+                from, delta, moved, ..
+            }) => {
+                let d = (pos.0 - from.0, pos.1 - from.1);
+                *moved |= d.0.hypot(d.1) >= SLOP;
+                *delta = d;
+            }
+            Some(Drag::Wire { cursor: at, .. }) => *at = cursor,
+            None => {}
+        }
+    }
+
+    fn canvas_up(&mut self, pos: Pt, window: &mut Window, cx: &mut Context<Self>) {
+        // A release outside the stage is not seen by its move handler: the
+        // drag ends where the pointer is.
+        self.drag_to(pos);
+        let nodes = self.canvas_nodes();
+        let Some(c) = self.canvas_mut() else {
+            return;
+        };
+        let Some(drag) = c.drag.take() else {
+            return;
+        };
+        match drag {
+            Drag::Pan { moved, .. } => {
+                if moved {
+                    self.save_view();
+                } else {
+                    self.select(None, window, cx);
+                }
+            }
+            Drag::Card {
+                id, moved: false, ..
+            } => self.select(Some(Selection::Node(id)), window, cx),
+            Drag::Card { id, .. } => {
+                if self.canvas_read_only() {
+                    cx.notify();
+                    return;
+                }
+                // `nodes` holds the card where it was dropped: a pending
+                // earlier drop and this drag's delta included.
+                let Some(n) = nodes.iter().find(|n| n.id == id) else {
+                    return;
+                };
+                let (x, y) = (n.x.round(), n.y.round());
+                if let Some(c) = self.canvas_mut() {
+                    c.moved.insert(id, (x, y));
+                }
+                self.canvas_call(
+                    window,
+                    cx,
+                    move |store| {
+                        store.update_workflow_node(
+                            id,
+                            WorkflowNodePatch {
+                                x: Some(x),
+                                y: Some(y),
+                                ..WorkflowNodePatch::default()
+                            },
+                        )
+                    },
+                    |_, _, _, _| {},
+                );
+            }
+            Drag::Wire { node, handle, .. } => {
+                self.drop_wire(node, &handle, pos, &nodes, window, cx)
+            }
+        }
+        cx.notify();
+    }
+
+    /// Finishes a wire: the target handle nearest the pointer, `plan_wire`'s
+    /// verdict, then one `create_workflow_edge_kind`.
+    fn drop_wire(
+        &mut self,
+        from: i64,
+        handle: &str,
+        pos: Pt,
+        nodes: &[WorkflowNode],
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.canvas_read_only() {
+            return;
+        }
+        let Some(b) = self.workflows.builder.as_ref() else {
+            return;
+        };
+        let Some(view) = b.view() else {
+            return;
+        };
+        let types = &view.workflow.types;
+        let c = &b.canvas;
+        let at = c.to_canvas(c.rel(pos));
+        let radius = DROP_RADIUS / c.zoom;
+        let hit = nodes
+            .iter()
+            .filter_map(|n| {
+                let g = m::card_geometry(n, types);
+                let (rx, ry) = (at.0 - n.x as f32, at.1 - n.y as f32);
+                let h = g.handle_at(rx, ry, radius, Some(false))?;
+                Some((n, h.id.clone(), (h.x - rx).hypot(h.y - ry)))
+            })
+            .min_by(|a, b| a.2.total_cmp(&b.2));
+        let Some((to, to_handle, _)) = hit else {
+            return;
+        };
+        let Some(src) = nodes.iter().find(|n| n.id == from) else {
+            return;
+        };
+        match m::plan_wire(src, handle, to, &to_handle, &view.edges, types) {
+            Err(why) => self.set_canvas_error(why, cx),
+            Ok(w) => {
+                let wid = b.id();
+                self.canvas_call(
+                    window,
+                    cx,
+                    move |store| {
+                        store.create_workflow_edge_kind(
+                            wid,
+                            w.from_node,
+                            w.to_node,
+                            w.branch,
+                            w.from_pin,
+                            w.to_pin,
+                            w.kind,
+                        )
+                    },
+                    |_, _, _, _| {},
+                );
+            }
+        }
+    }
+}
+
+// --- rendering -------------------------------------------------------------------
+
+/// A theme colour variable, on the app's theme.
+fn var_color(var: &str, cx: &App) -> Hsla {
+    let t = cx.theme();
+    match var {
+        "--red" => t.danger,
+        "--green" => t.success,
+        "--amber" => t.warning,
+        "--violet" => t.blue,
+        "--magenta" => t.magenta,
+        "--cyan" => t.cyan,
+        "--accent" | "--accent2" => t.primary,
+        _ => t.muted_foreground,
+    }
+}
+
+struct EdgeDraw {
+    id: i64,
+    a: Pt,
+    b: Pt,
+    color: Hsla,
+    width: f32,
+    dashed: bool,
+    pill: String,
+    aria: String,
+    selected: bool,
+}
+
+/// The canvas tab's body: palette, toolbar, stage and inspector.
+pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> AnyElement {
+    let Some(b) = state.workflows.builder.as_ref() else {
+        return muted("Loading…", cx).into_any_element();
+    };
+    let Some(view) = b.view() else {
+        return muted("Loading…", cx).into_any_element();
+    };
+    let c = &b.canvas;
+    let theme = cx.theme();
+    let (border, muted_color) = (theme.border, theme.muted_foreground);
+    let read_only = b.read_only();
+    let types = &view.workflow.types;
+    let nodes = state.canvas_nodes();
+    let status = b.step_status();
+    let handled = b.handled();
+    let z = c.zoom;
+    let pan = c.pan;
+
+    // The palette.
+    let palette = div()
+        .id("wf-palette-scroll")
+        .w(px(PALETTE_W))
+        .h(px(STAGE_H))
+        .flex_none()
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .children(m::PALETTE_GROUPS.iter().map(|(name, kinds)| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    label(
+                        &format!("wf-palette-group-{}", name.to_lowercase()),
+                        name.to_string(),
+                    )
+                    .text_color(muted_color),
+                )
+                .children(kinds.iter().map(|&kind| {
+                    let info = m::kind_info(kind);
+                    button(
+                        format!("wf-palette-{}", kind.as_str()),
+                        info.label,
+                        false,
+                        !read_only,
+                        cx,
+                    )
+                    .on_click(act(main, move |m, window, cx| m.add_node(kind, window, cx)))
+                }))
+        }));
+
+    // The toolbar.
+    let toolbar = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_1()
+        .child(
+            button("wf-zoom-out".to_string(), "−", false, true, cx)
+                .on_click(act(main, |m, _, cx| {
+                    m.zoom_by(1. / ZOOM_STEP, None, false, cx)
+                })),
+        )
+        .child(label("wf-zoom", format!("{}%", (z * 100.).round() as i64)).w(px(44.)))
+        .child(
+            button("wf-zoom-in".to_string(), "+", false, true, cx)
+                .on_click(act(main, |m, _, cx| m.zoom_by(ZOOM_STEP, None, false, cx))),
+        )
+        .child(
+            button("wf-zoom-fit".to_string(), "fit", false, true, cx)
+                .on_click(act(main, |m, _, cx| m.zoom_fit(cx))),
+        )
+        .child(
+            button(
+                "wf-auto-layout".to_string(),
+                "Auto layout",
+                false,
+                !read_only,
+                cx,
+            )
+            .on_click(act(main, |m, window, cx| m.auto_layout_nodes(window, cx))),
+        )
+        .children(
+            c.error
+                .clone()
+                .map(|e| error_label("wf-canvas-error", e, cx)),
+        );
+
+    // Edges, painted under the cards.
+    let node_of = |id: i64| nodes.iter().find(|n| n.id == id);
+    let mut edges: Vec<EdgeDraw> = Vec::new();
+    for e in &view.edges {
+        let (Some(from), Some(to)) = (node_of(e.from_node), node_of(e.to_node)) else {
+            continue;
+        };
+        let (a, bb) = m::edge_endpoints(e, from, to, types);
+        let sc = |p: (f32, f32)| (pan.0 + p.0 * z, pan.1 + p.1 * z);
+        let handles = m::edge_handles(e, Some(from), Some(to), types);
+        let failure = e.branch.as_deref() == Some(m::FAILURE_BRANCH);
+        let data = e.kind == WorkflowEdgeKind::Data;
+        let color = if failure {
+            theme.danger
+        } else if data {
+            let ty = handles.source_handle.as_deref().and_then(|h| {
+                m::card_geometry(from, types)
+                    .handle(h, true)
+                    .and_then(|h| h.ty.clone())
+            });
+            ty.map_or(muted_color, |t| var_color(m::pin_color_var(&t), cx))
+        } else {
+            theme.foreground.opacity(0.7)
+        };
+        let selected = c.selection == Some(Selection::Edge(e.id));
+        let kind_word = if data { "data" } else { "exec" };
+        edges.push(EdgeDraw {
+            id: e.id,
+            a: sc(a),
+            b: sc(bb),
+            color: if selected { theme.primary } else { color },
+            width: (if data { 1.2 } else { 2.2 }) + if selected { 1. } else { 0. },
+            dashed: failure,
+            pill: e.branch.clone().unwrap_or_default(),
+            aria: format!(
+                "{} → {} ({})",
+                from.title,
+                to.title,
+                e.branch.as_deref().unwrap_or(kind_word)
+            ),
+            selected,
+        });
+    }
+    let strokes: Vec<(Vec<Pt>, Hsla, f32, bool)> = edges
+        .iter()
+        .map(|e| (bezier(e.a, e.b, z), e.color, e.width, e.dashed))
+        .chain(match &c.drag {
+            Some(Drag::Wire {
+                node,
+                handle,
+                cursor,
+            }) => node_of(*node)
+                .and_then(|n| {
+                    let g = m::card_geometry(n, types);
+                    let h = g.handle(handle, true)?;
+                    Some((
+                        pan.0 + (n.x as f32 + h.x) * z,
+                        pan.1 + (n.y as f32 + h.y) * z,
+                    ))
+                })
+                .map(|a| (bezier(a, *cursor, z), theme.primary, 2., true)),
+            _ => None,
+        })
+        .collect();
+    let bounds_cell = c.bounds.clone();
+    let wires = canvas(
+        move |bounds, _, _| bounds_cell.set(bounds),
+        move |bounds, (), window, _| {
+            for (points, color, width, dashed) in &strokes {
+                let mut path = PathBuilder::stroke(px(*width));
+                if *dashed {
+                    path = path.dash_array(&[px(6.), px(4.)]);
+                }
+                for (i, p) in points.iter().enumerate() {
+                    let at = point(bounds.origin.x + px(p.0), bounds.origin.y + px(p.1));
+                    if i == 0 {
+                        path.move_to(at);
+                    } else {
+                        path.line_to(at);
+                    }
+                }
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, *color);
+                }
+            }
+        },
+    )
+    .absolute()
+    .size_full();
+
+    // The cards: comments first, so they sit behind everything.
+    let mut ordered: Vec<&WorkflowNode> = nodes.iter().collect();
+    ordered.sort_by_key(|n| n.kind != WorkflowNodeKind::Comment);
+    let cards = ordered.into_iter().map(|n| {
+        let word = status_word(status.get(&n.id).copied(), handled.contains(&n.id));
+        card(
+            main,
+            n,
+            types,
+            c,
+            word,
+            status.get(&n.id).copied(),
+            handled.contains(&n.id),
+            cx,
+        )
+    });
+
+    let pills = edges.iter().map(|e| {
+        let mid = ((e.a.0 + e.b.0) / 2., (e.a.1 + e.b.1) / 2.);
+        let id = e.id;
+        let w = (e.pill.chars().count() as f32 * 7. + 12.).max(16.);
+        let on = e.selected;
+        tagged(format!("wf-edge-{id}"), e.aria.clone())
+            .absolute()
+            .left(px(mid.0 - w / 2.))
+            .top(px(mid.1 - 8.))
+            .w(px(w))
+            .h(px(16.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(if on { theme.primary } else { border })
+            .bg(theme.background)
+            .text_size(px(10.))
+            .child(if e.pill.is_empty() {
+                "·".to_string()
+            } else {
+                e.pill.clone()
+            })
+            .on_mouse_down(MouseButton::Left, {
+                let main = main.clone();
+                move |_: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    main.update(cx, |m, cx| m.select(Some(Selection::Edge(id)), window, cx))
+                        .ok();
+                }
+            })
+    });
+
+    let (m_down, m_move, m_up, m_out, m_wheel) = (
+        main.clone(),
+        main.clone(),
+        main.clone(),
+        main.clone(),
+        main.clone(),
+    );
+    let stage = div()
+        .id("wf-stage")
+        .debug_selector(|| "wf-stage".to_string())
+        .relative()
+        .flex_1()
+        .min_w(px(0.))
+        .h(px(STAGE_H))
+        .overflow_hidden()
+        .rounded(theme.radius)
+        .border_1()
+        .border_color(border)
+        .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, _, cx| {
+            let pos = pt_of(e.position);
+            m_down.update(cx, |m, cx| m.background_down(pos, cx)).ok();
+        })
+        .on_mouse_move(move |e: &MouseMoveEvent, window, cx| {
+            let (pos, pressed) = (
+                pt_of(e.position),
+                e.pressed_button == Some(MouseButton::Left),
+            );
+            m_move
+                .update(cx, |m, cx| m.canvas_move(pos, pressed, window, cx))
+                .ok();
+        })
+        .on_mouse_up(MouseButton::Left, move |e: &MouseUpEvent, window, cx| {
+            let pos = pt_of(e.position);
+            m_up.update(cx, |m, cx| m.canvas_up(pos, window, cx)).ok();
+        })
+        .on_mouse_up_out(MouseButton::Left, move |e: &MouseUpEvent, window, cx| {
+            let pos = pt_of(e.position);
+            m_out.update(cx, |m, cx| m.canvas_up(pos, window, cx)).ok();
+        })
+        .on_scroll(move |e: &ScrollEvent, _, cx| {
+            let dy = f32::from(e.delta.pixel_delta(px(20.)).y);
+            let pos = pt_of(e.position);
+            cx.stop_propagation();
+            m_wheel
+                .update(cx, |m, cx| {
+                    let at = m.workflows.builder.as_ref().map(|b| b.canvas.rel(pos));
+                    m.zoom_by((-dy * 0.004).exp(), at, true, cx)
+                })
+                .ok();
+        })
+        .child(wires)
+        .children(cards)
+        .children(pills);
+
+    let inspector = inspector(main, state, cx);
+    group("wf-canvas", "Canvas")
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(toolbar)
+        .child(
+            div()
+                .flex()
+                .gap_2()
+                .child(palette)
+                .child(stage)
+                .children(inspector),
+        )
+        .into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn card(
+    main: &WeakEntity<Main>,
+    n: &WorkflowNode,
+    types: &[naru::core::WorkflowType],
+    c: &Canvas,
+    status_text: Option<String>,
+    status: Option<WorkflowStepStatus>,
+    handled: bool,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let z = c.zoom;
+    let s = |v: f32| px(v * z);
+    let g = m::card_geometry(n, types);
+    let id = n.id;
+    let selected = c.selection == Some(Selection::Node(id));
+    let tint = var_color(m::kind_color_var(n.kind), cx);
+    let ring = match (status, handled) {
+        (Some(WorkflowStepStatus::Failed), true) => Some(theme.warning),
+        (Some(WorkflowStepStatus::Failed), false) => Some(theme.danger),
+        (Some(WorkflowStepStatus::Ok), _) => Some(theme.success),
+        (Some(WorkflowStepStatus::Running), _) => Some(theme.warning),
+        _ => None,
+    };
+    let kind = n.kind.as_str();
+    let aria = match &status_text {
+        Some(w) => format!("{} · {kind} · {w}", n.title),
+        None => format!("{} · {kind}", n.title),
+    };
+    let comment = n.kind == WorkflowNodeKind::Comment;
+    let summary = m::summarize(n.kind, &n.config);
+    let handles = g.handles.iter().map(|h| {
+        let r = (HANDLE_R * z).max(6.);
+        let color = match h.role {
+            m::HandleRole::Failure => theme.danger,
+            m::HandleRole::DataIn | m::HandleRole::DataOut => {
+                h.ty.as_deref().map_or(theme.muted_foreground, |t| {
+                    var_color(m::pin_color_var(t), cx)
+                })
+            }
+            m::HandleRole::Exit => theme.blue,
+            _ => theme.muted_foreground,
+        };
+        let (source, hid) = (h.source, h.id.clone());
+        let handle = tagged(
+            format!("wf-node-{id}-handle-{hid}"),
+            format!(
+                "{} {}",
+                if source { "out" } else { "in" },
+                if h.label.is_empty() { &hid } else { &h.label }
+            ),
+        )
+        .absolute()
+        .left(s(h.x) - px(r))
+        .top(s(h.y) - px(r))
+        .w(px(r * 2.))
+        .h(px(r * 2.))
+        .rounded_full()
+        .border_1()
+        .border_color(theme.background)
+        .bg(color)
+        .on_mouse_down(MouseButton::Left, {
+            let main = main.clone();
+            move |e: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                if source {
+                    let (pos, hid) = (pt_of(e.position), hid.clone());
+                    main.update(cx, |m, cx| m.wire_down(id, hid, pos, cx)).ok();
+                }
+            }
+        });
+        let text = (!h.label.is_empty()).then(|| {
+            let t = div()
+                .absolute()
+                .top(s(h.y - 9.))
+                .h(s(18.))
+                .flex()
+                .items_center()
+                .whitespace_nowrap()
+                .text_size(px(10. * z))
+                .text_color(theme.muted_foreground)
+                .child(h.label.clone());
+            if source {
+                t.right(px(r + 3.))
+            } else {
+                t.left(px(r + 3.))
+            }
+        });
+        div().child(handle).children(text)
+    });
+    let mut root = group(&format!("wf-node-{id}"), &aria)
+        .absolute()
+        .left(px(c.pan.0 + n.x as f32 * z))
+        .top(px(c.pan.1 + n.y as f32 * z))
+        .w(s(g.w))
+        .h(s(g.h))
+        .rounded(theme.radius)
+        .bg(if comment {
+            tint.opacity(0.12)
+        } else {
+            theme.popover
+        })
+        .when(status == Some(WorkflowStepStatus::Skipped), |d| {
+            d.opacity(0.5)
+        })
+        .on_mouse_down(MouseButton::Left, {
+            let main = main.clone();
+            move |e: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                let pos = pt_of(e.position);
+                main.update(cx, |m, cx| m.card_down(id, pos, cx)).ok();
+            }
+        });
+    root = root
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .w_full()
+                .h(s(30.))
+                .bg(tint.opacity(0.22))
+                .rounded_t(theme.radius),
+        )
+        .child(
+            label(&format!("wf-node-{id}-title"), n.title.clone())
+                .absolute()
+                .left(s(14.))
+                .top_0()
+                .w(s(g.w - if comment { 28. } else { 96. }))
+                .h(s(30.))
+                .flex()
+                .items_center()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_size(px(12. * z)),
+        )
+        .children(status_text.map(|w| {
+            label(&format!("wf-node-{id}-status"), w)
+                .absolute()
+                .right(s(14.))
+                .top_0()
+                .h(s(30.))
+                .flex()
+                .items_center()
+                .whitespace_nowrap()
+                .text_size(px(10. * z))
+                .text_color(ring.unwrap_or(theme.muted_foreground))
+        }))
+        .child(
+            label(&format!("wf-node-{id}-summary"), summary)
+                .absolute()
+                .left(s(14.))
+                .top(s(30.))
+                .w(s(g.w - 28.))
+                .h(s(24.))
+                .flex()
+                .items_center()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_size(px(11. * z))
+                .text_color(theme.muted_foreground),
+        )
+        // The ring is an overlay, not the card's own border: a border would
+        // offset every absolutely placed child (the handles) by its width.
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .size_full()
+                .rounded(theme.radius)
+                .border(px(if selected || ring.is_some() { 2. } else { 1. }))
+                .border_color(if selected {
+                    theme.primary
+                } else {
+                    ring.unwrap_or(theme.border)
+                }),
+        )
+        .children(handles);
+    root.into_any_element()
+}
+
+/// The inspector column of the selection, if any.
+fn inspector(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElement> {
+    let b = state.workflows.builder.as_ref()?;
+    let c = &b.canvas;
+    let view = b.view()?;
+    let theme = cx.theme();
+    let (border, muted_color) = (theme.border, theme.muted_foreground);
+    let read_only = b.read_only();
+    let shell = |body: AnyElement| {
+        div()
+            .id("wf-inspector-scroll")
+            .w(px(INSPECTOR_W))
+            .h(px(STAGE_H))
+            .flex_none()
+            .overflow_y_scroll()
+            .child(
+                group("wf-inspector", "Inspector")
+                    .p_2()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .rounded(theme.radius)
+                    .border_1()
+                    .border_color(border)
+                    .child(body),
+            )
+            .into_any_element()
+    };
+    match c.selection? {
+        Selection::Edge(id) => {
+            let e: &WorkflowEdge = view.edges.iter().find(|e| e.id == id)?;
+            let title = |n: i64| {
+                view.nodes
+                    .iter()
+                    .find(|x| x.id == n)
+                    .map_or_else(|| format!("node {n}"), |x| x.title.clone())
+            };
+            let text = format!(
+                "{} → {} · {}{}",
+                title(e.from_node),
+                title(e.to_node),
+                if e.kind == WorkflowEdgeKind::Data {
+                    "data"
+                } else {
+                    "exec"
+                },
+                e.branch
+                    .as_deref()
+                    .map(|b| format!(" · {b}"))
+                    .unwrap_or_default()
+            );
+            Some(shell(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(label("wf-inspector-edge", text))
+                    .children((!read_only).then(|| {
+                        button(
+                            "wf-inspector-edge-delete".to_string(),
+                            "delete edge",
+                            false,
+                            true,
+                            cx,
+                        )
+                        .on_click(act(main, move |m, window, cx| {
+                            m.delete_edge(id, window, cx)
+                        }))
+                    }))
+                    .into_any_element(),
+            ))
+        }
+        Selection::Node(id) => {
+            let node = view.nodes.iter().find(|n| n.id == id)?;
+            let ins = c.inspector.as_ref().filter(|i| i.node == id)?;
+            let draft = state.inspector_draft(cx);
+            let draft_error = match &draft {
+                Some(Err(e)) => Some(e.clone()),
+                _ => None,
+            };
+            let dirty = state.inspector_dirty(cx);
+            let savable = !read_only && dirty && draft_error.is_none() && !ins.saving;
+            let rows = ins.rows.iter().map(|row| {
+                let fid = format!("wf-inspector-field-{}", row.key);
+                let control: AnyElement = match &row.ctl {
+                    Ctl::Line(i) => line_input(&fid, &row.key, i).into_any_element(),
+                    Ctl::Area(a) => textarea(&fid, &row.key, a).into_any_element(),
+                    Ctl::Flag(on) => {
+                        let key = row.key.clone();
+                        switch(&fid, &row.key, *on, cx)
+                            .on_click(act(main, move |m, _, cx| {
+                                m.flip_field(&key, cx);
+                            }))
+                            .into_any_element()
+                    }
+                    Ctl::Pick(chosen) => group(&fid, &row.key)
+                        .flex()
+                        .flex_wrap()
+                        .gap_1()
+                        .children(m::choices(node.kind, &row.key).unwrap_or(&[]).iter().map(
+                            |&opt| {
+                                let key = row.key.clone();
+                                button(format!("{fid}-{opt}"), opt, chosen == opt, !read_only, cx)
+                                    .on_click(act(main, move |m, _, cx| {
+                                        m.pick_field(&key, opt, cx)
+                                    }))
+                            },
+                        ))
+                        .into_any_element(),
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(label(&format!("{fid}-name"), row.key.clone()).text_color(muted_color))
+                    .child(control)
+            });
+            // Parallel outputs / join inputs: labels with add and remove.
+            let labels_block = match node.kind {
+                WorkflowNodeKind::Parallel => Some((
+                    "output",
+                    "outputs",
+                    m::parallel_outputs(&node.config),
+                    m::used_output_labels(&view.edges, id, &m::parallel_outputs(&node.config)),
+                )),
+                WorkflowNodeKind::Join => Some((
+                    "input",
+                    "inputs",
+                    m::join_inputs(&node.config),
+                    m::used_input_labels(&view.edges, id, &m::join_inputs(&node.config)),
+                )),
+                _ => None,
+            }
+            .map(|(what, key, labels, used)| {
+                let rm = labels.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        label(&format!("wf-inspector-{what}s"), format!("{what}s"))
+                            .text_color(muted_color),
+                    )
+                    .children(labels.iter().map(|l| {
+                        let removable = !read_only && m::can_remove_output(&labels, &used, l);
+                        let (l2, rm2) = (l.clone(), rm.clone());
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(label(&format!("wf-inspector-{what}-{l}"), l.clone()))
+                            .children(removable.then(|| {
+                                button(
+                                    format!("wf-inspector-remove-{what}-{l}"),
+                                    "×",
+                                    false,
+                                    true,
+                                    cx,
+                                )
+                                .on_click(act(
+                                    main,
+                                    move |m, window, cx| {
+                                        let left: Vec<String> =
+                                            rm2.iter().filter(|x| **x != l2).cloned().collect();
+                                        m.edit_labels(id, key, left, window, cx)
+                                    },
+                                ))
+                            }))
+                    }))
+                    .children(
+                        (!read_only && (what == "output" || labels.len() < MAX_INPUTS)).then(
+                            || {
+                                let mut next = labels.clone();
+                                next.push(m::next_output_label(&labels));
+                                button(
+                                    format!("wf-inspector-add-{what}"),
+                                    &format!("+ {what}"),
+                                    false,
+                                    true,
+                                    cx,
+                                )
+                                .on_click(act(
+                                    main,
+                                    move |m, window, cx| {
+                                        m.edit_labels(id, key, next.clone(), window, cx)
+                                    },
+                                ))
+                            },
+                        ),
+                    )
+            });
+            // Wired by data.
+            let wired = m::data_inputs(node, &view.edges, &view.nodes);
+            let wired_block = (!wired.is_empty()).then(|| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        label("wf-inspector-wired", "wired by data".into()).text_color(muted_color),
+                    )
+                    .children(wired.iter().enumerate().map(|(i, d)| {
+                        let note = if d.shadowed {
+                            " (ignored: filled by an earlier wire)"
+                        } else if d.feeds_input {
+                            " (replaces the input text)"
+                        } else {
+                            ""
+                        };
+                        label(
+                            &format!("wf-inspector-data-{i}"),
+                            format!("{} ← {}.{}{note}", d.pin, d.from, d.from_pin),
+                        )
+                    }))
+            });
+            Some(shell(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        label("wf-inspector-kind", node.kind.as_str().to_string())
+                            .text_color(muted_color),
+                    )
+                    .child(line_input("wf-inspector-title", "Title", &ins.title))
+                    .children(rows)
+                    .children(labels_block)
+                    .children(wired_block)
+                    .children(
+                        draft_error
+                            .clone()
+                            .map(|e| error_label("wf-inspector-draft-error", e, cx)),
+                    )
+                    .children(
+                        ins.error
+                            .clone()
+                            .map(|e| error_label("wf-inspector-error", e, cx)),
+                    )
+                    .children((!read_only).then(|| {
+                        div()
+                            .flex()
+                            .gap_1()
+                            .child(
+                                button("wf-inspector-save".to_string(), "Save", false, savable, cx)
+                                    .on_click(act(main, |m, window, cx| {
+                                        m.save_inspector(window, cx)
+                                    })),
+                            )
+                            .child(
+                                button(
+                                    "wf-inspector-delete".to_string(),
+                                    "delete node",
+                                    false,
+                                    true,
+                                    cx,
+                                )
+                                .on_click(act(main, move |m, window, cx| {
+                                    m.delete_node(id, window, cx)
+                                })),
+                            )
+                    }))
+                    .into_any_element(),
+            ))
+        }
+    }
+}
+
+impl Main {
+    fn inspector_row(&mut self, key: &str) -> Option<&mut FieldRow> {
+        self.canvas_mut()?
+            .inspector
+            .as_mut()?
+            .rows
+            .iter_mut()
+            .find(|r| r.key == key)
+    }
+
+    fn flip_field(&mut self, key: &str, cx: &mut Context<Self>) {
+        if self.canvas_read_only() {
+            return;
+        }
+        if let Some(FieldRow {
+            ctl: Ctl::Flag(on), ..
+        }) = self.inspector_row(key)
+        {
+            *on = !*on;
+        }
+        cx.notify();
+    }
+
+    fn pick_field(&mut self, key: &str, value: &str, cx: &mut Context<Self>) {
+        if self.canvas_read_only() {
+            return;
+        }
+        if let Some(FieldRow {
+            ctl: Ctl::Pick(chosen),
+            ..
+        }) = self.inspector_row(key)
+        {
+            *chosen = value.to_string();
+        }
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zooming_keeps_the_point_under_the_cursor() {
+        let (pan, zoom) = zoom_about((10., 20.), 1., 2., (110., 120.));
+        assert_eq!(zoom, 2.);
+        // The canvas point (100, 100) was at (110, 120) and still is.
+        assert_eq!((pan.0 + 100. * zoom, pan.1 + 100. * zoom), (110., 120.));
+        let (_, z) = zoom_about((0., 0.), 1.9, 2., (0., 0.));
+        assert_eq!(z, MAX_ZOOM);
+        let (_, z) = zoom_about((0., 0.), 0.4, 0.1, (0., 0.));
+        assert_eq!(z, MIN_ZOOM);
+    }
+
+    #[test]
+    fn a_fit_centres_the_graph_and_never_zooms_in_past_one() {
+        let (pan, z) = fit_view((100., 100., 200., 100.), (800., 600.));
+        assert_eq!(z, 1.);
+        assert_eq!(pan, (200., 150.));
+        let (_, z) = fit_view((0., 0., 2000., 100.), (800., 600.));
+        assert!((MIN_ZOOM..0.4).contains(&z));
+    }
+
+    #[test]
+    fn a_new_node_lands_in_from_the_corner_and_staggers() {
+        assert_eq!(free_spot(0, (0., 0.), 1.), (80., 80.));
+        assert_eq!(free_spot(2, (0., 0.), 1.), (160., 160.));
+        assert_eq!(free_spot(5, (0., 0.), 1.), (80., 80.));
+        assert_eq!(free_spot(0, (-100., 0.), 2.), (90., 40.));
+    }
+
+    #[test]
+    fn a_curve_runs_from_one_end_to_the_other() {
+        let pts = bezier((10., 10.), (210., 110.), 1.);
+        assert_eq!(pts.first(), Some(&(10., 10.)));
+        let last = pts.last().unwrap();
+        assert!((last.0 - 210.).abs() < 0.01 && (last.1 - 110.).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_status_word_names_a_handled_failure() {
+        assert_eq!(status_word(None, false), None);
+        assert_eq!(
+            status_word(Some(WorkflowStepStatus::Ok), false).as_deref(),
+            Some("ok")
+        );
+        assert_eq!(
+            status_word(Some(WorkflowStepStatus::Failed), true).as_deref(),
+            Some("failed · handled")
+        );
+        assert_eq!(
+            status_word(Some(WorkflowStepStatus::Failed), false).as_deref(),
+            Some("failed")
+        );
+    }
+
+    #[test]
+    fn a_saved_view_comes_back_per_workflow() {
+        let mut layout = Layout::default();
+        layout.panels.insert(
+            VIEW_KEY.into(),
+            json!({"7": {"tx": 12.0, "ty": -4.0, "scale": 1.5}}),
+        );
+        let c = Canvas::restored(&layout, 7);
+        assert_eq!((c.pan(), c.zoom()), ((12., -4.), 1.5));
+        let other = Canvas::restored(&layout, 8);
+        assert_eq!((other.pan(), other.zoom()), ((0., 0.), 1.));
+    }
+}

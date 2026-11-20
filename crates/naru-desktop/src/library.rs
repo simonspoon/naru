@@ -1210,8 +1210,7 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
     let body = match at.tab {
         "claude-code" => items_tab(main, state, cx),
         "scripts" => crate::scripts::render(main, state, at.run, cx),
-        // The Workflows tab belongs to task 2912.
-        _ => muted("Not built yet", cx).into_any_element(),
+        _ => crate::workflows::overview(main, state, cx),
     };
     Some(
         group("library", "Library")

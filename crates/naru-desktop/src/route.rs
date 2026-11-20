@@ -18,8 +18,9 @@ pub const GLOBALS: [(&str, &str); 9] = [
 
 /// A project's tabs, in tab-row order: route suffix, label. The board is the
 /// bare route (`projects/<id>`); every other tab is `projects/<id>/<tab>`.
-pub const PROJECT_TABS: [(&str, &str); 3] = [
+pub const PROJECT_TABS: [(&str, &str); 4] = [
     ("", "Board"),
+    ("workflows", "Workflows"),
     ("artifacts", "Artifacts"),
     ("settings", "Settings"),
 ];
@@ -137,6 +138,65 @@ pub fn library_run_route(run: i64) -> String {
     format!("library/scripts/runs/{run}")
 }
 
+/// Where a Workflows route is (`workflowOverview.ts`'s `workflowHref` and
+/// `workflowsListHref` name them): the global overview, a project's list, or
+/// one workflow's builder (global, or inside its project). The Library's
+/// Workflows tab (`library/workflows`) is a Library route, not one of these.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkflowsAt {
+    Overview,
+    List(i64),
+    Builder { project: Option<i64>, id: i64 },
+}
+
+fn digits(s: &str) -> Option<i64> {
+    (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| s.parse().ok())
+        .flatten()
+}
+
+/// The Workflows position of `route`: `workflows`, `workflows/<id>`,
+/// `projects/<id>/workflows` or `projects/<id>/workflows/<id>`; `None` for any
+/// other route.
+pub fn workflows_route(route: &str) -> Option<WorkflowsAt> {
+    if route == "workflows" {
+        return Some(WorkflowsAt::Overview);
+    }
+    if let Some(id) = route.strip_prefix("workflows/") {
+        return Some(WorkflowsAt::Builder {
+            project: None,
+            id: digits(id)?,
+        });
+    }
+    let rest = route.strip_prefix("projects/")?;
+    let (project, rest) = rest.split_once('/')?;
+    let project = digits(project)?;
+    match rest.strip_prefix("workflows")? {
+        "" => Some(WorkflowsAt::List(project)),
+        id => Some(WorkflowsAt::Builder {
+            project: Some(project),
+            id: digits(id.strip_prefix('/')?)?,
+        }),
+    }
+}
+
+/// The route of workflow `id`: inside its project, or the global builder
+/// (`workflowHref`).
+pub fn workflow_route(project: Option<i64>, id: i64) -> String {
+    match project {
+        Some(p) => format!("projects/{p}/workflows/{id}"),
+        None => format!("workflows/{id}"),
+    }
+}
+
+/// The list a builder's back arrow returns to (`workflowsListHref`).
+pub fn workflows_list_route(project: Option<i64>) -> String {
+    match project {
+        Some(p) => format!("projects/{p}/workflows"),
+        None => "workflows".to_string(),
+    }
+}
+
 pub fn project_route(id: i64) -> String {
     format!("projects/{id}")
 }
@@ -157,6 +217,7 @@ pub fn nav_route(route: &str) -> String {
         Some(id) => project_route(id),
         None if settings_tab(route).is_some() => "settings".to_string(),
         None if library_route(route).is_some() => "library".to_string(),
+        None if workflows_route(route).is_some() => "workflows".to_string(),
         None => route.to_string(),
     }
 }
@@ -187,6 +248,10 @@ pub fn project_tab(route: &str) -> Option<&str> {
         None => (rest, ""),
     };
     id.parse::<i64>().ok()?;
+    // A workflow's builder is still the Workflows tab.
+    if matches!(workflows_route(route), Some(WorkflowsAt::Builder { .. })) {
+        return Some("workflows");
+    }
     PROJECT_TABS
         .iter()
         .find(|(t, _)| *t == tab)
@@ -206,6 +271,12 @@ pub fn title(route: &str, projects: &[Project]) -> Option<String> {
     if library_route(route).is_some() {
         return Some("Library".to_string());
     }
+    if matches!(
+        workflows_route(route),
+        Some(WorkflowsAt::Builder { project: None, .. })
+    ) {
+        return Some("Workflows".to_string());
+    }
     let id = project_id(route)?;
     projects.iter().find(|p| p.id == id).map(|p| p.name.clone())
 }
@@ -221,6 +292,7 @@ pub fn effective(saved: &str, projects: Option<&[Project]>) -> String {
             GLOBALS.iter().any(|(r, _)| *r == saved)
                 || settings_tab(saved).is_some()
                 || library_route(saved).is_some()
+                || workflows_route(saved).is_some()
         }
     };
     if known {
@@ -392,6 +464,73 @@ mod tests {
         assert_eq!(
             title("library/scripts", &projects).as_deref(),
             Some("Library")
+        );
+    }
+
+    #[test]
+    fn workflows_has_an_overview_lists_and_builders() {
+        use WorkflowsAt::*;
+        assert_eq!(workflows_route("workflows"), Some(Overview));
+        assert_eq!(
+            workflows_route("workflows/7"),
+            Some(Builder {
+                project: None,
+                id: 7
+            })
+        );
+        assert_eq!(workflows_route("projects/3/workflows"), Some(List(3)));
+        assert_eq!(
+            workflows_route("projects/3/workflows/7"),
+            Some(Builder {
+                project: Some(3),
+                id: 7
+            })
+        );
+        for bad in [
+            "workflows/",
+            "workflows/x",
+            "workflows/7/8",
+            "workflowsx",
+            "projects/3",
+            "projects/3/",
+            "projects/3/workflows/",
+            "projects/3/workflows/x",
+            "projects/x/workflows",
+            "projects/3/workflowsx",
+            "projects/3/artifacts",
+            "library/workflows",
+        ] {
+            assert_eq!(workflows_route(bad), None, "{bad}");
+        }
+        assert_eq!(workflow_route(None, 7), "workflows/7");
+        assert_eq!(workflow_route(Some(3), 7), "projects/3/workflows/7");
+        assert_eq!(workflows_list_route(None), "workflows");
+        assert_eq!(workflows_list_route(Some(3)), "projects/3/workflows");
+        // The project's tab covers its list and its builder; the global
+        // builder sits on the global nav row.
+        assert_eq!(project_tab("projects/3/workflows"), Some("workflows"));
+        assert_eq!(project_tab("projects/3/workflows/7"), Some("workflows"));
+        assert_eq!(project_tab("projects/3/workflows/x"), None);
+        assert_eq!(nav_id("projects/3/workflows/7"), "nav-project-3");
+        assert_eq!(nav_id("workflows/7"), "nav-workflows");
+        let projects = projects(&["Zero"]);
+        assert_eq!(effective("workflows/7", Some(&projects)), "workflows/7");
+        assert_eq!(effective("workflows/x", Some(&projects)), "dashboard");
+        assert_eq!(
+            effective("projects/1/workflows/7", Some(&projects)),
+            "projects/1/workflows/7"
+        );
+        assert_eq!(
+            effective("projects/9/workflows", Some(&projects)),
+            "dashboard"
+        );
+        assert_eq!(
+            title("workflows/7", &projects).as_deref(),
+            Some("Workflows")
+        );
+        assert_eq!(
+            title("projects/1/workflows/7", &projects).as_deref(),
+            Some("Zero")
         );
     }
 

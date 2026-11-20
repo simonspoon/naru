@@ -10,7 +10,7 @@
 //! phase 8 (task 2906): the Agent watcher (`watcher`, `orbit_layout`); task 2907: Ambient
 //! (`ambient`); task 2908: the project's Artifacts tab (`artifacts`, with a
 //! native tab row on every project screen); task 2909: the project's Settings
-//! tab (`settings`); task 2910: the global Settings screen (`prefs`); task 2911: the Library (`library`, `scripts`); every other
+//! tab (`settings`); task 2910: the global Settings screen (`prefs`); task 2911: the Library (`library`, `scripts`); task 2912: the Workflows screens (`workflows`); every other
 //! screen is still a placeholder. See `docs/desktop.md`.
 
 pub mod ambient;
@@ -39,7 +39,10 @@ pub mod serve;
 pub mod settings;
 pub mod theme;
 pub mod watcher;
+pub mod wf_model;
 pub mod whiteboard;
+pub mod workflow_canvas;
+pub mod workflows;
 
 use data::{Changes, Data};
 use futures::StreamExt;
@@ -95,6 +98,7 @@ fn init(cx: &mut App) {
         KeyBinding::new("down", NavDown, Some("Nav")),
         KeyBinding::new("enter", NavOpen, Some("Nav")),
         KeyBinding::new("escape", Escape, Some("TaskPanel")),
+        KeyBinding::new("escape", Escape, Some("WorkflowAdd")),
     ]);
     register_panel(cx, NAV, |_, _, cx| panel_handle(cx.new(NavPanel::new)));
     register_panel(cx, SCREEN, |_, _, cx| {
@@ -135,6 +139,7 @@ pub struct Main {
     prefs: prefs::Prefs,
     library: library::Library,
     scripts: scripts::Scripts,
+    workflows: workflows::Workflows,
     dock: Entity<DockArea>,
     /// The nav's focus; `Shell` hands the same handle to the nav panel.
     nav_focus: FocusHandle,
@@ -221,6 +226,7 @@ impl Main {
             prefs: prefs::Prefs::default(),
             library: library::Library::default(),
             scripts: scripts::Scripts::default(),
+            workflows: workflows::Workflows::default(),
             dock,
             nav_focus,
             cursor: None,
@@ -239,6 +245,7 @@ impl Main {
         this.load_prefs(prefs::Source::Open, window, cx);
         this.load_library(window, cx);
         this.load_scripts(window, cx);
+        this.load_workflows(window, cx);
         this
     }
 
@@ -271,6 +278,7 @@ impl Main {
         self.load_prefs(prefs::Source::Changes, window, cx);
         self.load_library(window, cx);
         self.load_scripts(window, cx);
+        self.load_workflows(window, cx);
         let projects = self.data.call(|store| store.list_projects());
         let appearance = self
             .data
@@ -394,6 +402,7 @@ impl Main {
         self.load_prefs(prefs::Source::Open, window, cx);
         self.load_library(window, cx);
         self.load_scripts(window, cx);
+        self.load_workflows(window, cx);
         cx.notify();
     }
 

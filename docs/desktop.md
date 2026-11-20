@@ -23,6 +23,7 @@ scripts/desktop-artifacts-live.sh # loki check of the project Artifacts tab (see
 scripts/desktop-settings-live.sh  # loki check: the project Settings tab's writes reach `naru project show` (see Project settings below)
 scripts/desktop-prefs-live.sh     # loki check: the global Settings tabs and their writes reach the dev config and db (see Settings below)
 scripts/desktop-library-live.sh   # loki check: the Library's items and scripts reach the db and a run streams from dev serve (see Library below)
+scripts/desktop-workflows-live.sh # loki check: the Workflows screens and canvas drive the db and a run goes through dev serve (see Workflows below)
 ```
 
 ## Rules
@@ -68,14 +69,14 @@ and, until its screen is built, "Not built yet"; a project shows its board,
 
 | Module | What |
 | --- | --- |
-| `route.rs` | The routes (`dashboard`, `inbox`, `kb`, `ambient`, `library[/<tab>]`, `library/scripts/runs/<id>`, `workflows`, `agent-watcher`, `settings[/<tab>]`, `projects/<id>[/<tab>]`, as the web UI names them), their labels, a project's tabs (`PROJECT_TABS`: the board is the bare route, `artifacts`, `settings`), Settings' and the Library's tabs, the saved-route fallback and the switcher's filter. Pure. |
+| `route.rs` | The routes (`dashboard`, `inbox`, `kb`, `ambient`, `library[/<tab>]`, `library/scripts/runs/<id>`, `workflows`, `agent-watcher`, `settings[/<tab>]`, `workflows/<id>`, `projects/<id>[/<tab>]`, as the web UI names them), their labels, a project's tabs (`PROJECT_TABS`: the board is the bare route, `workflows`, `artifacts`, `settings`; `projects/<id>/workflows/<wid>` is still the Workflows tab), Settings' and the Library's tabs, the saved-route fallback and the switcher's filter. Pure. |
 | `panels.rs` | `NavPanel` and `ScreenPanel`, registered with `register_panel` so a saved dock can rebuild them. They only draw what `Main` holds. |
 | `theme.rs` | `resolve` (the setting to a `naru::core::Theme`), `colors` (its nine slots and core's derived `--edge-rgb`, `--panel-raised`, `--on-accent` onto gpui-component's `ThemeColor`) and `apply`. Core derives; this only maps. |
 
 - **Nav**: the globals, then the projects from `Store::list_projects` (the call
   `naru project list` makes; archived ones hidden). Reloaded on every `Changes`.
 - **Project tabs** (task 2908): every project screen has a tab row above its
-  content, `project-tab-board` and `project-tab-artifacts` (label = the tab's
+  content, `project-tab-board`, `project-tab-workflows`, `project-tab-artifacts` and `project-tab-settings` (label = the tab's
   name, ` (selected)` appended on the open one, as the cc chips do). A click opens
   `projects/<id>` or `projects/<id>/<tab>` through `Main::open`, so it is saved
   like any screen. The nav row of a tab is still the project's
@@ -902,7 +903,7 @@ screen. Tabs as `libraryTab.ts` (`route::LIBRARY_TABS`): Claude Code (the bare
 `library`), Scripts, Workflows; an unknown segment is the first tab, a segment
 matches case-insensitively, `library/scripts/runs/<id>` is a run inside Scripts.
 A tab opens through `Main::open` (saved like any screen); every route sits on
-`nav-library`. **Workflows is task 2912**: its tab shows "Not built yet".
+`nav-library`. The Workflows tab is the Workflows overview (see Workflows below).
 
 ### Claude Code tab
 
@@ -999,7 +1000,7 @@ The skill sibling-file editor (`files` are left untouched), the hooks switch, pa
 and orphan adoption, built-in review and merge (only the badge), diff vs built-in,
 bundle export and import, panel "open as panel" and revoke, code-editor syntax
 highlighting (plain inputs), the live-context report (`useLiveContext`), the log's
-copy / follow / wrap toggles and resizable split, and the Workflows tab (task 2912).
+copy / follow / wrap toggles and resizable split.
 
 | Id | Element |
 | --- | --- |
@@ -1050,15 +1051,182 @@ with an argument, runs it on dev serve and checks the streamed line, the
 agent's model are not driven (they write under the real `$HOME/.claude`). Not part
 of `desktop-check.sh`.
 
+## Workflows (phase 8, task 2912)
+
+`workflows`, `workflows/<id>`, `projects/<id>/workflows` and
+`projects/<id>/workflows/<wid>` (plus the Library's Workflows tab, `library/workflows`)
+are the Workflows screens: `workflows.rs` the overview, a project's list and the
+builder shell, `workflow_canvas.rs` the node canvas, `wf_model.rs` the pure rules
+(ports of `workflowTypes.ts`, `workflowConfig.ts`, `workflowLayout.ts`). The web
+pages are `WorkflowsOverview.tsx`, `WorkflowListView.tsx`, `WorkflowBuilderView.tsx`
+and `WorkflowCanvas.tsx`; `workflowOverview.ts`, `workflowCreate.ts` and
+`workflowRun.ts` are ported in `workflows.rs` and unit tested. A route is
+`route::workflows_route` (`WorkflowsAt::Overview | List(project) | Builder`); the
+project tab row has a Workflows tab (`project-tab-workflows`, also on the builder's
+route), the global builder sits on `nav-workflows`.
+
+- **Reads and writes**, all `core` on the data thread, the call the API handler
+  makes (no handler had a side effect to move into core): `Store::list_workflows`
+  (the overview: every workflow, archived projects' hidden; a project's list: that
+  project's), `get_workflow_view`, `create_workflow`, `update_workflow` (the On
+  switch), `duplicate_workflow` (a disabled copy, opened), `delete_workflow` (armed,
+  then confirmed), `list_workflow_runs`, `list_workflow_log`. Add workflow (overview:
+  a button opens a name form, Enter creates a project-less workflow and opens its
+  builder, Escape cancels) and a project list's create form show a store error such
+  as a duplicate name's `conflict: …` inline.
+- **Running goes over HTTP, the one exception.** `core::memory_job::start_workflow_run`
+  spawns `current_exe() __job workflow-run …`, which inside the app would launch a
+  second window, and an in-process run would end with the window. So a run is
+  started on serve like a script run: `POST /api/workflows/{id}/run` with
+  `{"input", "detach": true}` (202 `{run_id, status}`) off the main thread through
+  `serve.rs` and `guard::check_serve`; serve's detached job owns the run. Serve being
+  down shows `unavailable: <url>: <why>` (`wf-run-unavailable`, or on a list row's
+  summary as `could not run: unavailable: …`) and nothing else stops working.
+- **Reloads**: on open, after each write and on every `Changes` (a run started by
+  the CLI, a voice trigger or serve's job commits from another connection, so its
+  steps arrive as they are written), plus a poller per visit that re-reads every 1 s
+  while a run is going or this screen started one and every 5 s otherwise
+  (`run_poll_ms`). A failed reload keeps what is shown. The loader holds only a
+  `&Window`, so the read runs on the next turn of the app (inputs need a `&mut Window`).
+- **Overview**: one table of every workflow (name button, `built-in` badge, project,
+  an On switch, last run, last failure, next run; `workflowOverview.ts`'s labels, ages
+  from the stored UTC stamps), a row opens the builder on its owning route.
+  **Project list**: name, `built-in` and `disabled` tags, the first line of the
+  description, `trigger · updated <age>` (`manual`, `time`, `voice · “phrase”`,
+  `ambient · idea, wake`, `no trigger`), the run button's one-line summary (`running…`,
+  then `succeeded · 3 ok`, from the run's row), turn on/off, duplicate, delete.
+- **Builder shell**: back, name, description cut to a line, run input, `▶ Run`
+  (`running…` while a run is going), turn on/off, duplicate (`Duplicate to customise`
+  on a built-in), delete (hidden on a built-in); the run state word and summary; the
+  tab row `Canvas | Last run | Recent runs | Log` (`(selected)`). **Last run**: the
+  shown run (the live one, else the one opened from Recent runs, else the newest;
+  the web shows none until one is picked) with each step's status (`failed ·
+  handled` when the node has a wired failure exit), kind, duration, error and output.
+  **Recent runs**: one button per run, a click opens it in Last run. **Log**: the
+  workflow's lines (or every workflow's), filtered by a log name.
+- **Canvas** (`workflow_canvas.rs`, state held by the builder so it survives a switch
+  of tab and a reload): cards sit at `pan + node.x * zoom` in a 480 pt stage; edges
+  are painted with `canvas()`/`PathBuilder` under them (exec thick, data thin in the
+  pin's colour, the failure exit dashed red) with a pill at the midpoint that is the
+  click target and carries the branch label. Cards, handles and pills are the geometry
+  `wf_model::card_geometry` gives (exec in/out, labelled exits, failure exit, join
+  input rows, typed data pins). A card's ring and `wf-node-<id>-status` word follow
+  the shown run's step (ok green, failed red, `failed · handled` amber, running amber,
+  skipped dimmed). Pan and zoom per workflow are in `layout.panels["wf-view"]`
+  (`{tx, ty, scale}`, as `boardView.ts`).
+  - **Mouse**, no modifier: a press on a card is a click until it moves 3 px (a click
+    selects), then a drag that ends in ONE `update_workflow_node` of the rounded x/y; a
+    press on a source handle starts a wire, released within 16 px of a target handle
+    it goes through `wf_model::plan_wire` and is one `create_workflow_edge_kind`, or
+    the model's refusal shows in `wf-canvas-error` with no store call (a store refusal,
+    cycle or second trigger, shows there too); a press on the background pans (a click
+    there deselects); the wheel zooms about the pointer (and does not scroll the page
+    over the stage); `wf-zoom-in/out/fit`. A drag follows the pointer past the stage's
+    edge only at its end: the position at the release is used.
+  - **Palette** (left, scrolls on its own, `PALETTE_GROUPS`): a click is one
+    `create_workflow_node` with `default_config` (first script / agent / other workflow
+    filled in) at the web's free spot (80 px in from the corner, staggered by the node
+    count) and selects it.
+  - **Inspector** (right, on a selection): a node's title, one control per config key
+    (`config_fields`: text or number input, switch, JSON box; a key with `choices` is a
+    row of buttons), the first error live (`wf-inspector-draft-error`), Save is one
+    `update_workflow_node` of the title and the whole config (a refusal shows in
+    `wf-inspector-error` and keeps the draft); a parallel's outputs and a join's
+    inputs have `+ output` / `+ input` and `×` (one node update, `can_remove_output`);
+    "wired by data" lists the data wires in (`data_inputs`); delete node and, for an
+    edge, delete edge (no Delete key). The draft is held by the canvas: a clean one
+    follows the node when it changes elsewhere, one with edits is kept, a node that
+    vanished closes it.
+  - **Zoom** from the buttons is saved to the layout at once; the wheel's saves
+    once it has been still for 400 ms (a zoom at its limit saves nothing). A dropped
+    card keeps its new place until a read shows it there, so a second drag or the
+    run poll never snaps it back.
+  - **Deviation, node defaults**: `wf_model::default_config` gives a `trycatch` /
+    `retry` wrap `{"command": "cat"}` where `workflowConfig.ts` has `''`, and takes
+    a `subworkflow`'s name from another workflow where the web has `''`: the store
+    refuses the web's empty values (`cli config: "command" must be a non-empty
+    string`, same for `workflow`), so a palette click would fail with them.
+  - **Auto layout** is `wf_model::auto_layout`, then one update per node that moved.
+  - **Read-only** (a built-in): the palette, drags that write, wires, Auto layout and
+    the inspector's Save and delete do nothing (selection still opens the inspector).
+
+### Not ported
+
+Version history and restore, export and import, the built-in update banner and
+Install built-ins, the types card, the dock panel, the cli/script node output panel,
+gate approvals, the palette's collapse memory and drag from it, the minimap, the
+header's inline rename and description edit, a pinch gesture (the wheel zooms), the
+card's own `+ output` / `+ input` rows (they are the inspector's), the pin context
+menu and break/make shaping.
+
+| Id | Element |
+| --- | --- |
+| `workflows` | The overview (group) |
+| `workflows-add`, `workflows-add-input`, `-save`, `-cancel`, `-error` | Add workflow button, its name form, a store error |
+| `workflows-empty`, `workflows-error` | No workflows; a failed load or write |
+| `workflows-head-<name\|project\|enabled\|last-run\|last-failure\|next-run>` | The table's header cells |
+| `workflows-row-<id>` (group; label = the name), `-name` (opens it), `-builtin`, `-project`, `-enabled` (a switch, `On: on\|off`), `-last-run`, `-last-failure`, `-next-run` | An overview row |
+| `workflows-list` | A project's list (group) |
+| `workflows-create-input`, `-save`, `-error` | The list's create form |
+| `workflows-item-<id>` (group), `-name`, `-builtin`, `-disabled`, `-description`, `-trigger`, `-summary`, `-run`, `-toggle`, `-duplicate`, `-delete`, `-delete-confirm`, `-delete-cancel` | A project list row |
+| `project-tab-workflows` | The project's Workflows tab |
+| `wf-page` | The builder (group) |
+| `wf-back`, `wf-name`, `wf-builtin`, `wf-disabled`, `wf-description` | Header |
+| `wf-run-input`, `wf-run`, `wf-toggle`, `wf-duplicate`, `wf-delete`, `wf-delete-confirm`, `wf-delete-cancel` | Header controls |
+| `wf-run-unavailable`, `wf-error`, `wf-missing` | A refused run start (serve down); a failed write or reload; no such workflow |
+| `wf-run-state`, `wf-run-summary` | The shown run's status word and one-line summary |
+| `wf-tab-<canvas\|last-run\|recent-runs\|log>` | The tab row; ` (selected)` on the open tab |
+| `wf-steps-empty`, `wf-run-header`, `wf-run-input-echo`, `wf-step-<node id>` (group), `-status`, `-title`, `-duration`, `-error`, `-output` | Last run |
+| `wf-runs-empty`, `wf-run-row-<run id>` | Recent runs |
+| `wf-log-name`, `wf-log-every` (switch), `wf-log-error`, `wf-log-empty`, `wf-log-row-<id>` | Log |
+| `wf-canvas` | The canvas (group: toolbar, palette, stage, inspector) |
+| `wf-stage` | The stage (a debug selector for the headless tests) |
+| `wf-zoom-out`, `wf-zoom` (the percent), `wf-zoom-in`, `wf-zoom-fit`, `wf-auto-layout` | Toolbar |
+| `wf-canvas-error` | A refused wire, drag or write |
+| `wf-palette-group-<name>`, `wf-palette-<kind>` | Palette |
+| `wf-node-<id>` (group; label `<title> · <kind>[ · <status>]`), `-title`, `-summary`, `-status` | A card (`-status` only when the shown run has a step for it: `ok`, `failed`, `failed · handled`, `skipped`, `running`) |
+| `wf-node-<id>-handle-<handle id>` | Every handle: `flow-in`, `flow-out`, `failure`, an exit label (`true`, `false`, an option, `approved`…), `join-in:<label>`, `in:<pin>`, `out:<pin>` |
+| `wf-edge-<id>` (label `<from> → <to> (<branch or kind>)`) | An edge's pill at its midpoint |
+| `wf-inspector` (group), `-kind`, `-title` (input), `-field-<key>` (+ `-name`; `-<choice>` per choice button), `-draft-error`, `-error`, `-save`, `-delete` | Node inspector |
+| `wf-inspector-outputs`/`-inputs`, `-output-<label>`/`-input-<label>`, `-add-output`/`-add-input`, `-remove-output-<label>`/`-remove-input-<label>`, `-wired`, `-data-<i>` | Parallel / join labels; data wires |
+| `wf-inspector-edge`, `wf-inspector-edge-delete` | Edge inspector |
+
+`tests/workflows.rs` (alone in its binary: `NARU_HOME` and a loopback stub as
+`NARU_SERVE_URL`, the stub creating the run in the test db as serve's job does)
+checks the routes and the overview with its On switch reaching the store, the Library
+tab, Add workflow (blank, Escape, a duplicate's `conflict`, Enter), a project's list
+(delete armed, cancelled, confirmed; create; a row's run through the stub; serve
+down), the builder's run through the stub with its steps, Recent runs and Log, a run
+started elsewhere appearing, an unknown workflow; and the canvas with the test
+platform's mouse: a palette click adds a node, a card drag writes exactly the new
+x/y, handle-to-handle drags make an exec edge and a branch's `true` edge, a second
+wire from a taken output is refused with the model's message, a store refusal
+(`cycle`) is shown, a data-pin wire makes a data edge, the inspector saves a title and
+config, a bad number saves nothing, a choice button, delete edge and node, Auto
+layout writes only what moved, step status on cards (`failed · handled` included), a
+built-in is read-only, a selection, a draft and the zoom survive a tab switch and an
+outside change, a node deleted elsewhere closes its inspector, parallel outputs
+add/remove, the zoom buttons and a background pan.
+
+`scripts/desktop-workflows-live.sh` (macOS, loki, jq, curl; the running dev app, a
+window at least 900 pt tall, and dev serve :7771) adds a workflow in the app, adds a
+trigger, a cli and an output node from the palette, sets the cli's command in the
+inspector, lays out and drags a card, wires the nodes with handle drags, presses Run
+(dev serve runs it: the app reads `succeeded`, the cli card `ok`, `naru workflow
+run-show` has `hello-2912`), shows a CLI-made title on the card, flips the overview's
+On switch, lists a project workflow in the project tab and deletes the workflow, and
+checks each in `naru workflow show` / `list`. It deletes what it made on exit. Not
+part of `desktop-check.sh`.
+
 ## Tests
 
 Headless tests use GPUI's `TestAppContext`; because the data thread is a real
 thread, each calls `cx.executor().allow_parking()` first, and a test that
 waits for data polls `run_until_parked` against a deadline. `tests/data.rs`
 is the only test in its binary because it sets `NARU_DB` for the process.
-`tests/kb.rs` is alone in its binary too (it sets `NARU_KB_DIR`), and so is `tests/library.rs` (`HOME`, `NARU_HOME`, `NARU_SERVE_URL`), `tests/watcher.rs` sets `NARU_CLAUDE_BIN` for its binary and drives its 5 s poll with `advance_clock`, and the
+`tests/kb.rs` is alone in its binary too (it sets `NARU_KB_DIR`), and so is `tests/library.rs` (`HOME`, `NARU_HOME`, `NARU_SERVE_URL`), `tests/workflows.rs` (`NARU_HOME`, `NARU_SERVE_URL`), `tests/watcher.rs` sets `NARU_CLAUDE_BIN` for its binary and drives its 5 s poll with `advance_clock`, and the
 inbox tests drive the dwell with `advance_clock`. `tests/live.rs` runs against one loopback stub that is both serve (HTTP) and
 naru-audio (a WebSocket), and drives the 1.5 s poll (and Ambient's 1 s one) with `advance_clock`.
-`tests/shell.rs`, `tests/board.rs`, `tests/artifacts.rs`, `tests/settings.rs`, `tests/prefs.rs`, `tests/library.rs`,
+`tests/shell.rs`, `tests/board.rs`, `tests/artifacts.rs`, `tests/settings.rs`, `tests/prefs.rs`, `tests/library.rs`, `tests/workflows.rs`,
 `tests/inbox.rs`, `tests/kb.rs`, `tests/live.rs` and `tests/watcher.rs` find elements by the ids above (as GPUI debug selectors, set
 beside each AX id) and clicks and types through the test platform.
