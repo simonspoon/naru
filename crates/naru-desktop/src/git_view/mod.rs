@@ -16,6 +16,7 @@
 
 pub mod commit;
 pub mod diff;
+pub mod hunks;
 pub mod status;
 
 use crate::panels::tagged;
@@ -77,6 +78,8 @@ enum Then {
     Discard(&'static str),
     /// An amend of a published HEAD or a merge commit, confirmed.
     Amend(commit::Request),
+    /// A hunk discard (task 2930), confirmed.
+    DiscardHunks(hunks::Request),
 }
 
 /// A write waiting on the person's answer.
@@ -114,8 +117,8 @@ struct ProjectGit {
     state: Option<Repo>,
     /// A write is running: every write control is off.
     busy: bool,
-    /// A commit finished and `busy` stays on until the read after it lands,
-    /// so nothing acts on the HEAD from before it.
+    /// A commit (or a hunk write) finished and `busy` stays on until the read
+    /// after it lands, so nothing acts on the HEAD or digest from before it.
     reload_after_commit: bool,
     /// The last write's failure: what was attempted, then git's message.
     alert: Option<(String, String)>,
@@ -543,6 +546,7 @@ impl Main {
                     self.run_git_write(project, WriteOp::Discard, target, verb, window, cx);
                 }
                 Then::Amend(req) => self.run_commit(project, req, window, cx),
+                Then::DiscardHunks(req) => self.run_hunk_write(project, req, window, cx),
             }
         }
         cx.notify();
@@ -1166,7 +1170,8 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
         .map(|pending| confirm_dialog(main, project, &pending.plan, state.git.focus.as_ref(), cx));
     let picker = repo_picker(main, project, p, cx);
     // The list beside the diff of the picked row (the web's git-diff-pane).
-    let pane = (!view.files.is_empty()).then(|| diff::render_pane(main, p, state.diff_mode(), cx));
+    let pane = (!view.files.is_empty())
+        .then(|| diff::render_pane(main, project, p, state.diff_mode(), cx));
     let body = body.when(pane.is_some(), |b| b.flex_none().w(px(420.)));
     Some(
         screen()

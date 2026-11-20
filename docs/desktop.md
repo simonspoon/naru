@@ -1904,7 +1904,36 @@ the picked file (task 2929, `git_view/diff.rs`), and the commit box (task
   untracked-folder message for a path ending in `/`; `git-diff-truncated`
   warns `Diff truncated at 256 KiB; only the first part is shown.` when core
   cut the text (the shown part is parsed with truncated hunks accepted).
-- **Not ported**: hunk and line staging (the web's `DiffStaging`), previous /
+- **Hunk and line staging** (task 2930, `git_view/hunks.rs`; `gitHunks.ts`
+  and `gitActions.ts`'s `discardHunkPlan` / `hunkFailurePrefix` ported): the
+  pane reads `core::git::diff_and_digest` (the route's), so a Staged or
+  Changes diff that takes hunk operations carries its digest. Then, above the
+  diff, one row `git-hunk-<i>` per hunk (label `Hunk <n>: <@@ header>`, `i`
+  the contract's 0-based index) with `git-hunk-stage-<i>` and
+  `git-hunk-discard-<i>` (Changes) or `git-hunk-unstage-<i>` (Staged), and
+  the lines bar `git-lines-bar` with `git-lines-count` (`Drag line numbers
+  to select lines` / `N lines selected`), `git-lines-stage` or
+  `git-lines-unstage` and `git-lines-clear`. The line pick is `Diff`'s own
+  gutter selection (drag or Shift-click on line numbers); in Split only that
+  side's changed lines count (`-` on the left, `+` on the right), in Inline
+  every changed line from the range's start to its end. The bar keeps the
+  window's text selection when pressed (`keep_text_selection`), so its
+  buttons still find the pick. A tracked file whose diff has hunks but no
+  digest (new, deleted, renamed, binary, truncated) shows `git-hunk-note`
+  instead; Conflicts and Untracked show nothing. Discard hunk asks first in
+  `git-confirm` (`Discard this hunk?`, the lines to be lost, up to 200, then
+  `Discard hunk`); stage and unstage never ask; there is no line-level
+  discard. The write (`hunks::write`) is the route's steps
+  (`git_write_hunks` in `api.rs`) on a fresh `view_of`: `check_picks_shape`,
+  `pick_entry`, `check_write`, the untracked / submodule / renamed / nothing
+  staged or unstaged rules, `diff_bytes_of_file`, `hunk_digest` against the
+  digest the pane drew (a mismatch is `git-alert` with `The diff changed
+  since it was shown. It was reloaded; nothing was applied.`, nothing
+  applied), `build_partial_patch`, `apply_hunks`. Every hunk control is off
+  while a write runs, the dialog is up or the diff is being read again; after
+  a write the pick is cleared and the tab reads again, staying busy until
+  that read lands (as after a commit).
+- **Not ported**: previous /
   next change, the diff's own syntax colour and word-level marks beyond what
   `Diff` draws, opening a new commit's sha in History, the side panel (worktrees, branches, stashes; 9G6), History, the
   filter box, Flat / Tree layout, multi-select, collapsible sections and the
@@ -1917,6 +1946,16 @@ layout), the staged and unstaged sides, a binary note and a pick whose file
 went. `scripts/desktop-git-diff-live.sh` (loki, the running dev app) clicks a
 modified file's row, switches Inline and back to Split and asserts the
 removed and added lines are on screen in both; not part of `desktop-check.sh`.
+
+`tests/git_hunks.rs` checks the pure hunk rules (numbering, gutter ranges,
+picks, words, the discard plan, `write` refusing a stale digest) and,
+headless over temp repos, Stage hunk staging exactly one of two hunks and
+Unstage hunk taking it back, Discard hunk asking first (Cancel keeps it),
+picked lines staging alone, an outside edit refusing with nothing applied
+and a new file's note. `scripts/desktop-git-hunks-live.sh` (loki, the
+running dev app) stages hunk 1 of a two-hunk file and asserts `git diff
+--cached` holds exactly that hunk and `git diff` the other, checks Discard
+hunk's dialog and Cancel, then unstages it; not part of `desktop-check.sh`.
 
 `tests/git.rs` checks the ported rules (sections, words, badges, the picker,
 `bulkAction`, `discardPlan`, `failurePrefix`) and, headless over temp repos,

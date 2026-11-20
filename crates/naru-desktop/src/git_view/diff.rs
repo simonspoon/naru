@@ -6,11 +6,12 @@
 //! `GitWorkingTree.tsx`) and covered by `tests/git_diff.rs`; the rest is the
 //! pane's state and its render.
 //!
-//! The diff is `core::git::diff_of_file` on a fresh `view_of` (the route
+//! The diff is `core::git::diff_and_digest` on a fresh `view_of` (the route
 //! `get_project_git_diff`'s steps), read on the background executor whenever
 //! the selection changes and whenever the tab reads again; an answer for an
 //! earlier read is dropped.
 
+use super::hunks::{self, HunkModel};
 use super::status::{Entry, Section};
 use super::{Handler, ProjectGit};
 use crate::Main;
@@ -18,11 +19,13 @@ use crate::panels::tagged;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement, IntoElement,
-    ParentElement, Role, StatefulInteractiveElement, Styled, WeakEntity, div, px,
+    ParentElement, Role, StatefulInteractiveElement, Styled, Subscription, WeakEntity, div, px,
 };
 use gpui_component::ActiveTheme;
-use gpui_component::diff::{Diff, DiffFile, DiffMode, DiffParseOptions, DiffState};
-use naru::core::git::{diff_of_file, view_of};
+use gpui_component::diff::{
+    Diff, DiffEvent, DiffFile, DiffLineRange, DiffMode, DiffParseOptions, DiffState,
+};
+use naru::core::git::{diff_and_digest, view_of};
 
 /// Where the picked mode lives in `Layout::panels` (`"split"` / `"inline"`),
 /// where the web keeps `naru-git-diff-mode`.
@@ -226,20 +229,21 @@ pub fn analyze(diff: &str) -> Parsed {
     }
 }
 
-/// The diff of `path` on one side of a fresh status; `""` when the file is
-/// not in it or git failed (the route's `diff: ""`).
-fn read_diff(dir: &str, path: &str, staged: Option<bool>) -> String {
+/// The diff of `path` on one side of a fresh status and its hunk digest
+/// (`diff_and_digest`, the route's); `""` when the file is not in it or git
+/// failed (the route's `diff: ""`).
+fn read_diff(dir: &str, path: &str, staged: Option<bool>) -> (String, Option<String>) {
     let Some(view) = view_of(dir) else {
-        return String::new();
+        return (String::new(), None);
     };
     let Some(file) = view
         .files
         .iter()
         .find(|f| f.path == path || f.orig_path.as_deref() == Some(path))
     else {
-        return String::new();
+        return (String::new(), None);
     };
-    diff_of_file(dir, file, path, staged).unwrap_or_default()
+    diff_and_digest(dir, file, path, staged).unwrap_or_default()
 }
 
 /// What the pane shows for one project.
@@ -251,18 +255,54 @@ pub(super) struct DiffSlot {
     state: Option<Entity<DiffState>>,
     /// Bumped by every read; an answer for an earlier one is dropped.
     generation: u64,
+    /// A read is running: the hunk controls are off until it lands.
+    pub reading: bool,
+    /// Re-renders the tab when the gutter's line pick changes.
+    _sub: Option<Subscription>,
 }
 
 struct Shown {
     text: String,
     note: Option<String>,
     truncated: bool,
+    /// The hunk digest of the text; `None` when it takes no hunk operations.
+    digest: Option<String>,
+    /// The text's hunks, read when it has a digest.
+    model: Option<HunkModel>,
 }
 
 impl DiffSlot {
     /// Whether the diff (not a note) is showing.
     pub fn showing(&self) -> bool {
         self.shown.as_ref().is_some_and(|s| s.note.is_none())
+    }
+
+    /// The digest of the diff shown, when it takes hunk operations.
+    pub fn digest(&self) -> Option<&str> {
+        self.shown.as_ref()?.digest.as_deref()
+    }
+
+    /// The hunks of the diff shown, when it takes hunk operations.
+    pub fn model(&self) -> Option<&HunkModel> {
+        self.shown.as_ref()?.model.as_ref()
+    }
+
+    /// The changed lines picked in the gutter, as `(hunk, idx)` keys.
+    pub fn picked_lines(&self, cx: &App) -> Vec<(usize, usize)> {
+        let (Some(model), Some(state)) = (self.model(), &self.state) else {
+            return Vec::new();
+        };
+        match state.read(cx).selected_lines() {
+            Some(range) => hunks::lines_in_range(model, &range),
+            None => Vec::new(),
+        }
+    }
+
+    /// Drops the gutter's line pick.
+    pub fn clear_lines(&self, cx: &mut App) {
+        if let Some(s) = &self.state {
+            s.update(cx, |s, cx| s.set_selected_lines(None, cx));
+        }
     }
 }
 
@@ -283,6 +323,32 @@ impl Main {
             .projects
             .get(&project)
             .is_some_and(|p| p.diff.showing())
+    }
+
+    /// The digest of the diff shown for `project`'s pick, for the tests.
+    pub fn git_diff_digest(&self, project: i64) -> Option<&str> {
+        self.git.projects.get(&project)?.diff.digest()
+    }
+
+    /// The changed lines picked in `project`'s diff gutter, for the tests.
+    pub fn git_picked_lines(&self, project: i64, cx: &App) -> Vec<(usize, usize)> {
+        self.git
+            .projects
+            .get(&project)
+            .map(|p| p.diff.picked_lines(cx))
+            .unwrap_or_default()
+    }
+
+    /// Sets `project`'s gutter line pick as a drag would, for the tests.
+    pub fn git_pick_lines(&self, project: i64, range: Option<DiffLineRange>, cx: &mut App) {
+        if let Some(s) = self
+            .git
+            .projects
+            .get(&project)
+            .and_then(|p| p.diff.state.clone())
+        {
+            s.update(cx, |s, cx| s.set_selected_lines(range, cx));
+        }
     }
 
     /// The text of the diff read for `project`'s pick, for the tests.
@@ -349,6 +415,7 @@ impl Main {
         };
         p.diff.generation += 1;
         let generation = p.diff.generation;
+        p.diff.reading = false;
         let (Some(sel), Some((dir, _))) = (p.diff.sel.clone(), p.view()) else {
             p.diff.shown = None;
             cx.notify();
@@ -362,12 +429,17 @@ impl Main {
         }
         let dir = dir.to_string();
         let side = side_of(sel.section);
+        p.diff.reading = true;
         let job = cx.background_executor().spawn(async move {
-            let text = read_diff(&dir, &sel.path, side);
-            analyze(&text)
+            let (text, digest) = read_diff(&dir, &sel.path, side);
+            let parsed = analyze(&text);
+            // Hunks only for a diff that takes hunk operations and shows.
+            let digest = digest.filter(|_| parsed.note.is_none());
+            let model = digest.as_ref().map(|_| hunks::parse_hunks(&text));
+            (parsed, digest, model)
         });
         cx.spawn(async move |this, cx| {
-            let parsed = job.await;
+            let (parsed, digest, model) = job.await;
             this.update(cx, |this, cx| {
                 let Some(p) = this.git.projects.get_mut(&project) else {
                     return;
@@ -375,6 +447,7 @@ impl Main {
                 if p.diff.generation != generation {
                     return;
                 }
+                p.diff.reading = false;
                 // The same text again (a re-read): keep the view's scroll and
                 // expansions, which `set_files` would reset.
                 let same = p.diff.state.is_some()
@@ -383,6 +456,8 @@ impl Main {
                     text: parsed.text,
                     note: parsed.note,
                     truncated: parsed.truncated,
+                    digest,
+                    model,
                 });
                 if same {
                     cx.notify();
@@ -400,6 +475,8 @@ impl Main {
                             s.set_mode(mode.diff_mode(), cx);
                             s
                         });
+                        // The lines bar counts the gutter's pick.
+                        p.diff._sub = Some(cx.subscribe(&s, |_, _, _: &DiffEvent, cx| cx.notify()));
                         p.diff.state = Some(s);
                     }
                 }
@@ -431,6 +508,7 @@ impl Main {
 /// Split | Inline), the note or the diff, and the truncation warning.
 pub(super) fn render_pane(
     main: &WeakEntity<Main>,
+    project: i64,
     p: &ProjectGit,
     mode: Mode,
     cx: &App,
@@ -540,6 +618,7 @@ pub(super) fn render_pane(
     .gap_1()
     .child(header)
     .children(truncated)
+    .children(hunks::render_controls(main, project, p, cx))
     .child(body)
     .into_any_element()
 }
