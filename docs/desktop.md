@@ -38,6 +38,7 @@ scripts/desktop-library-live.sh   # loki check: the Library's items and scripts 
 scripts/desktop-workflows-live.sh # loki check: the Workflows screens and canvas drive the db and a run goes through dev serve (see Workflows below)
 scripts/desktop-create-task-live.sh       # loki check: the create-task form's creates reach `naru task show` (see Create task below)
 scripts/desktop-project-dashboard-live.sh # loki check: a project's Dashboard tab equals serve's project-scoped dashboard (see Project dashboard below)
+scripts/desktop-nav-custom-live.sh        # loki check: a drag reorders the nav and `naru project list`, a collapsed subtree survives a relaunch, nav-toggle hides and shows the nav (see Nav arrangement below)
 ```
 
 ## Rules
@@ -88,7 +89,8 @@ and, until its screen is built, "Not built yet"; a project shows its board,
 | `theme.rs` | `resolve` (the setting to a `naru::core::Theme`), `Palette` (every core value as a colour), `colors` (the palette onto gpui-component's `ThemeColor`), `tokens` (spacing, radii, type scale) and `apply`. Core derives; this only maps. See "Styling tokens". |
 
 - **Nav**: the globals, then the projects from `Store::list_projects` (the call
-  `naru project list` makes; archived ones hidden). Reloaded on every `Changes`.
+  `naru project list` makes; archived ones hidden), drawn as a tree (a parent,
+  then its subtree; see "Nav arrangement"). Reloaded on every `Changes`.
 - **Project tabs** (task 2908): every project screen has a tab row above its
   content, `project-tab-dashboard`, `project-tab-board`, `project-tab-workflows`, `project-tab-artifacts` and `project-tab-settings` (label = the tab's
   name, ` (selected)` appended on the open one, as the cc chips do). A click opens
@@ -111,7 +113,9 @@ and, until its screen is built, "Not built yet"; a project shows its board,
   `layout.panels["dock"]` and written whenever the dock reports `LayoutChanged`
   (a resize, a moved panel) and no value changed. A missing dock state, one that does not
   parse, is of another `DOCK_VERSION` or lacks either panel opens the default
-  layout (nav 240 pt on the left). The panels cannot be closed.
+  layout (nav 240 pt on the left). The panels cannot be closed by the person
+  (the nav's dock is closed only by the header's `nav-toggle`, see "Nav
+  arrangement").
 
 Accessibility ids (`.accessibility_id`, plus `.aria_label` = the visible text;
 GPUI builds its AX tree only after the first query, so the live script makes
@@ -139,6 +143,83 @@ app already running via `scripts/dev-desktop.sh`. It finds the window titled
 `nav-project-*` ids equals the length of `naru project list` on the dev db,
 clicks one project row and asserts `screen-title` shows its name; exit 1 on a
 mismatch. It is not part of `desktop-check.sh` (it needs a display and the app).
+
+### Nav arrangement (task 2943)
+
+The web's nav customization, in `nav_order.rs` (pure: `zone_for_offset` and
+`drop_intent_for` ported from `navOrder.ts`, `tree_rows` / `visible_rows` /
+`ancestor_ids` from `projectTree.ts`, the collapsed-set helpers from
+`navCollapse.ts`; unit tests mirror `navOrder.test.ts`), `Main` (`nav`,
+`nav_drop`, `toggle_subtree`, `toggle_nav`) and `panels.rs` (`NavPanel`).
+
+- **Drag to reorder or nest.** A project row is the drag handle and a drop
+  target. Where in the hovered row the pointer sits (`on_drag_move`'s bounds
+  and position) picks the zone: the top quarter is before, the bottom quarter
+  after, the middle half into. Feedback while dragging: a 2 px `--cyan` line
+  on the top (`nav-drop-before-<id>`) or bottom (`nav-drop-after-<id>`) edge
+  for the sibling zones, a cyan wash on the row for into. A drop is ONE
+  `Store::update_project(id, &ProjectPatch { parent_id, sort_order, .. })`
+  through `Data::call` (the call the web's `PATCH /api/projects/{id}` and
+  `naru project update` make), then the list is read again (the data thread's
+  `Changes` does not fire for the app's own write). A drop on itself, on its
+  own descendant or on the position it already holds writes nothing; a write
+  the store refuses shows its message in `nav-error` under the list (cleared
+  by the next write that succeeds). Nesting into a collapsed row expands it
+  first.
+- **Collapse a subtree.** A project with children has a caret
+  (`nav-collapse-<id>`, label "Collapse <name>'s subprojects" / "Expand
+  <name>'s subprojects", as the web's); its descendants are neither drawn nor
+  in the keyboard up/down list. Opening a project inside a collapsed subtree
+  (a row, the switcher, a saved screen at launch) expands its ancestors
+  (`expandAncestors`).
+- **The "Projects" header** (`nav-projects-toggle`, "Collapse Projects" /
+  "Expand Projects") folds the whole project list. Ephemeral, as the web's
+  `useState`: not saved, open at every launch.
+- **Show or hide the nav.** `nav-toggle` in the shell header ("Hide sidebar" /
+  "Show sidebar", the web's palette command labels) closes or opens the dock
+  that holds the nav, so no `nav-*` row is in the AX tree while it is hidden;
+  its width is the dock's and comes back as it was. The cmd-k switcher and the
+  toggle stay available (focus moves to the shell while the nav is not drawn).
+- **Persistence**: `layout.panels["nav"]` = `{"collapsed": [ids], "hidden":
+  bool}`, written with the layout. `hidden` is kept equal to "the left dock is
+  closed" on every dock change, and wins over the dock's own saved open flag at
+  launch (a dock saved closed with no `hidden` still opens, so the nav is never
+  lost). A value that is not an object, or a field of the wrong type, reads as
+  nothing collapsed / not hidden.
+- **The nav width** was already saved: it is the dock's (`layout.panels["dock"]`,
+  `store_dock`), tested in `shell.rs` and, through a hide / relaunch / show, in
+  `nav_custom.rs`.
+
+Two deliberate divergences from the web:
+
+- **Native default is shown.** The web's `navHidden.ts` hides unless a
+  literal "shown" is saved; here an absent value is shown, because the first
+  launch has no other way to move around and every live script relies on the
+  nav.
+- **`mainCollapse.ts` is not ported.** The web honours it only in the
+  non-docked shell (`mainCollapsed && !docked`, `App.tsx`); the native shell is
+  always a dock, where the web ignores it.
+
+Accessibility ids:
+
+| Id | Element |
+| --- | --- |
+| `nav-collapse-<id>` | A project's collapse / expand caret (only with children) |
+| `nav-projects-toggle` | The Projects section header |
+| `nav-toggle` | The shell header's show / hide nav button |
+| `nav-error` | The message of a refused drop |
+| `nav-drop-before-<id>`, `nav-drop-after-<id>` | The drop line, only while a drag hovers that edge |
+
+`scripts/desktop-nav-custom-live.sh` (macOS, loki; honours `NARU_DESKTOP_PID`)
+creates dev projects A, B (top level, A first) and C (under A), drags B onto
+the top quarter of A's row and asserts B is above A in the nav and in `naru
+project list` with B still top level; collapses A (C leaves the tree), quits
+the app and relaunches this worktree's own dev build (`scripts/dev-desktop.sh`)
+and asserts A is still collapsed, then expands it; hides the nav (no
+`nav-project-*`, no `nav-dashboard`) and shows it. It deletes the projects on
+exit, leaves the nav shown and expanded and the app running (the relaunched
+one). Because the relaunch shares the dev layout file, do not run it beside
+another desktop app on the same dev env.
 
 ### Styling tokens (task 2940)
 

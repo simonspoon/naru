@@ -32,6 +32,7 @@ pub mod kb;
 pub mod layout;
 pub mod library;
 pub mod live;
+pub mod nav_order;
 pub mod orbit_layout;
 mod panels;
 pub mod prefs;
@@ -65,7 +66,8 @@ use gpui_component::dock::{
 use gpui_component::input::{Enter, Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
 use gpui_component::{ActiveTheme, Root};
 use layout::Layout;
-use naru::core::Project;
+use naru::core::{Project, ProjectPatch};
+use nav_order::{NAV_KEY, NavPref, Node, Zone};
 use panels::{NAV, NavPanel, SCREEN, ScreenPanel, Shell, tagged};
 use std::path::PathBuf;
 use theme::tokens;
@@ -122,6 +124,16 @@ struct Switcher {
     _subs: Vec<Subscription>,
 }
 
+/// One row of the nav: a route, its label, and for a project its place in the
+/// tree.
+pub(crate) struct NavRow {
+    pub route: String,
+    pub label: String,
+    pub depth: usize,
+    /// `Some(collapsed)` for a project with children, which gets a control.
+    pub subtree: Option<bool>,
+}
+
 /// The main window's content.
 pub struct Main {
     data: Data,
@@ -154,8 +166,19 @@ pub struct Main {
     dock: Entity<DockArea>,
     /// The nav's focus; `Shell` hands the same handle to the nav panel.
     nav_focus: FocusHandle,
+    /// Where keys go while the nav is hidden: its own handle is not drawn
+    /// then, and cmd-k must still reach the shell.
+    shell_focus: FocusHandle,
     /// The nav row up/down moved to (a route); `None` follows the screen.
     cursor: Option<String>,
+    /// The nav's saved arrangement (task 2943): collapsed subtrees, hidden.
+    nav_pref: NavPref,
+    /// The "Projects" header's fold; ephemeral, as the web's `useState`.
+    projects_open: bool,
+    /// The target of a project row being dragged over the nav.
+    nav_hint: Option<(i64, Zone)>,
+    /// Why the last drop did not write; cleared by the next one that does.
+    nav_error: Option<String>,
     switcher: Option<Switcher>,
     _subs: Vec<Subscription>,
 }
@@ -214,7 +237,8 @@ impl Main {
             main,
             nav_focus: nav_focus.clone(),
         });
-        let dock = build_dock(&layout, window, cx);
+        let nav_pref = NavPref::from_value(layout.panels.get(NAV_KEY));
+        let dock = build_dock(&layout, nav_pref.hidden, window, cx);
         subs.push(cx.subscribe(&dock, |this, _, event: &DockEvent, cx| {
             if matches!(event, DockEvent::LayoutChanged) {
                 this.store_dock(cx);
@@ -247,7 +271,12 @@ impl Main {
             terminal: terminal::Terminal::default(),
             dock,
             nav_focus,
+            shell_focus: cx.focus_handle(),
             cursor: None,
+            nav_pref,
+            projects_open: true,
+            nav_hint: None,
+            nav_error: None,
             switcher: None,
             _subs: subs,
         };
@@ -255,7 +284,7 @@ impl Main {
         this.store_dock(cx);
         // No flash of the wrong theme while the first load is in flight.
         this.apply_theme(window, cx);
-        window.focus(&this.nav_focus, cx);
+        this.focus_nav(window, cx);
         this.reload(window, cx);
         // The kb is files, not the db: `reload` leaves it alone.
         this.load_kb(window, cx);
@@ -278,10 +307,141 @@ impl Main {
         let Ok(state) = serde_json::to_value(self.dock.read(cx).dump(cx)) else {
             return;
         };
-        if self.layout.panels.get(DOCK_KEY) != Some(&state) {
+        // The nav is hidden exactly when its dock is closed, however it got
+        // closed, so the flag the next launch reads is never stale.
+        let hidden = self.nav_closed(cx);
+        let mut changed = self.layout.panels.get(DOCK_KEY) != Some(&state);
+        if changed {
             self.layout.panels.insert(DOCK_KEY.to_string(), state);
-            self.save();
         }
+        if self.nav_pref.hidden != hidden {
+            self.nav_pref.hidden = hidden;
+            changed = true;
+        }
+        if changed {
+            self.save_nav_pref();
+        }
+    }
+
+    /// Whether the nav's dock (the left one) is closed. A saved layout with
+    /// no left dock (the nav moved elsewhere) has nothing to close.
+    fn nav_closed(&self, cx: &App) -> bool {
+        let dock = self.dock.read(cx);
+        dock.has_dock(DockPlacement::Left) && !dock.is_dock_open(DockPlacement::Left)
+    }
+
+    /// Writes the nav's arrangement and the layout with it.
+    fn save_nav_pref(&mut self) {
+        self.layout
+            .panels
+            .insert(NAV_KEY.to_string(), self.nav_pref.to_value());
+        self.save();
+    }
+
+    /// Shows or hides the nav: its dock opens or closes, and `store_dock`
+    /// (on the dock's `LayoutChanged`) saves the flag.
+    pub(crate) fn toggle_nav(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dock
+            .update(cx, |d, cx| d.toggle_dock(DockPlacement::Left, window, cx));
+        self.focus_nav(window, cx);
+        cx.notify();
+    }
+
+    /// Focus on the nav, or on the shell while the nav is hidden.
+    fn focus_nav(&self, window: &mut Window, cx: &mut App) {
+        let handle = if self.nav_closed(cx) {
+            &self.shell_focus
+        } else {
+            &self.nav_focus
+        };
+        window.focus(handle, cx);
+    }
+
+    /// The projects as the nav's tree reads them.
+    fn nav_nodes(&self) -> Vec<Node> {
+        self.project_list().iter().map(Node::from).collect()
+    }
+
+    /// Opens every collapsed ancestor of `id`, so a row that is the open one
+    /// can be seen.
+    fn reveal_project(&mut self, id: i64) {
+        let ancestors = nav_order::ancestor_ids(&self.nav_nodes(), id);
+        if let Some(open) = nav_order::expand_ancestors(&self.nav_pref.collapsed, &ancestors) {
+            self.nav_pref.collapsed = open;
+            self.save_nav_pref();
+        }
+    }
+
+    pub(crate) fn toggle_subtree(&mut self, id: i64, cx: &mut Context<Self>) {
+        self.nav_pref.collapsed = nav_order::toggle_collapsed(&self.nav_pref.collapsed, id);
+        self.save_nav_pref();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_projects(&mut self, cx: &mut Context<Self>) {
+        self.projects_open = !self.projects_open;
+        cx.notify();
+    }
+
+    /// A dragged row is over (`Some`) or no longer over (`None`) project
+    /// `id`'s row, in `zone`; drawn as the drop's feedback.
+    pub(crate) fn nav_hover(&mut self, id: i64, zone: Option<Zone>, cx: &mut Context<Self>) {
+        let hint = match zone {
+            Some(zone) => Some((id, zone)),
+            None => self.nav_hint.filter(|(over, _)| *over != id),
+        };
+        if self.nav_hint != hint {
+            self.nav_hint = hint;
+            cx.notify();
+        }
+    }
+
+    /// `dragged` was dropped on `over`: one `Store::update_project` carrying
+    /// the parent and the order, then the list is read again (the data
+    /// thread's `Changes` does not fire for this app's own write).
+    pub(crate) fn nav_drop(
+        &mut self,
+        dragged: i64,
+        over: i64,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let hint = self.nav_hint.take();
+        cx.notify();
+        let Some((_, zone)) = hint.filter(|(id, _)| *id == over) else {
+            return;
+        };
+        let Some(intent) = nav_order::drop_intent_for(&self.nav_nodes(), dragged, over, zone)
+        else {
+            return;
+        };
+        // Nesting into a collapsed row would drop the project out of sight.
+        if zone == Zone::Into
+            && let Some(open) = nav_order::expand_ancestors(&self.nav_pref.collapsed, &[over])
+        {
+            self.nav_pref.collapsed = open;
+            self.save_nav_pref();
+        }
+        let wrote = self.data.call(move |store| {
+            store.update_project(
+                dragged,
+                &ProjectPatch {
+                    parent_id: Some(intent.parent_id),
+                    sort_order: Some(intent.sort_order),
+                    ..Default::default()
+                },
+            )
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let wrote = wrote.await.map(|_| ()).map_err(|e| e.to_string());
+            this.update_in(cx, |this, window, cx| {
+                this.nav_error = wrote.err();
+                this.reload(window, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn reload(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -308,7 +468,16 @@ impl Main {
             let projects = projects.await.map_err(|e| e.to_string());
             let appearance = appearance.await;
             this.update_in(cx, |this, window, cx| {
+                let first = this.projects.is_none();
                 this.projects = Some(keep_loaded(this.projects.take(), projects));
+                // The saved screen inside a collapsed subtree is revealed once,
+                // not again on every reload (that would undo a collapse).
+                if let Some(id) = first
+                    .then(|| route::project_id(&this.layout.screen))
+                    .flatten()
+                {
+                    this.reveal_project(id);
+                }
                 // A failed read keeps the theme the app already has.
                 if let Ok(Ok(a)) = appearance {
                     this.theme_setting = a.theme;
@@ -384,17 +553,45 @@ impl Main {
         }
     }
 
-    /// The nav's rows (route, label), its cursor row and the open screen.
-    pub(crate) fn nav(&self) -> (Vec<(String, String)>, String, String) {
+    /// The nav's rows, its cursor row and the open screen. A project's rows
+    /// follow the tree (a parent, then its subtree) minus whatever a collapsed
+    /// project hides; a folded "Projects" header leaves none.
+    pub(crate) fn nav(&self) -> (Vec<NavRow>, String, String) {
         // A project's tabs all sit on the project's row.
         let screen = route::nav_route(&self.screen());
-        let rows = route::entries(self.project_list());
-        // A cursor on a row that is gone (an archived project) follows the screen.
+        let projects = self.project_list();
+        let nodes = self.nav_nodes();
+        let mut rows: Vec<NavRow> = route::GLOBALS
+            .iter()
+            .map(|(route, label)| NavRow {
+                route: route.to_string(),
+                label: label.to_string(),
+                depth: 0,
+                subtree: None,
+            })
+            .collect();
+        if self.projects_open {
+            let tree = nav_order::tree_rows(&nodes);
+            for row in nav_order::visible_rows(tree, &nodes, &self.nav_pref.collapsed) {
+                let Some(p) = projects.iter().find(|p| p.id == row.id) else {
+                    continue;
+                };
+                rows.push(NavRow {
+                    route: route::project_route(p.id),
+                    label: p.name.clone(),
+                    depth: row.depth,
+                    subtree: nav_order::has_children(&nodes, p.id)
+                        .then(|| self.nav_pref.collapsed.contains(&p.id)),
+                });
+            }
+        }
+        // A cursor on a row that is gone (an archived project, a collapsed
+        // subtree) follows the screen.
         let cursor = self
             .cursor
             .as_deref()
             .map(route::nav_route)
-            .filter(|c| rows.iter().any(|(r, _)| r == c))
+            .filter(|c| rows.iter().any(|r| r.route == *c))
             .unwrap_or_else(|| screen.clone());
         (rows, cursor, screen)
     }
@@ -412,6 +609,9 @@ impl Main {
         // A session stays open over its own dashboard, global or a project's.
         if moved || cc::scope_of(&route).is_none() {
             self.cc_session.close();
+        }
+        if let Some(id) = route::project_id(&route) {
+            self.reveal_project(id);
         }
         self.cursor = Some(route);
         self.load_board(window, cx);
@@ -434,9 +634,9 @@ impl Main {
 
     pub(crate) fn nav_move(&mut self, by: isize, cx: &mut Context<Self>) {
         let (rows, cursor, _) = self.nav();
-        let at = rows.iter().position(|(r, _)| *r == cursor).unwrap_or(0);
+        let at = rows.iter().position(|r| r.route == cursor).unwrap_or(0);
         let to = at.saturating_add_signed(by).min(rows.len() - 1);
-        self.cursor = Some(rows[to].0.clone());
+        self.cursor = Some(rows[to].route.clone());
         cx.notify();
     }
 
@@ -483,7 +683,7 @@ impl Main {
 
     fn close_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.switcher = None;
-        window.focus(&self.nav_focus, cx);
+        self.focus_nav(window, cx);
         cx.notify();
     }
 
@@ -745,6 +945,29 @@ impl Main {
             .child(mark)
             .child(word);
         let (muted, cyan) = (p.muted, p.cyan);
+        // The web's palette command "Hide sidebar" / "Show sidebar", as a
+        // header control (the web has no button for it).
+        let shown = !self.nav_closed(cx);
+        let label = if shown {
+            "Hide sidebar"
+        } else {
+            "Show sidebar"
+        };
+        let toggle = tagged("nav-toggle".to_string(), label)
+            .flex()
+            .items_center()
+            .min_h(px(35.2))
+            .px(px(11.2))
+            .border(px(1.5))
+            .border_color(p.border)
+            .rounded(px(10.))
+            .bg(p.bg)
+            .text_color(muted)
+            .text_size(tokens::TEXT_CONTROL)
+            .font_weight(FontWeight::SEMIBOLD)
+            .hover(move |s| s.text_color(cyan))
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_nav(window, cx)))
+            .child(if shown { "◧" } else { "▣" });
         let hint = tagged("shell-hint".to_string(), "Go to")
             .flex()
             .items_center()
@@ -786,7 +1009,17 @@ impl Main {
             .border_color(p.border_bright)
             .shadow(vec![glow])
             .bg(p.bg.opacity(0.85))
-            .child(brand)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(tokens::SPACE_1)
+                    // A nav moved out of the left dock has nothing to toggle.
+                    .when(self.dock.read(cx).has_dock(DockPlacement::Left), |d| {
+                        d.child(toggle)
+                    })
+                    .child(brand),
+            )
             .child(hint)
     }
 }
@@ -801,9 +1034,11 @@ impl Render for Main {
         let bg = theme::palette(cx).bg;
         let switcher = self.render_switcher(window, cx);
         let header = self.render_header(cx);
+        let closed = self.nav_closed(cx);
         div()
             .id("shell")
             .key_context("Shell")
+            .when(closed, |d| d.track_focus(&self.shell_focus))
             .on_action(
                 cx.listener(|this, _: &OpenSwitcher, window, cx| this.toggle_switcher(window, cx)),
             )
@@ -862,13 +1097,20 @@ fn saved_dock(layout: &Layout) -> Option<DockAreaState> {
 }
 
 /// The dock the person left, or the default one: the nav on the left, the
-/// screen in the center.
-fn build_dock(layout: &Layout, window: &mut Window, cx: &mut Context<Main>) -> Entity<DockArea> {
+/// screen in the center. `hidden` is the nav's saved flag: it, not the dock's
+/// own open state, decides whether the nav starts closed.
+fn build_dock(
+    layout: &Layout,
+    hidden: bool,
+    window: &mut Window,
+    cx: &mut Context<Main>,
+) -> Entity<DockArea> {
     let (dock, _skin) = DockSkin::dock_area("naru", Some(DOCK_VERSION), window, cx);
     let loaded = saved_dock(layout)
         .is_some_and(|state| dock.update(cx, |d, cx| d.load(state, window, cx)).is_ok());
     if loaded {
-        // A dock saved closed would hide the nav for good.
+        // A dock saved closed would hide the nav for good (the header's
+        // toggle only brings back what `hidden` says was hidden on purpose).
         dock.update(cx, |d, cx| {
             for at in [
                 DockPlacement::Left,
@@ -887,6 +1129,13 @@ fn build_dock(layout: &Layout, window: &mut Window, cx: &mut Context<Main>) -> E
         dock.update(cx, |d, cx| {
             d.add_panel_view(nav, DockPlacement::Left, Some(px(NAV_WIDTH)), window, cx);
             d.add_panel_view(screen, DockPlacement::Center, None, window, cx);
+        });
+    }
+    if hidden {
+        dock.update(cx, |d, cx| {
+            if d.is_dock_open(DockPlacement::Left) {
+                d.toggle_dock(DockPlacement::Left, window, cx);
+            }
         });
     }
     dock

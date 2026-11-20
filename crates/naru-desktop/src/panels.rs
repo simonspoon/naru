@@ -3,16 +3,17 @@
 //! the person chose, so the layout can be rebuilt from the saved dock state
 //! without either of them carrying any of it.
 
+use crate::nav_order::{self, Zone};
 use crate::theme::{self, tokens};
-use crate::{Main, NavDown, NavOpen, NavUp};
+use crate::{Main, NavDown, NavOpen, NavRow, NavUp};
 use crate::{
     ambient, artifacts, board, cc, cc_session, files, git_view, inbox, kb, library, live, prefs,
     route, settings, terminal, watcher, workflows,
 };
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Context, Div, EventEmitter, FocusHandle, Focusable, Global, Hsla,
-    InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString, Stateful,
+    AnyElement, App, AppContext as _, Context, Div, EventEmitter, FocusHandle, Focusable, Global,
+    Hsla, InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString, Stateful,
     StatefulInteractiveElement, Styled, WeakEntity, Window, div, px,
 };
 use gpui_component::ActiveTheme;
@@ -118,6 +119,28 @@ impl Focusable for NavPanel {
     }
 }
 
+/// A project row dragged within the nav (task 2943).
+#[derive(Clone)]
+struct DraggedProject {
+    id: i64,
+}
+
+/// What follows the pointer while a project row is dragged.
+struct ProjectGhost(SharedString);
+
+impl Render for ProjectGhost {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().popover)
+            .child(self.0.clone())
+    }
+}
+
 impl Render for NavPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (rows, cursor, screen) = match self.main.upgrade() {
@@ -128,91 +151,98 @@ impl Render for NavPanel {
             .main
             .upgrade()
             .and_then(|main| live::indicator(main.read(cx), cx));
-        // A project's nesting depth (`.nav-project-row`, an indent step per level).
-        let depth = |route: &str| -> usize {
-            let Some(main) = self.main.upgrade() else {
-                return 0;
-            };
-            let projects = main.read(cx).project_list();
-            let parent = |id: i64| projects.iter().find(|p| p.id == id)?.parent_id;
-            let mut at = route::project_id(route).and_then(parent);
-            let mut n = 0;
-            // Bounded, so a parent cycle cannot hang the render.
-            while let Some(id) = at.filter(|_| n < projects.len()) {
-                n += 1;
-                at = parent(id);
+        let (projects_open, hint, error) = match self.main.upgrade() {
+            Some(main) => {
+                let m = main.read(cx);
+                // A drop target only while a drag is in flight; a drag that
+                // ended off the nav leaves no stale line.
+                let hint = m.nav_hint.filter(|_| cx.has_active_drag());
+                (m.projects_open, hint, m.nav_error.clone())
             }
-            n
+            None => (true, None, None),
         };
         let p = theme::palette(cx).clone();
-        let first_project = rows
-            .iter()
-            .position(|(r, _)| route::project_id(r).is_some());
         // The web's `.nav-item` / `.nav-projects a`: 0.85rem / 600, .25rem .5rem,
         // square, a 2px left edge that is `--cyan` on the open screen over a
         // cyan .06 wash; hover (and the keyboard cursor) is `--surface` with
         // `--cyan` text.
-        let rows: Vec<AnyElement> = rows
-            .into_iter()
-            .enumerate()
-            .map(|(at, (target, label))| {
-                let is_cursor = target == cursor;
-                let is_screen = target == screen;
-                let id = route::nav_id(&target);
-                let indent = px(12. * depth(&target) as f32);
-                let (surface, cyan) = (p.surface, p.cyan);
-                let row = tagged(id, label.clone())
-                    .ml(indent)
-                    .px(tokens::SPACE_0_5)
-                    .py(tokens::SPACE_0_25)
-                    .flex()
-                    .items_center()
-                    .border_l_2()
-                    .border_color(if is_screen {
-                        p.cyan
-                    } else {
-                        Hsla::transparent_black()
-                    })
-                    .text_size(tokens::TEXT_SM)
-                    .font_weight(tokens::WEIGHT_HEADING)
-                    .line_height(gpui::relative(1.5))
-                    .truncate()
-                    .text_color(p.text)
-                    .when(is_screen, |d| d.bg(p.cyan.opacity(0.06)))
-                    .when(is_cursor && !is_screen, |d| d.bg(surface).text_color(cyan))
-                    .hover(move |s| s.bg(surface).text_color(cyan))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        window.focus(&this.focus, cx);
-                        let target = target.clone();
-                        this.main
-                            .update(cx, |m, cx| m.open(target, window, cx))
-                            .ok();
-                    }))
-                    .child(label);
-                // The web's Projects section header (`.nav-section` .5rem above,
-                // `.nav-projects` .25rem below). Not interactive here: collapsing
-                // it is the nav arrangement work (task 2943).
-                if first_project != Some(at) {
-                    return row.into_any_element();
-                }
-                div()
-                    .child(
-                        div()
-                            .mt(tokens::SPACE_0_5)
-                            .mb(tokens::SPACE_0_25)
-                            .px(tokens::SPACE_0_5)
-                            .py(tokens::SPACE_0_25)
-                            .border_l_2()
-                            .border_color(Hsla::transparent_black())
-                            .text_size(tokens::TEXT_SM)
-                            .font_weight(tokens::WEIGHT_HEADING)
-                            .text_color(p.text)
-                            .child("Projects"),
-                    )
-                    .child(row)
-                    .into_any_element()
-            })
-            .collect();
+        let row_of = |row: &NavRow, cx: &mut Context<Self>| {
+            let target = row.route.clone();
+            let label = row.label.clone();
+            let is_cursor = target == cursor;
+            let is_screen = target == screen;
+            let id = route::nav_id(&target);
+            let (surface, cyan) = (p.surface, p.cyan);
+            let drop_zone = route::project_id(&target)
+                .and_then(|id| hint.filter(|(over, _)| *over == id))
+                .map(|(_, zone)| zone);
+            tagged(id, label.clone())
+                .px(tokens::SPACE_0_5)
+                .py(tokens::SPACE_0_25)
+                .flex()
+                .items_center()
+                .border_l_2()
+                .border_color(if is_screen {
+                    p.cyan
+                } else {
+                    Hsla::transparent_black()
+                })
+                .text_size(tokens::TEXT_SM)
+                .font_weight(tokens::WEIGHT_HEADING)
+                .line_height(gpui::relative(1.5))
+                .truncate()
+                .text_color(p.text)
+                .when(is_screen, |d| d.bg(p.cyan.opacity(0.06)))
+                .when(is_cursor && !is_screen, |d| d.bg(surface).text_color(cyan))
+                .hover(move |s| s.bg(surface).text_color(cyan))
+                // `.nav-drop-into`: the row the drop would nest into.
+                .when(drop_zone == Some(Zone::Into), |d| {
+                    d.bg(cyan.opacity(0.18)).text_color(cyan)
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    window.focus(&this.focus, cx);
+                    let target = target.clone();
+                    this.main
+                        .update(cx, |m, cx| m.open(target, window, cx))
+                        .ok();
+                }))
+                .child(label)
+        };
+        let mut children: Vec<AnyElement> = Vec::new();
+        for row in &rows {
+            let Some(project) = route::project_id(&row.route) else {
+                children.push(row_of(row, cx).into_any_element());
+                continue;
+            };
+            // The Projects section header (`.nav-section` .5rem above,
+            // `.nav-projects` .25rem below), a button that folds the list.
+            if children.len() == route::GLOBALS.len() {
+                children.push(projects_header(projects_open, &p, cx));
+            }
+            children.push(project_row(
+                row,
+                project,
+                &self.main,
+                row_of(row, cx),
+                hint,
+                &p,
+                cx,
+            ));
+        }
+        // The header shows with no project rows too: that is how a folded
+        // list is opened again.
+        if children.len() == route::GLOBALS.len() {
+            children.push(projects_header(projects_open, &p, cx));
+        }
+        children.extend(error.map(|e| {
+            tagged("nav-error".to_string(), e.clone())
+                .role(Role::Label)
+                .px(tokens::SPACE_0_5)
+                .text_size(tokens::TEXT_SM)
+                .text_color(p.red)
+                .child(e)
+                .into_any_element()
+        }));
         div()
             .id("nav")
             .key_context("Nav")
@@ -239,10 +269,142 @@ impl Render for NavPanel {
                     // `.sidebar`'s 1rem 1rem 0.
                     .pt(tokens::SPACE_1)
                     .px(tokens::SPACE_1)
-                    .children(rows),
+                    .children(children),
             )
             .children(indicator)
     }
+}
+
+/// The web's Projects section header (`.nav-section`): the label and a caret,
+/// folding the whole project list. Ephemeral, as the web's `useState`.
+fn projects_header(open: bool, p: &theme::Palette, cx: &mut Context<NavPanel>) -> AnyElement {
+    let (surface, cyan) = (p.surface, p.cyan);
+    let label = if open {
+        "Collapse Projects"
+    } else {
+        "Expand Projects"
+    };
+    tagged("nav-projects-toggle".to_string(), label)
+        .mt(tokens::SPACE_0_5)
+        .mb(tokens::SPACE_0_25)
+        .px(tokens::SPACE_0_5)
+        .py(tokens::SPACE_0_25)
+        .flex()
+        .items_center()
+        .justify_between()
+        .border_l_2()
+        .border_color(Hsla::transparent_black())
+        .text_size(tokens::TEXT_SM)
+        .font_weight(tokens::WEIGHT_HEADING)
+        .text_color(p.text)
+        .hover(move |s| s.bg(surface).text_color(cyan))
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.main.update(cx, |m, cx| m.toggle_projects(cx)).ok();
+        }))
+        .child("Projects")
+        .child(
+            div()
+                .text_color(p.muted)
+                .child(if open { "▾" } else { "▸" }),
+        )
+        .into_any_element()
+}
+
+/// A project's row in the tree: the web's `.nav-subtree-caret` (a control for
+/// a project with children, a spacer of its width for a leaf), then the row,
+/// which is the drag handle and the drop target. The drop's zone is read from
+/// where in the row the pointer is: a cyan line on the edge for before and
+/// after, a wash (drawn by the row) for into.
+fn project_row(
+    row: &NavRow,
+    id: i64,
+    main: &WeakEntity<Main>,
+    inner: Stateful<Div>,
+    hint: Option<(i64, Zone)>,
+    p: &theme::Palette,
+    cx: &mut Context<NavPanel>,
+) -> AnyElement {
+    let caret = match row.subtree {
+        Some(collapsed) => {
+            let label = if collapsed {
+                format!("Expand {}'s subprojects", row.label)
+            } else {
+                format!("Collapse {}'s subprojects", row.label)
+            };
+            let cyan = p.cyan;
+            tagged(format!("nav-collapse-{id}"), label)
+                .w(px(14.))
+                .flex_none()
+                .text_size(tokens::TEXT_SM)
+                .text_color(p.muted)
+                .hover(move |s| s.text_color(cyan))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.main.update(cx, |m, cx| m.toggle_subtree(id, cx)).ok();
+                }))
+                .child(if collapsed { "▸" } else { "▾" })
+                .into_any_element()
+        }
+        None => div().w(px(14.)).flex_none().into_any_element(),
+    };
+    let (hover, drop) = (main.clone(), main.clone());
+    let ghost = SharedString::from(row.label.clone());
+    let line = |at: Zone| {
+        let name = if at == Zone::Before {
+            "before"
+        } else {
+            "after"
+        };
+        let selector = format!("nav-drop-{name}-{id}");
+        hint.filter(|(over, zone)| *over == id && *zone == at)
+            .map(|_| {
+                div()
+                    .debug_selector(move || selector)
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .h(px(2.))
+                    .bg(p.cyan)
+                    .map(|d| {
+                        if at == Zone::Before {
+                            d.top_0()
+                        } else {
+                            d.bottom_0()
+                        }
+                    })
+            })
+    };
+    div()
+        .relative()
+        .flex()
+        .items_center()
+        .ml(px(12. * row.depth as f32))
+        .child(caret)
+        .child(
+            inner
+                .flex_1()
+                .min_w(px(0.))
+                .on_drag(DraggedProject { id }, move |_, _, _, cx| {
+                    cx.new(|_| ProjectGhost(ghost.clone()))
+                })
+                .on_drag_move::<DraggedProject>(move |e, _, cx| {
+                    let over = e.bounds.contains(&e.event.position) && e.drag(cx).id != id;
+                    let zone = over.then(|| {
+                        nav_order::zone_for_offset(
+                            f32::from(e.event.position.y - e.bounds.origin.y),
+                            f32::from(e.bounds.size.height),
+                        )
+                    });
+                    hover.update(cx, |m, cx| m.nav_hover(id, zone, cx)).ok();
+                })
+                .on_drop(move |d: &DraggedProject, window, cx| {
+                    let dragged = d.id;
+                    drop.update(cx, |m, cx| m.nav_drop(dragged, id, window, cx))
+                        .ok();
+                }),
+        )
+        .children(line(Zone::Before))
+        .children(line(Zone::After))
+        .into_any_element()
 }
 
 pub struct ScreenPanel {
