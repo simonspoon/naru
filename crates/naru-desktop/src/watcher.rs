@@ -22,12 +22,14 @@ use crate::orbit_layout::{
     SUB_PX, TITLE_PX, ViewBox,
 };
 use crate::panels::tagged;
+use crate::theme::{self, tokens};
 use crate::{Main, route};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, BorderStyle, Corners, Div, Hsla, InteractiveElement,
-    IntoElement, ParentElement, PathBuilder, Role, Stateful, StatefulInteractiveElement, Styled,
-    WeakEntity, Window, canvas, div, point, px, quad, transparent_black,
+    AnyElement, App, AppContext as _, BorderStyle, BoxShadow, Corners, Div, FontWeight, Hsla,
+    InteractiveElement, IntoElement, ParentElement, PathBuilder, Role, Stateful,
+    StatefulInteractiveElement, Styled, WeakEntity, Window, canvas, div, point, px, quad,
+    transparent_black,
 };
 use gpui_component::ActiveTheme;
 use gpui_component::theme::try_parse_color;
@@ -55,7 +57,7 @@ const DEFAULT_MAP: (f32, f32) = (800., 500.);
 /// ring in a small window would otherwise be unreadable).
 const MIN_LABEL_PX: f32 = 9.;
 
-const QUEUE_WIDTH: f32 = 240.;
+const QUEUE_WIDTH: f32 = 288.;
 const HOVER_WIDTH: f32 = 230.;
 
 /// One feed read: the store half on the data thread over the process half
@@ -469,7 +471,7 @@ impl Scale {
 }
 
 /// Text centred on `x` with its baseline at `baseline` (pixels), `size` px tall.
-fn label(x: f32, baseline: f32, text: &str, size: f32, color: Hsla) -> Div {
+fn label(x: f32, baseline: f32, text: &str, size: f32, color: Hsla, weight: FontWeight) -> Div {
     let w = (text.chars().count() as f32 * size * 0.62 + 16.).max(40.);
     div()
         .absolute()
@@ -481,6 +483,7 @@ fn label(x: f32, baseline: f32, text: &str, size: f32, color: Hsla) -> Div {
         .whitespace_nowrap()
         .text_size(px(size))
         .text_color(color)
+        .font_weight(weight)
         .child(text.to_string())
 }
 
@@ -621,7 +624,9 @@ fn map(main: &WeakEntity<Main>, state: &Main, loaded: &Loaded, cx: &App) -> AnyE
     let w = &state.watcher;
     let theme = cx.theme();
     let (muted, border, popover) = (theme.muted_foreground, theme.border, theme.popover);
-    let (warn, violet, fg, accent) = (theme.warning, theme.info, theme.foreground, theme.primary);
+    let (warn, violet, accent) = (theme.warning, theme.info, theme.primary);
+    // `.orbit text`: `--text`.
+    let fg = theme::palette(cx).text;
     let size = w.map_size.get();
     let scale = Scale::new(loaded.view, size);
     let centre = scale.at(Pt { x: C, y: C });
@@ -743,6 +748,7 @@ fn map(main: &WeakEntity<Main>, state: &Main, loaded: &Loaded, cx: &App) -> AnyE
             format!("watcher-agent-naru-{n}"),
             violet,
             muted,
+            fg,
         ));
     }
 
@@ -789,16 +795,18 @@ fn map(main: &WeakEntity<Main>, state: &Main, loaded: &Loaded, cx: &App) -> AnyE
             x: l.at.x,
             y: l.sub_y,
         });
-        for (text, at, units, tint) in [
-            (&l.title, title_at, TITLE_PX, fg),
+        // `.orbit-title` 800 in `--text`, `.orbit-sub` in `--muted`.
+        for (text, at, units, tint, weight) in [
+            (&l.title, title_at, TITLE_PX, fg, FontWeight::EXTRA_BOLD),
             (
                 &l.sub,
                 sub_at,
                 SUB_PX,
                 if job.state == "waiting" { warn } else { muted },
+                FontWeight::NORMAL,
             ),
         ] {
-            nodes.push(label(at.0, at.1, text, scale.font(units), tint).into_any_element());
+            nodes.push(label(at.0, at.1, text, scale.font(units), tint, weight).into_any_element());
         }
         for (n, d) in l.dots.iter().enumerate() {
             nodes.extend(dot(
@@ -808,13 +816,22 @@ fn map(main: &WeakEntity<Main>, state: &Main, loaded: &Loaded, cx: &App) -> AnyE
                 format!("watcher-agent-{}-{}-{n}", job.kind, job.id),
                 color,
                 muted,
+                fg,
             ));
         }
     }
     if loaded.feed.jobs.is_empty() {
         let at = scale.at(Pt { x: C, y: C + RING });
         nodes.push(
-            label(at.0, at.1, "Nothing running", scale.font(SUB_PX), muted).into_any_element(),
+            label(
+                at.0,
+                at.1,
+                "Nothing running",
+                scale.font(SUB_PX),
+                muted,
+                FontWeight::NORMAL,
+            )
+            .into_any_element(),
         );
     }
 
@@ -853,9 +870,6 @@ fn map(main: &WeakEntity<Main>, state: &Main, loaded: &Loaded, cx: &App) -> AnyE
         .flex_1()
         .min_h(px(0.))
         .overflow_hidden()
-        .rounded(theme.radius)
-        .border_1()
-        .border_color(border)
         .child(lines)
         .children(nodes)
         .child(queue_panel(main, w, loaded, cx))
@@ -871,6 +885,7 @@ fn dot(
     id: String,
     job_color: Hsla,
     muted: Hsla,
+    text: Hsla,
 ) -> Vec<AnyElement> {
     let at = scale.at(d.at);
     let r = scale.len(DOT_R);
@@ -912,32 +927,36 @@ fn dot(
     });
     vec![
         disc.into_any_element(),
-        label(text_at.0, text_at.1, &d.text, scale.font(DOT_PX), muted).into_any_element(),
+        // `.orbit-dot text`: 700 in `color-mix(job 60%, --text)`.
+        label(
+            text_at.0,
+            text_at.1,
+            &d.text,
+            scale.font(DOT_PX),
+            text.blend(job_color.opacity(0.6)),
+            FontWeight::BOLD,
+        )
+        .into_any_element(),
     ]
 }
 
 /// The queue, over the map's top-right corner.
 fn queue_panel(main: &WeakEntity<Main>, w: &Watcher, loaded: &Loaded, cx: &App) -> AnyElement {
-    let theme = cx.theme();
-    let (muted, border, popover, hot) = (
-        theme.muted_foreground,
-        theme.border,
-        theme.popover,
-        theme.list_active,
-    );
+    let p = theme::palette(cx).clone();
+    let muted = p.muted;
     let total = loaded.feed.queue.len();
     let title = format!("Queue ({total})");
     let collapsed = w.queue_collapsed;
     let toggle = main.clone();
+    // `.orbit-panel-toggle`: no fill of its own; the title 1.1rem / 700, the
+    // chevron `--muted` (`--text` on hover).
     let head = tagged("watcher-queue-toggle".to_string(), title.clone())
         .flex()
-        .justify_between()
-        .gap_2()
-        .px_2()
-        .h(px(26.))
         .items_center()
+        .gap(px(9.6))
+        .text_color(p.text)
         .cursor_pointer()
-        .hover(move |s| s.bg(hot))
+        .when(!collapsed, |d| d.mb(px(5.6)))
         .on_click(move |_, _, cx| {
             toggle
                 .update(cx, |m, cx| {
@@ -946,8 +965,20 @@ fn queue_panel(main: &WeakEntity<Main>, w: &Watcher, loaded: &Loaded, cx: &App) 
                 })
                 .ok();
         })
-        .child(title.clone())
-        .child(if collapsed { "▸" } else { "▾" });
+        .child(
+            div()
+                .flex_1()
+                .text_size(px(17.6))
+                .font_weight(FontWeight::BOLD)
+                .child(title.clone()),
+        )
+        .child(
+            div()
+                .text_color(muted)
+                .group_hover("watcher-queue-head", |s| s.text_color(p.text))
+                .child(if collapsed { "▸" } else { "▾" }),
+        )
+        .group("watcher-queue-head");
     let groups = geo::group_queue(&loaded.feed.queue, &loaded.feed.projects);
     let list = (!collapsed).then(|| {
         let body: Vec<AnyElement> = if groups.is_empty() {
@@ -961,33 +992,63 @@ fn queue_panel(main: &WeakEntity<Main>, w: &Watcher, loaded: &Loaded, cx: &App) 
             groups
                 .iter()
                 .map(|g| {
-                    let tint = if g.workflow {
+                    let proj = if g.workflow {
                         muted
                     } else {
                         colour(&g.color, muted)
                     };
                     let items = g.items.iter().map(|q| {
                         let id = format!("watcher-queue-{}-{}", q.kind, q.id);
+                        // `.orbit-item`: a chip with the project's 6px inset
+                        // bar and a 2px inset ring of it at 45%; a workflow's
+                        // is a muted bar and a dashed muted edge.
+                        let mut bar = vec![BoxShadow::new(px(6.), px(0.), proj).inset()];
+                        if !g.workflow {
+                            let mut ring = BoxShadow::new(px(0.), px(0.), proj.opacity(0.45));
+                            ring.spread_radius = px(2.);
+                            bar.push(ring.inset());
+                        }
+                        let hover = p.surface_hover;
                         let row = tagged(id, q.title.clone())
-                            .px_2()
-                            .py_1()
+                            .mt(tokens::SPACE_0_25)
+                            // The web's dashed edge is an outline that takes
+                            // no room; the 2px border here comes out of the
+                            // padding so both chips are the same size.
+                            .when(!g.workflow, |d| d.pl(px(14.4)).pr(px(8.8)).py(px(4.8)))
+                            .when(g.workflow, |d| d.pl(px(12.4)).pr(px(6.8)).py(px(2.8)))
+                            .rounded(tokens::RADIUS_SM)
+                            .bg(p.surface_raised)
+                            .shadow(bar)
+                            .when(g.workflow, |d| {
+                                d.border_2()
+                                    .border_dashed()
+                                    .border_color(muted.opacity(0.6))
+                            })
+                            .text_color(p.text)
+                            .text_size(px(14.))
+                            .font_weight(tokens::WEIGHT_HEADING)
                             .truncate()
-                            .when(q.blocked, |d| d.opacity(0.5))
-                            .hover(move |s| s.bg(hot))
+                            .when(q.blocked, |d| d.opacity(0.55))
+                            .hover(move |s| s.bg(hover))
                             .child(q.title.clone());
                         clickable(row, main, queued_target(q))
                     });
+                    // `.orbit-group h3`: .85rem / 800 in
+                    // `color-mix(--proj 65%, --text)` (`--muted` for workflows).
+                    let head = if g.workflow {
+                        muted
+                    } else {
+                        p.text.blend(proj.opacity(0.65))
+                    };
                     div()
                         .flex()
                         .flex_col()
                         .child(
                             div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .px_2()
-                                .text_color(tint)
-                                .child(div().w(px(3.)).h(px(12.)).bg(tint))
+                                .mb(tokens::SPACE_0_25)
+                                .text_size(tokens::TEXT_SM)
+                                .font_weight(FontWeight::EXTRA_BOLD)
+                                .text_color(head)
                                 .child(g.name.clone()),
                         )
                         .children(items)
@@ -1001,25 +1062,37 @@ fn queue_panel(main: &WeakEntity<Main>, w: &Watcher, loaded: &Loaded, cx: &App) 
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap_2()
-            .pb_2()
+            .gap(px(9.6))
             .children(body)
     });
+    // `.orbit-queue`: a borderless `--r-md` card of `--surface` laid over
+    // `--bg`, `.7rem .8rem` padding (`.35rem .6rem` folded), its top-right
+    // corner on the map's, with a `0 2px 10px rgba(0,0,0,.18)` shadow.
+    let mut drop = BoxShadow::new(px(0.), px(2.), gpui::black().opacity(0.18));
+    drop.blur_radius = px(10.);
     tagged("watcher-queue".to_string(), format!("Queue ({total})"))
         .role(Role::Group)
         .absolute()
-        .top(px(8.))
-        .right(px(8.))
-        .w(px(QUEUE_WIDTH))
+        .top_0()
+        .right_0()
+        .when(!collapsed, |d| {
+            d.w(px(QUEUE_WIDTH)).max_w_full().px(px(12.8)).py(px(11.2))
+        })
+        .when(collapsed, |d| d.px(px(9.6)).py(px(5.6)))
         .flex()
         .flex_col()
-        .rounded(theme.radius)
-        .border_1()
-        .border_color(border)
-        .bg(popover)
+        .rounded(tokens::RADIUS_MD)
+        .bg(card(&p))
+        .shadow(vec![drop])
         .child(head)
         .children(list)
         .into_any_element()
+}
+
+/// The fill of the queue and stats cards: `--surface` over `--bg`, opaque so
+/// the map does not show through.
+fn card(p: &theme::Palette) -> Hsla {
+    p.bg.blend(p.surface)
 }
 
 fn sparkline(values: Vec<f64>, color: Hsla) -> impl IntoElement {
@@ -1035,7 +1108,8 @@ fn sparkline(values: Vec<f64>, color: Hsla) -> impl IntoElement {
             } else {
                 0.
             };
-            let mut path = PathBuilder::stroke(px(1.5));
+            // `.orbit-spark polyline`: a 2.5px stroke.
+            let mut path = PathBuilder::stroke(px(2.5));
             for (i, v) in values.iter().enumerate() {
                 let y = h - (v.clamp(0., 100.) / 100.) as f32 * h;
                 let x = if values.len() > 1 { i as f32 * step } else { w };
@@ -1054,8 +1128,8 @@ fn sparkline(values: Vec<f64>, color: Hsla) -> impl IntoElement {
             }
         },
     )
-    .w(px(120.))
-    .h(px(30.))
+    .w_full()
+    .h(px(20.8))
 }
 
 /// `now` as `23%`, or `—`.
@@ -1074,13 +1148,8 @@ fn stat_label(v: Option<f64>) -> String {
 type StatRow = (&'static str, &'static str, Option<f64>, Option<Vec<f64>>);
 
 fn stats_strip(main: &WeakEntity<Main>, w: &Watcher, stats: &SystemStats, cx: &App) -> AnyElement {
-    let theme = cx.theme();
-    let (muted, border, accent, hot) = (
-        theme.muted_foreground,
-        theme.border,
-        theme.primary,
-        theme.list_active,
-    );
+    let p = theme::palette(cx).clone();
+    let muted = p.muted;
     let h = &stats.history;
     let mem_pct = |used: u64, total: u64| geo::pct(Some(used as f64), Some(total as f64));
     let cpu: Vec<f64> = h.iter().map(|s| s.cpu_pct).collect();
@@ -1095,26 +1164,32 @@ fn stats_strip(main: &WeakEntity<Main>, w: &Watcher, stats: &SystemStats, cx: &A
         s.disk_used_bytes.map(|v| v as f64),
         s.disk_total_bytes.map(|v| v as f64),
     );
-    let rows: [StatRow; 3] = [
-        ("cpu", "CPU", Some(s.cpu_pct), Some(cpu)),
+    // `.orbit-stat.cpu`..`.mem`..`.gpu`: each stat's own `--stat` colour.
+    let rows: [(StatRow, Hsla); 3] = [
+        (("cpu", "CPU", Some(s.cpu_pct), Some(cpu)), p.green),
         (
-            "mem",
-            "MEM",
-            mem_pct(s.mem_used_bytes, s.mem_total_bytes),
-            Some(mem),
+            (
+                "mem",
+                "MEM",
+                mem_pct(s.mem_used_bytes, s.mem_total_bytes),
+                Some(mem),
+            ),
+            p.cyan,
         ),
-        ("gpu", "GPU", gpu_now, (stats.gpu_available).then_some(gpu)),
+        (
+            ("gpu", "GPU", gpu_now, (stats.gpu_available).then_some(gpu)),
+            p.violet,
+        ),
     ];
     let collapsed = w.stats_collapsed;
     let toggle = main.clone();
+    // `.orbit-panel-toggle`, as the queue's.
     let head = tagged("watcher-stats-toggle".to_string(), "System")
         .flex()
-        .gap_2()
-        .px_2()
-        .h(px(26.))
         .items_center()
+        .gap(px(9.6))
+        .text_color(p.text)
         .cursor_pointer()
-        .hover(move |s| s.bg(hot))
         .on_click(move |_, _, cx| {
             toggle
                 .update(cx, |m, cx| {
@@ -1123,82 +1198,114 @@ fn stats_strip(main: &WeakEntity<Main>, w: &Watcher, stats: &SystemStats, cx: &A
                 })
                 .ok();
         })
-        .child(if collapsed {
-            "▸ System"
-        } else {
-            "▾ System"
-        });
-    let stat_rows = rows.into_iter().map(|(id, name, now, values)| {
-        let (shown, tag) = (stat_label(now), format!("watcher-stat-{id}"));
-        let graph = if collapsed {
-            None
-        } else {
-            Some(match values {
-                Some(values) => sparkline(values, accent).into_any_element(),
-                None => div()
-                    .w(px(120.))
-                    .text_color(muted)
-                    .child("unavailable")
-                    .into_any_element(),
-            })
-        };
-        tagged(tag, shown)
+        .child(
+            div()
+                .flex_1()
+                .text_size(px(17.6))
+                .font_weight(FontWeight::BOLD)
+                .child("System"),
+        )
+        .child(
+            div()
+                .text_color(muted)
+                .group_hover("watcher-stats-head", |s| s.text_color(p.text))
+                .child(if collapsed { "▸" } else { "▾" }),
+        )
+        .group("watcher-stats-head");
+    // `.orbit-stat`: a 2.75rem / 1fr / 2.75rem grid, .5rem apart, .875rem;
+    // the name 700 `--muted`, the value 800 in the stat's colour, right-aligned.
+    let stat = |tag: String,
+                label: String,
+                name: &'static str,
+                graph: Option<AnyElement>,
+                now: String,
+                colour: Hsla| {
+        tagged(tag, label)
             .role(Role::Group)
             .flex()
             .items_center()
-            .gap_2()
+            .gap(tokens::SPACE_0_5)
+            .text_size(px(14.))
             .child(
                 div()
-                    .w(px(36.))
+                    .w(px(44.))
                     .flex_none()
                     .whitespace_nowrap()
+                    .font_weight(FontWeight::BOLD)
                     .text_color(muted)
                     .child(name),
             )
-            .children(graph)
-            .child(div().w(px(44.)).child(percent(now)))
-    });
-    let disk_row = tagged("watcher-stat-disk".to_string(), stat_label(disk))
-        .role(Role::Group)
-        .flex()
-        .items_center()
-        .gap_2()
-        .child(div().w(px(36.)).text_color(muted).child("DISK"))
-        .when(!collapsed, |d| {
-            d.child(
+            .child(div().flex_1().min_w(px(0.)).children(graph))
+            .child(
                 div()
-                    .w(px(120.))
-                    .h(px(8.))
-                    .rounded(theme.radius)
-                    .border_1()
-                    .border_color(border)
-                    .child(
-                        div()
-                            .h_full()
-                            .w(gpui::relative(
-                                (disk.unwrap_or(0.) / 100.).clamp(0., 1.) as f32
-                            ))
-                            .bg(accent),
-                    ),
+                    .w(px(44.))
+                    .flex_none()
+                    .flex()
+                    .justify_end()
+                    .font_weight(FontWeight::EXTRA_BOLD)
+                    .text_color(colour)
+                    .child(now),
             )
-        })
-        .child(div().w(px(44.)).child(percent(disk)));
+    };
+    let stat_rows = rows.into_iter().map(|((id, name, now, values), colour)| {
+        let graph = (!collapsed).then(|| match values {
+            Some(values) => sparkline(values, colour).into_any_element(),
+            // `span.orbit-spark`: .8rem.
+            None => div()
+                .text_size(px(12.8))
+                .text_color(muted)
+                .child("unavailable")
+                .into_any_element(),
+        });
+        stat(
+            format!("watcher-stat-{id}"),
+            stat_label(now),
+            name,
+            graph,
+            percent(now),
+            colour,
+        )
+    });
+    // `.orbit-meter`: a .6rem pill, `rgba(muted,.3)` track, `--amber` fill.
+    let meter = (!collapsed).then(|| {
+        div()
+            .h(px(9.6))
+            .rounded(tokens::RADIUS_PILL)
+            .bg(muted.opacity(0.3))
+            .overflow_hidden()
+            .child(
+                div()
+                    .h_full()
+                    .w(gpui::relative(
+                        (disk.unwrap_or(0.) / 100.).clamp(0., 1.) as f32
+                    ))
+                    .bg(p.amber),
+            )
+            .into_any_element()
+    });
+    let disk_row = stat(
+        "watcher-stat-disk".to_string(),
+        stat_label(disk),
+        "DISK",
+        meter,
+        percent(disk),
+        p.amber,
+    );
+    // `.orbit-stats`: the queue's card without its shadow, stacked rows .4rem
+    // apart, up to 22rem wide.
     div()
+        .flex_none()
         .flex()
         .flex_col()
-        .rounded(theme.radius)
-        .border_1()
-        .border_color(border)
+        .gap(px(6.4))
+        .when(!collapsed, |d| {
+            d.w(px(352.)).max_w_full().px(px(12.8)).py(px(11.2))
+        })
+        .when(collapsed, |d| d.px(px(9.6)).py(px(5.6)))
+        .rounded(tokens::RADIUS_MD)
+        .bg(card(&p))
         .child(head)
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_4()
-                .px_2()
-                .pb_2()
-                .children(stat_rows)
-                .child(disk_row),
-        )
+        .children(stat_rows)
+        .child(disk_row)
         .into_any_element()
 }

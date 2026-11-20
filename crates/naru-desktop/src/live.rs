@@ -19,6 +19,7 @@ use crate::caption;
 use crate::inbox::button;
 use crate::panels::tagged;
 use crate::serve::Serve;
+use crate::theme::{self, tokens};
 use crate::whiteboard::{self, Board, Surface, SurfaceFactory};
 use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
@@ -1248,7 +1249,8 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
     }
     let live = &state.live;
     let theme = cx.theme();
-    let (border, muted) = (theme.border, theme.muted_foreground);
+    let p = theme::palette(cx);
+    let (border, muted) = (theme.border, p.muted);
     let session = live.live_session();
     let summary = match (&live.session, session) {
         (_, Some(s)) => format!("Session #{} · live", s.id),
@@ -1262,9 +1264,21 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
         .items_center()
         .gap_2()
         .child(
+            // `.live-head-status`: one ellipsised .75rem line in `--muted`.
             tagged("live-session".to_string(), summary.clone())
                 .role(Role::Label)
-                .child(summary),
+                .flex_1()
+                .min_w(px(0.))
+                .truncate()
+                .text_size(tokens::TEXT_XS)
+                .text_color(muted)
+                // The web's sentence when not live; the label keeps the
+                // session line's own words.
+                .child(if live.session == Some(None) {
+                    "Not live. Press Start to start a conversation.".to_string()
+                } else {
+                    summary
+                }),
         )
         .when(live.session == Some(None), |d| {
             d.child(
@@ -1282,6 +1296,15 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
             .child(join_switch(main, live, cx))
             .child(mic_switch(main, &live.mic, cx))
         });
+    let empty = live.turns.is_empty().then(|| {
+        // `.live-transcript`'s empty line (LiveHub.tsx), in `.muted`.
+        let text = if session.is_some() {
+            "Nothing said yet."
+        } else {
+            "Nothing said yet. Press Start to begin."
+        };
+        div().text_color(muted).child(text)
+    });
     let turns = live.turns.iter().map(|turn| {
         let who = speaker(&turn.role);
         let shown = live.shown(turn);
@@ -1315,13 +1338,12 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
                 .flex_1()
                 .min_h(px(0.))
                 .overflow_y_scroll()
+                // `.live-transcript`: no frame, .75rem gap and padding.
                 .flex()
                 .flex_col()
-                .gap_2()
-                .p_2()
-                .rounded(theme.radius)
-                .border_1()
-                .border_color(border)
+                .gap(tokens::SPACE_0_75)
+                .p(tokens::SPACE_0_75)
+                .children(empty)
                 .children(turns),
         )
         .when_some(
@@ -1432,8 +1454,6 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
 
 /// Join / Leave: label `joined` once audio is flowing, else `not joined`.
 fn join_switch(main: &WeakEntity<Main>, live: &Live, cx: &App) -> AnyElement {
-    let theme = cx.theme();
-    let (hot, border) = (theme.list_active, theme.border);
     let main = main.clone();
     let label = if live.joined { "joined" } else { "not joined" };
     let text = match (live.audio.is_some(), live.joined) {
@@ -1441,44 +1461,34 @@ fn join_switch(main: &WeakEntity<Main>, live: &Live, cx: &App) -> AnyElement {
         (true, false) => "Joining… (press to cancel)",
         (true, true) => "Leave",
     };
-    tagged("live-join".to_string(), label.to_string())
-        .role(Role::Switch)
-        .px_2()
-        .h(px(24.))
-        .flex()
-        .items_center()
-        .rounded(theme.radius)
-        .border_1()
-        .border_color(border)
-        .hover(move |s| s.bg(hot))
-        .on_click(move |_, _, cx| {
-            main.update(cx, |m, cx| m.toggle_join(cx)).ok();
-        })
-        .child(text)
-        .into_any_element()
+    theme::button(
+        tagged("live-join".to_string(), label.to_string()).role(Role::Switch),
+        live.joined,
+        true,
+        cx,
+    )
+    .on_click(move |_, _, cx| {
+        main.update(cx, |m, cx| m.toggle_join(cx)).ok();
+    })
+    .child(text)
+    .into_any_element()
 }
 
 /// The mic switch: disabled until naru-audio's first `state`.
 fn mic_switch(main: &WeakEntity<Main>, mic: &Mic, cx: &App) -> AnyElement {
-    let theme = cx.theme();
-    let (hot, border) = (theme.list_active, theme.border);
     let connecting = *mic == Mic::Connecting;
     let main = main.clone();
-    let switch = tagged("live-mic".to_string(), mic.label().to_string())
-        .role(Role::Switch)
-        .px_2()
-        .h(px(24.))
-        .flex()
-        .items_center()
-        .rounded(theme.radius)
-        .border_1()
-        .border_color(border)
-        .child(mic_text(mic));
+    let switch = theme::button(
+        tagged("live-mic".to_string(), mic.label().to_string()).role(Role::Switch),
+        matches!(mic, Mic::Mode(m) if m == "live"),
+        !connecting,
+        cx,
+    )
+    .child(mic_text(mic));
     if connecting {
-        return switch.opacity(0.5).into_any_element();
+        return switch.into_any_element();
     }
     switch
-        .hover(move |s| s.bg(hot))
         .on_click(move |_, _, cx| {
             main.update(cx, |m, _| m.toggle_mic()).ok();
         })

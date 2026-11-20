@@ -463,6 +463,7 @@ impl Render for ScreenPanel {
             Some(main) => main.read(cx).screen_title(),
             None => String::new(),
         };
+        let ambient_head = main.as_ref().and_then(|m| ambient::head(m.read(cx), cx));
         let board = main.and_then(|main| {
             let state = main.read(cx);
             board::render(&self.main, state, cx)
@@ -490,11 +491,32 @@ impl Render for ScreenPanel {
             .flex()
             .flex_col()
             .gap_2()
-            .child(
-                theme::h1(tagged("screen-title".to_string(), title.clone()), cx)
+            .child(match ambient_head {
+                // Ambient's `.ambient-head`: the dot inside the h1, the status
+                // beside it, .9rem apart.
+                Some((dot, status)) => div()
+                    .flex()
+                    .flex_wrap()
+                    // GPUI's baseline does not reach into the flex h1; the
+                    // bottoms line up to within about 1.5px of it.
+                    .items_end()
+                    .gap(px(14.4))
+                    .child(
+                        theme::h1(tagged("screen-title".to_string(), title.clone()), cx)
+                            .role(Role::Label)
+                            .flex()
+                            .items_center()
+                            .gap(tokens::SPACE_0_5)
+                            .child(dot)
+                            .child(title),
+                    )
+                    .child(status)
+                    .into_any_element(),
+                None => theme::h1(tagged("screen-title".to_string(), title.clone()), cx)
                     .role(Role::Label)
-                    .child(title),
-            )
+                    .child(title)
+                    .into_any_element(),
+            })
             .children(tabs)
             .when_none(&board, |d| {
                 d.child(

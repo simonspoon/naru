@@ -12,8 +12,10 @@
 
 use crate::Main;
 use crate::panels::tagged;
+use crate::theme::{self, tokens};
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, InteractiveElement, IntoElement, ParentElement, Role, ScrollHandle,
+    AnyElement, App, BoxShadow, InteractiveElement, IntoElement, ParentElement, Role, ScrollHandle,
     StatefulInteractiveElement, Styled, WeakEntity, div, px,
 };
 use gpui_component::ActiveTheme;
@@ -215,6 +217,42 @@ impl Main {
     }
 }
 
+/// What a failed read shows: the server's sentence alone, without the
+/// `<url>: HTTP <status>: ` prefix the relay's error carries (the web shows
+/// only the message). The accessibility label keeps the whole error.
+fn shown_error(error: &str) -> &str {
+    error
+        .split_once(": HTTP ")
+        .and_then(|(_, rest)| rest.split_once(": "))
+        .map_or(error, |(_, message)| message)
+}
+
+/// The screen title's extras on Ambient (`.ambient-head`), `None` elsewhere:
+/// the 9px `.live-dot` that goes inside the `h1` before the word (`--green`
+/// with its 8px glow while listening, `--border-bright` when not), and the
+/// muted status that sits beside the `h1`.
+pub fn head(state: &Main, cx: &App) -> Option<(AnyElement, AnyElement)> {
+    if state.screen() != ROUTE {
+        return None;
+    }
+    let p = theme::palette(cx);
+    let on = state.ambient_on();
+    let status = if on { "Listening" } else { "Not listening" };
+    let mut glow = BoxShadow::new(px(0.), px(0.), p.green);
+    glow.blur_radius = px(8.);
+    let dot = div()
+        .flex_none()
+        .size(px(9.))
+        .rounded_full()
+        .when(on, |d| d.bg(p.green).shadow(vec![glow]))
+        .when(!on, |d| d.bg(p.border_bright));
+    let status = tagged("ambient-status".to_string(), status)
+        .role(Role::Label)
+        .text_color(p.muted)
+        .child(format!("{status} · last 2 minutes, not saved"));
+    Some((dot.into_any_element(), status.into_any_element()))
+}
+
 /// The Ambient screen, or `None` on any other screen.
 pub fn render(_main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElement> {
     if state.screen() != ROUTE {
@@ -222,11 +260,10 @@ pub fn render(_main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyEle
     }
     let a = &state.ambient;
     let theme = cx.theme();
-    let (muted, fg) = (theme.muted_foreground, theme.foreground);
+    let (muted, fg) = (theme::palette(cx).muted, theme.foreground);
     let on = state.ambient_on();
-    let status = if on { "Listening" } else { "Not listening" };
-    let note = |id: &str, text: String, color| {
-        tagged(id.to_string(), text.clone())
+    let note = |id: &str, label: String, text: String, color| {
+        tagged(id.to_string(), label)
             .role(Role::Label)
             .text_color(color)
             .child(text)
@@ -237,14 +274,19 @@ pub fn render(_main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyEle
         (Some(e), _) => note(
             "ambient-error",
             e.clone(),
+            shown_error(e).to_string(),
             if on { theme.danger } else { muted },
         ),
-        (None, None) => note("ambient-loading", "Loading…".to_string(), muted),
-        (None, Some(lines)) if lines.is_empty() => note(
-            "ambient-empty",
-            "Nothing heard in the last 2 minutes.".to_string(),
+        (None, None) => note(
+            "ambient-loading",
+            "Loading…".to_string(),
+            "Loading…".to_string(),
             muted,
         ),
+        (None, Some(lines)) if lines.is_empty() => {
+            let text = "Nothing heard in the last 2 minutes.".to_string();
+            note("ambient-empty", text.clone(), text, muted)
+        }
         (None, Some(lines)) => {
             let rows = lines.iter().enumerate().map(|(i, l)| {
                 let color = match l.kind {
@@ -293,26 +335,11 @@ pub fn render(_main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyEle
             .role(Role::Group)
             .flex_1()
             .min_h(px(0.))
+            // `.ambient-view`'s .75rem gap; the head is the screen title's
+            // ([`head`]).
             .flex()
             .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().size(px(8.)).rounded_full().bg(if on {
-                        theme.success
-                    } else {
-                        muted
-                    }))
-                    .child(
-                        tagged("ambient-status".to_string(), status)
-                            .role(Role::Label)
-                            .text_color(muted)
-                            .child(format!("{status} · last 2 minutes, not saved")),
-                    ),
-            )
+            .gap(tokens::SPACE_0_75)
             .child(body)
             .into_any_element(),
     )
@@ -322,6 +349,13 @@ pub fn render(_main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyEle
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn an_error_shows_only_the_servers_sentence() {
+        let e = "http://127.0.0.1:7771/api/live/ambient/log: HTTP 503: Speech isn't available: x";
+        assert_eq!(shown_error(e), "Speech isn't available: x");
+        assert_eq!(shown_error("connection refused"), "connection refused");
+    }
 
     // The cases of `frontend/src/ambientLog.test.ts`.
 
