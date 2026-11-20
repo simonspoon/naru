@@ -4,9 +4,10 @@
 use naru::core::Project;
 
 /// The global screens, in nav order: route, label.
-pub const GLOBALS: [(&str, &str); 9] = [
+pub const GLOBALS: [(&str, &str); 10] = [
     ("dashboard", "Dashboard"),
     ("inbox", "Inbox"),
+    ("terminal", "Terminal"),
     ("kb", "Knowledge base"),
     ("live", "Live"),
     ("ambient", "Ambient"),
@@ -19,11 +20,14 @@ pub const GLOBALS: [(&str, &str); 9] = [
 /// A project's tabs, in tab-row order (the web's `PANE_TABS`, Dashboard
 /// first): route suffix, label. The board is the bare route (`projects/<id>`);
 /// every other tab is `projects/<id>/<tab>`.
-pub const PROJECT_TABS: [(&str, &str); 5] = [
+pub const PROJECT_TABS: [(&str, &str); 8] = [
     ("dashboard", "Dashboard"),
     ("", "Board"),
     ("workflows", "Workflows"),
+    ("git", "Git"),
+    ("files", "Files"),
     ("artifacts", "Artifacts"),
+    ("terminal", "Terminal"),
     ("settings", "Settings"),
 ];
 
@@ -369,6 +373,9 @@ mod tests {
         assert_eq!(effective("mystery", Some(&projects)), "dashboard");
         assert_eq!(title("projects/2", &projects).as_deref(), Some("Alpha"));
         assert_eq!(title("kb", &projects).as_deref(), Some("Knowledge base"));
+        assert_eq!(effective("terminal", Some(&projects)), "terminal");
+        assert_eq!(title("terminal", &projects).as_deref(), Some("Terminal"));
+        assert_eq!(nav_id("terminal"), "nav-terminal");
         assert_eq!(title("projects/9", &projects), None);
     }
 
@@ -382,6 +389,9 @@ mod tests {
         assert_eq!(project_tab("projects/2/artifacts"), Some("artifacts"));
         assert_eq!(project_tab("projects/2/mystery"), None);
         assert_eq!(project_tab("projects/2/dashboard"), Some("dashboard"));
+        assert_eq!(project_tab("projects/2/git"), Some("git"));
+        assert_eq!(project_tab("projects/2/files"), Some("files"));
+        assert_eq!(project_tab("projects/2/terminal"), Some("terminal"));
         // The create-task form is the board underneath.
         assert_eq!(project_tab("projects/2/create-task"), Some(""));
         assert_eq!(create_task_project("projects/2/create-task"), Some(2));
@@ -561,6 +571,27 @@ mod tests {
             title("projects/1/workflows/7", &projects).as_deref(),
             Some("Zero")
         );
+    }
+
+    #[test]
+    fn the_project_tabs_are_the_webs_pane_tabs_in_order() {
+        // `PANE_TABS` in `frontend/src/projectPanes.ts`; the board is `""`.
+        let tabs: Vec<_> = PROJECT_TABS.iter().map(|(t, _)| *t).collect();
+        assert_eq!(
+            tabs,
+            [
+                "dashboard",
+                "",
+                "workflows",
+                "git",
+                "files",
+                "artifacts",
+                "terminal",
+                "settings"
+            ]
+        );
+        // The web's nav puts Terminal right after Inbox.
+        assert_eq!(GLOBALS[2].0, "terminal");
     }
 
     #[test]

@@ -10,7 +10,8 @@
 //! phase 8 (task 2906): the Agent watcher (`watcher`, `orbit_layout`); task 2907: Ambient
 //! (`ambient`); task 2908: the project's Artifacts tab (`artifacts`, with a
 //! native tab row on every project screen); task 2909: the project's Settings
-//! tab (`settings`); task 2910: the global Settings screen (`prefs`); task 2911: the Library (`library`, `scripts`); task 2912: the Workflows screens (`workflows`); every other
+//! tab (`settings`); task 2910: the global Settings screen (`prefs`); task 2911: the Library (`library`, `scripts`); task 2912: the Workflows screens (`workflows`); task 2918: the phase-9
+//! Files, Git and Terminal routes (`files`, `git_view`, `terminal`, placeholders); every other
 //! screen is still a placeholder. See `docs/desktop.md`.
 
 pub mod ambient;
@@ -22,6 +23,8 @@ pub mod cc;
 pub mod cc_session;
 pub mod data;
 pub mod devices;
+pub mod files;
+pub mod git_view;
 pub mod guard;
 pub mod hotkey;
 pub mod inbox;
@@ -37,6 +40,7 @@ pub mod route;
 pub mod scripts;
 pub mod serve;
 pub mod settings;
+pub mod terminal;
 pub mod theme;
 pub mod watcher;
 pub mod wf_model;
@@ -140,6 +144,9 @@ pub struct Main {
     library: library::Library,
     scripts: scripts::Scripts,
     workflows: workflows::Workflows,
+    files: files::Files,
+    git: git_view::GitView,
+    terminal: terminal::Terminal,
     dock: Entity<DockArea>,
     /// The nav's focus; `Shell` hands the same handle to the nav panel.
     nav_focus: FocusHandle,
@@ -227,6 +234,9 @@ impl Main {
             library: library::Library::default(),
             scripts: scripts::Scripts::default(),
             workflows: workflows::Workflows::default(),
+            files: files::Files::default(),
+            git: git_view::GitView::default(),
+            terminal: terminal::Terminal::default(),
             dock,
             nav_focus,
             cursor: None,
@@ -279,6 +289,9 @@ impl Main {
         self.load_library(window, cx);
         self.load_scripts(window, cx);
         self.load_workflows(window, cx);
+        self.sync_files();
+        self.sync_git();
+        self.sync_terminal();
         let projects = self.data.call(|store| store.list_projects());
         let appearance = self
             .data
@@ -405,6 +418,9 @@ impl Main {
         self.load_library(window, cx);
         self.load_scripts(window, cx);
         self.load_workflows(window, cx);
+        self.sync_files();
+        self.sync_git();
+        self.sync_terminal();
         cx.notify();
     }
 

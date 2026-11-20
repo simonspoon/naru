@@ -5,8 +5,8 @@
 
 use crate::{Main, NavDown, NavOpen, NavUp};
 use crate::{
-    ambient, artifacts, board, cc, cc_session, inbox, kb, library, live, prefs, route, settings,
-    watcher, workflows,
+    ambient, artifacts, board, cc, cc_session, files, git_view, inbox, kb, library, live, prefs,
+    route, settings, terminal, watcher, workflows,
 };
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -217,6 +217,9 @@ impl Render for ScreenPanel {
                 .or_else(|| prefs::render(&self.main, state, cx))
                 .or_else(|| library::render(&self.main, state, cx))
                 .or_else(|| workflows::render(&self.main, state, cx))
+                .or_else(|| files::render(&self.main, state, cx))
+                .or_else(|| git_view::render(&self.main, state, cx))
+                .or_else(|| terminal::render(&self.main, state, cx))
         });
         let tabs = main_tabs(&self.main, cx);
         let theme = cx.theme();
@@ -297,8 +300,11 @@ fn main_tabs(main: &WeakEntity<Main>, cx: &App) -> Option<AnyElement> {
             .child("Add task")
     };
     Some(
+        // Wraps on a narrow window: eight tabs and Add task, never wider
+        // than the screen (an overflowing row pushed the board's panel out).
         div()
             .flex()
+            .flex_wrap()
             .gap_1()
             .children(tabs)
             .child(add)

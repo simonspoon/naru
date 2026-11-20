@@ -29,6 +29,6 @@ Exempt: `#/templates` (hidden gallery), `#/projects` (phone-only page), the
 | `#/settings[/<tab>]` | `prefs/` | `scripts/desktop-prefs-live.sh` (Gestures tab, chord recorder, pricing tiers, mark previews, voice recording/playback/cloning and voice design not ported) | 2910 | [x] |
 | `#/library...` (Claude Code items, Scripts, run pane) | `library.rs`, `scripts.rs` | `scripts/desktop-library-live.sh` (not driven live: sync, agent model, history, fork, delete confirm; not ported: skill sibling files, hooks, built-in review/merge, diff vs built-in, bundle export/import, panel open/revoke, code highlighting, live-context report) | 2911 | [x] |
 | `#/workflows[/<id>]`, `#/projects/<id>/workflows[/<id>]`, `#/library/workflows` (overview, project list, builder canvas, runs) | `workflows.rs`, `workflow_canvas.rs`, `wf_model.rs` | `scripts/desktop-workflows-live.sh` (not driven live by the script: edge select/delete, wire refusals, Last run / Recent runs / Log tabs, parallel/join label edits, built-in read-only, duplicate; not ported: version history, export/import, built-in update, types card, gates, pin context menu and break/make shaping, cli/script output panel, per-kind typed inspector controls (generic per-key fields instead), palette drag and collapse memory, dock panel) | 2912 | [x] |
-| `#/projects/<id>/files` | — | — | 2899 | [ ] |
-| `#/projects/<id>/git` | — | — | 2899 | [ ] |
-| `#/projects/<id>/terminal`, `#/terminal` | — | — | 2899 | [ ] |
+| `#/projects/<id>/files` | `files/` (placeholder, task 2918) | — | 2899 | [ ] |
+| `#/projects/<id>/git` | `git_view/` (placeholder, task 2918) | — | 2899 | [ ] |
+| `#/projects/<id>/terminal`, `#/terminal` | `terminal/` (placeholder, task 2918) | — | 2899 | [ ] |

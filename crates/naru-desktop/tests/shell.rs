@@ -213,9 +213,12 @@ fn down_and_enter_in_the_nav_open_the_next_screen(cx: &mut TestAppContext) {
     shell.keys(cx, "down enter");
     assert_eq!(shell.screen(cx), "inbox");
     assert_eq!(shell.saved(cx), "inbox");
-    // Globals and projects are one list: nine more downs reach the second
+    // Globals and projects are one list: ten more downs reach the second
     // project, and up goes back.
-    shell.keys(cx, "down down down down down down down down down enter");
+    shell.keys(
+        cx,
+        "down down down down down down down down down down enter",
+    );
     assert_eq!(shell.screen(cx), format!("projects/{}", ids[1]));
     shell.keys(cx, "up enter");
     assert_eq!(shell.screen(cx), format!("projects/{}", ids[0]));
@@ -383,8 +386,8 @@ fn a_cursor_on_an_archived_project_never_saves_its_route(cx: &mut TestAppContext
     let ids = seed(&db, &["Alpha", "Beta"], &[]);
     let shell = open(cx, &db, &tmp.path().join("layout.json"));
     shell.ready(cx, 2);
-    // Nine downs from the dashboard reach the first project.
-    shell.keys(cx, "down down down down down down down down down");
+    // Ten downs from the dashboard reach the first project.
+    shell.keys(cx, "down down down down down down down down down down");
     archive_and_wait(cx, &shell, &db, ids[0], 1);
     shell.keys(cx, "enter");
     assert_eq!(shell.saved(cx), "dashboard");
@@ -453,4 +456,61 @@ fn a_dock_saved_closed_opens_so_the_nav_is_never_lost(cx: &mut TestAppContext) {
     let dock = shell.main.read_with(cx, |m, _| m.dock().clone());
     assert!(dock.read_with(cx, |d, _| d.is_dock_open(DockPlacement::Left)));
     assert!(shell.find(cx, "nav-dashboard").is_some());
+}
+
+#[gpui::test]
+fn the_project_tab_row_is_the_webs_and_each_phase_9_tab_opens_its_screen(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("naru.db");
+    let ids = seed(&db, &["Alpha"], &[]);
+    let shell = open(cx, &db, &tmp.path().join("layout.json"));
+    shell.ready(cx, 1);
+    shell.click(cx, &format!("nav-project-{}", ids[0]));
+    shell.wait(cx, "the tab row", |s, cx| {
+        s.find(cx, "project-tab-terminal").is_some()
+    });
+    // In reading order (the row wraps on a narrow window), the web's `PANE_TABS`.
+    let order = [
+        "dashboard",
+        "board",
+        "workflows",
+        "git",
+        "files",
+        "artifacts",
+        "terminal",
+        "settings",
+    ];
+    let at: Vec<_> = order
+        .iter()
+        .map(|t| {
+            let o = shell
+                .find(cx, &format!("project-tab-{t}"))
+                .unwrap_or_else(|| panic!("no project-tab-{t}"))
+                .origin;
+            (o.y, o.x)
+        })
+        .collect();
+    assert!(at.windows(2).all(|w| w[0] < w[1]), "tab row out of order");
+
+    let screens = ["git-screen", "files-screen", "terminal-screen"];
+    for tab in ["git", "files", "terminal"] {
+        shell.click(cx, &format!("project-tab-{tab}"));
+        let screen = format!("{tab}-screen");
+        shell.wait(cx, &screen, |s, cx| s.find(cx, &screen).is_some());
+        assert_eq!(shell.screen(cx), format!("projects/{}/{tab}", ids[0]));
+        for other in screens.iter().filter(|o| **o != screen) {
+            assert!(shell.find(cx, other).is_none(), "{other} on the {tab} tab");
+        }
+    }
+
+    // The global Terminal is its own nav row and screen, with no tab row.
+    shell.click(cx, "nav-terminal");
+    shell.wait(cx, "the global terminal", |s, cx| {
+        s.find(cx, "terminal-screen").is_some() && s.find(cx, "project-tab-terminal").is_none()
+    });
+    assert_eq!(shell.screen(cx), "terminal");
+    assert_eq!(
+        shell.main.read_with(cx, |m, _| m.screen_title()),
+        "Terminal"
+    );
 }

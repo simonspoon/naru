@@ -16,7 +16,37 @@ publish = false
 [dependencies]
 gpui ={ package = "gpui-pre", version = "=0.3.12" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["font-kit", "runtime_shaders"] }
-gpui-component = "=0.10.0"
+# The Files tab's highlighter (task 2918): gpui-component's tree-sitter
+# grammars for the languages `frontend/src/editorLanguage.ts` maps that it
+# ships (json comes with `tree-sitter` itself).
+gpui-component = { version = "=0.10.0", features = [
+    "tree-sitter-bash",
+    "tree-sitter-c",
+    "tree-sitter-cpp",
+    "tree-sitter-csharp",
+    "tree-sitter-css",
+    "tree-sitter-diff",
+    "tree-sitter-go",
+    "tree-sitter-html",
+    "tree-sitter-java",
+    "tree-sitter-javascript",
+    "tree-sitter-kotlin",
+    "tree-sitter-lua",
+    "tree-sitter-markdown",
+    "tree-sitter-markdown-inline",
+    "tree-sitter-php",
+    "tree-sitter-proto",
+    "tree-sitter-python",
+    "tree-sitter-ruby",
+    "tree-sitter-rust",
+    "tree-sitter-scala",
+    "tree-sitter-sql",
+    "tree-sitter-swift",
+    "tree-sitter-toml",
+    "tree-sitter-tsx",
+    "tree-sitter-typescript",
+    "tree-sitter-yaml",
+] }
 naru = { path = "../.." }
 # The rest are already in naru's own tree (or GPUI's) at these versions, with
 # the same features, so the shared lockfile and naru's build do not move.
@@ -37,6 +67,10 @@ base64 = "0.22.1"
 gpui-webview = "=0.10.0"
 # gpui-webview's own wry (its `lb-wry` fork, same version) for the builder.
 wry = { package = "lb-wry", version = "0.53.3" }
+# The Terminal tab (task 2918): the VT emulator Zed uses on GPUI, and the
+# pty naru's own terminal already runs on, at naru's version.
+alacritty_terminal = "0.26.0"
+portable-pty = "0.9.0"
 
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] }

@@ -71,7 +71,7 @@ and, until its screen is built, "Not built yet"; a project shows its board,
 
 | Module | What |
 | --- | --- |
-| `route.rs` | The routes (`dashboard`, `inbox`, `kb`, `ambient`, `library[/<tab>]`, `library/scripts/runs/<id>`, `workflows`, `agent-watcher`, `settings[/<tab>]`, `workflows/<id>`, `projects/<id>[/<tab>]`, as the web UI names them), their labels, a project's tabs (`PROJECT_TABS`: `dashboard`, the board is the bare route, `workflows`, `artifacts`, `settings`; `projects/<id>/workflows/<wid>` is still the Workflows tab and `projects/<id>/create-task` the board), Settings' and the Library's tabs, the saved-route fallback and the switcher's filter. Pure. |
+| `route.rs` | The routes (`dashboard`, `inbox`, `terminal`, `kb`, `ambient`, `library[/<tab>]`, `library/scripts/runs/<id>`, `workflows`, `agent-watcher`, `settings[/<tab>]`, `workflows/<id>`, `projects/<id>[/<tab>]`, as the web UI names them), their labels, a project's tabs (`PROJECT_TABS`, the web's `PANE_TABS` order: `dashboard`, the board is the bare route, `workflows`, `git`, `files`, `artifacts`, `terminal`, `settings`; `projects/<id>/workflows/<wid>` is still the Workflows tab and `projects/<id>/create-task` the board), Settings' and the Library's tabs, the saved-route fallback and the switcher's filter. Pure. |
 | `panels.rs` | `NavPanel` and `ScreenPanel`, registered with `register_panel` so a saved dock can rebuild them. They only draw what `Main` holds. |
 | `theme.rs` | `resolve` (the setting to a `naru::core::Theme`), `colors` (its nine slots and core's derived `--edge-rgb`, `--panel-raised`, `--on-accent` onto gpui-component's `ThemeColor`) and `apply`. Core derives; this only maps. |
 
@@ -838,7 +838,7 @@ preview; creating or editing replaces the preview with the form.
 | `artifact-save`, `artifact-cancel` | Create / Save, Cancel |
 | `artifact-draft-error` | The first error of the draft |
 | `artifacts-error` | A failed load, write or web view load |
-| `project-tab-dashboard`, `project-tab-board`, `project-tab-artifacts`, `project-tab-settings` | The project tab row (every project screen) |
+| `project-tab-dashboard`, `project-tab-board`, `project-tab-workflows`, `project-tab-git`, `project-tab-files`, `project-tab-artifacts`, `project-tab-terminal`, `project-tab-settings` | The project tab row (every project screen) |
 
 `tests/artifacts.rs` checks the tab row, name order, the markdown preview, create
 / edit / delete (and a duplicate name's `conflict`) landing in the db, another
@@ -1306,6 +1306,35 @@ run-show` has `hello-2912`), shows a CLI-made title on the card, flips the overv
 On switch, lists a project workflow in the project tab and deletes the workflow, and
 checks each in `naru workflow show` / `list`. It deletes what it made on exit. Not
 part of `desktop-check.sh`.
+
+## Phase 9 scaffold (task 2918)
+
+Task 2918 wired the three phase-9 screens once so their tasks work in
+disjoint files: the project tab row is the web's `PANE_TABS` order
+(`dashboard`, board, `workflows`, `git`, `files`, `artifacts`, `terminal`,
+`settings`), the global nav has `terminal` right after `inbox` as the web's
+sidebar does, and each screen is a module dir (`files/`, `git_view/`,
+`terminal/`) with a state struct `Main` holds, a `sync_*` route hook `open`
+and `reload` call, and a `render` in the screen chain. Each still draws only
+a placeholder tagged `files-screen`, `git-screen` or `terminal-screen`.
+`Cargo.toml` adds gpui-component's tree-sitter grammars (the languages
+`frontend/src/editorLanguage.ts` maps that gpui-component ships),
+`alacritty_terminal` and `portable-pty` (naru's 0.9); naru's own
+`cargo tree -p naru -e normal,build --target all` is unchanged.
+
+`tests/shell.rs` checks the tab order, that each tab opens its screen and no
+other, and the global Terminal. `scripts/desktop-phase9-scaffold-live.sh`
+(macOS, loki, jq; the running dev app) checks the same on the real window:
+the tab row's order (top to bottom, then left to right: the row wraps on a narrow window), each tab reading `(selected)` with its
+screen, and `nav-terminal` between `nav-inbox` and `nav-kb` opening
+`terminal-screen`. It deletes its project on exit. Not part of
+`desktop-check.sh`.
+
+## Files (phase 9)
+
+## Git (phase 9)
+
+## Terminal (phase 9)
 
 ## Tests
 
