@@ -735,7 +735,14 @@ return. Not part of `desktop-check.sh`.
 
 `dashboard` (the first-launch screen) is a port of the web CC Dashboard
 (`CCDashboardView.tsx`), `crates/naru-desktop/src/cc.rs`. It reads exactly what
-the CLI reads, on the data thread: `cc::sync(&mut store, false)`, then
+the CLI reads, on a store of its own (`Data::open_store`) on the background
+executor, never the data thread (task 2959: a cold sync on a fresh db indexes
+every transcript, ~1 min, and held every other screen's reads and the
+outside-commit polling). Its commits now arrive as a `Changes` (another
+connection's), so a sync that ingests reloads the other screens (`Main::reload`,
+not the dashboard): every poll tick during a cold sync, and a dashboard refresh
+that found a grown transcript. The syncs of overlapping loads (a Refresh or
+window change during a cold one) take turns on one lock in `load`. The reads: `cc::sync(&mut store, false)`, then
 `cc::collect(store, window)`, or for `cc-5h` / `cc-7d` `usage::fetch()` +
 `cc::usage_window_start` + `cc::collect_since` (no open window or no usage
 endpoint is shown in `cc-error`, as the CLI's `unavailable`); beside it

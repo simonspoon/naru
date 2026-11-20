@@ -2,8 +2,9 @@
 //! screen. A port of `frontend/src/pages/CCDashboardView.tsx` over the
 //! calls `naru cc summary` / `naru cc scorecard` / the live and usage
 //! endpoints make: `cc::sync` then `cc::collect` (or `collect_since` for the
-//! two subscription windows, whose cutoff `usage::fetch` supplies) on the data
-//! thread, `cc::live` and `usage::fetch` off it. Nothing here is HTTP.
+//! two subscription windows, whose cutoff `usage::fetch` supplies) on a store
+//! of its own off the data thread (`Data::open_store`), as are `cc::live` and
+//! `usage::fetch`. Nothing here is HTTP.
 //!
 //! Reload rules (`docs/desktop.md`): on opening the screen, a window change,
 //! Refresh, and every 20 s while the screen is open; live sessions every 5 s
@@ -756,7 +757,15 @@ fn load(
             Some(paths)
         }
     };
-    core_cc::sync(store, false)?;
+    {
+        // One sync at a time across the app's loads: each runs on its own
+        // connection, so a Refresh or window change during a cold sync would
+        // otherwise re-parse every transcript beside it; after the wait its
+        // own sync finds the first one's cursors and is nearly free.
+        static SYNC: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = SYNC.lock().unwrap_or_else(|e| e.into_inner());
+        core_cc::sync(store, false)?;
+    }
     let mut dash = match (&paths, since) {
         (None, None) => core_cc::collect(store, window)?,
         (None, Some(since)) => core_cc::collect_since(store, window, since)?,
@@ -875,6 +884,7 @@ impl Main {
         let id = self.dashboard.window;
         let scope = self.dashboard.scope;
         let data = self.data.clone();
+        let executor = cx.background_executor().clone();
         // A subscription window's start comes from the usage endpoint: fetch
         // it off the data thread (a reasonably fresh card answer is reused).
         let fresh = self
@@ -904,12 +914,22 @@ impl Main {
                         }),
                 },
             };
+            // On a store of its own (`Data::open_store`), off the data thread:
+            // a cold sync indexes every transcript (58 s on a fresh db, task
+            // 2959), and on the data thread every other screen's reads, and
+            // its outside-commit polling, would wait behind it.
             let loaded = match since {
                 Err(e) => Err(e.to_string()),
-                Ok(since) => data
-                    .call(move |store| load(store, id, since, scope))
-                    .await
-                    .map_err(|e| e.to_string()),
+                Ok(since) => {
+                    executor
+                        .spawn(async move {
+                            let mut store = data
+                                .open_store()
+                                .map_err(|why| crate::data::Error::Open(why).to_string())?;
+                            load(&mut store, id, since, scope).map_err(|e| e.to_string())
+                        })
+                        .await
+                }
             };
             this.update(cx, |this, cx| {
                 let d = &mut this.dashboard;
