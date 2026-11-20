@@ -2050,6 +2050,22 @@ prints `GOT-<pid>-END`: the same shell survived) and closes the second pane
 (one grid, one shell fewer). It deletes the project and the folder on exit. Not
 part of `desktop-check.sh`.
 
+The three live scripts together are the parity ledger's terminal row (task
+2938: all three exited 0 run back to back against one dev app, 2026-11-20).
+
+### Not ported
+
+- **Agent-session attach**: the web's agent panes (`AgentSidebar.tsx`, a
+  running agent's session over `/api/agents/:id/attach`) are not a native
+  Terminal pane; the app's panes are raw shells only (`terminal_attach`).
+- **The docked terminal panel**: in the web's Dock (`docs/dock.md`)
+  `#/terminal` is a panel verb that shows the terminal beside the page the
+  person was on and puts the hash back; natively the global Terminal is a
+  screen of its own route.
+- **Phone tier**: the web's phone-tier terminal sizing (phone is out of scope).
+- The Known gaps above: mouse reporting, Shift-click extend and block
+  selection, drag auto-scroll, the bundled Nerd Font, bold brightening.
+
 ## Tests
 
 Headless tests use GPUI's `TestAppContext`; because the data thread is a real
