@@ -751,12 +751,13 @@ pub(super) fn render(
         .into_any_element()
 }
 
-/// The guard over a dirty file whose last tab was asked to close: discard
-/// the draft and close, or keep editing.
+/// The guard over a dirty file whose last tab was asked to close (or, with
+/// `quit`, the app to quit): discard the draft and go on, or keep editing.
 pub(super) fn render_guard(
     main: &WeakEntity<Main>,
     project: i64,
     path: &str,
+    quit: bool,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
@@ -772,6 +773,11 @@ pub(super) fn render_guard(
             .hover(|s| s.bg(theme.list_active))
             .child(text.to_string())
     };
+    let discard_text = if quit {
+        "discard and quit"
+    } else {
+        "discard and close"
+    };
     let (discard, keep) = (main.clone(), main.clone());
     div()
         .flex()
@@ -786,7 +792,7 @@ pub(super) fn render_guard(
                 .child(guard_message(path)),
         )
         .child(
-            button("file-guard-discard", "discard and close")
+            button("file-guard-discard", discard_text)
                 .text_color(danger)
                 .on_click(move |_, window, cx| {
                     discard

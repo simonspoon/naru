@@ -20,6 +20,7 @@ pub mod find;
 pub mod panes;
 pub mod preview;
 pub mod quick_open;
+pub mod quit;
 pub mod search;
 pub mod syntax;
 pub mod tabs;
@@ -220,6 +221,8 @@ impl ProjectFiles {
 /// What `Main` holds for the Files tab.
 #[derive(Default)]
 pub struct Files {
+    /// A quit the guard let through (task 2967): the app is on its way out.
+    quitting: bool,
     projects: HashMap<i64, ProjectFiles>,
     /// The tree's width; `None` until read from the layout.
     width: Option<f32>,
@@ -680,6 +683,7 @@ fn tree_row(
     row: &Row,
     selected: Option<&str>,
     rename: Option<AnyElement>,
+    root: Option<&str>,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
@@ -731,6 +735,9 @@ fn tree_row(
             // A drop on a folder row lands in it; on a file row, in its folder.
             let dest = tree_ops::upload_target_dir(Some((&path, is_dir)));
             let (menu, moved, dropped) = (main.clone(), main.clone(), main.clone());
+            let out = root
+                .filter(|_| !is_dir)
+                .map(|r| (r.to_string(), path.clone()));
             let (menu_path, drag, dest_m) = (
                 path.clone(),
                 DraggedEntry { path: path.clone() },
@@ -767,6 +774,15 @@ fn tree_row(
                 .when(!renaming, |d| {
                     d.on_drag(drag, move |_, _, _, cx| {
                         cx.new(|_| EntryGhost(ghost.clone()))
+                    })
+                    // Leaving the window, the drag offers the file on disk to
+                    // Finder (the web's `fileDragOut.ts`; task 2967).
+                    .external_drag_payload(move |_: &DraggedEntry, _, _| {
+                        let (root, path) = out.clone()?;
+                        let real = naru::core::files::safe_path(&root, &path)?;
+                        Some(gpui::ExternalDragPayload::Files(gpui::FileDragPaths::new(
+                            [(real, false)],
+                        )))
                     })
                 })
                 .drag_over::<DraggedEntry>(move |s, _, _, _| s.bg(hot))
@@ -877,6 +893,10 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
     let selected = p.active_path().map(String::from);
     let list = {
         let (main, lines, selected) = (main.clone(), lines.clone(), selected.clone());
+        let root = match &p.root {
+            Root::Live(r) => Some(r.clone()),
+            _ => None,
+        };
         uniform_list("files-tree-rows", lines.len(), move |range, _, cx| {
             range
                 .map(|i| match &lines[i] {
@@ -885,7 +905,15 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
                             Row::Entry { path, .. } => tree_ops::rename_input(&inline, path),
                             Row::Note { .. } => None,
                         };
-                        tree_row(&main, project, row, selected.as_deref(), rename, cx)
+                        tree_row(
+                            &main,
+                            project,
+                            row,
+                            selected.as_deref(),
+                            rename,
+                            root.as_deref(),
+                            cx,
+                        )
                     }
                     other => tree_ops::line(&main, project, &inline, other, cx),
                 })

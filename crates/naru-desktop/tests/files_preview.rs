@@ -14,10 +14,11 @@
 
 use naru_desktop::files::preview::{
     Extent, MAX_ZOOM, MIN_ZOOM, MediaKind, PREVIEW_MAX_CHARS, Point, Table, ZoomView, clamp_view,
-    delimiter_for, fit_scale, fit_view, html_page, image_mime_for_path, is_fit,
-    is_html_document_path, is_image_path, media_for_path, navigation_allowed, pan_by,
-    parse_delimited, previews_at, resolve_markdown_image_src, resolve_view, scale_bounds,
-    split_frontmatter, step_scale, wheel_zoom_factor, zoom_at, zoom_percent,
+    delimiter_for, encode_component, fit_scale, fit_view, html_page, image_mime_for_path, is_fit,
+    is_html_document_path, is_image_path, media_for_path, media_origin, media_page, media_url,
+    navigation_allowed, pan_by, parse_delimited, previews_at, resolve_markdown_image_src,
+    resolve_view, scale_bounds, split_frontmatter, step_scale, wheel_zoom_factor, zoom_at,
+    zoom_percent,
 };
 
 // fileCsv.test.ts ----------------------------------------------------------
@@ -634,6 +635,64 @@ fn navigation_is_allowed_only_to_about_blank_and_about_srcdoc() {
     assert!(!navigation_allowed("", "javascript:alert(1)"));
 }
 
+// The player page (task 2967) ----------------------------------------------
+
+#[test]
+fn encode_component_matches_encode_uri_component() {
+    assert_eq!(encode_component("a b/c&d.mp4"), "a%20b%2Fc%26d.mp4");
+    assert_eq!(encode_component("é"), "%C3%A9");
+    assert_eq!(encode_component("A-z_0.!~*'()"), "A-z_0.!~*'()");
+}
+
+#[test]
+fn the_media_url_is_serves_raw_route_with_the_path_encoded() {
+    assert_eq!(
+        media_url("http://127.0.0.1:7771/", 4, "clips/my clip.mp4"),
+        "http://127.0.0.1:7771/api/projects/4/files/raw?path=clips%2Fmy%20clip.mp4"
+    );
+}
+
+#[test]
+fn only_a_plain_http_origin_goes_into_the_policy() {
+    assert_eq!(
+        media_origin("http://127.0.0.1:7771/").as_deref(),
+        Some("http://127.0.0.1:7771")
+    );
+    assert!(media_origin("https://serve.local").is_some());
+    for bad in [
+        "",
+        "ftp://x",
+        "http://",
+        "http://a;b",
+        "http://a b",
+        "http://a/'x",
+        "http://a/path",
+    ] {
+        assert!(media_origin(bad).is_none(), "{bad}");
+    }
+}
+
+#[test]
+fn the_player_page_has_the_right_element_a_media_only_policy_and_the_fallback() {
+    let page = media_page(
+        MediaKind::Video,
+        "http://127.0.0.1:7771",
+        4,
+        "a&b.mp4",
+        "n0nce",
+    )
+    .unwrap();
+    assert!(page.contains("<video id=\"m\" src=\"http://127.0.0.1:7771/api/projects/4/files/raw?path=a%26b.mp4\" controls preload=\"metadata\">"));
+    assert!(!page.contains("autoplay"));
+    assert!(page.contains("default-src 'none'; media-src http://127.0.0.1:7771;"));
+    assert!(page.contains("script-src 'nonce-n0nce'"));
+    assert!(page.contains("<script nonce=\"n0nce\">"));
+    assert!(page.contains("This app cannot play this file."));
+    let audio = media_page(MediaKind::Audio, "http://127.0.0.1:7771", 4, "s.mp3", "n").unwrap();
+    assert!(audio.contains("<audio id=\"m\""));
+    assert!(media_page(MediaKind::Audio, "http://a;b", 4, "s.mp3", "n").is_none());
+}
+
 // Headless checks follow.
 
 mod headless {
@@ -647,7 +706,10 @@ mod headless {
     use naru_desktop::data::Data;
     use naru_desktop::files::preview::{Kind, MediaKind};
     use naru_desktop::layout::Layout;
+    use naru_desktop::whiteboard::{Surface, SurfaceFactory};
+    use std::cell::RefCell;
     use std::path::Path;
+    use std::rc::Rc;
     use std::time::{Duration, Instant};
 
     /// A 4 × 3 PNG.
@@ -679,7 +741,25 @@ mod headless {
         )
         .unwrap();
         std::fs::write(root.join("clip.mp4"), [0u8, 0, 0, 24, 102, 116]).unwrap();
+        std::fs::write(root.join("song.mp3"), [0u8, 0, 0, 24, 102, 116]).unwrap();
         std::fs::write(root.join("notes.txt"), "plain\n").unwrap();
+    }
+
+    /// A web view that records the pages it is given.
+    struct Recorder(Rc<RefCell<Vec<String>>>);
+
+    impl Surface for Recorder {
+        fn load(&mut self, _: &str, _: &mut gpui::App) -> Result<(), String> {
+            Ok(())
+        }
+        fn load_html(&mut self, html: &str, _: &mut gpui::App) -> Result<(), String> {
+            self.0.borrow_mut().push(html.to_string());
+            Ok(())
+        }
+        fn set_visible(&mut self, _: bool, _: &mut gpui::App) {}
+        fn element(&self) -> Option<gpui::AnyElement> {
+            None
+        }
     }
 
     fn open(cx: &mut TestAppContext) -> (Shell, tempfile::TempDir) {
@@ -810,6 +890,42 @@ mod headless {
         assert_eq!(shell.preview(cx), Some(Kind::Html));
         shell.show(cx, "clip.mp4", "file-media");
         assert_eq!(shell.preview(cx), Some(Kind::Media(MediaKind::Video)));
+        assert!(shell.find(cx, "file-preview-toggle").is_none());
+    }
+
+    #[gpui::test]
+    fn a_media_file_loads_the_player_page_in_the_web_view(cx: &mut TestAppContext) {
+        let (shell, _tmp) = open(cx);
+        let pages = Rc::new(RefCell::new(Vec::new()));
+        let rec = pages.clone();
+        let factory: SurfaceFactory =
+            Rc::new(move |_, _| Ok(Box::new(Recorder(rec.clone())) as Box<dyn Surface>));
+        shell.main.update(cx, |m, _| m.set_files_web(factory));
+
+        shell.show(cx, "clip.mp4", "file-media");
+        assert_eq!(shell.preview(cx), Some(Kind::Media(MediaKind::Video)));
+        shell.wait(cx, "the video page", |_, _| {
+            pages.borrow().iter().any(|p| p.contains("<video id=\"m\""))
+        });
+        {
+            let page = pages.borrow().last().unwrap().clone();
+            assert!(
+                page.contains("/api/projects/1/files/raw?path=clip.mp4"),
+                "{page}"
+            );
+            assert!(page.contains("media-src http://"), "{page}");
+        }
+        assert!(
+            shell.find(cx, "file-web").is_none(),
+            "the media box is not the html one"
+        );
+
+        shell.show(cx, "song.mp3", "file-media");
+        assert_eq!(shell.preview(cx), Some(Kind::Media(MediaKind::Audio)));
+        shell.wait(cx, "the audio page", |_, _| {
+            pages.borrow().iter().any(|p| p.contains("<audio id=\"m\""))
+        });
+        // No notice that audio and video do not play.
         assert!(shell.find(cx, "file-preview-toggle").is_none());
     }
 

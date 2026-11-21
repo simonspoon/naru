@@ -16,7 +16,11 @@
 //!   artifacts' `whiteboard::confined_factory`), the document inside an
 //!   `<iframe sandbox srcdoc>` with an empty sandbox like the web's, the view
 //!   confined to `about:blank` / `about:srcdoc`;
-//! - audio and video (`file-media`, `fileMedia.ts`): not ported, a notice.
+//! - audio and video (`file-media`, `fileMedia.ts`, task 2967): the same web
+//!   view loads a page holding a `<video controls>` / `<audio controls>`
+//!   whose source is serve's `files/raw` route, under a policy that allows
+//!   media from that origin only; the element's `error` swaps in
+//!   [`MEDIA_FAILED`].
 //!
 //! The previews show the editor's draft when there is one, so Preview shows
 //! what Source holds. See `docs/desktop.md`, "Files (phase 9)".
@@ -61,9 +65,10 @@ pub fn previews_at(chars: usize) -> bool {
 /// `MAX_CSV_ROWS`).
 pub const MAX_CSV_ROWS: usize = 1000;
 
-/// What a media file says instead of a player.
-pub const MEDIA_NOT_PORTED: &str =
-    "Audio and video do not play in the desktop app; open this file in the web UI to play it.";
+/// What the player page says when the element cannot play the file (the
+/// web's fallback line, `FileMediaBody`; its download link would navigate the
+/// confined view, so the words stand alone).
+pub const MEDIA_FAILED: &str = "This app cannot play this file.";
 
 /// What an image the decoder refused says (the web's binary line).
 pub const IMAGE_FAILED: &str = "Binary file — cannot display.";
@@ -396,6 +401,92 @@ pub fn html_page(content: &str) -> String {
     doc
 }
 
+/// `encodeURIComponent`: everything but `A-Za-z0-9 - _ . ! ~ * ' ( )` as
+/// `%XX` per UTF-8 byte.
+pub fn encode_component(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// The URL the player loads (`projectFileRawUrl`): serve's `files/raw`.
+pub fn media_url(base: &str, project: i64, path: &str) -> String {
+    format!(
+        "{}/api/projects/{project}/files/raw?path={}",
+        base.trim_end_matches('/'),
+        encode_component(path)
+    )
+}
+
+/// `base` as a bare `http(s)://host[:port]` origin to put in a policy, or
+/// `None` when it holds anything else (a path, a quote, a `;`).
+pub fn media_origin(base: &str) -> Option<String> {
+    let base = base.trim_end_matches('/');
+    let host = base
+        .strip_prefix("http://")
+        .or_else(|| base.strip_prefix("https://"))?;
+    let ok = !host.is_empty()
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '-' | '[' | ']'));
+    ok.then(|| base.to_string())
+}
+
+fn escape_attr(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// The document the web view loads for a media file: the player with the
+/// browser's controls and `preload="metadata"` (nothing plays until the
+/// person presses play), under a policy that allows media from `origin`
+/// alone and one inline script, by `nonce`, that shows [`MEDIA_FAILED`] when
+/// the element errors. `None` when `base` is not a plain origin.
+pub fn media_page(
+    kind: MediaKind,
+    base: &str,
+    project: i64,
+    path: &str,
+    nonce: &str,
+) -> Option<String> {
+    let origin = media_origin(base)?;
+    let src = escape_attr(&media_url(&origin, project, path));
+    let tag = match kind {
+        MediaKind::Video => "video",
+        MediaKind::Audio => "audio",
+    };
+    Some(format!(
+        concat!(
+            "<!doctype html><html><head><meta charset=\"utf-8\">",
+            "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; ",
+            "media-src {origin}; style-src 'unsafe-inline'; script-src 'nonce-{nonce}'\">",
+            "<style>html,body{{margin:0;height:100%;background:#fff;font:14px sans-serif;color:#666}}",
+            "body{{display:flex;align-items:flex-start;justify-content:center;padding:12px;box-sizing:border-box}}",
+            "video{{max-width:100%;max-height:100%}}audio{{width:100%}}[hidden]{{display:none}}",
+            "</style></head><body>",
+            "<{tag} id=\"m\" src=\"{src}\" controls preload=\"metadata\"></{tag}>",
+            "<p id=\"f\" hidden>{failed}</p>",
+            "<script nonce=\"{nonce}\">var m=document.getElementById('m');",
+            "m.addEventListener('error',function(){{m.hidden=true;",
+            "document.getElementById('f').hidden=false}});</script>",
+            "</body></html>"
+        ),
+        origin = origin,
+        nonce = nonce,
+        tag = tag,
+        src = src,
+        failed = MEDIA_FAILED,
+    ))
+}
+
 /// Where the html view may go: the page it was given and its frame.
 pub fn navigation_allowed(_base: &str, url: &str) -> bool {
     url == "about:blank" || url == "about:srcdoc"
@@ -693,13 +784,28 @@ fn shown_kind(path: &str, doc: &Doc) -> Option<Kind> {
     Some(kind)
 }
 
-/// The pane whose html preview the web view shows: the focused pane's, else
-/// the other's.
+/// Whether `kind` shows in the web view: an html document or a player.
+fn is_web_kind(kind: Option<Kind>) -> bool {
+    matches!(kind, Some(Kind::Html | Kind::Media(_)))
+}
+
+/// A nonce for one player page's script; the page is built here from escaped
+/// parts, so it only has to differ per load.
+fn nonce() -> String {
+    static N: AtomicU64 = AtomicU64::new(0);
+    let t = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    format!("{t:x}{:x}", N.fetch_add(1, Ordering::Relaxed))
+}
+
+/// The pane whose html or media preview the web view shows: the focused
+/// pane's, else the other's.
 fn web_side(p: &ProjectFiles) -> Option<PaneSide> {
     let html = |side| {
         let path = tabs::pane_of(&p.tabs, side)?.active.as_deref()?;
         let doc = p.docs.get(path)?;
-        (shown_kind(path, doc) == Some(Kind::Html)).then_some(())
+        is_web_kind(shown_kind(path, doc)).then_some(())
     };
     let other = match p.tabs.focused {
         PaneSide::Left => PaneSide::Right,
@@ -867,8 +973,20 @@ impl Main {
             let side = web_side(p)?;
             let path = tabs::pane_of(&p.tabs, side)?.active.clone()?;
             let doc = p.docs.get(&path)?;
-            let key = (project, path, doc.preview.rev, edits(doc));
-            Some((key, text(doc, cx), p.menu.is_some()))
+            let key = (project, path.clone(), doc.preview.rev, edits(doc));
+            let page = match shown_kind(&path, doc) {
+                Some(Kind::Media(kind)) => {
+                    let base = self
+                        .live
+                        .serve
+                        .as_ref()
+                        .map_or_else(crate::serve::base_url, |s| s.base().to_string());
+                    media_page(kind, &base, project, &path, &nonce())
+                        .ok_or_else(|| format!("{base} is not a plain http origin"))
+                }
+                _ => Ok(html_page(&text(doc, cx))),
+            };
+            Some((key, page, p.menu.is_some()))
         });
         // A tab being dragged must reach the strips and the split edge under
         // the native view.
@@ -893,10 +1011,10 @@ impl Main {
             return;
         };
         if want
-            && let Some((key, html, _)) = target
+            && let Some((key, page, _)) = target
             && web.loaded.as_ref() != Some(&key)
         {
-            match surface.load_html(&html_page(&html), cx) {
+            match page.and_then(|page| surface.load_html(&page, cx)) {
                 Ok(()) => {
                     web.loaded = Some(key);
                     web.error = None;
@@ -1018,9 +1136,14 @@ fn render(
         Kind::Markdown => markdown(p, path, doc, alt, cx),
         Kind::Csv(delimiter) => csv(path, view, table(doc, delimiter, cx)?, alt, cx),
         Kind::Image => image(main, project, path, doc, alt, cx),
-        Kind::Html => {
+        Kind::Html | Kind::Media(_) => {
             let here = web_side(p) == Some(side);
-            tagged(id_of("file-web", alt), path.to_string())
+            let id = if kind == Kind::Html {
+                "file-web"
+            } else {
+                "file-media"
+            };
+            tagged(id_of(id, alt), path.to_string())
                 .role(Role::Group)
                 .flex_1()
                 .min_h(px(200.))
@@ -1038,16 +1161,11 @@ fn render(
                         div()
                             .p_2()
                             .text_color(muted)
-                            .child("The page shows in the other pane."),
+                            .child("The preview shows in the other pane."),
                     )
                 })
                 .into_any_element()
         }
-        Kind::Media(_) => tagged(id_of("file-media", alt), MEDIA_NOT_PORTED)
-            .role(Role::Label)
-            .text_color(muted)
-            .child(MEDIA_NOT_PORTED)
-            .into_any_element(),
     };
     Some(
         div()

@@ -82,6 +82,8 @@ pub(super) enum Action {
     Unsplit,
     /// Closing these tabs of `side`.
     Bulk { side: PaneSide, paths: Vec<String> },
+    /// Quitting the app (`quit.rs`).
+    Quit,
 }
 
 /// The guard over a dirty file `path`: the `action` that would drop its draft
@@ -320,6 +322,12 @@ impl Main {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(action, Action::Quit) {
+            if self.quit_gate(discarded, window, cx) {
+                cx.quit();
+            }
+            return;
+        }
         let Some(p) = self.files.projects.get_mut(&project) else {
             return;
         };
@@ -341,6 +349,7 @@ impl Main {
                 let ask = asks(p, &lost_by(p, &next));
                 (next, ask)
             }
+            Action::Quit => return,
             Action::Unsplit => {
                 let next = tabs::collapse_split(&p.tabs);
                 let ask = asks(p, &lost_by(p, &next));
@@ -374,7 +383,7 @@ impl Main {
         self.set_tabs(project, next, window, cx);
     }
 
-    fn raise_guard(
+    pub(super) fn raise_guard(
         &mut self,
         project: i64,
         path: String,
@@ -678,7 +687,13 @@ pub(super) fn render(
         .rounded(crate::theme::tokens::RADIUS_MD)
         .overflow_hidden()
         .when_some(p.guard.as_ref(), |d, g| {
-            d.child(editor::render_guard(main, project, &g.path, cx))
+            d.child(editor::render_guard(
+                main,
+                project,
+                &g.path,
+                matches!(g.action, Action::Quit),
+                cx,
+            ))
         })
         .child(area)
         .into_any_element()

@@ -38,14 +38,9 @@ fn main() {
         if let Err(why) = naru_desktop::hotkey::register(cx, &main) {
             eprintln!("naru-desktop: Ctrl-Opt-Cmd-M not registered: {why}");
         }
-        window
-            .update(cx, |_, window, cx| {
-                window.on_window_should_close(cx, |_, cx| {
-                    cx.quit();
-                    true
-                })
-            })
-            .ok();
+        // Cmd-Q and the close button quit unless a Files draft is unsaved
+        // (task 2967).
+        naru_desktop::files::quit::install(window.into(), &main, cx);
         cx.activate(true);
     });
 }

@@ -16,8 +16,8 @@
 //! `files-tree-confirm-delete` / `files-tree-confirm-cancel`; a refusal
 //! `files-tree-error`; an upload's summary `files-tree-upload-note`.
 //!
-//! Dragging a file out to Finder is not ported: GPUI has no drag source for
-//! the OS.
+//! Dragging a file out to Finder (task 2967) is `mod.rs`'s tree row
+//! (`external_drag_payload`).
 
 use super::{ProjectFiles, ROW_H, Root, panes, tabs, tree::Row};
 use crate::Main;
