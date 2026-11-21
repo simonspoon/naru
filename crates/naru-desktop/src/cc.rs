@@ -802,7 +802,7 @@ fn load(
     let (score, changes, score_error) = if scope.is_some() {
         (Vec::new(), Vec::new(), None)
     } else {
-        // As the API handler: a blank input is no bound.
+        // As the web client (scorecardQuery in api.ts): a blank input is no bound.
         fn bound(s: &str) -> Option<&str> {
             (!s.trim().is_empty()).then_some(s)
         }
