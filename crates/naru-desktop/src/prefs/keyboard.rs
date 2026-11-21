@@ -14,11 +14,20 @@
 //! makes. The server refuses what the draft refuses (a collision, an empty
 //! list, a malformed chord) and its message shows under the save button.
 //!
-//! **Not ported**: the chord recorder (press the keys to record them). A chord
-//! is typed as text instead, one or more separated by spaces (`Mod+Shift+P Mod+K`;
-//! `Mod` is ⌘ or Ctrl, the other modifiers `Alt` and `Shift`, the last part a
-//! `KeyboardEvent.key` name such as `ArrowLeft`, `Enter`, `/` or `a`). The
-//! native app has no listeners for these shortcuts; the file is the web UI's.
+//! **The recorder** (task 2963): `change` on an action waits for the next
+//! keystroke and binds the action to that one chord, replacing what it held
+//! (`withChord`); Escape or `cancel` abandons it, a bare modifier keeps
+//! waiting. The keystroke is taken by an app-wide `intercept_keystrokes`
+//! hook, which runs before any binding (so recording ⌘K does not open the
+//! switcher) and is dropped as soon as the recording ends or the tab is left.
+//! [`chord_from_keystroke`] maps a GPUI `Keystroke` onto the web's
+//! `KeyboardEvent.key` spelling. The text box stays beside it: a chord can
+//! also be typed, one or more separated by spaces (`Mod+Shift+P Mod+K`; `Mod`
+//! is ⌘ or Ctrl, the other modifiers `Alt` and `Shift`, the last part a
+//! `KeyboardEvent.key` name such as `ArrowLeft`, `Enter`, `/` or `a`).
+//!
+//! **Not ported**: the native app has no listeners for these shortcuts; the
+//! file is the web UI's.
 
 use super::{
     Save, button, error_label, heading_h, label, line_input, muted, save_error, save_row, unloaded,
@@ -26,7 +35,7 @@ use super::{
 use crate::Main;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement,
+    AnyElement, App, AppContext as _, Context, Entity, IntoElement, Keystroke, ParentElement,
     StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div, px,
 };
 use gpui_component::input::{InputEvent, InputState};
@@ -170,6 +179,111 @@ pub fn canonical_chord(chord: &str) -> Option<String> {
         out.push("Shift");
     }
     out.push(&p.key);
+    Some(out.join("+"))
+}
+
+/// The `KeyboardEvent.key` a GPUI keystroke would be on the web, or `None`
+/// for a bare modifier press. GPUI names a key by the unshifted key on the
+/// cap (`left`, `/`), the web by what it types (`ArrowLeft`, `?` under
+/// Shift); the typed character GPUI reports (`key_char`) is the web's `key`
+/// whenever there is one (Option-S is `ß` in both), and a chord whose
+/// character ⌘ swallowed falls back to a US-layout Shift.
+pub fn web_key(k: &Keystroke) -> Option<String> {
+    let named = match k.key.as_str() {
+        "shift" | "control" | "alt" | "platform" | "function" | "capslock" => return None,
+        "enter" => "Enter",
+        "escape" => "Escape",
+        "tab" => "Tab",
+        "backspace" => "Backspace",
+        "delete" => "Delete",
+        "space" => " ",
+        "left" => "ArrowLeft",
+        "right" => "ArrowRight",
+        "up" => "ArrowUp",
+        "down" => "ArrowDown",
+        "home" => "Home",
+        "end" => "End",
+        "pageup" => "PageUp",
+        "pagedown" => "PageDown",
+        "insert" => "Insert",
+        _ => "",
+    };
+    if !named.is_empty() {
+        return Some(named.to_string());
+    }
+    if let Some(n) = k.key.strip_prefix('f').and_then(|n| n.parse::<u8>().ok())
+        && (1..=24).contains(&n)
+    {
+        return Some(format!("F{n}"));
+    }
+    if let Some(c) = k.key_char.as_deref()
+        && c.chars().count() == 1
+        && !c.chars().any(char::is_control)
+    {
+        return Some(c.to_string());
+    }
+    if k.key.chars().count() != 1 {
+        return None;
+    }
+    Some(if k.modifiers.shift {
+        shifted(&k.key)
+    } else {
+        k.key.clone()
+    })
+}
+
+/// What Shift makes of a key on a US layout (a letter just upper-cases, which
+/// a chord lowercases again).
+fn shifted(key: &str) -> String {
+    const PAIRS: [(&str, &str); 21] = [
+        ("1", "!"),
+        ("2", "@"),
+        ("3", "#"),
+        ("4", "$"),
+        ("5", "%"),
+        ("6", "^"),
+        ("7", "&"),
+        ("8", "*"),
+        ("9", "("),
+        ("0", ")"),
+        ("-", "_"),
+        ("=", "+"),
+        ("[", "{"),
+        ("]", "}"),
+        ("\\", "|"),
+        (";", ":"),
+        ("'", "\""),
+        (",", "<"),
+        (".", ">"),
+        ("/", "?"),
+        ("`", "~"),
+    ];
+    PAIRS
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map_or_else(|| key.to_uppercase(), |(_, s)| s.to_string())
+}
+
+/// The keystroke as a canonical chord (`chordFromEvent`): `Mod` is ⌘ or Ctrl,
+/// folded as the web does. `None` for a bare modifier.
+pub fn chord_from_keystroke(k: &Keystroke) -> Option<String> {
+    let key = web_key(k)?;
+    let m = &k.modifiers;
+    let mut out: Vec<String> = Vec::new();
+    if m.platform || m.control {
+        out.push("Mod".into());
+    }
+    if m.alt {
+        out.push("Alt".into());
+    }
+    if m.shift {
+        out.push("Shift".into());
+    }
+    out.push(if key.chars().count() == 1 {
+        key.to_lowercase()
+    } else {
+        key
+    });
     Some(out.join("+"))
 }
 
@@ -358,6 +472,9 @@ pub struct Keyboard {
     loaded: Option<Result<Vec<Row>, String>>,
     inputs: Vec<(String, Entity<InputState>)>,
     status: Save,
+    /// The action being recorded and the hook that is reading the keys; the
+    /// hook goes when this does.
+    recording: Option<(String, Subscription)>,
     _subs: Vec<Subscription>,
 }
 
@@ -367,6 +484,15 @@ impl Keyboard {
     }
     pub fn status(&self) -> &Save {
         &self.status
+    }
+    /// What the box of `action` holds.
+    pub fn text(&self, action: &str, cx: &App) -> Option<String> {
+        let (_, input) = self.inputs.iter().find(|(a, _)| a == action)?;
+        Some(input.read(cx).value().to_string())
+    }
+    /// The action waiting for a keystroke.
+    pub fn recording(&self) -> Option<&str> {
+        self.recording.as_ref().map(|(a, _)| a.as_str())
     }
 
     fn texts(&self, cx: &App) -> HashMap<String, String> {
@@ -510,6 +636,68 @@ impl Main {
         cx.notify();
     }
 
+    /// `change` / `cancel` on `action`: starts recording it (ending any other
+    /// recording), or stops when it is the one being recorded.
+    pub(crate) fn toggle_recording(&mut self, action: &str, cx: &mut Context<Self>) {
+        let k = &mut self.prefs.keyboard;
+        if k.recording() == Some(action) {
+            k.recording = None;
+        } else {
+            let main = cx.entity().downgrade();
+            let hook = cx.intercept_keystrokes(move |e, window, cx| {
+                let taken = main
+                    .update(cx, |m, cx| m.record_keystroke(&e.keystroke, window, cx))
+                    .unwrap_or(false);
+                if taken {
+                    cx.stop_propagation();
+                }
+            });
+            k.recording = Some((action.to_string(), hook));
+            if k.status == Save::Saved {
+                k.status = Save::Idle;
+            }
+        }
+        cx.notify();
+    }
+
+    /// One keystroke while recording; true when it was taken (so no binding
+    /// or field sees it). Escape cancels, a bare modifier keeps waiting, any
+    /// other key becomes the action's one chord. Off the Keyboard tab the
+    /// recording just ends.
+    pub(crate) fn record_keystroke(
+        &mut self,
+        keystroke: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(action) = self.prefs.keyboard.recording().map(str::to_string) else {
+            return false;
+        };
+        if self.prefs_tab() != Some("keyboard") {
+            self.prefs.keyboard.recording = None;
+            cx.notify();
+            return false;
+        }
+        if keystroke.key == "escape" {
+            self.prefs.keyboard.recording = None;
+        } else if let Some(chord) = chord_from_keystroke(keystroke) {
+            self.prefs.keyboard.recording = None;
+            if let Some((_, input)) = self
+                .prefs
+                .keyboard
+                .inputs
+                .iter()
+                .find(|(a, _)| *a == action)
+            {
+                input.update(cx, |i, cx| i.set_value(chord, window, cx));
+            }
+        } else {
+            return true;
+        }
+        cx.notify();
+        true
+    }
+
     /// Puts the box of `action` (or of every action) back to the shipped
     /// chords; nothing is saved until Save.
     fn reset_keyboard(
@@ -518,6 +706,9 @@ impl Main {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if action.is_none() {
+            self.prefs.keyboard.recording = None;
+        }
         for (id, input) in &self.prefs.keyboard.inputs {
             if action.is_none_or(|a| a == id) {
                 let text = defaults(id).join(" ");
@@ -566,7 +757,9 @@ pub fn render(main: &WeakEntity<Main>, prefs: &super::Prefs, cx: &App) -> AnyEle
             .collect::<Vec<_>>()
             .join(" or ");
         let overridden = is_overridden(&draft, id);
+        let recording = k.recording() == Some(id);
         let reset = main.clone();
+        let record = main.clone();
         let error = if !bad.is_empty() {
             Some(format!("not a chord: {}", bad.join(", ")))
         } else if chords.is_empty() {
@@ -604,7 +797,15 @@ pub fn render(main: &WeakEntity<Main>, prefs: &super::Prefs, cx: &App) -> AnyEle
                         .child(muted(id, cx)),
                 )
                 .child(muted(blurb, cx))
-                .child(label(&format!("prefs-key-{id}-chords"), shown))
+                .child(if recording {
+                    label(
+                        &format!("prefs-key-{id}-chords"),
+                        "press a chord — Escape cancels".to_string(),
+                    )
+                    .text_color(crate::theme::palette(cx).amber)
+                } else {
+                    label(&format!("prefs-key-{id}-chords"), shown)
+                })
                 .child(
                     div()
                         .flex()
@@ -615,6 +816,18 @@ pub fn render(main: &WeakEntity<Main>, prefs: &super::Prefs, cx: &App) -> AnyEle
                             text,
                             input,
                         )))
+                        .child(
+                            button(
+                                format!("prefs-key-{id}-record"),
+                                if recording { "cancel" } else { "change" },
+                                false,
+                                true,
+                                cx,
+                            )
+                            .on_click(move |_, _, cx| {
+                                record.update(cx, |m, cx| m.toggle_recording(id, cx)).ok();
+                            }),
+                        )
                         .child(
                             button(
                                 format!("prefs-key-{id}-reset"),
@@ -642,12 +855,13 @@ pub fn render(main: &WeakEntity<Main>, prefs: &super::Prefs, cx: &App) -> AnyEle
         .gap_2()
         .child(title)
         .child(muted(
-            "The shortcuts that work anywhere in the web UI. Type each chord as text, \
+            "The shortcuts that work anywhere in the web UI. Press change and then the \
+             keys to record a chord (Escape cancels), or type each chord as text, \
              several separated by spaces: Mod+Shift+P Mod+K. Mod is ⌘ or Ctrl, one \
              modifier, so a keymap means the same thing on either platform; the other \
              modifiers are Alt and Shift; the last part is a key name such as ArrowLeft, \
              Enter, / or a. Shortcuts without a modifier stand down while you are typing \
-             in a field. There is no chord recorder in this app.",
+             in a field.",
             cx,
         ))
         .children(list)
@@ -876,5 +1090,57 @@ mod tests {
             &keymap(&[("focus-left", &["h"])]),
             "focus-left"
         ));
+    }
+
+    fn ks(s: &'static str) -> Keystroke {
+        Keystroke::parse(s).unwrap()
+    }
+
+    #[test]
+    fn a_keystroke_is_the_web_chord() {
+        let c = |s: &'static str| chord_from_keystroke(&ks(s));
+        assert_eq!(c("cmd-shift-p").as_deref(), Some("Mod+Shift+p"));
+        assert_eq!(c("ctrl-k").as_deref(), Some("Mod+k"));
+        assert_eq!(c("cmd-alt-left").as_deref(), Some("Mod+Alt+ArrowLeft"));
+        assert_eq!(c("h").as_deref(), Some("h"));
+        assert_eq!(c("enter").as_deref(), Some("Enter"));
+        assert_eq!(c("pagedown").as_deref(), Some("PageDown"));
+        assert_eq!(c("f5").as_deref(), Some("F5"));
+        assert_eq!(c("cmd-/").as_deref(), Some("Mod+/"));
+        assert_eq!(c("cmd-shift-/").as_deref(), Some("Mod+Shift+?"));
+        assert_eq!(c("cmd-,").as_deref(), Some("Mod+,"));
+        // A bare modifier is how a chord starts, not a chord.
+        for bare in ["shift", "control", "alt", "platform", "function"] {
+            let k = Keystroke {
+                key: bare.into(),
+                ..Default::default()
+            };
+            assert_eq!(chord_from_keystroke(&k), None, "{bare}");
+        }
+        // The typed character is the key, as on the web: Option-S types ß.
+        let k = Keystroke {
+            key: "s".into(),
+            key_char: Some("ß".into()),
+            modifiers: gpui::Modifiers {
+                alt: true,
+                ..Default::default()
+            },
+        };
+        assert_eq!(chord_from_keystroke(&k).as_deref(), Some("Alt+ß"));
+        // Every recorded chord is one the grammar accepts and keeps as is.
+        for s in [
+            "cmd-shift-p",
+            "alt-up",
+            "cmd-enter",
+            "escape",
+            "cmd-shift-1",
+        ] {
+            let chord = c(s).unwrap();
+            assert_eq!(
+                canonical_chord(&chord).as_deref(),
+                Some(chord.as_str()),
+                "{s}"
+            );
+        }
     }
 }
