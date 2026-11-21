@@ -418,3 +418,111 @@ fn a_trackpad_pinch_zooms_about_the_pointer(cx: &mut TestAppContext) {
     let z = view(&shell, cx);
     assert!((z.w - fit.w / 1.25).abs() < 0.01, "{fit:?} -> {z:?}");
 }
+
+/// Hover over a node (task 2974): the block opens beside it, with the
+/// web's empty-state line when there is nothing to read (no session matched,
+/// as `claude` is unavailable here; Naru not live), and closes off it.
+#[gpui::test]
+fn hovering_a_node_shows_its_block_with_the_empty_state(cx: &mut TestAppContext) {
+    use naru_desktop::watcher::HoverSrc;
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("naru.db");
+    let _store = seed(&db);
+    let shell = open(cx, &db, tmp.path());
+    shell.ready(cx);
+    let hover_key = |shell: &Shell, cx: &mut TestAppContext| {
+        shell.main.read_with(cx, |m, _| {
+            m.watcher().hover().map(|h| (h.key.clone(), h.src.clone()))
+        })
+    };
+
+    let job = shell.find(cx, "watcher-job-task-1").unwrap().center();
+    shell
+        .visual(cx)
+        .simulate_mouse_move(job, None, Modifiers::none());
+    shell.wait(cx, "the job's hover block", |s, cx| {
+        s.find(cx, "watcher-hover").is_some() && s.find(cx, "watcher-hover-empty").is_some()
+    });
+    assert_eq!(
+        hover_key(&shell, cx),
+        Some(("task-1".to_string(), HoverSrc::None))
+    );
+    // Kept inside the map (beside the job when there is room; over it, as
+    // the web's `placeHover`, in a window too narrow for either side).
+    let block = shell.find(cx, "watcher-hover").unwrap();
+    let map = shell.find(cx, "watcher-map").unwrap();
+    assert!(
+        block.left() >= map.left() && block.right() <= map.right() && block.top() >= map.top(),
+        "{block:?} outside {map:?}"
+    );
+
+    let naru = shell.find(cx, "watcher-naru").unwrap().center();
+    shell
+        .visual(cx)
+        .simulate_mouse_move(naru, None, Modifiers::none());
+    shell.wait(cx, "Naru's hover block", |s, cx| {
+        s.main
+            .read_with(cx, |m, _| m.watcher().hover().map(|h| h.key.clone()))
+            == Some("naru".to_string())
+            && s.find(cx, "watcher-hover-empty").is_some()
+    });
+    assert_eq!(hover_key(&shell, cx).unwrap().1, HoverSrc::Naru);
+
+    let off = background(&shell, cx);
+    shell
+        .visual(cx)
+        .simulate_mouse_move(off, None, Modifiers::none());
+    shell.wait(cx, "the block to close", |s, cx| {
+        s.find(cx, "watcher-hover").is_none()
+    });
+}
+
+/// Tool-call bursts (task 2974): a call new since the previous feed leaves
+/// its node as a chip, drawn on the map, and is gone once faded; the feed it
+/// was recorded from does not burst it again.
+#[gpui::test]
+fn a_new_tool_call_bursts_from_its_job_once_and_fades(cx: &mut TestAppContext) {
+    use naru_desktop::orbit_layout::Tool;
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("naru.db");
+    let _store = seed(&db);
+    let shell = open(cx, &db, tmp.path());
+    shell.ready(cx);
+    let feed = shell
+        .main
+        .read_with(cx, |m, _| m.watcher().feed().cloned().unwrap());
+    let mut busy = feed.clone();
+    busy.jobs[0].tools = vec![Tool {
+        at: busy.now,
+        name: "Bash".into(),
+        summary: "cargo test -p naru-desktop".into(),
+        error: false,
+    }];
+    shell.main.update(cx, |m, cx| {
+        // The first feed after opening has landed, so this one is new.
+        assert!(m.watcher_mut().note_bursts(&busy));
+        assert!(!m.watcher_mut().note_bursts(&busy));
+        cx.notify();
+    });
+    assert_eq!(
+        shell.main.read_with(cx, |m, _| m.watcher().bursts()),
+        vec![("task-1".to_string(), vec!["$ Bash cargo".to_string()])]
+    );
+    std::thread::sleep(Duration::from_millis(50));
+    shell.wait(cx, "the chip", |s, cx| {
+        s.find(cx, "watcher-chip-task-1-1-0").is_some()
+    });
+    // It leaves sideways from the job's edge.
+    let chip = shell.find(cx, "watcher-chip-task-1-1-0").unwrap();
+    let disc = shell.find(cx, "watcher-job-task-1").unwrap();
+    assert!(chip.left() >= disc.right() || chip.right() <= disc.left());
+
+    shell.main.update(cx, |m, cx| {
+        m.watcher_mut()
+            .expire_bursts(Instant::now() + Duration::from_secs(4));
+        cx.notify();
+    });
+    shell.wait(cx, "the chip to fade", |s, cx| {
+        s.find(cx, "watcher-chip-task-1-1-0").is_none()
+    });
+}

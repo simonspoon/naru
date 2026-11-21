@@ -45,6 +45,7 @@ pub mod serve;
 pub mod settings;
 pub mod terminal;
 pub mod theme;
+pub mod tool_burst;
 pub mod watcher;
 pub mod wf_model;
 pub mod whiteboard;

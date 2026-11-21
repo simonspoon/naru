@@ -22,7 +22,7 @@ Exempt: `#/templates` (hidden gallery), `#/projects` (phone-only page), the
 | `#/` and `#/cc[/skills-agents\|projects\|sessions]` | `cc.rs` | `scripts/desktop-cc-live.sh` (overview + sessions tabs, scorecard since/until bounds; projects tab not driven) | 2897 | [x] |
 | `#/cc/sessions/<id>[/timeline]` | `cc_session.rs` | `scripts/desktop-cc-live.sh` | 2897 | [x] |
 | `#/projects/<id>/dashboard` (project-scoped CC overview) | `cc.rs` | `scripts/desktop-project-dashboard-live.sh` | 2913 | [x] |
-| `#/agent-watcher` | `watcher.rs`, `orbit_layout.rs` | `scripts/desktop-agent-watcher-live.sh` (pan, zoom and Fit ported; hover message history and tool bursts not ported) | 2906 | [x] |
+| `#/agent-watcher` | `watcher.rs`, `orbit_layout.rs` | `scripts/desktop-agent-watcher-live.sh` (pan, zoom and Fit), `scripts/desktop-agent-watcher-hover-live.sh` (hover message history, tool bursts) | 2906, 2969, 2974 | [x] |
 | `#/ambient` | `ambient.rs` | `scripts/desktop-ambient-live.sh` (Listening state checked headless only) | 2907 | [x] |
 | `#/projects/<id>/artifacts` (+ the project tab row) | `artifacts.rs`, `route.rs` | `scripts/desktop-artifacts-live.sh` (live-context focus and delete confirmation not ported) | 2908 | [x] |
 | `#/projects/<id>/settings` | `settings.rs` | `scripts/desktop-settings-live.sh` (unarchive and live-context focus not ported) | 2909 | [x] |

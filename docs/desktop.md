@@ -18,6 +18,7 @@ scripts/desktop-live-audio-live.sh  # loki check of native live audio, BlackHole
 scripts/desktop-live-board-live.sh  # loki check of the live whiteboard (see Whiteboard below)
 scripts/desktop-cc-live.sh        # loki check: dashboard totals equal `naru cc summary` (see CC Dashboard below)
 scripts/desktop-agent-watcher-live.sh  # loki check: the watcher's jobs and queue equal dev serve's feed (see Agent watcher below)
+scripts/desktop-agent-watcher-hover-live.sh  # loki check: hover messages and tool-call chips from a real session (see Agent watcher below)
 scripts/desktop-ambient-live.sh   # loki check: the Ambient rows equal dev serve's ambient log (see Ambient below)
 scripts/desktop-artifacts-live.sh # loki check of the project Artifacts tab (see Artifacts below)
 scripts/desktop-files-tree-live.sh # loki check: the project Files tab's tree rows equal tree_level, expand works, a file's first line shows (see Files below)
@@ -946,8 +947,29 @@ fills it.
   colour, waiting = dashed grey, done = grey, ticked in its label) and labelled by
   role (a workflow step by its node title). Colours come from the app theme
   (`info` for Naru's own agents, `warning` for waiting).
-- **Hover** over Naru, a job or a dot shows a small block beside it: name, detail
-  line, state.
+- **Hover** (task 2974) over Naru, a job or a dot shows a block beside it
+  (right, else left, else over it; kept inside the map: `tool_burst::place_hover`,
+  the web's `placeHover`, with the block's height estimated since GPUI lays it
+  out after placing): name, detail line, state, then the newest four messages
+  (tool calls left out, each squashed to one line of at most 280 characters).
+  A job's are its session's `cc::session_chat(id, 40)`, a sub-agent's
+  `cc::subagent_chat` (its key `<session>/<agent id>`), read off the main
+  thread when the block opens and re-read on every 5 s tick while it is shown
+  (a read still in flight is not restarted; one for a node no longer hovered is
+  dropped); Naru's are the feed's `recent` turns (you / naru). A workflow job or
+  step, or a job with no matched session, says `No transcript to show.`; else
+  `Reading…`, `Transcript unavailable.` or `Nothing said yet.`.
+- **Tool-call bursts** (task 2974; `src/tool_burst.rs`, a pure port of
+  `frontend/src/toolBurst.ts`, unit tested): each landed feed's calls not in
+  the previous one leave their node (Naru, a job, a dot; a sub-agent past the dot
+  cap: its job) as chips, kind icon and colour, `Read ×5` coalescing, at most 3
+  per node with `+n`, red on an error (a call seen open that later fails bursts
+  again); a new sub-agent under a node is an `Agent` chip. The first feed after
+  opening only records. Chips leave sideways away from Naru (a dot: from its
+  job), flipped when the widest would leave the view, stack in a column, fly
+  40 units (grown with the label floor, as the web's boost), grow from half size
+  and fade over 2.4 s, 0.2 s apart; a 33 ms repaint loop runs only while one is
+  in flight. They pan and zoom with the map and take no pointer.
 - **Click** a task job or a queued task: the project's board opens with the task
   panel on that task (`Main::open_target`; the board holds the id as `pending`
   until its tasks load). A workflow job or queued workflow opens `workflows`.
@@ -969,8 +991,7 @@ fills it.
   `pan_view`. The queue panel and the buttons swallow their own press and wheel.
   A trackpad pinch (`on_pinch`, `1 + delta`) zooms about the pointer too; a
   touch-screen two-finger pinch is not a separate path here.
-- **Not ported**: the hover block's message
-  history (and its transcript reads), tool-call bursts, the animated live mark in
+- **Not ported**: the `prefers-reduced-motion` chip fade, the animated live mark in
   Naru's disc, the small-tab label boost (labels are scaled with the map, never
   under 9 px), the persisted collapse state, and `stalled`: serve's `mark_stalled`
   watchdog is in-memory in the serve process, so the app never has it and a job
@@ -989,6 +1010,10 @@ fills it.
 | `watcher-queue-task-<id>`, `watcher-queue-workflow-<id>` | A queued item; label = its title |
 | `watcher-stat-<cpu\|mem\|gpu\|disk>` | A stats row; label = the newest percent (`23%`) or `unavailable` |
 | `watcher-stats-toggle` | The stats heading (collapse) |
+| `watcher-hover` | The hover block; label = the node's name |
+| `watcher-hover-turn-<n>` | Its n-th (from 0, oldest first) message; label `<who>: <text>` (`asked`, `agent`, `you`, `naru`) |
+| `watcher-hover-empty` | Its empty-state line; label = the text |
+| `watcher-chip-<node>-<burst>-<i>` | A tool-call chip in flight: `<node>` is `naru`, `<kind>-<id>` or an agent key, `<burst>` the burst's sequence number; label = the chip text (`$ Bash cargo`) |
 
 `tests/watcher.rs` points `NARU_CLAUDE_BIN` at a path that does not exist (so
 `list_panel` fails, the `agentsAvailable: false` path, and no real session is ever

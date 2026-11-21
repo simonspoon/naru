@@ -57,6 +57,16 @@ pub struct Rect {
     pub y1: f64,
 }
 
+/// One recent tool call of a node (`OrbitTool`, naru task 2568): what the map
+/// bursts out of it. `at` is the `tool_use` time (Unix seconds).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tool {
+    pub at: i64,
+    pub name: String,
+    pub summary: String,
+    pub error: bool,
+}
+
 /// A sub-agent (`OrbitAgent`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Agent {
@@ -68,6 +78,8 @@ pub struct Agent {
     pub state: String,
     pub started_at: Option<i64>,
     pub last_event_at: Option<i64>,
+    /// Its tool calls of the last `orbit::TOOL_SECS`, oldest first.
+    pub tools: Vec<Tool>,
 }
 
 /// A running job (`OrbitJob`).
@@ -86,6 +98,11 @@ pub struct Job {
     pub state: String,
     pub started_at: Option<i64>,
     pub agents: Vec<Agent>,
+    /// The Claude Code session working it, when one was matched (the hover
+    /// block's transcript).
+    pub session_id: Option<String>,
+    /// Its sessions' own tool calls of the last `orbit::TOOL_SECS`.
+    pub tools: Vec<Tool>,
 }
 
 /// A queued task or timed workflow (`OrbitQueued`).
@@ -115,6 +132,10 @@ pub struct Feed {
     pub naru_active: bool,
     pub naru_state: String,
     pub naru_agents: Vec<Agent>,
+    /// Naru's own session's tool calls of the last `orbit::TOOL_SECS`.
+    pub naru_tools: Vec<Tool>,
+    /// The conversation's newest turns, `(role, text)`, `role` `user` or `naru`.
+    pub naru_recent: Vec<(String, String)>,
     pub agents_available: bool,
     pub jobs: Vec<Job>,
     pub queue: Vec<Queued>,
@@ -634,6 +655,7 @@ mod tests {
             state: state.into(),
             started_at: Some(at),
             last_event_at: Some(at),
+            tools: Vec::new(),
         }
     }
 
@@ -649,6 +671,8 @@ mod tests {
             stage: "build".into(),
             state: "working".into(),
             started_at: started,
+            session_id: None,
+            tools: Vec::new(),
             agents: vec![
                 agent("recon", "done", 1),
                 agent("build", "done", 2),

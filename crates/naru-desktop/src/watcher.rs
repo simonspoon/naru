@@ -19,10 +19,11 @@
 
 use crate::orbit_layout::{
     self as geo, Agent, C, DOT_PX, DOT_R, Feed, Job, NARU_R, NODE_R, OrbitLayout, Pt, Queued, RING,
-    SUB_PX, TITLE_PX, ViewBox,
+    SUB_PX, TITLE_PX, Tool, ViewBox,
 };
 use crate::panels::tagged;
 use crate::theme::{self, tokens};
+use crate::tool_burst::{self as burst, Chip, ToolKind};
 use crate::{Main, route};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -35,11 +36,12 @@ use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent
 use gpui_component::ActiveTheme;
 use gpui_component::theme::try_parse_color;
 use naru::core::agents;
-use naru::core::{Store, SystemStats};
+use naru::core::{CcChatTurnKind, Store, SystemStats, cc};
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const ROUTE: &str = "agent-watcher";
 
@@ -59,7 +61,26 @@ const DEFAULT_MAP: (f32, f32) = (800., 500.);
 const MIN_LABEL_PX: f32 = 9.;
 
 const QUEUE_WIDTH: f32 = 288.;
-const HOVER_WIDTH: f32 = 230.;
+/// `.orbit-hover`: `min(26rem, 100vw - 16px)`.
+const HOVER_WIDTH: f32 = 416.;
+/// How many turns a hover block's transcript read asks for (the web's `40`).
+const CHAT_LIMIT: usize = 40;
+
+/// How far a chip flies out sideways from its node's edge, in map units.
+const CHIP_FLIGHT: f64 = 40.;
+/// A chip's text against a dot label's.
+const CHIP_SCALE: f64 = 1.15;
+/// Delay between the chips of one burst, and one chip's whole life.
+const CHIP_STAGGER: f32 = 0.2;
+const CHIP_LIFE: f32 = 2.4;
+/// How long a burst is kept: the last chip's life, and a margin.
+const BURST_SPAN: Duration = Duration::from_millis(
+    (CHIP_LIFE * 1000.) as u64
+        + (burst::BURST_MAX as u64 - 1) * (CHIP_STAGGER * 1000.) as u64
+        + 200,
+);
+/// How often a burst in flight repaints.
+const FRAME: Duration = Duration::from_millis(33);
 
 /// One feed read: the store half on the data thread over the process half
 /// (sessions and transcript rows) that was captured when it was made. Keeping
@@ -68,17 +89,55 @@ const HOVER_WIDTH: f32 = 230.;
 /// signatures.
 type Build = Arc<dyn Fn(&mut Store) -> naru::core::Result<Feed> + Send + Sync>;
 
-/// A node the pointer is over: its block (name, detail, state), placed beside
-/// it in map-area pixels.
+/// A node the pointer is over: its block (name, detail, state and newest
+/// messages), placed beside it in map-area pixels.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hover {
     pub key: String,
     pub title: String,
     pub detail: String,
     pub state: String,
+    pub src: HoverSrc,
     x: f32,
     y: f32,
     r: f32,
+}
+
+/// Where a hover block's messages come from (the web's `HoverSrc`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum HoverSrc {
+    /// A job's Claude Code session: `cc::session_chat`.
+    Session(String),
+    /// A sub-agent's transcript under its session: `cc::subagent_chat`.
+    Subagent { session: String, agent: String },
+    /// The live conversation's `recent` turns, from the feed.
+    Naru,
+    /// A workflow job or step, or a job with no matched session.
+    None,
+}
+
+/// One message of a hover block: `who` is `asked` / `agent` (a transcript)
+/// or `you` / `naru` (the conversation).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Turn {
+    pub who: &'static str,
+    pub text: String,
+}
+
+/// A hover block's transcript, as last read.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Chat {
+    Reading,
+    Failed,
+    Turns(Vec<Turn>),
+}
+
+/// A burst in flight: one node's chips, sent out at `born`.
+struct LiveBurst {
+    id: u64,
+    node: String,
+    chips: Vec<Chip>,
+    born: Instant,
 }
 
 /// What a click on a job or a queued item opens.
@@ -115,6 +174,20 @@ pub struct Watcher {
     queue_collapsed: bool,
     stats_collapsed: bool,
     hover: Option<Hover>,
+    /// The hovered node's transcript (its key, what was read); re-read every
+    /// [`TICK`] while shown.
+    chat: Option<(String, Chat)>,
+    chat_seq: u64,
+    /// A transcript read is in flight: the tick's re-read of the same node
+    /// waits for it rather than replace it.
+    chat_loading: bool,
+    /// The previous feed's tool calls (`None` until the first feed after
+    /// opening, which only records), and the bursts in flight.
+    seen: Option<HashSet<String>>,
+    bursts: Vec<LiveBurst>,
+    burst_seq: u64,
+    /// A repaint loop runs while a burst is in flight.
+    animating: bool,
     /// The map area's size, written by its canvas on every layout.
     map_size: Rc<Cell<(f32, f32)>>,
     /// The map area's window position, written with the size.
@@ -154,6 +227,13 @@ impl Default for Watcher {
             queue_collapsed: false,
             stats_collapsed: false,
             hover: None,
+            chat: None,
+            chat_seq: 0,
+            chat_loading: false,
+            seen: None,
+            bursts: Vec::new(),
+            burst_seq: 0,
+            animating: false,
             map_size: Rc::new(Cell::new(DEFAULT_MAP)),
             map_origin: Rc::new(Cell::new((0., 0.))),
             user_view: None,
@@ -231,6 +311,58 @@ impl Watcher {
         self.user_view = None;
     }
 
+    /// The hover block's node, if one is shown.
+    pub fn hover(&self) -> Option<&Hover> {
+        self.hover.as_ref()
+    }
+
+    /// The hovered node's transcript, as last read.
+    pub fn chat(&self) -> Option<&Chat> {
+        self.chat
+            .as_ref()
+            .filter(|(k, _)| self.hover.as_ref().is_some_and(|h| &h.key == k))
+            .map(|(_, c)| c)
+    }
+
+    /// Takes a landed feed's tool calls not seen in the previous one as
+    /// bursts (`tool_burst::new_bursts`; the first feed after opening only
+    /// records). Whether any began.
+    pub fn note_bursts(&mut self, feed: &Feed) -> bool {
+        let (bursts, seen) = burst::new_bursts(&feed_nodes(feed), self.seen.as_ref());
+        self.seen = Some(seen);
+        let born = Instant::now();
+        let any = !bursts.is_empty();
+        for b in bursts {
+            self.burst_seq += 1;
+            self.bursts.push(LiveBurst {
+                id: self.burst_seq,
+                node: b.node,
+                chips: b.chips,
+                born,
+            });
+        }
+        any
+    }
+
+    /// The bursts in flight: each one's node and chip texts.
+    pub fn bursts(&self) -> Vec<(String, Vec<String>)> {
+        self.bursts
+            .iter()
+            .map(|b| {
+                (
+                    b.node.clone(),
+                    b.chips.iter().map(burst::chip_text).collect(),
+                )
+            })
+            .collect()
+    }
+
+    /// Drops the bursts whose chips have all faded by `now`.
+    pub fn expire_bursts(&mut self, now: Instant) {
+        self.bursts
+            .retain(|b| now.saturating_duration_since(b.born) < BURST_SPAN);
+    }
+
     /// The press ended. Runs after the click it ends (the node's click handler
     /// is deeper), so that click saw `dragged`.
     fn release(&mut self) {
@@ -251,7 +383,22 @@ macro_rules! agent {
             state: $a.state.clone(),
             started_at: $a.started_at,
             last_event_at: $a.last_event_at,
+            tools: tools!($a.tools),
         }
+    };
+}
+
+/// A node's `OrbitTool`s as the screen holds them.
+macro_rules! tools {
+    ($t:expr) => {
+        $t.iter()
+            .map(|t| Tool {
+                at: t.at,
+                name: t.name.clone(),
+                summary: t.summary.clone(),
+                error: t.error,
+            })
+            .collect()
     };
 }
 
@@ -261,6 +408,13 @@ fn feed_of(o: &naru::core::AgentOrbit) -> Feed {
         naru_active: o.naru.active,
         naru_state: o.naru.state.clone(),
         naru_agents: o.naru.agents.iter().map(|a| agent!(a)).collect(),
+        naru_tools: tools!(o.naru.tools),
+        naru_recent: o
+            .naru
+            .recent
+            .iter()
+            .map(|t| (t.role.clone(), t.text.clone()))
+            .collect(),
         agents_available: o.agents_available,
         jobs: o
             .jobs
@@ -277,6 +431,8 @@ fn feed_of(o: &naru::core::AgentOrbit) -> Feed {
                 state: j.state.clone(),
                 started_at: j.started_at,
                 agents: j.agents.iter().map(|a| agent!(a)).collect(),
+                session_id: j.session_id.clone(),
+                tools: tools!(j.tools),
             })
             .collect(),
         queue: o
@@ -328,6 +484,80 @@ fn make_build() -> Build {
     })
 }
 
+/// The feed's nodes and their tool calls, keyed as [`anchors`] keys them (the
+/// web's `feedNodes`): Naru, its agents, each job (a task job with its
+/// sub-agents, whose launches burst as `Agent`) and each job's agents.
+fn feed_nodes(feed: &Feed) -> Vec<burst::NodeTools> {
+    let keys = |agents: &[Agent]| {
+        agents
+            .iter()
+            .map(|a| (a.key.clone(), a.role.clone()))
+            .collect()
+    };
+    let own = |a: &Agent| burst::NodeTools {
+        node: a.key.clone(),
+        tools: a.tools.clone(),
+        agents: Vec::new(),
+    };
+    let mut nodes = vec![burst::NodeTools {
+        node: "naru".into(),
+        tools: feed.naru_tools.clone(),
+        agents: keys(&feed.naru_agents),
+    }];
+    nodes.extend(feed.naru_agents.iter().map(own));
+    for j in &feed.jobs {
+        nodes.push(burst::NodeTools {
+            node: format!("{}-{}", j.kind, j.id),
+            tools: j.tools.clone(),
+            agents: if j.kind == "task" {
+                keys(&j.agents)
+            } else {
+                Vec::new()
+            },
+        });
+        nodes.extend(j.agents.iter().map(own));
+    }
+    nodes
+}
+
+/// A transcript's newest prompts and replies (tool calls left out), oldest
+/// first, each squashed to one line (the web's `chatTurns`).
+fn read_chat(src: &HoverSrc) -> Chat {
+    let chat = match src {
+        HoverSrc::Session(id) => cc::session_chat(id, CHAT_LIMIT),
+        HoverSrc::Subagent { session, agent } => cc::subagent_chat(session, agent, CHAT_LIMIT),
+        HoverSrc::Naru | HoverSrc::None => return Chat::Turns(Vec::new()),
+    };
+    let Ok(chat) = chat else { return Chat::Failed };
+    let turns: Vec<Turn> = chat
+        .turns
+        .iter()
+        .filter(|t| !matches!(t.kind, CcChatTurnKind::Tool) && !t.text.trim().is_empty())
+        .map(|t| Turn {
+            who: if matches!(t.kind, CcChatTurnKind::Prompt) {
+                "asked"
+            } else {
+                "agent"
+            },
+            text: burst::squash(&t.text, burst::HOVER_CHARS),
+        })
+        .collect();
+    let skip = turns.len().saturating_sub(burst::HOVER_TURNS);
+    Chat::Turns(turns.into_iter().skip(skip).collect())
+}
+
+/// A sub-agent's hover source: its transcript when the key names one (a
+/// workflow step's does not).
+fn agent_src(agent: &Agent, transcript: bool) -> HoverSrc {
+    match transcript
+        .then(|| burst::subagent_ref(&agent.key))
+        .flatten()
+    {
+        Some((session, agent)) => HoverSrc::Subagent { session, agent },
+        None => HoverSrc::None,
+    }
+}
+
 /// Whether the feed still draws the node a hover block names (`naru`,
 /// `<kind>-<id>` for a job, an agent's key).
 fn has_node(feed: &Feed, key: &str) -> bool {
@@ -357,8 +587,12 @@ impl Main {
             // the view is the auto-fit (the web's non-docked page remounts per visit; its docked
             // view keeps pan/zoom across tabs, which a route here does not).
             self.watcher.hover = None;
+            self.watcher.chat = None;
             self.watcher.user_view = None;
             self.watcher.drag = None;
+            // As the web page's remount: no replay of the last half minute.
+            self.watcher.seen = None;
+            self.watcher.bursts.clear();
         }
         self.start_watcher_poll(window, cx);
         self.refresh_watcher(full, window, cx);
@@ -389,6 +623,7 @@ impl Main {
                         this.refresh_watcher(true, window, cx);
                     }
                     this.refresh_stats(window, cx);
+                    this.refresh_chat(cx);
                     true
                 });
                 if !matches!(keep, Ok(true)) {
@@ -452,13 +687,78 @@ impl Main {
                         if w.hover.as_ref().is_some_and(|h| !has_node(&feed, &h.key)) {
                             w.hover = None;
                         }
+                        let started = w.note_bursts(&feed);
                         w.data = Some(Loaded { feed, layout, view });
                         w.error = None;
+                        if started {
+                            this.animate_bursts(cx);
+                        }
                     }
                     // A failed load keeps the last data on screen.
                     Err(e) => w.error = Some(e),
                 }
                 cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Repaints while a burst is in flight, dropping each once it has faded.
+    fn animate_bursts(&mut self, cx: &mut gpui::Context<Self>) {
+        if self.watcher.animating {
+            return;
+        }
+        self.watcher.animating = true;
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            loop {
+                executor.timer(FRAME).await;
+                let keep = this.update(cx, |this, cx| {
+                    let w = &mut this.watcher;
+                    w.expire_bursts(Instant::now());
+                    cx.notify();
+                    w.animating = !w.bursts.is_empty();
+                    w.animating
+                });
+                if !matches!(keep, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// (Re-)reads the hovered node's transcript off the main thread. A read
+    /// for a node no longer hovered, or older than a newer one, is dropped; a
+    /// re-read keeps the turns shown until it lands.
+    pub(crate) fn refresh_chat(&mut self, cx: &mut gpui::Context<Self>) {
+        let w = &mut self.watcher;
+        let Some(h) = w.hover.as_ref() else { return };
+        if !matches!(h.src, HoverSrc::Session(_) | HoverSrc::Subagent { .. }) {
+            return;
+        }
+        let (key, src) = (h.key.clone(), h.src.clone());
+        if w.chat.as_ref().is_none_or(|(k, _)| *k != key) {
+            w.chat = Some((key.clone(), Chat::Reading));
+        } else if w.chat_loading {
+            return;
+        }
+        w.chat_loading = true;
+        w.chat_seq += 1;
+        let seq = w.chat_seq;
+        let task = cx.background_spawn(async move { read_chat(&src) });
+        cx.spawn(async move |this, cx| {
+            let chat = task.await;
+            this.update(cx, |this, cx| {
+                let w = &mut this.watcher;
+                if seq == w.chat_seq {
+                    w.chat_loading = false;
+                }
+                if seq == w.chat_seq && w.hover.as_ref().is_some_and(|h| h.key == key) {
+                    w.chat = Some((key, chat));
+                    cx.notify();
+                }
             })
             .ok();
         })
@@ -503,6 +803,11 @@ impl Main {
     /// The Agent watcher's state.
     pub fn watcher(&self) -> &Watcher {
         &self.watcher
+    }
+
+    /// The Agent watcher's state, to change (the headless tests feed it).
+    pub fn watcher_mut(&mut self) -> &mut Watcher {
+        &mut self.watcher
     }
 }
 
@@ -582,6 +887,7 @@ fn hoverable(el: Stateful<Div>, main: &WeakEntity<Main>, h: Hover) -> Stateful<D
                     return;
                 }
                 m.watcher.hover = Some(h);
+                m.refresh_chat(cx);
             } else if m.watcher.hover.as_ref().is_some_and(|x| x.key == h.key) {
                 m.watcher.hover = None;
             }
@@ -808,6 +1114,7 @@ fn map(main: &WeakEntity<Main>, state: &Main, loaded: &Loaded, cx: &App) -> AnyE
                     "not live".into()
                 },
                 state: naru_state.into(),
+                src: HoverSrc::Naru,
                 x: centre.0,
                 y: centre.1,
                 r: nr,
@@ -842,6 +1149,7 @@ fn map(main: &WeakEntity<Main>, state: &Main, loaded: &Loaded, cx: &App) -> AnyE
             &scale,
             d,
             format!("watcher-agent-naru-{n}"),
+            true,
             violet,
             muted,
             fg,
@@ -865,6 +1173,10 @@ fn map(main: &WeakEntity<Main>, state: &Main, loaded: &Loaded, cx: &App) -> AnyE
                 title: job.title.clone(),
                 detail: l.sub.clone(),
                 state: job.state.clone(),
+                src: job
+                    .session_id
+                    .clone()
+                    .map_or(HoverSrc::None, HoverSrc::Session),
                 x: at.0,
                 y: at.1,
                 r,
@@ -910,6 +1222,7 @@ fn map(main: &WeakEntity<Main>, state: &Main, loaded: &Loaded, cx: &App) -> AnyE
                 &scale,
                 d,
                 format!("watcher-agent-{}-{}-{n}", job.kind, job.id),
+                job.kind == "task",
                 color,
                 muted,
                 fg,
@@ -931,34 +1244,11 @@ fn map(main: &WeakEntity<Main>, state: &Main, loaded: &Loaded, cx: &App) -> AnyE
         );
     }
 
-    let hover = w.hover.as_ref().map(|h| {
-        let left = if h.x + h.r + 8. + HOVER_WIDTH > size.0 {
-            h.x - h.r - 8. - HOVER_WIDTH
-        } else {
-            h.x + h.r + 8.
-        };
-        div()
-            .id("watcher-hover")
-            .absolute()
-            .left(px(left.max(0.)))
-            .top(px((h.y - h.r).max(0.)))
-            .w(px(HOVER_WIDTH))
-            .p_2()
-            .gap_1()
-            .flex()
-            .flex_col()
-            .rounded(theme.radius)
-            .border_1()
-            .border_color(border)
-            .bg(popover)
-            .child(
-                div()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(h.title.clone()),
-            )
-            .child(div().text_color(muted).child(h.detail.clone()))
-            .child(div().text_color(muted).child(h.state.clone()))
-    });
+    let hover = w
+        .hover
+        .as_ref()
+        .map(|h| hover_block(h, w.chat(), &loaded.feed, size, cx));
+    let chips = burst_chips(w, loaded, &scale, cx);
 
     let (m_down, m_move, m_up, m_out, m_wheel, m_pinch) = (
         main.clone(),
@@ -1051,18 +1341,327 @@ fn map(main: &WeakEntity<Main>, state: &Main, loaded: &Loaded, cx: &App) -> AnyE
         })
         .child(lines)
         .children(nodes)
+        .children(chips)
         .child(zoom_controls(main, cx))
         .child(queue_panel(main, w, loaded, cx))
         .children(hover)
         .into_any_element()
 }
 
+/// The hover block (`.orbit-hover`): name, detail line, state, then the
+/// newest [`burst::HOVER_TURNS`] messages, beside the node (right, else left)
+/// and kept inside the map (`tool_burst::place_hover`).
+fn hover_block(
+    h: &Hover,
+    chat: Option<&Chat>,
+    feed: &Feed,
+    size: (f32, f32),
+    cx: &App,
+) -> AnyElement {
+    let p = theme::palette(cx).clone();
+    let muted = p.muted;
+    let turns: Result<Vec<Turn>, &'static str> = match &h.src {
+        HoverSrc::None => Err("No transcript to show."),
+        HoverSrc::Naru => {
+            let skip = feed.naru_recent.len().saturating_sub(burst::HOVER_TURNS);
+            Ok(feed
+                .naru_recent
+                .iter()
+                .skip(skip)
+                .map(|(role, text)| Turn {
+                    who: if role == "user" { "you" } else { "naru" },
+                    text: burst::squash(text, burst::HOVER_CHARS),
+                })
+                .collect())
+        }
+        _ => match chat {
+            Some(Chat::Turns(t)) => Ok(t.clone()),
+            Some(Chat::Failed) => Err("Transcript unavailable."),
+            Some(Chat::Reading) | None => Err("Reading…"),
+        },
+    };
+    let turns = turns.and_then(|t| {
+        if t.is_empty() {
+            Err("Nothing said yet.")
+        } else {
+            Ok(t)
+        }
+    });
+    let width = HOVER_WIDTH.min(size.0 - 16.).max(120.);
+    // GPUI lays the block out after it is placed, so its height is estimated:
+    // the head, then each turn's wrapped lines at the 0.9rem / 1.4 body.
+    let per_line = ((width - 27.) / 7.6).max(10.);
+    let height = 64.
+        + match &turns {
+            Ok(t) => t
+                .iter()
+                .map(|t| ((t.text.chars().count() as f32 + 7.) / per_line).ceil() * 20.2 + 5.6)
+                .sum(),
+            Err(_) => 25.6,
+        };
+    let height = height.min(size.1 - 16.);
+    let (left, top) = burst::place_hover(
+        (h.x - h.r, h.y - h.r, h.x + h.r, h.y + h.r),
+        width,
+        height,
+        size.0,
+        size.1,
+    );
+    let body: Vec<AnyElement> = match turns {
+        Err(empty) => vec![
+            tagged("watcher-hover-empty".to_string(), empty)
+                .role(Role::Label)
+                .mt(px(5.6))
+                .text_color(muted)
+                .child(empty)
+                .into_any_element(),
+        ],
+        Ok(turns) => turns
+            .into_iter()
+            .enumerate()
+            .map(|(i, t)| {
+                // `.orbit-hover-who`: .75rem / 800, uppercase, `--muted`
+                // (`--violet` for Naru).
+                let who = if t.who == "naru" { p.violet } else { muted };
+                tagged(
+                    format!("watcher-hover-turn-{i}"),
+                    format!("{}: {}", t.who, t.text),
+                )
+                .role(Role::Label)
+                .mt(px(5.6))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .child(
+                            div()
+                                .mr(px(6.4))
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::EXTRA_BOLD)
+                                .text_color(who)
+                                .child(t.who.to_uppercase()),
+                        )
+                        .child(t.text),
+                )
+                .into_any_element()
+            })
+            .collect(),
+    };
+    let mut drop = BoxShadow::new(px(0.), px(8.), p.shadow.opacity(0.25));
+    drop.blur_radius = px(24.);
+    tagged("watcher-hover".to_string(), h.title.clone())
+        .role(Role::Group)
+        .absolute()
+        .left(px(left))
+        .top(px(top))
+        .w(px(width))
+        .max_h(px((size.1 - 16.).max(40.)))
+        .overflow_hidden()
+        .px(px(13.6))
+        .py(px(11.2))
+        .flex()
+        .flex_col()
+        .rounded(tokens::RADIUS_MD)
+        .border_1()
+        .border_color(p.border)
+        .bg(p.panel)
+        .shadow(vec![drop])
+        .text_color(p.text)
+        .text_size(px(14.4))
+        .line_height(px(20.2))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(1.6))
+                .child(
+                    div()
+                        .font_weight(FontWeight::BOLD)
+                        .child(burst::squash(&h.title, 80)),
+                )
+                .when(!h.detail.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .text_color(muted)
+                            .text_size(px(12.8))
+                            .child(burst::squash(&h.detail, 120)),
+                    )
+                })
+                .child(
+                    div()
+                        .text_color(muted)
+                        .text_size(px(12.8))
+                        .child(h.state.clone()),
+                ),
+        )
+        .children(body)
+        .into_any_element()
+}
+
+/// Where a node's chips leave from: its centre and painted radius (px) and
+/// the side they go (the web's `anchors`). A sub-agent past the dot cap
+/// bursts from its job.
+fn anchors(
+    layout: &OrbitLayout,
+    scale: &Scale,
+) -> std::collections::HashMap<String, (Pt, f32, f64)> {
+    let mut m = std::collections::HashMap::new();
+    let centre = Pt { x: C, y: C };
+    m.insert("naru".to_string(), (centre, scale.len(NARU_R), 1.0));
+    for d in &layout.naru {
+        m.insert(
+            d.agent.key.clone(),
+            (d.at, scale.len(DOT_R), burst::chip_side(centre, d.at)),
+        );
+    }
+    for l in &layout.jobs {
+        let job = (l.at, scale.len(NODE_R), burst::chip_side(centre, l.at));
+        m.insert(format!("{}-{}", l.job.kind, l.job.id), job);
+        for a in &l.job.agents {
+            m.insert(a.key.clone(), job);
+        }
+        for d in &l.dots {
+            m.insert(
+                d.agent.key.clone(),
+                (d.at, scale.len(DOT_R), burst::chip_side(l.at, d.at)),
+            );
+        }
+    }
+    m
+}
+
+/// A chip kind's colour (`.orbit-chip.<kind>`).
+fn chip_colour(kind: ToolKind, p: &theme::Palette) -> Hsla {
+    match kind {
+        ToolKind::Shell => p.amber,
+        ToolKind::Read => p.cyan,
+        ToolKind::Write => p.green,
+        ToolKind::Search => p.magenta,
+        ToolKind::Web => p.text,
+        ToolKind::Naru | ToolKind::Agent => p.violet,
+        ToolKind::Other => p.muted,
+    }
+}
+
+/// `orbit-chip-fly` at `t` (0..1 of the chip's life): how far out (0..1) and
+/// how opaque. Out by 45% (ease-out), opaque from 15% to 75%.
+fn chip_frame(t: f32) -> (f32, f32) {
+    let t = t.clamp(0., 1.);
+    let out = 1. - (1. - (t / 0.45).min(1.)).powi(3);
+    let opacity = if t < 0.15 {
+        t / 0.15
+    } else if t <= 0.75 {
+        1.
+    } else {
+        (1. - t) / 0.25
+    };
+    (out, opacity)
+}
+
+/// The tool-call chips in flight (naru task 2568): each leaves its node
+/// sideways, away from Naru (a dot: from its job), flipped when the widest
+/// would leave the map, stacked in a column; they pan and zoom with the map
+/// and take no pointer.
+fn burst_chips(w: &Watcher, loaded: &Loaded, scale: &Scale, cx: &App) -> Vec<AnyElement> {
+    let p = theme::palette(cx).clone();
+    let at = anchors(&loaded.layout, scale);
+    let now = Instant::now();
+    let fs = scale.font(DOT_PX * CHIP_SCALE);
+    let k = scale.k as f32;
+    let width = |text: &str| text.chars().count() as f32 * fs * 0.6 + fs;
+    // The web flies `CHIP_FLIGHT * boost` units: here the boost is how far
+    // the label floor grew the chip font past its map size.
+    let flight = CHIP_FLIGHT as f32 * fs / (DOT_PX * CHIP_SCALE) as f32;
+    // The side test is against the view, as the web's `vb`, not the area.
+    let (vx0, _) = scale.at(Pt {
+        x: scale.view.x,
+        y: scale.view.y,
+    });
+    let (vx1, _) = scale.at(Pt {
+        x: scale.view.x + scale.view.w,
+        y: scale.view.y,
+    });
+    let mut out = Vec::new();
+    for b in &w.bursts {
+        let Some(&(node, r, side)) = at.get(&b.node) else {
+            continue;
+        };
+        let (x, y) = scale.at(node);
+        let texts: Vec<String> = b.chips.iter().map(burst::chip_text).collect();
+        let widest = texts.iter().map(|t| width(t)).fold(0., f32::max);
+        let reach = r + 6. * k + flight + widest;
+        let fits = |sd: f64| {
+            if sd > 0. {
+                x + reach <= vx1
+            } else {
+                x - reach >= vx0
+            }
+        };
+        let side = if fits(side) || !fits(-side) {
+            side
+        } else {
+            -side
+        };
+        let edge = x + side as f32 * (r + 6. * k);
+        let age = now.saturating_duration_since(b.born).as_secs_f32();
+        for (i, (c, text)) in b.chips.iter().zip(texts).enumerate() {
+            let t = (age - i as f32 * CHIP_STAGGER) / CHIP_LIFE;
+            if t <= 0. || t >= 1. {
+                continue;
+            }
+            let (go, opacity) = chip_frame(t);
+            let off = burst::chip_offset(side, i, b.chips.len(), f64::from(flight), f64::from(fs));
+            // Grows from half size as it leaves (`scale(.5)` to `1`).
+            let grow = 0.5 + 0.5 * go;
+            let (cw, ch) = (width(&text) * grow, fs * 1.5 * grow);
+            let near = edge + off.x as f32 * go;
+            let left = if side > 0. { near } else { near - cw };
+            let cy = y + off.y as f32 * go;
+            let colour = if c.error {
+                p.red
+            } else {
+                chip_colour(c.kind, &p)
+            };
+            out.push(
+                tagged(
+                    format!("watcher-chip-{}-{}-{i}", b.node, b.id),
+                    text.clone(),
+                )
+                .role(Role::Label)
+                .absolute()
+                .left(px(left))
+                .top(px(cy - ch / 2.))
+                .w(px(cw))
+                .h(px(ch))
+                .flex()
+                .items_center()
+                .justify_center()
+                .whitespace_nowrap()
+                .rounded(px(fs * 0.45 * grow))
+                .border_2()
+                .border_color(colour)
+                .bg(p.panel_raised)
+                .text_color(if c.error { p.red } else { p.text_h })
+                .font_family(tokens::FONT_MONO)
+                .font_weight(FontWeight::BOLD)
+                .text_size(px(fs * grow))
+                .opacity(opacity)
+                .child(text)
+                .into_any_element(),
+            );
+        }
+    }
+    out
+}
+
 /// One sub-agent dot with its label under it.
+#[allow(clippy::too_many_arguments)]
 fn dot(
     main: &WeakEntity<Main>,
     scale: &Scale,
     d: &geo::DotLayout,
     id: String,
+    transcript: bool,
     job_color: Hsla,
     muted: Hsla,
     text: Hsla,
@@ -1082,6 +1681,7 @@ fn dot(
                 .clone()
                 .unwrap_or_else(|| d.agent.role.clone()),
             state: state.to_string(),
+            src: agent_src(&d.agent, transcript),
             x: at.0,
             y: at.1,
             r,
