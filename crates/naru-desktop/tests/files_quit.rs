@@ -158,7 +158,6 @@ fn dirty_main(cx: &mut TestAppContext) -> (Shell, tempfile::TempDir) {
 fn a_clean_app_may_quit(cx: &mut TestAppContext) {
     let (shell, _tmp) = dirty_main(cx);
     assert!(shell.quit(cx));
-    assert!(shell.main.read_with(cx, |m, _| m.files_quitting()));
 }
 
 #[gpui::test]
@@ -178,7 +177,6 @@ fn a_dirty_draft_blocks_the_quit_and_names_the_file(cx: &mut TestAppContext) {
     );
 
     assert!(!shell.quit(cx), "the first quit is refused");
-    assert!(!shell.main.read_with(cx, |m, _| m.files_quitting()));
     shell.wait(cx, "the guard", |s, cx| s.find(cx, "file-guard").is_some());
     assert!(shell.find(cx, "file-guard-discard").is_some());
     assert!(shell.dirty(cx), "the draft is untouched");
@@ -196,7 +194,6 @@ fn a_dirty_draft_blocks_the_quit_and_names_the_file(cx: &mut TestAppContext) {
 
     // A second quit with the guard up goes through.
     assert!(shell.quit(cx));
-    assert!(shell.main.read_with(cx, |m, _| m.files_quitting()));
 }
 
 #[gpui::test]
@@ -214,7 +211,44 @@ fn discard_and_quit_lets_the_quit_go(cx: &mut TestAppContext) {
     assert!(!shell.quit(cx));
     shell.wait(cx, "the guard", |s, cx| s.find(cx, "file-guard").is_some());
     shell.click(cx, "file-guard-discard");
-    shell.wait(cx, "quitting", |s, cx| {
-        s.main.read_with(cx, |m, _| m.files_quitting())
+    // The discard closes the guard and the draft is given up for the quit.
+    shell.wait(cx, "the guard gone", |s, cx| {
+        s.find(cx, "file-guard").is_none()
     });
+    let main = shell.main.clone();
+    let allowed = cx
+        .update_window(shell.window.into(), |_, window, cx| {
+            main.update(cx, |m, cx| {
+                m.quit_gate(vec![(1, "notes.txt".to_string())], window, cx)
+            })
+        })
+        .unwrap();
+    assert!(allowed, "the discarded draft is not asked about again");
+}
+
+#[gpui::test]
+fn a_guard_left_behind_on_another_tab_does_not_arm_the_next_quit(cx: &mut TestAppContext) {
+    let (shell, _tmp) = dirty_main(cx);
+    shell.click(cx, "file-row-notes.txt");
+    shell.wait(cx, "the editor", |s, cx| {
+        s.main.read_with(cx, |m, _| m.file_editor(1).is_some())
+            && s.find(cx, "file-status").is_some()
+    });
+    shell.focus_start(cx);
+    shell.type_text(cx, "draft ");
+    shell.wait(cx, "dirty", |s, cx| s.dirty(cx));
+    assert!(!shell.quit(cx));
+    shell.wait(cx, "the guard", |s, cx| s.find(cx, "file-guard").is_some());
+
+    // Leave the tab with the guard up: the next quit asks again, and brings
+    // the Files tab and its guard back.
+    shell.click(cx, "project-tab-board");
+    shell.wait(cx, "the guard out of sight", |s, cx| {
+        s.find(cx, "file-guard").is_none()
+    });
+    assert!(!shell.quit(cx), "an unseen guard must not let the quit go");
+    shell.wait(cx, "the guard back", |s, cx| {
+        s.find(cx, "file-guard").is_some()
+    });
+    assert!(shell.quit(cx), "seen, a second quit goes through");
 }

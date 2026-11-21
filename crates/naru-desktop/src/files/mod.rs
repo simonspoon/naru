@@ -221,8 +221,6 @@ impl ProjectFiles {
 /// What `Main` holds for the Files tab.
 #[derive(Default)]
 pub struct Files {
-    /// A quit the guard let through (task 2967): the app is on its way out.
-    quitting: bool,
     projects: HashMap<i64, ProjectFiles>,
     /// The tree's width; `None` until read from the layout.
     width: Option<f32>,

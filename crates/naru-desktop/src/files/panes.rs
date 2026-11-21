@@ -91,7 +91,8 @@ pub(super) enum Action {
 pub(super) struct Guard {
     pub(super) path: String,
     pub(super) action: Action,
-    pub(super) discarded: Vec<String>,
+    /// The drafts already given up, as (project id, path).
+    pub(super) discarded: Vec<(i64, String)>,
 }
 
 /// A tab being dragged.
@@ -318,7 +319,7 @@ impl Main {
         &mut self,
         project: i64,
         action: Action,
-        discarded: Vec<String>,
+        discarded: Vec<(i64, String)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -333,7 +334,7 @@ impl Main {
         };
         let asks = |p: &ProjectFiles, lost: &[String]| {
             lost.iter()
-                .find(|path| p.is_dirty(path) && !discarded.contains(path))
+                .find(|path| p.is_dirty(path) && !discarded.contains(&(project, (*path).clone())))
                 .cloned()
         };
         let lost_by = |p: &ProjectFiles, next: &TabsState| -> Vec<String> {
@@ -361,7 +362,7 @@ impl Main {
                 let (kept, closable): (Vec<String>, Vec<String>) =
                     paths.iter().cloned().partition(|t| {
                         p.is_dirty(t)
-                            && !discarded.contains(t)
+                            && !discarded.contains(&(project, t.clone()))
                             && !other.is_some_and(|o| o.tabs.contains(t))
                     });
                 let next = tabs::close_tabs(&p.tabs, *side, &closable);
@@ -388,7 +389,7 @@ impl Main {
         project: i64,
         path: String,
         action: Action,
-        discarded: Vec<String>,
+        discarded: Vec<(i64, String)>,
         cx: &mut Context<Self>,
     ) {
         if let Some(p) = self.files.projects.get_mut(&project) {

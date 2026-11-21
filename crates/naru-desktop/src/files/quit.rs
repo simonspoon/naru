@@ -4,7 +4,9 @@
 //! refused, the app goes to the first such project's Files tab and raises its
 //! guard (`panes::Action::Quit`: "discard and quit" / "keep editing"). The
 //! guard asks about each dirty file in turn; a second quit while the guard is
-//! up quits at once, dropping every draft.
+//! up (on screen) quits at once, dropping every draft. Best effort: only Cmd-Q
+//! and the close button are guarded; the Dock's Quit, logout, a signal and a
+//! crash bypass it.
 
 use super::panes::Action;
 use super::{ProjectFiles, TAB};
@@ -19,7 +21,7 @@ actions!(naru_desktop_files, [QuitApp]);
 /// it go whatever is dirty.
 pub fn quit_ask(
     dirty: &[(i64, String)],
-    discarded: &[String],
+    discarded: &[(i64, String)],
     armed: bool,
 ) -> Option<(i64, String)> {
     if armed {
@@ -27,7 +29,7 @@ pub fn quit_ask(
     }
     let mut left: Vec<&(i64, String)> = dirty
         .iter()
-        .filter(|(_, path)| !discarded.contains(path))
+        .filter(|entry| !discarded.contains(entry))
         .collect();
     left.sort();
     left.first()
@@ -51,31 +53,26 @@ impl Main {
     /// `true`.
     pub fn quit_gate(
         &mut self,
-        discarded: Vec<String>,
+        discarded: Vec<(i64, String)>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let armed = self.files.projects.values().any(|p| {
-            p.guard
-                .as_ref()
-                .is_some_and(|g| matches!(g.action, Action::Quit))
-        });
+        // Armed only by a guard that is in view: the one on the Files tab now
+        // showing (one left behind on another tab or project asks again).
+        let screen = self.screen();
+        let armed = crate::route::project_id(&screen)
+            .filter(|_| crate::route::project_tab(&screen) == Some(TAB))
+            .and_then(|id| self.files.projects.get(&id))
+            .and_then(|p| p.guard.as_ref())
+            .is_some_and(|g| matches!(g.action, Action::Quit));
         match quit_ask(&self.dirty_files(), &discarded, armed) {
-            None => {
-                self.files.quitting = true;
-                true
-            }
+            None => true,
             Some((project, path)) => {
                 self.raise_guard(project, path, Action::Quit, discarded, cx);
                 self.open(crate::route::project_tab_route(project, TAB), window, cx);
                 false
             }
         }
-    }
-
-    /// Whether the app is on its way out (a quit the guard let through).
-    pub fn files_quitting(&self) -> bool {
-        self.files.quitting
     }
 }
 
@@ -148,10 +145,22 @@ mod tests {
     #[test]
     fn a_discarded_draft_is_not_asked_again() {
         let dirty = d(&[(1, "a.txt"), (1, "b.txt")]);
-        let gone = vec!["a.txt".to_string()];
+        let gone = d(&[(1, "a.txt")]);
         assert_eq!(quit_ask(&dirty, &gone, false), Some((1, "b.txt".into())));
-        let all = vec!["a.txt".to_string(), "b.txt".to_string()];
+        let all = d(&[(1, "a.txt"), (1, "b.txt")]);
         assert_eq!(quit_ask(&dirty, &all, false), None);
+    }
+
+    #[test]
+    fn a_discard_in_one_project_does_not_skip_the_same_path_in_another() {
+        let dirty = d(&[(1, "README.md"), (2, "README.md")]);
+        let gone = d(&[(1, "README.md")]);
+        assert_eq!(
+            quit_ask(&dirty, &gone, false),
+            Some((2, "README.md".into()))
+        );
+        let both = d(&[(1, "README.md"), (2, "README.md")]);
+        assert_eq!(quit_ask(&dirty, &both, false), None);
     }
 
     #[test]

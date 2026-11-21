@@ -499,7 +499,7 @@ impl Main {
             return;
         };
         if discard {
-            guard.discarded.push(guard.path.clone());
+            guard.discarded.push((project, guard.path.clone()));
             self.run_action(project, guard.action, guard.discarded, window, cx);
         }
         cx.notify();
