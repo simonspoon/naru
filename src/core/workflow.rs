@@ -2721,6 +2721,27 @@ fn build_kb_builtins(store: &mut Store) -> Result<(Vec<WorkflowView>, Vec<String
     Ok((created, skipped))
 }
 
+/// The file a workflow is exported to: its name lower-cased, every run of
+/// non-alphanumerics folded to one `-`, then `.naru-workflow.json`
+/// (`workflow` when nothing is left of the name).
+pub fn export_file_name(name: &str) -> String {
+    let slug = name
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect::<String>()
+        .split('-')
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    let slug = if slug.is_empty() {
+        "workflow".into()
+    } else {
+        slug
+    };
+    format!("{slug}.naru-workflow.json")
+}
+
 /// A snapshot as text lines, the one thing a revision diff compares (the web
 /// page's `workflowHistory.ts` builds the same lines). Nodes and edges are
 /// named by kind and title, never by id, so a restore that renumbers nodes
@@ -6171,6 +6192,16 @@ mod tests {
             s.create_workflow_edge(wf, p, *t, Some(l.clone())).unwrap();
         }
         p
+    }
+
+    #[test]
+    fn an_export_file_name_is_a_slug_of_the_workflow_name() {
+        assert_eq!(
+            export_file_name("Nightly  Backup: v2!"),
+            "nightly-backup-v2.naru-workflow.json"
+        );
+        assert_eq!(export_file_name("---"), "workflow.naru-workflow.json");
+        assert_eq!(export_file_name(""), "workflow.naru-workflow.json");
     }
 
     #[test]

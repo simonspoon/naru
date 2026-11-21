@@ -2,7 +2,7 @@
 //! `frontend/src/WorkflowCanvas.tsx` that fills [`crate::workflows::canvas_slot`].
 //!
 //! The rules (what a card shows, where each handle sits, whether a wire may
-//! exist and as which edge, the generic inspector's fields, the auto layout)
+//! exist and as which edge, the inspector's typed fields, the auto layout)
 //! are `wf_model`'s; this file draws them and turns mouse input into `Store`
 //! calls, each on the data thread, the call the API handler makes:
 //! `create_workflow_node` (a palette click), `update_workflow_node` (a card
@@ -26,8 +26,8 @@
 
 use crate::library::{act, group};
 use crate::panels::tagged;
-use crate::prefs::{button, error_label, label, line_input, muted, switch, textarea};
-use crate::wf_model as m;
+use crate::prefs::{TEXT_HINT, button, error_label, label, line_input, muted, switch, textarea};
+use crate::wf_model::{self as m, Control, Source};
 use crate::{Main, layout::Layout};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -44,7 +44,7 @@ use naru::core::{
 };
 use serde_json::{Value, json};
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 pub const MIN_ZOOM: f32 = 0.3;
@@ -166,28 +166,38 @@ enum Drag {
     },
 }
 
-/// How an inspector field is edited.
+/// The entry box of a text field. The other controls (choices, switches,
+/// pickers, check boxes) have no state of their own: they live in the
+/// inspector's working config.
+#[derive(Clone)]
 enum Ctl {
     Line(Entity<InputState>),
     Area(Entity<TextareaState>),
-    /// A key with a fixed list of values: the chosen one.
-    Pick(String),
-    Flag(bool),
 }
 
+/// One text field: a spec's (`generic` is `None`; `id` is the spec's) or a
+/// generic row's for a key no spec names (`id` is the key).
 struct FieldRow {
-    key: String,
-    kind: m::FieldKind,
+    id: String,
+    generic: Option<(String, m::FieldKind)>,
     ctl: Ctl,
 }
 
 /// The inspector's draft of the selected node.
 struct Inspector {
     node: i64,
+    kind: WorkflowNodeKind,
     title: Entity<InputState>,
+    /// The config the non-text controls edit.
+    cfg: Value,
+    /// The generic rows (keys no spec of the kind names), in key order.
+    generic: Vec<m::Field>,
     rows: Vec<FieldRow>,
     /// What the node held when the draft was built or last saved.
     base: (String, Value),
+    /// The config the untouched draft builds to (what a save of no edits
+    /// would send); an edit is a draft that differs from it.
+    clean: Value,
     /// A refused Save.
     error: Option<String>,
     saving: bool,
@@ -200,6 +210,10 @@ pub struct Canvas {
     zoom: f32,
     selection: Option<Selection>,
     inspector: Option<Inspector>,
+    /// What the pickers offer, read when an inspector is built.
+    refs: m::Refs,
+    /// A failed read of the pickers' lists.
+    refs_error: Option<String>,
     error: Option<String>,
     drag: Option<Drag>,
     /// A dropped card's position until the reload that confirms it.
@@ -217,6 +231,8 @@ impl Default for Canvas {
             zoom: 1.,
             selection: None,
             inspector: None,
+            refs: m::Refs::default(),
+            refs_error: None,
             error: None,
             drag: None,
             moved: HashMap::new(),
@@ -376,6 +392,7 @@ impl Main {
                         if let Some(c) = self.canvas_mut() {
                             c.inspector = Some(ins);
                         }
+                        self.load_refs(window, cx);
                     }
                 }
             },
@@ -397,56 +414,75 @@ impl Main {
     ) -> Inspector {
         let title = cx.new(|cx| InputState::new(window, cx).default_value(node.title.clone()));
         let mut subs = vec![cx.subscribe(&title, |_, _, _: &InputEvent, cx| cx.notify())];
-        let mut rows = Vec::new();
-        for f in m::config_fields(&node.config) {
-            // A parallel's outputs and a join's inputs have their own add /
-            // remove rows, not a JSON box.
-            if (node.kind == WorkflowNodeKind::Parallel && f.key == "outputs")
-                || (node.kind == WorkflowNodeKind::Join && f.key == "inputs")
-            {
-                continue;
+        let mut rows: Vec<FieldRow> = Vec::new();
+        let mut entry = |text: String, area: bool, window: &mut Window, cx: &mut Context<Self>| {
+            if area {
+                let a = cx.new(|cx| {
+                    TextareaState::new(window, cx)
+                        .auto_grow(2, 8)
+                        .default_value(text)
+                });
+                subs.push(cx.subscribe(&a, |_, _, _: &InputEvent, cx| cx.notify()));
+                Ctl::Area(a)
+            } else {
+                let i = cx.new(|cx| InputState::new(window, cx).default_value(text));
+                subs.push(cx.subscribe(&i, |_, _, _: &InputEvent, cx| cx.notify()));
+                Ctl::Line(i)
             }
-            let ctl = match f.kind {
-                m::FieldKind::Bool => Ctl::Flag(f.flag),
-                m::FieldKind::Text if m::choices(node.kind, &f.key).is_some() => Ctl::Pick(f.text),
-                m::FieldKind::Json => {
-                    let t = f.text.clone();
-                    let a = cx.new(|cx| {
-                        TextareaState::new(window, cx)
-                            .auto_grow(2, 8)
-                            .default_value(t)
-                    });
-                    subs.push(cx.subscribe(&a, |_, _, _: &InputEvent, cx| cx.notify()));
-                    Ctl::Area(a)
-                }
-                m::FieldKind::Text if f.text.contains('\n') || f.text.chars().count() > 60 => {
-                    let t = f.text.clone();
-                    let a = cx.new(|cx| {
-                        TextareaState::new(window, cx)
-                            .auto_grow(2, 8)
-                            .default_value(t)
-                    });
-                    subs.push(cx.subscribe(&a, |_, _, _: &InputEvent, cx| cx.notify()));
-                    Ctl::Area(a)
-                }
-                _ => {
-                    let t = f.text.clone();
-                    let i = cx.new(|cx| InputState::new(window, cx).default_value(t));
-                    subs.push(cx.subscribe(&i, |_, _, _: &InputEvent, cx| cx.notify()));
-                    Ctl::Line(i)
-                }
-            };
-            rows.push(FieldRow {
-                key: f.key,
-                kind: f.kind,
-                ctl,
-            });
+        };
+        // One entry box per text field id (a field may be declared twice with
+        // another hint for another condition).
+        for spec in m::inspector_fields(node.kind) {
+            if m::is_text(spec.control) && !rows.iter().any(|r| r.id == spec.id) {
+                let ctl = entry(
+                    m::spec_text(spec, &node.config),
+                    m::is_area(spec.control),
+                    window,
+                    cx,
+                );
+                rows.push(FieldRow {
+                    id: spec.id.to_string(),
+                    generic: None,
+                    ctl,
+                });
+            }
         }
+        let generic = m::generic_fields(node.kind, &node.config);
+        for f in &generic {
+            let wants_entry = match f.kind {
+                m::FieldKind::Bool => false,
+                m::FieldKind::Text => m::choices(node.kind, &f.key).is_none(),
+                _ => true,
+            };
+            if wants_entry {
+                let area = f.kind == m::FieldKind::Json
+                    || f.text.contains('\n')
+                    || f.text.chars().count() > 60;
+                let ctl = entry(f.text.clone(), area, window, cx);
+                rows.push(FieldRow {
+                    id: f.key.clone(),
+                    generic: Some((f.key.clone(), f.kind)),
+                    ctl,
+                });
+            }
+        }
+        let texts = m::initial_texts(node.kind, &node.config);
+        let typed: Vec<(String, m::FieldKind, String)> = generic
+            .iter()
+            .filter(|f| rows.iter().any(|r| r.generic.is_some() && r.id == f.key))
+            .map(|f| (f.key.clone(), f.kind, f.text.clone()))
+            .collect();
+        let clean = m::build_config(node.kind, &node.config, &texts, &typed)
+            .unwrap_or_else(|_| node.config.clone());
         Inspector {
             node: node.id,
+            kind: node.kind,
             title,
+            cfg: node.config.clone(),
+            generic,
             rows,
             base: (node.title.clone(), node.config.clone()),
+            clean,
             error: None,
             saving: false,
             _subs: subs,
@@ -454,25 +490,31 @@ impl Main {
     }
 
     /// The inspector's draft as a title and a whole config, or the first
-    /// error (`<key> must be a number`, a bad JSON box, an empty title).
+    /// error (a field that does not fit, a required one left blank, an empty
+    /// title).
     fn inspector_draft(&self, cx: &App) -> Option<Result<(i64, String, Value), String>> {
         let b = self.workflows.builder.as_ref()?;
         let ins = b.canvas.inspector.as_ref()?;
-        let node = b.view()?.nodes.iter().find(|n| n.id == ins.node)?;
+        b.view()?.nodes.iter().find(|n| n.id == ins.node)?;
         let title = ins.title.read(cx).value().to_string();
-        let mut config = node.config.clone();
+        let text_of = |ctl: &Ctl| match ctl {
+            Ctl::Line(i) => i.read(cx).value().to_string(),
+            Ctl::Area(a) => a.read(cx).value().to_string(),
+        };
+        let mut texts = HashMap::new();
+        let mut generic = Vec::new();
         for row in &ins.rows {
-            let applied = match &row.ctl {
-                Ctl::Flag(f) => Ok(m::apply_bool(&config, &row.key, *f)),
-                Ctl::Pick(t) => m::apply_text(&config, &row.key, row.kind, t),
-                Ctl::Line(i) => m::apply_text(&config, &row.key, row.kind, &i.read(cx).value()),
-                Ctl::Area(a) => m::apply_text(&config, &row.key, row.kind, &a.read(cx).value()),
-            };
-            match applied {
-                Ok(c) => config = c,
-                Err(e) => return Some(Err(e)),
+            match &row.generic {
+                None => {
+                    texts.insert(row.id.clone(), text_of(&row.ctl));
+                }
+                Some((key, kind)) => generic.push((key.clone(), *kind, text_of(&row.ctl))),
             }
         }
+        let config = match m::build_config(ins.kind, &ins.cfg, &texts, &generic) {
+            Ok(c) => c,
+            Err(e) => return Some(Err(e)),
+        };
         if title.trim().is_empty() {
             return Some(Err("a node needs a title".to_string()));
         }
@@ -486,6 +528,12 @@ impl Main {
         Some(ins.title.read(cx).value().to_string())
     }
 
+    /// The first thing wrong with the inspector's draft (what
+    /// `wf-inspector-draft-error` shows), if anything.
+    pub fn inspector_draft_error(&self, cx: &App) -> Option<String> {
+        self.inspector_draft(cx)?.err()
+    }
+
     fn inspector_dirty(&self, cx: &App) -> bool {
         let Some(b) = self.workflows.builder.as_ref() else {
             return false;
@@ -494,7 +542,7 @@ impl Main {
             return false;
         };
         match self.inspector_draft(cx) {
-            Some(Ok((_, t, c))) => (t, c) != ins.base,
+            Some(Ok((_, t, c))) => (t, c) != (ins.base.0.clone(), ins.clean.clone()),
             // A draft with an error is an edit in progress.
             Some(Err(_)) => true,
             None => false,
@@ -638,7 +686,10 @@ impl Main {
                 {
                     i.saving = false;
                     match done {
-                        Ok(_) => i.base = (t, c),
+                        Ok(_) => {
+                            i.clean = c.clone();
+                            i.base = (t, c);
+                        }
                         Err(e) => i.error = Some(e),
                     }
                 }
@@ -1671,24 +1722,43 @@ fn inspector(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyEleme
     let theme = cx.theme();
     let (border, muted_color) = (theme.border, theme.muted_foreground);
     let read_only = b.read_only();
-    let shell = |body: AnyElement| {
+    // The fields scroll; the error line and Save / delete stay below them.
+    let shell = |body: AnyElement, footer: Option<AnyElement>| {
         div()
-            .id("wf-inspector-scroll")
             .w(px(INSPECTOR_W))
             .h(px(STAGE_H))
             .flex_none()
-            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(border)
             .child(
-                group("wf-inspector", "Inspector")
+                div()
+                    .id("wf-inspector-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(
+                        group("wf-inspector", "Inspector")
+                            .p_2()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(body),
+                    ),
+            )
+            .children(footer.map(|f| {
+                div()
+                    .flex_none()
                     .p_2()
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .rounded(theme.radius)
-                    .border_1()
+                    .border_t_1()
                     .border_color(border)
-                    .child(body),
-            )
+                    .child(f)
+            }))
             .into_any_element()
     };
     match c.selection? {
@@ -1733,6 +1803,7 @@ fn inspector(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyEleme
                         }))
                     }))
                     .into_any_element(),
+                None,
             ))
         }
         Selection::Node(id) => {
@@ -1745,39 +1816,78 @@ fn inspector(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyEleme
             };
             let dirty = state.inspector_dirty(cx);
             let savable = !read_only && dirty && draft_error.is_none() && !ins.saving;
-            let rows = ins.rows.iter().map(|row| {
-                let fid = format!("wf-inspector-field-{}", row.key);
-                let control: AnyElement = match &row.ctl {
-                    Ctl::Line(i) => line_input(&fid, &row.key, i).into_any_element(),
-                    Ctl::Area(a) => textarea(&fid, &row.key, a).into_any_element(),
-                    Ctl::Flag(on) => {
-                        let key = row.key.clone();
-                        switch(&fid, &row.key, *on, cx)
-                            .on_click(act(main, move |m, _, cx| {
-                                m.flip_field(&key, cx);
+            let tag = ins.kind;
+            let types = &view.workflow.types;
+            let refs = &c.refs;
+            let specs = m::visible_fields(tag, &ins.cfg);
+            // The hint of the first visible declaration of an id.
+            let rows = specs.iter().enumerate().filter_map(|(at, spec)| {
+                if specs[..at].iter().any(|p| p.id == spec.id) {
+                    return None;
+                }
+                Some(field_row(
+                    main,
+                    spec,
+                    &ins.cfg,
+                    &ins.rows,
+                    refs,
+                    types,
+                    node.workflow_id,
+                    read_only,
+                    cx,
+                ))
+            });
+            let generic_rows = ins.generic.iter().map(|g| {
+                let fid = format!("wf-inspector-field-{}", g.key);
+                let control: AnyElement = match g.kind {
+                    m::FieldKind::Bool => {
+                        let key = g.key.clone();
+                        let on = m::config_at(&ins.cfg, &g.key)
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        switch(&fid, &g.key, on, cx)
+                            .on_click(act(main, move |m, window, cx| {
+                                m.edit_cfg(window, cx, |c| m::apply_flag(c, &key, !on))
                             }))
                             .into_any_element()
                     }
-                    Ctl::Pick(chosen) => group(&fid, &row.key)
-                        .flex()
-                        .flex_wrap()
-                        .gap_1()
-                        .children(m::choices(node.kind, &row.key).unwrap_or(&[]).iter().map(
-                            |&opt| {
-                                let key = row.key.clone();
+                    m::FieldKind::Text if m::choices(tag, &g.key).is_some() => {
+                        let chosen = m::config_at(&ins.cfg, &g.key)
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        group(&fid, &g.key)
+                            .flex()
+                            .flex_wrap()
+                            .gap_1()
+                            .children(m::choices(tag, &g.key).unwrap_or(&[]).iter().map(|&opt| {
+                                let key = g.key.clone();
                                 button(format!("{fid}-{opt}"), opt, chosen == opt, !read_only, cx)
-                                    .on_click(act(main, move |m, _, cx| {
-                                        m.pick_field(&key, opt, cx)
+                                    .on_click(act(main, move |m, window, cx| {
+                                        m.edit_cfg(window, cx, |c| m::apply_choice(c, &key, opt))
                                     }))
-                            },
-                        ))
-                        .into_any_element(),
+                            }))
+                            .into_any_element()
+                    }
+                    _ => match ins
+                        .rows
+                        .iter()
+                        .find(|r| r.generic.is_some() && r.id == g.key)
+                    {
+                        Some(FieldRow {
+                            ctl: Ctl::Line(i), ..
+                        }) => line_input(&fid, &g.key, i).into_any_element(),
+                        Some(FieldRow {
+                            ctl: Ctl::Area(a), ..
+                        }) => textarea(&fid, &g.key, a).into_any_element(),
+                        None => div().into_any_element(),
+                    },
                 };
                 div()
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(label(&format!("{fid}-name"), row.key.clone()).text_color(muted_color))
+                    .child(label(&format!("{fid}-name"), g.key.clone()).text_color(muted_color))
                     .child(control)
             });
             // Parallel outputs / join inputs: labels with add and remove.
@@ -1888,83 +1998,405 @@ fn inspector(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyEleme
                             .text_color(muted_color),
                     )
                     .child(line_input("wf-inspector-title", "Title", &ins.title))
+                    .children(
+                        c.refs_error
+                            .clone()
+                            .map(|e| error_label("wf-inspector-refs-error", e, cx)),
+                    )
                     .children(rows)
+                    .children(generic_rows)
                     .children(labels_block)
                     .children(wired_block)
-                    .children(
-                        draft_error
-                            .clone()
-                            .map(|e| error_label("wf-inspector-draft-error", e, cx)),
-                    )
-                    .children(
-                        ins.error
-                            .clone()
-                            .map(|e| error_label("wf-inspector-error", e, cx)),
-                    )
-                    .children((!read_only).then(|| {
-                        div()
-                            .flex()
-                            .gap_1()
-                            .child(
-                                button("wf-inspector-save".to_string(), "Save", false, savable, cx)
+                    .into_any_element(),
+                Some(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .children(
+                            draft_error
+                                .clone()
+                                .map(|e| error_label("wf-inspector-draft-error", e, cx)),
+                        )
+                        .children(
+                            ins.error
+                                .clone()
+                                .map(|e| error_label("wf-inspector-error", e, cx)),
+                        )
+                        .children((!read_only).then(|| {
+                            div()
+                                .flex()
+                                .gap_1()
+                                .child(
+                                    button(
+                                        "wf-inspector-save".to_string(),
+                                        "Save",
+                                        false,
+                                        savable,
+                                        cx,
+                                    )
                                     .on_click(act(main, |m, window, cx| {
                                         m.save_inspector(window, cx)
                                     })),
-                            )
-                            .child(
-                                button(
-                                    "wf-inspector-delete".to_string(),
-                                    "delete node",
-                                    false,
-                                    true,
-                                    cx,
                                 )
-                                .on_click(act(main, move |m, window, cx| {
-                                    m.delete_node(id, window, cx)
-                                })),
-                            )
-                    }))
-                    .into_any_element(),
+                                .child(
+                                    button(
+                                        "wf-inspector-delete".to_string(),
+                                        "delete node",
+                                        false,
+                                        true,
+                                        cx,
+                                    )
+                                    .on_click(act(main, move |m, window, cx| {
+                                        m.delete_node(id, window, cx)
+                                    })),
+                                )
+                        }))
+                        .into_any_element(),
+                ),
             ))
         }
     }
 }
 
+/// What a button row does with the value pressed.
+type Pick = Rc<dyn Fn(&mut Main, &mut Window, &mut Context<Main>, &str)>;
+
+/// One typed field: its name, its control and its hint.
+#[allow(clippy::too_many_arguments)]
+fn field_row(
+    main: &WeakEntity<Main>,
+    spec: &'static m::FieldSpec,
+    cfg: &Value,
+    rows: &[FieldRow],
+    refs: &m::Refs,
+    types: &[naru::core::WorkflowType],
+    workflow: i64,
+    read_only: bool,
+    cx: &App,
+) -> AnyElement {
+    let muted_color = cx.theme().muted_foreground;
+    let fid = format!("wf-inspector-field-{}", spec.id);
+    let wrap = group(&format!("wf-inspector-field-{}-row", spec.id), spec.label)
+        .flex()
+        .flex_col()
+        .gap_1();
+    let hint = |text: String| {
+        label(&format!("wf-inspector-field-{}-hint", spec.id), text)
+            .text_color(muted_color)
+            .text_size(TEXT_HINT)
+    };
+    let name = |wrap: gpui::Stateful<gpui::Div>| {
+        if spec.label.is_empty() {
+            wrap
+        } else {
+            wrap.child(
+                label(&format!("{fid}-name"), spec.label.to_string()).text_color(muted_color),
+            )
+        }
+    };
+    // A button row: `(value, text)` pairs, the chosen one marked.
+    let buttons = |options: Vec<(String, String)>, chosen: &str, on_pick: Pick| {
+        group(&fid, spec.label)
+            .flex()
+            .flex_wrap()
+            .gap_1()
+            .children(options.into_iter().map(|(value, text)| {
+                let suffix = if value.is_empty() {
+                    "none"
+                } else {
+                    value.as_str()
+                };
+                let pick = on_pick.clone();
+                let main = main.clone();
+                let v = value.clone();
+                button(
+                    format!("{fid}-{suffix}"),
+                    &text,
+                    chosen == value,
+                    !read_only,
+                    cx,
+                )
+                .on_click(move |_, window, cx| {
+                    let (pick, v) = (pick.clone(), v.clone());
+                    main.update(cx, |m, cx| pick(m, window, cx, &v)).ok();
+                })
+            }))
+            .into_any_element()
+    };
+    let key = spec.key;
+    if spec.control == Control::Note {
+        return wrap
+            .child(label(
+                &format!("wf-inspector-field-{}-hint", spec.id),
+                note_plain(&m::note_text(spec, workflow, cfg)),
+            ))
+            .text_color(muted_color)
+            .text_size(TEXT_HINT)
+            .into_any_element();
+    }
+    let control: AnyElement = match spec.control {
+        c if m::is_text(c) => match rows.iter().find(|r| r.generic.is_none() && r.id == spec.id) {
+            Some(FieldRow {
+                ctl: Ctl::Line(i), ..
+            }) => line_input(&fid, spec.label, i).into_any_element(),
+            Some(FieldRow {
+                ctl: Ctl::Area(a), ..
+            }) => textarea(&fid, spec.label, a).into_any_element(),
+            None => div().into_any_element(),
+        },
+        Control::Toggle { .. } => {
+            let on = m::flag_value(spec, cfg);
+            switch(&fid, spec.label, on, cx)
+                .on_click(act(main, move |m, window, cx| {
+                    m.edit_cfg(window, cx, |c| m::apply_flag(c, key, !on))
+                }))
+                .into_any_element()
+        }
+        Control::Choice(list) => {
+            let cur = m::choice_value(spec, cfg);
+            let mut options: Vec<(String, String)> = list
+                .iter()
+                .map(|o| {
+                    (
+                        o.to_string(),
+                        if o.is_empty() {
+                            "—".into()
+                        } else {
+                            o.to_string()
+                        },
+                    )
+                })
+                .collect();
+            if !cur.is_empty() && !list.contains(&cur.as_str()) {
+                options.push((cur.clone(), cur.clone()));
+            }
+            buttons(
+                options,
+                &cur,
+                Rc::new(move |m, window, cx, v| {
+                    m.edit_cfg(window, cx, |c| m::apply_choice(c, key, v))
+                }),
+            )
+        }
+        Control::Derived(d) => {
+            let cur = m::derived_read(d, cfg);
+            let options = m::derived_options(d)
+                .into_iter()
+                .map(|o| (o.to_string(), m::derived_label(d, o)))
+                .collect();
+            buttons(
+                options,
+                &cur,
+                Rc::new(move |m, window, cx, v| {
+                    m.edit_cfg(window, cx, |c| m::derived_write(d, c, v))
+                }),
+            )
+        }
+        Control::Picker(source) => {
+            let cur = m::choice_value(spec, cfg);
+            let list = m::picker_options(source, refs, types);
+            let mut options: Vec<(String, String)> =
+                list.iter().map(|o| (o.clone(), o.clone())).collect();
+            if !cur.is_empty() && cur != "unset" && !list.contains(&cur) {
+                options.push((cur.clone(), format!("{cur} (missing)")));
+            }
+            if options.is_empty() {
+                muted("none available", cx).into_any_element()
+            } else {
+                let script = source == Source::Script;
+                buttons(
+                    options,
+                    &cur,
+                    Rc::new(move |m, window, cx, v| {
+                        if script {
+                            m.pick_script(v, window, cx)
+                        } else {
+                            m.edit_cfg(window, cx, |c| m::apply_choice(c, key, v))
+                        }
+                    }),
+                )
+            }
+        }
+        Control::Checks(vocab) => {
+            let ticked = m::checked(cfg, key);
+            group(&fid, spec.label)
+                .flex()
+                .flex_col()
+                .gap_1()
+                .children(vocab.iter().map(|&opt| {
+                    let on = ticked.iter().any(|t| t == opt);
+                    switch(&format!("{fid}-{opt}"), opt, on, cx).on_click(act(
+                        main,
+                        move |m, window, cx| {
+                            m.edit_cfg(window, cx, |c| m::toggle_check(c, key, opt))
+                        },
+                    ))
+                }))
+                .into_any_element()
+        }
+        _ => div().into_any_element(),
+    };
+    let hint_text = spec.hint.replace('`', "");
+    let toggle = matches!(spec.control, Control::Toggle { .. });
+    let mut out = if toggle { wrap } else { name(wrap) }.child(control);
+    if !hint_text.is_empty() {
+        out = out.child(hint(hint_text));
+    }
+    out.into_any_element()
+}
+
+/// A note's text without its code-span backticks.
+fn note_plain(text: &str) -> String {
+    text.replace('`', "")
+}
+
 impl Main {
-    fn inspector_row(&mut self, key: &str) -> Option<&mut FieldRow> {
-        self.canvas_mut()?
+    /// Applies `edit` to the inspector's working config (a choice, switch,
+    /// picker or check box was clicked) and refills the text boxes whose key
+    /// it changed. A built-in is read-only.
+    fn edit_cfg(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&Value) -> Value,
+    ) {
+        if self.canvas_read_only() {
+            return;
+        }
+        let Some(ins) = self.canvas_mut().and_then(|c| c.inspector.as_mut()) else {
+            return;
+        };
+        let new = edit(&ins.cfg);
+        if new == ins.cfg {
+            return;
+        }
+        let old = std::mem::replace(&mut ins.cfg, new.clone());
+        let mut refill: Vec<(Ctl, String)> = Vec::new();
+        for spec in m::inspector_fields(ins.kind) {
+            if m::is_text(spec.control)
+                && m::config_at(&old, spec.key) != m::config_at(&new, spec.key)
+                && let Some(row) = ins
+                    .rows
+                    .iter()
+                    .find(|r| r.generic.is_none() && r.id == spec.id)
+            {
+                refill.push((row.ctl.clone(), m::spec_text(spec, &new)));
+            }
+        }
+        for (ctl, text) in refill {
+            match ctl {
+                Ctl::Line(i) => i.update(cx, |s, cx| s.set_value(text, window, cx)),
+                Ctl::Area(a) => a.update(cx, |s, cx| s.set_value(text, window, cx)),
+            }
+        }
+        cx.notify();
+    }
+
+    /// Picks a script, and adds a `name=` line to the values for each of its
+    /// declared arguments that has none yet (as the web does).
+    fn pick_script(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit_cfg(window, cx, |c| m::apply_choice(c, "script", name));
+        if self.canvas_read_only() {
+            return;
+        }
+        let Some(c) = self.canvas_mut() else {
+            return;
+        };
+        let args: Vec<String> = c
+            .refs
+            .scripts
+            .iter()
+            .find(|s| s.name == name)
+            .map(|s| s.args.clone())
+            .unwrap_or_default();
+        let Some(Ctl::Area(values)) = c
             .inspector
-            .as_mut()?
-            .rows
-            .iter_mut()
-            .find(|r| r.key == key)
-    }
-
-    fn flip_field(&mut self, key: &str, cx: &mut Context<Self>) {
-        if self.canvas_read_only() {
+            .as_ref()
+            .and_then(|i| {
+                i.rows
+                    .iter()
+                    .find(|r| r.generic.is_none() && r.id == "values")
+            })
+            .map(|r| r.ctl.clone())
+        else {
+            return;
+        };
+        let cur = values.read(cx).value().to_string();
+        let have: HashSet<&str> = cur
+            .lines()
+            .map(|l| l.split('=').next().unwrap_or("").trim())
+            .collect();
+        let add: Vec<String> = args
+            .iter()
+            .filter(|a| !have.contains(a.as_str()))
+            .map(|a| format!("{a}="))
+            .collect();
+        if add.is_empty() {
             return;
         }
-        if let Some(FieldRow {
-            ctl: Ctl::Flag(on), ..
-        }) = self.inspector_row(key)
-        {
-            *on = !*on;
+        let mut text = cur.clone();
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
         }
-        cx.notify();
+        text.push_str(&add.join("\n"));
+        values.update(cx, |s, cx| s.set_value(text, window, cx));
     }
 
-    fn pick_field(&mut self, key: &str, value: &str, cx: &mut Context<Self>) {
-        if self.canvas_read_only() {
+    /// Reads what the pickers offer: the scripts, the library's agents and
+    /// the other workflows.
+    fn load_refs(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(wid) = self.workflows.builder.as_ref().map(|b| b.id()) else {
             return;
-        }
-        if let Some(FieldRow {
-            ctl: Ctl::Pick(chosen),
-            ..
-        }) = self.inspector_row(key)
-        {
-            *chosen = value.to_string();
-        }
-        cx.notify();
+        };
+        self.db_call(
+            window,
+            cx,
+            move |store| {
+                let scripts = store
+                    .list_scripts(None)?
+                    .into_iter()
+                    .map(|s| m::RefScript {
+                        name: s.name,
+                        args: s.args.into_iter().map(|a| a.name).collect(),
+                    })
+                    .collect();
+                let agents = naru::core::library::effective_items(store, None)?
+                    .into_iter()
+                    .filter(|i| i.kind == naru::core::LibraryKind::Agent)
+                    .map(|i| i.name)
+                    .collect();
+                let workflows = store
+                    .list_workflows(None)?
+                    .into_iter()
+                    .filter(|w| w.id != wid)
+                    .map(|w| w.name)
+                    .collect();
+                Ok(m::Refs {
+                    scripts,
+                    agents,
+                    workflows,
+                })
+            },
+            move |this, got, _, cx| {
+                // The builder may have moved on to another workflow.
+                if this.workflows.builder.as_ref().map(|b| b.id()) != Some(wid) {
+                    return;
+                }
+                if let Some(c) = this.canvas_mut() {
+                    match got {
+                        Ok(refs) => {
+                            c.refs = refs;
+                            c.refs_error = None;
+                        }
+                        Err(e) => {
+                            c.refs_error = Some(format!("could not read the pickers' lists: {e}"))
+                        }
+                    }
+                    cx.notify();
+                }
+            },
+        );
     }
 }
 

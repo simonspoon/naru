@@ -10,8 +10,11 @@
 //! trip. A node's effective pins are never re-derived here: they are the
 //! `WorkflowNode.pins` core returned, read through [`pins_of`].
 //!
-//! Left out on purpose: the per-kind typed inspector draft (a generic
-//! [`config_fields`] / [`apply_text`] pair replaces it), the palette's
+//! The inspector is typed per kind ([`inspector_fields`], [`build_config`]);
+//! [`config_fields`] / [`apply_text`] stay as the fallback row of a key no
+//! spec names.
+//!
+//! Left out on purpose: the palette's
 //! collapsed-groups storage, the drag MIME, and the Break/Make type-editor
 //! helpers that only the web's type panel uses beyond [`shape_plan`] and
 //! [`type_usages`].
@@ -956,18 +959,2085 @@ pub fn apply_text(config: &Value, key: &str, kind: FieldKind, text: &str) -> Res
     Ok(Value::Object(map))
 }
 
-/// The config with the boolean `key` set.
-pub fn apply_bool(config: &Value, key: &str, flag: bool) -> Value {
-    let mut map = object_of(config);
-    map.insert(key.to_string(), Value::Bool(flag));
-    Value::Object(map)
+// ---------------------------------------------------------------------------
+// The typed inspector: per-kind field specs (WorkflowCanvas.tsx `NodeInspector`,
+// workflowConfig.ts `draftFromConfig` / `buildConfig`)
+// ---------------------------------------------------------------------------
+
+/// Where a [`Control::Picker`] gets its options.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    Script,
+    Agent,
+    /// Every workflow but this one.
+    Workflow,
+    /// `any`, the primitives, lists of them, and the workflow's types (and
+    /// lists of those).
+    BodyType,
+    /// `text` and the workflow's types.
+    ResultType,
 }
 
-/// The config without `key` (an optional field cleared).
-pub fn remove_field(config: &Value, key: &str) -> Value {
-    let mut map = object_of(config);
-    map.remove(key);
-    Value::Object(map)
+/// A button row whose chosen value is computed from the config (and whose
+/// click rewrites several keys), as the web's schedule "repeat", delay "wait"
+/// and prompt "model" selects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Derived {
+    /// `interval` / `cron`.
+    Repeat,
+    /// `duration` / `until`.
+    Wait,
+    /// A model name, or `local` (`local:<name>`).
+    Model,
+}
+
+/// How a field is edited.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Control {
+    /// One line, trimmed; blank removes the key (unless required).
+    Text,
+    /// One line, kept as typed; only an empty box removes the key.
+    Raw,
+    /// One line, kept as typed; blank (only whitespace) removes the key.
+    Loose,
+    /// A text area, kept as typed; only an empty box removes the key.
+    Verbatim,
+    /// A text area, kept as typed; blank (only whitespace) removes the key.
+    Multiline,
+    /// A whole number in `min..=max`; blank removes the key (unless required).
+    Int(i64, i64),
+    /// A number in `min..=max`; blank removes the key.
+    Float(f64, f64),
+    /// A switch. The key is written only when it differs from `default`,
+    /// unless `always`.
+    Toggle {
+        default: bool,
+        always: bool,
+    },
+    /// Buttons; `""` is the "none" button (it removes the key).
+    Choice(&'static [&'static str]),
+    /// Check boxes over a vocabulary (a string array, in vocabulary order).
+    Checks(&'static [&'static str]),
+    /// A string array, one item per line.
+    Lines,
+    /// A string array, split on whitespace.
+    Words,
+    /// An object of strings as `Name: value` lines.
+    Headers,
+    /// An object of strings as `name=value` lines (always written).
+    Values,
+    /// Any JSON value, as text: the fallback for a structure the web edits
+    /// with a widget that is not ported.
+    Json,
+    /// A JSON object, as text.
+    JsonObject,
+    /// Buttons over live data; an unknown current value shows as
+    /// `<x> (missing)`.
+    Picker(Source),
+    Derived(Derived),
+    /// The name after `local:` in a `model`.
+    LocalName,
+    /// A read-only paragraph (the spec's hint; `{workflow}` and `{struct}`
+    /// are filled in).
+    Note,
+}
+
+/// A condition on the config that decides whether a field shows. Reads the
+/// structural config (not unsaved text), so typing never moves a field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cond {
+    /// The key's string (or the default when it has none) is one of these.
+    Is(&'static str, &'static str, &'static [&'static str]),
+    /// ...is none of these.
+    IsNot(&'static str, &'static str, &'static [&'static str]),
+    Has(&'static str),
+    Lacks(&'static str),
+    /// The key's string starts with this.
+    Prefix(&'static str, &'static str),
+}
+
+/// One control of a kind's inspector. A field is addressed by `id` (the AX
+/// id suffix, unique among the visible fields of a kind) and edits the config
+/// at `key` (a dotted path; empty for a field that edits none).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FieldSpec {
+    pub id: &'static str,
+    pub key: &'static str,
+    pub label: &'static str,
+    pub hint: &'static str,
+    pub control: Control,
+    /// All must hold for the field to show; a hidden field's key is dropped
+    /// from the saved config (as the web's `buildConfig` does).
+    pub vis: &'static [Cond],
+    pub required: bool,
+    /// The message for a blank required field or a number that does not fit.
+    pub err: &'static str,
+    /// What a missing key reads as, and what a choice or picker holds when
+    /// the key is absent (a number box shows it as its text).
+    pub def: &'static str,
+    /// A value equal to `def` removes the key.
+    pub omit: bool,
+}
+
+const fn f(
+    id: &'static str,
+    label: &'static str,
+    hint: &'static str,
+    control: Control,
+) -> FieldSpec {
+    FieldSpec {
+        id,
+        key: id,
+        label,
+        hint,
+        control,
+        vis: &[],
+        required: false,
+        err: "",
+        def: "",
+        omit: false,
+    }
+}
+
+impl FieldSpec {
+    const fn key(self, key: &'static str) -> Self {
+        FieldSpec { key, ..self }
+    }
+    const fn when(self, vis: &'static [Cond]) -> Self {
+        FieldSpec { vis, ..self }
+    }
+    const fn req(self, err: &'static str) -> Self {
+        FieldSpec {
+            required: true,
+            err,
+            ..self
+        }
+    }
+    const fn err(self, err: &'static str) -> Self {
+        FieldSpec { err, ..self }
+    }
+    const fn def(self, def: &'static str) -> Self {
+        FieldSpec { def, ..self }
+    }
+    const fn omit(self) -> Self {
+        FieldSpec { omit: true, ..self }
+    }
+}
+
+const TASK_STATUSES: &[&str] = &["", "backlog", "todo", "in_progress", "done", "cancelled"];
+const TASK_PRIORITIES: &[&str] = &["", "low", "medium", "high"];
+const TASK_EVENTS: &[&str] = &["created", "status", "any"];
+const FILE_EVENTS: &[&str] = &["any", "created", "modified", "deleted"];
+const AGENT_MODELS: &[&str] = &["", "haiku", "sonnet", "opus"];
+
+const ERR_EVERY: &str = "every minutes must be a whole number from 1 to 10080";
+const ERR_T3600: &str = "timeout must be a whole number of seconds from 1 to 3600";
+const ERR_CRON_EMPTY: &str =
+    "cron needs 5 fields (minute hour day-of-month month day-of-week), got 0";
+const ERR_UNTIL: &str = "until must be HH:MM or 2026-10-17T14:30:00Z (UTC)";
+
+const V_TIME: &[Cond] = &[Cond::Is("mode", "manual", &["time"])];
+const V_AMBIENT: &[Cond] = &[Cond::Is("mode", "manual", &["ambient"])];
+const V_HOOK: &[Cond] = &[Cond::Is("mode", "manual", &["hook"])];
+const V_EVENT_STATUS: &[Cond] = &[Cond::IsNot("event", "created", &["created"])];
+const V_NO_CRON: &[Cond] = &[Cond::Lacks("cron")];
+const V_CRON: &[Cond] = &[Cond::Has("cron")];
+const V_LOCAL: &[Cond] = &[Cond::Prefix("model", "local:")];
+const V_RESULT_TYPED: &[Cond] = &[Cond::IsNot("result_type", "text", &["text"])];
+const V_OP_SCORE: &[Cond] = &[Cond::Is("op", "contains", &["score_above", "score_below"])];
+const V_OP_REGEX: &[Cond] = &[Cond::Is("op", "contains", &["regex"])];
+const V_OP_PLAIN: &[Cond] = &[Cond::IsNot(
+    "op",
+    "contains",
+    &["score_above", "score_below", "regex"],
+)];
+const V_TARGET_LOG: &[Cond] = &[Cond::Is("target", "log", &["log"])];
+const V_TARGET_TASK: &[Cond] = &[Cond::Is("target", "log", &["task"])];
+const V_TARGET_INBOX: &[Cond] = &[Cond::Is("target", "log", &["inbox"])];
+const V_TARGET_REPLY: &[Cond] = &[Cond::Is("target", "log", &["reply"])];
+const V_TARGET_BOARD: &[Cond] = &[Cond::Is("target", "log", &["board"])];
+const V_VAR_GET: &[Cond] = &[Cond::Is("op", "set", &["get"])];
+const V_VAR_SET: &[Cond] = &[Cond::IsNot("op", "set", &["get"])];
+const V_FILTER: &[Cond] = &[Cond::Is("mode", "map", &["filter"])];
+const V_MAP: &[Cond] = &[Cond::IsNot("mode", "map", &["filter"])];
+const V_UNTIL: &[Cond] = &[Cond::Has("until")];
+const V_NO_UNTIL: &[Cond] = &[Cond::Lacks("until")];
+const V_ACT_CREATE: &[Cond] = &[Cond::Is("action", "create", &["create"])];
+const V_ACT_TASK: &[Cond] = &[Cond::IsNot("action", "create", &["create"])];
+const V_ACT_WRITES: &[Cond] = &[Cond::IsNot("action", "create", &["read"])];
+const V_ACT_UPDATE: &[Cond] = &[Cond::Is("action", "create", &["update"])];
+const V_HTTP_BODY: &[Cond] = &[Cond::Is("method", "GET", &["POST", "PUT", "PATCH"])];
+const V_PHONE: &[Cond] = &[Cond::IsNot("mode", "phone", &["speak"])];
+const V_GIT_COMMIT: &[Cond] = &[Cond::Is("op", "commit", &["commit"])];
+const V_GIT_BRANCH: &[Cond] = &[Cond::Is("op", "commit", &["branch"])];
+const V_GIT_DIFF: &[Cond] = &[Cond::Is("op", "commit", &["diff"])];
+const V_FILE_WRITE: &[Cond] = &[Cond::Is("op", "read", &["write"])];
+const V_MEM_ADD: &[Cond] = &[Cond::Is("op", "add", &["add"])];
+const V_MEM_SEARCH: &[Cond] = &[Cond::Is("op", "add", &["search"])];
+const V_BROWSER: &[Cond] = &[Cond::Is("mode", "test", &["browser"])];
+
+const TRIGGER_FIELDS: &[FieldSpec] = &[
+    f("mode", "mode", "", Control::Choice(TRIGGER_MODES)).def("manual"),
+    f(
+        "every_minutes",
+        "every (minutes)",
+        "1 to 10080; run by serve --watch-workflows",
+        Control::Int(1, 10080),
+    )
+    .when(V_TIME)
+    .req(ERR_EVERY),
+    f(
+        "events",
+        "events",
+        "which ambient-engine events run this workflow",
+        Control::Checks(AMBIENT_EVENTS),
+    )
+    .when(V_AMBIENT)
+    .req("an ambient trigger needs at least one event"),
+    f(
+        "hook",
+        "",
+        "Claude Code hook: put `naru workflow run {workflow} --hook` in its settings.",
+        Control::Note,
+    )
+    .key("")
+    .when(V_HOOK),
+    f(
+        "phrase",
+        "phrase",
+        "what a spoken request says to run it (optional)",
+        Control::Text,
+    ),
+];
+
+const TASK_EVENT_FIELDS: &[FieldSpec] = &[
+    f(
+        "event",
+        "event",
+        "a task being created, changing status, or either",
+        Control::Choice(TASK_EVENTS),
+    )
+    .def("created"),
+    f(
+        "status",
+        "status",
+        "Only fire when the task lands in this status.",
+        Control::Choice(TASK_STATUSES),
+    )
+    .when(V_EVENT_STATUS),
+    f(
+        "project",
+        "project",
+        "id or name; blank = every project",
+        Control::Text,
+    ),
+];
+
+const FILE_WATCH_FIELDS: &[FieldSpec] = &[
+    f(
+        "path",
+        "path",
+        "file or folder; checked on each workflow tick, so a create-and-delete between ticks is missed",
+        Control::Text,
+    )
+    .req("path required"),
+    f(
+        "event",
+        "event",
+        "what counts as a change",
+        Control::Choice(FILE_EVENTS),
+    )
+    .def("any"),
+];
+
+const SCHEDULE_FIELDS: &[FieldSpec] = &[
+    f(
+        "repeat",
+        "repeat",
+        "UTC; run by serve --watch-workflows",
+        Control::Derived(Derived::Repeat),
+    )
+    .key(""),
+    f(
+        "every_minutes",
+        "every (minutes)",
+        "1 to 10080",
+        Control::Int(1, 10080),
+    )
+    .when(V_NO_CRON)
+    .req(ERR_EVERY),
+    f(
+        "cron",
+        "cron",
+        "UTC, 5 fields: minute hour day-of-month month day-of-week",
+        Control::Text,
+    )
+    .when(V_CRON)
+    .req(ERR_CRON_EMPTY),
+];
+
+const PROMPT_FIELDS: &[FieldSpec] = &[
+    f("model", "model", "", Control::Derived(Derived::Model)).def("haiku"),
+    f(
+        "model-name",
+        "local model name",
+        "run with ollama; thinking is ignored",
+        Control::LocalName,
+    )
+    .key("model")
+    .when(V_LOCAL),
+    f(
+        "thinking",
+        "thinking",
+        "",
+        Control::Toggle {
+            default: false,
+            always: true,
+        },
+    ),
+    f(
+        "prompt",
+        "prompt",
+        "the node's input follows it after a blank line",
+        Control::Multiline,
+    )
+    .req("the prompt cannot be empty"),
+    f(
+        "timeout_secs",
+        "timeout (seconds)",
+        "1 to 3600, default 600",
+        Control::Int(1, 3600),
+    )
+    .err(ERR_T3600),
+];
+
+const AGENT_FIELDS: &[FieldSpec] = &[
+    f("agent", "agent", "", Control::Picker(Source::Agent)).req("pick an agent"),
+    f(
+        "prompt",
+        "prompt",
+        "{input} is replaced by the node's input; else it follows after a blank line",
+        Control::Multiline,
+    )
+    .req("the prompt cannot be empty"),
+    f("model", "model", "", Control::Choice(AGENT_MODELS)),
+    f(
+        "timeout_secs",
+        "timeout (seconds)",
+        "1 to 3600, default 600",
+        Control::Int(1, 3600),
+    )
+    .err(ERR_T3600),
+    f(
+        "result_type",
+        "result type",
+        "text, or a type from the Types card; a reply that does not fit fails the node",
+        Control::Picker(Source::ResultType),
+    )
+    .def("text")
+    .omit(),
+    f(
+        "retry",
+        "retry once on an invalid reply",
+        "",
+        Control::Toggle {
+            default: true,
+            always: false,
+        },
+    )
+    .when(V_RESULT_TYPED),
+];
+
+const CLI_FIELDS: &[FieldSpec] = &[
+    f(
+        "command",
+        "command",
+        "bash -c, verbatim; the input is on stdin and $NARU_INPUT",
+        Control::Multiline,
+    )
+    .req("the command cannot be empty"),
+    f(
+        "timeout_secs",
+        "timeout (seconds)",
+        "1 to 86400, default 600",
+        Control::Int(1, 86400),
+    )
+    .err("timeout must be a whole number of seconds from 1 to 86400"),
+];
+
+const SCRIPT_FIELDS: &[FieldSpec] = &[
+    f("script", "script", "", Control::Picker(Source::Script)).req("pick a script"),
+    f(
+        "values",
+        "values",
+        "One name=value per line. A value may contain `{input}`, replaced by this node's input text.",
+        Control::Values,
+    ),
+];
+
+const BRANCH_FIELDS: &[FieldSpec] = &[
+    f("op", "operator", "", Control::Choice(BRANCH_OPS)).def("contains"),
+    f(
+        "value",
+        "value",
+        "a number; compared with the first number in the input",
+        Control::Raw,
+    )
+    .when(V_OP_SCORE),
+    f(
+        "value",
+        "value",
+        "POSIX extended regex (grep -E)",
+        Control::Raw,
+    )
+    .when(V_OP_REGEX)
+    .req("the value cannot be empty"),
+    f("value", "value", "", Control::Raw)
+        .when(V_OP_PLAIN)
+        .req("the value cannot be empty"),
+    f(
+        "wire-hint",
+        "",
+        "Drag the true or false handle to wire each way.",
+        Control::Note,
+    )
+    .key(""),
+];
+
+const DECIDE_FIELDS: &[FieldSpec] = &[
+    f(
+        "question",
+        "question",
+        "may contain {input}, replaced by this node's input text",
+        Control::Multiline,
+    )
+    .req("the question cannot be empty"),
+    f(
+        "options",
+        "options",
+        "one option per line (at least two, distinct)",
+        Control::Lines,
+    )
+    .req("a decide node needs at least two options"),
+    f(
+        "threshold",
+        "threshold",
+        "0 to 1; below it the fallback edge is taken (default 0.5)",
+        Control::Float(0.0, 1.0),
+    )
+    .err("threshold must be a number from 0 to 1"),
+    f(
+        "wire-hint",
+        "",
+        "Drag an option's handle to wire it; the fallback handle is taken on no decision, low confidence or an error. Save the node first after changing its options.",
+        Control::Note,
+    )
+    .key(""),
+];
+
+const SWITCH_FIELDS: &[FieldSpec] = &[
+    f(
+        "op",
+        "match",
+        "how the input is compared with each case",
+        Control::Choice(SWITCH_OPS),
+    )
+    .def("equals"),
+    f(
+        "cases",
+        "cases (first match wins)",
+        "JSON list of {\"match\": …, \"label\": …}; at least two, labels distinct",
+        Control::Json,
+    )
+    .req("a switch node needs at least two cases"),
+    f(
+        "wire-hint",
+        "",
+        "Drag a case's handle to wire it; the default handle is taken when nothing matches (with no default edge, everything downstream is skipped). Save the node first after changing its cases.",
+        Control::Note,
+    )
+    .key(""),
+];
+
+const OUTPUT_FIELDS: &[FieldSpec] = &[
+    f("target", "target", "", Control::Choice(OUTPUT_TARGETS)).def("log"),
+    f("log", "log name", "blank = default", Control::Text).when(V_TARGET_LOG),
+    f(
+        "project",
+        "project",
+        "id or name; the input becomes the task's description",
+        Control::Text,
+    )
+    .when(V_TARGET_TASK)
+    .req("a task target needs a project (id or name)"),
+    f(
+        "task_id",
+        "task id",
+        "an inbox item names the task it came from",
+        Control::Int(1, 9_007_199_254_740_991),
+    )
+    .when(V_TARGET_INBOX)
+    .req("an inbox target needs the task id the item names"),
+    f("kind", "kind", "", Control::Choice(INBOX_KINDS))
+        .def("task-summary")
+        .when(V_TARGET_INBOX),
+    f(
+        "decision",
+        "decision",
+        "answers Claude Code when the workflow runs with --hook",
+        Control::Choice(REPLY_DECISIONS),
+    )
+    .def("block")
+    .when(V_TARGET_REPLY),
+    f(
+        "message",
+        "message",
+        "optional; {input} is the node's input, which is the default",
+        Control::Loose,
+    )
+    .when(V_TARGET_REPLY),
+    f(
+        "title",
+        "title",
+        "pushed onto the live session's whiteboard",
+        Control::Text,
+    )
+    .when(V_TARGET_BOARD),
+];
+
+const PARSE_JSON_FIELDS: &[FieldSpec] = &[f(
+    "type",
+    "output type",
+    "any, string, number, bool, a list, or a type from the Types card; invalid JSON, or JSON that does not fit, fails the node",
+    Control::Picker(Source::BodyType),
+)
+.def("any")
+.omit()];
+
+const WEBHOOK_FIELDS: &[FieldSpec] = &[
+    f(
+        "type",
+        "body type",
+        "any, string, number, bool, a list, or a type from the Types card; a body that does not fit fails the node",
+        Control::Picker(Source::BodyType),
+    )
+    .def("any")
+    .omit(),
+    f(
+        "endpoint",
+        "",
+        "endpoint: POST /api/workflows/{workflow}/webhook with a JSON body; the response is the finished run",
+        Control::Note,
+    )
+    .key(""),
+];
+
+const VARIABLE_FIELDS: &[FieldSpec] = &[
+    f("op", "operation", "", Control::Choice(&["set", "get"])).def("set"),
+    f(
+        "name",
+        "name",
+        "identifier, e.g. count; a get must be wired downstream of its set",
+        Control::Text,
+    )
+    .req("name required"),
+    f(
+        "type",
+        "type",
+        "the type of the stored value",
+        Control::Picker(Source::BodyType),
+    )
+    .def("any")
+    .omit()
+    .when(V_VAR_GET),
+    f(
+        "type",
+        "type",
+        "the input is parsed as JSON and must fit this type",
+        Control::Picker(Source::BodyType),
+    )
+    .def("any")
+    .omit()
+    .when(V_VAR_SET),
+];
+
+const SHAPE_NOTE_BREAK: &[FieldSpec] = &[f(
+    "struct",
+    "",
+    "Splits a {struct}. Its pins come from the type; edit the type in the Types card.",
+    Control::Note,
+)];
+
+const SHAPE_NOTE_MAKE: &[FieldSpec] = &[f(
+    "struct",
+    "",
+    "Builds a {struct}. Its pins come from the type; edit the type in the Types card.",
+    Control::Note,
+)];
+
+const MAPFILTER_FIELDS: &[FieldSpec] = &[
+    f("mode", "mode", "", Control::Choice(&["map", "filter"])).def("map"),
+    f(
+        "expr",
+        "expression",
+        "contains:X · not-contains:X · eq:X · nonempty · regex:RE",
+        Control::Text,
+    )
+    .req("expression required")
+    .when(V_FILTER),
+    f(
+        "expr",
+        "expression",
+        "template; {item} is each element",
+        Control::Text,
+    )
+    .req("expression required")
+    .when(V_MAP),
+];
+
+const FOREACH_FIELDS: &[FieldSpec] = &[
+    f(
+        "body",
+        "body",
+        "bash script, run once per item; the item is $1 (also $NARU_INPUT and stdin)",
+        Control::Multiline,
+    )
+    .req("body required"),
+    f(
+        "timeout_secs",
+        "timeout (s)",
+        "seconds per item; blank = the default",
+        Control::Int(1, 3600),
+    )
+    .err(ERR_T3600),
+];
+
+const DELAY_FIELDS: &[FieldSpec] = &[
+    f("wait", "wait", "", Control::Derived(Derived::Wait)).key(""),
+    f(
+        "until",
+        "until",
+        "HH:MM or 2026-10-17T14:30:00Z, UTC; at most an hour ahead. Passes its input through unchanged.",
+        Control::Text,
+    )
+    .when(V_UNTIL)
+    .req(ERR_UNTIL),
+    f(
+        "seconds",
+        "seconds",
+        "0 to 3600. Passes its input through unchanged.",
+        Control::Int(0, 3600),
+    )
+    .when(V_NO_UNTIL)
+    .req("seconds must be a whole number from 0 to 3600")
+    .def("5"),
+];
+
+const GATE_FIELDS: &[FieldSpec] = &[
+    f(
+        "message",
+        "message",
+        "Shown on the card and in the phone notification.",
+        Control::Text,
+    ),
+    f(
+        "timeout_secs",
+        "timeout (seconds)",
+        "1 to 86400. When it runs out the gate rejects.",
+        Control::Int(1, 86400),
+    )
+    .req("timeout must be a whole number of seconds from 1 to 86400")
+    .def("3600"),
+    f("on-timeout", "", "on timeout: reject", Control::Note).key(""),
+];
+
+const SUBWORKFLOW_FIELDS: &[FieldSpec] = &[f(
+    "workflow",
+    "workflow",
+    "Runs this workflow with the node's input; its last step's output comes out. A loop or a chain over 8 workflows is refused on save.",
+    Control::Picker(Source::Workflow),
+)
+.req("pick a workflow to run")];
+
+const TASK_FIELDS: &[FieldSpec] = &[
+    f(
+        "action",
+        "action",
+        "Create a task, update one, or read one. Its output is the task as JSON.",
+        Control::Choice(&["create", "update", "read"]),
+    )
+    .def("create"),
+    f(
+        "project",
+        "project",
+        "A project id or name. May hold {input}.",
+        Control::Text,
+    )
+    .when(V_ACT_CREATE)
+    .req("a create action needs a project (id or name)"),
+    f(
+        "task",
+        "task id",
+        "A task id. May hold {input}, so an upstream node can pick the task.",
+        Control::Text,
+    )
+    .when(V_ACT_TASK)
+    .req("this action needs a task id"),
+    f(
+        "description",
+        "description",
+        "May hold {input}. A create with none uses the node's input.",
+        Control::Multiline,
+    )
+    .when(V_ACT_WRITES),
+    f(
+        "status",
+        "status",
+        "Blank leaves it alone (create: the default).",
+        Control::Choice(TASK_STATUSES),
+    )
+    .when(V_ACT_WRITES),
+    f("priority", "priority", "", Control::Choice(TASK_PRIORITIES)).when(V_ACT_WRITES),
+    f("result", "result", "May hold {input}.", Control::Multiline).when(V_ACT_UPDATE),
+];
+
+const HTTP_FIELDS: &[FieldSpec] = &[
+    f(
+        "method",
+        "method",
+        "The request method.",
+        Control::Choice(HTTP_METHODS),
+    )
+    .def("GET"),
+    f(
+        "url",
+        "url",
+        "An http:// URL (this build has no TLS). May hold {input}.",
+        Control::Text,
+    )
+    .req("an HTTP node needs a URL"),
+    f(
+        "headers",
+        "headers",
+        "One Name: value per line. Values may hold {input}.",
+        Control::Headers,
+    ),
+    f(
+        "body",
+        "body",
+        "Sent as is. May hold {input}.",
+        Control::Verbatim,
+    )
+    .when(V_HTTP_BODY),
+    f(
+        "timeout_secs",
+        "timeout (s)",
+        "The whole call; the node fails past it. A non-2xx status is data, not a failure.",
+        Control::Int(1, 600),
+    )
+    .err("timeout must be a whole number of seconds from 1 to 600"),
+];
+
+const NOTIFY_FIELDS: &[FieldSpec] = &[
+    f(
+        "mode",
+        "mode",
+        "Phone sends through vox; speak says it in the live conversation.",
+        Control::Choice(&["phone", "speak"]),
+    )
+    .def("phone"),
+    f(
+        "message",
+        "message",
+        "May hold {input}. Empty sends the node's input.",
+        Control::Multiline,
+    ),
+    f("title", "title", "The notification's title.", Control::Text).when(V_PHONE),
+    f(
+        "open",
+        "open route",
+        "Adds an Open Naru button to this route (e.g. live).",
+        Control::Text,
+    )
+    .when(V_PHONE),
+];
+
+const BOARD_FIELDS: &[FieldSpec] = &[
+    f(
+        "kind",
+        "format",
+        "Markdown or HTML page shown on the whiteboard.",
+        Control::Choice(&["markdown", "html"]),
+    )
+    .def("markdown"),
+    f("title", "title", "Optional caption.", Control::Text),
+    f(
+        "body",
+        "body",
+        "May hold {input}. Empty pushes the node's input.",
+        Control::Multiline,
+    ),
+];
+
+const GIT_FIELDS: &[FieldSpec] = &[
+    f("op", "operation", "", Control::Choice(GIT_OPS)).def("commit"),
+    f(
+        "cwd",
+        "folder",
+        "Blank = the project's folder.",
+        Control::Text,
+    ),
+    f(
+        "message",
+        "message",
+        "May hold {input}. Passed as one argument, never shell-parsed.",
+        Control::Multiline,
+    )
+    .when(V_GIT_COMMIT)
+    .req("the commit message cannot be empty"),
+    f(
+        "paths",
+        "paths",
+        "Blank = all changes. Separate with spaces.",
+        Control::Words,
+    )
+    .when(V_GIT_COMMIT),
+    f(
+        "name",
+        "name",
+        "An existing branch is switched to; a new one is created. May hold {input}.",
+        Control::Text,
+    )
+    .when(V_GIT_BRANCH)
+    .req("name cannot be empty"),
+    f(
+        "base",
+        "base",
+        "Blank = working tree vs HEAD.",
+        Control::Text,
+    )
+    .when(V_GIT_DIFF),
+    f(
+        "stat",
+        "summary only (--stat)",
+        "",
+        Control::Toggle {
+            default: false,
+            always: false,
+        },
+    )
+    .when(V_GIT_DIFF),
+    f(
+        "timeout_secs",
+        "timeout (s)",
+        "The whole git call; the node fails past it.",
+        Control::Int(1, 3600),
+    )
+    .err(ERR_T3600),
+];
+
+const FILE_FIELDS: &[FieldSpec] = &[
+    f("op", "operation", "", Control::Choice(FILE_OPS)).def("read"),
+    f(
+        "path",
+        "path",
+        "Relative paths resolve against the project folder.",
+        Control::Text,
+    )
+    .req("the path cannot be empty"),
+    f(
+        "content",
+        "content",
+        "May hold {input}. Leave empty to write the incoming input.",
+        Control::Verbatim,
+    )
+    .when(V_FILE_WRITE),
+    f(
+        "append",
+        "append",
+        "",
+        Control::Toggle {
+            default: false,
+            always: false,
+        },
+    )
+    .when(V_FILE_WRITE),
+];
+
+const MEMORY_FIELDS: &[FieldSpec] = &[
+    f("op", "operation", "", Control::Choice(MEMORY_OPS)).def("add"),
+    f(
+        "text",
+        "text",
+        "May hold {input}. Leave empty to add the incoming input.",
+        Control::Multiline,
+    )
+    .when(V_MEM_ADD),
+    f(
+        "query",
+        "query",
+        "May hold {input}. Leave empty to search the incoming input.",
+        Control::Loose,
+    )
+    .when(V_MEM_SEARCH),
+    f(
+        "limit",
+        "limit",
+        "1 to 50; blank = 10.",
+        Control::Int(1, 50),
+    )
+    .err("limit must be a whole number from 1 to 50")
+    .when(V_MEM_SEARCH),
+    f(
+        "project",
+        "project",
+        "Id or name; blank = the workflow's project.",
+        Control::Text,
+    ),
+];
+
+const VERIFY_FIELDS: &[FieldSpec] = &[
+    f("mode", "mode", "", Control::Choice(VERIFY_MODES)).def("test"),
+    f(
+        "command",
+        "command",
+        "Runs under bash in the project folder. Exit 0 = pass.",
+        Control::Multiline,
+    )
+    .req("the command cannot be empty"),
+    f(
+        "url",
+        "url",
+        "Reaches the command as $NARU_VERIFY_URL. May hold {input}.",
+        Control::Text,
+    )
+    .when(V_BROWSER),
+    f(
+        "expect",
+        "expect",
+        "Text that must appear in the output.",
+        Control::Raw,
+    ),
+    f(
+        "timeout_secs",
+        "timeout (s)",
+        "The whole check; the node fails past it.",
+        Control::Int(1, 3600),
+    )
+    .err(ERR_T3600),
+];
+
+const COMMENT_FIELDS: &[FieldSpec] = &[
+    f(
+        "text",
+        "text",
+        "Shown under the title. Editor-only: a comment never runs.",
+        Control::Verbatim,
+    ),
+    f("color", "colour", "", Control::Choice(COMMENT_COLORS)).def("accent"),
+];
+
+const TRYCATCH_FIELDS: &[FieldSpec] = &[
+    f(
+        "wrap",
+        "wrap",
+        "the node to try; a failure takes the caught edge and the run keeps going",
+        Control::Choice(RETRY_WRAPPABLE),
+    )
+    .key("wrap.kind")
+    .def("cli"),
+    f(
+        "wrap-config",
+        "wrapped config",
+        "the wrapped node's config as JSON, e.g. {\"command\": \"…\"} for cli",
+        Control::JsonObject,
+    )
+    .key("wrap.config"),
+    f(
+        "timeout_secs",
+        "timeout (s)",
+        "1 to 3600; blank = the wrapped node's own",
+        Control::Int(1, 3600),
+    )
+    .err(ERR_T3600),
+];
+
+const RETRY_FIELDS: &[FieldSpec] = &[
+    f(
+        "wrap",
+        "wrap",
+        "the node to run; control kinds cannot be wrapped",
+        Control::Choice(RETRY_WRAPPABLE),
+    )
+    .key("wrap.kind")
+    .def("cli"),
+    f(
+        "wrap-config",
+        "wrapped config",
+        "the wrapped node's config as JSON, e.g. {\"command\": \"…\"} for cli",
+        Control::JsonObject,
+    )
+    .key("wrap.config"),
+    f(
+        "attempts",
+        "attempts",
+        "1 to 10 tries before the node fails",
+        Control::Int(1, 10),
+    )
+    .err("attempts must be a whole number from 1 to 10")
+    .def("3"),
+    f(
+        "backoff_ms",
+        "backoff (ms)",
+        "wait before the second try, 0 to 60000",
+        Control::Int(0, 60000),
+    )
+    .err("backoff must be a whole number of milliseconds from 0 to 60000"),
+    f(
+        "backoff_factor",
+        "factor",
+        "each wait is this many times the last, 1 to 10",
+        Control::Int(1, 10),
+    )
+    .err("factor must be a whole number from 1 to 10"),
+    f(
+        "timeout_secs",
+        "timeout (s)",
+        "seconds per attempt, 1 to 3600; blank = the wrapped node's own",
+        Control::Int(1, 3600),
+    )
+    .err(ERR_T3600),
+];
+
+/// A kind's inspector fields, in the web's order. A parallel's outputs and a
+/// join's inputs have no spec (the inspector's add / remove rows are theirs).
+pub fn inspector_fields(kind: Kind) -> &'static [FieldSpec] {
+    match kind {
+        Kind::Trigger => TRIGGER_FIELDS,
+        Kind::TaskEvent => TASK_EVENT_FIELDS,
+        Kind::FileWatch => FILE_WATCH_FIELDS,
+        Kind::Schedule => SCHEDULE_FIELDS,
+        Kind::Prompt => PROMPT_FIELDS,
+        Kind::Agent => AGENT_FIELDS,
+        Kind::Cli => CLI_FIELDS,
+        Kind::Script => SCRIPT_FIELDS,
+        Kind::Branch => BRANCH_FIELDS,
+        Kind::Decide => DECIDE_FIELDS,
+        Kind::Switch => SWITCH_FIELDS,
+        Kind::Output => OUTPUT_FIELDS,
+        Kind::ParseJson => PARSE_JSON_FIELDS,
+        Kind::Webhook => WEBHOOK_FIELDS,
+        Kind::Variable => VARIABLE_FIELDS,
+        Kind::Break => SHAPE_NOTE_BREAK,
+        Kind::Make => SHAPE_NOTE_MAKE,
+        Kind::MapFilter => MAPFILTER_FIELDS,
+        Kind::ForEach => FOREACH_FIELDS,
+        Kind::Parallel | Kind::Join => &[],
+        Kind::Delay => DELAY_FIELDS,
+        Kind::Gate => GATE_FIELDS,
+        Kind::Subworkflow => SUBWORKFLOW_FIELDS,
+        Kind::Task => TASK_FIELDS,
+        Kind::Http => HTTP_FIELDS,
+        Kind::Notify => NOTIFY_FIELDS,
+        Kind::Board => BOARD_FIELDS,
+        Kind::Git => GIT_FIELDS,
+        Kind::File => FILE_FIELDS,
+        Kind::Memory => MEMORY_FIELDS,
+        Kind::Verify => VERIFY_FIELDS,
+        Kind::Comment => COMMENT_FIELDS,
+        Kind::Trycatch => TRYCATCH_FIELDS,
+        Kind::Retry => RETRY_FIELDS,
+    }
+}
+
+// --- reading and writing a config by dotted key ---
+
+/// The config's value at a dotted key.
+pub fn config_at<'a>(cfg: &'a Value, key: &str) -> Option<&'a Value> {
+    get_path(cfg, key)
+}
+
+fn get_path<'a>(cfg: &'a Value, key: &str) -> Option<&'a Value> {
+    let mut cur = cfg;
+    for part in key.split('.') {
+        cur = cur.get(part)?;
+    }
+    Some(cur)
+}
+
+fn set_path(cfg: &mut Value, key: &str, val: Value) {
+    let mut cur = cfg;
+    let mut parts = key.split('.').peekable();
+    while let Some(p) = parts.next() {
+        if !cur.is_object() {
+            *cur = Value::Object(Map::new());
+        }
+        let map = cur.as_object_mut().expect("just made an object");
+        if parts.peek().is_none() {
+            map.insert(p.to_string(), val);
+            return;
+        }
+        cur = map
+            .entry(p.to_string())
+            .or_insert_with(|| Value::Object(Map::new()));
+    }
+}
+
+fn remove_path(cfg: &mut Value, key: &str) {
+    let (parent, last) = match key.rsplit_once('.') {
+        Some((p, l)) => (Some(p), l),
+        None => (None, key),
+    };
+    let mut cur = cfg;
+    if let Some(parent) = parent {
+        for part in parent.split('.') {
+            let Some(next) = cur.get_mut(part) else {
+                return;
+            };
+            cur = next;
+        }
+    }
+    if let Some(map) = cur.as_object_mut() {
+        map.remove(last);
+    }
+}
+
+/// The key's string, or `default` when it has none (or an empty one).
+fn str_or(cfg: &Value, key: &str, default: &str) -> String {
+    get_path(cfg, key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(default)
+        .to_string()
+}
+
+fn cond_holds(c: &Cond, cfg: &Value) -> bool {
+    match *c {
+        Cond::Is(key, def, any) => any.contains(&str_or(cfg, key, def).as_str()),
+        Cond::IsNot(key, def, none) => !none.contains(&str_or(cfg, key, def).as_str()),
+        Cond::Has(key) => get_path(cfg, key).is_some_and(|v| !v.is_null()),
+        Cond::Lacks(key) => get_path(cfg, key).is_none_or(Value::is_null),
+        Cond::Prefix(key, p) => str_or(cfg, key, "").starts_with(p),
+    }
+}
+
+/// Whether `spec` shows for `cfg`.
+pub fn visible(spec: &FieldSpec, cfg: &Value) -> bool {
+    spec.vis.iter().all(|c| cond_holds(c, cfg))
+}
+
+/// The visible fields of `kind` for `cfg`, in order.
+pub fn visible_fields(kind: Kind, cfg: &Value) -> Vec<&'static FieldSpec> {
+    inspector_fields(kind)
+        .iter()
+        .filter(|s| visible(s, cfg))
+        .collect()
+}
+
+/// Whether the control is edited as typed text (it has an entry box).
+pub fn is_text(control: Control) -> bool {
+    matches!(
+        control,
+        Control::Text
+            | Control::Raw
+            | Control::Loose
+            | Control::Verbatim
+            | Control::Multiline
+            | Control::Int(..)
+            | Control::Float(..)
+            | Control::Lines
+            | Control::Words
+            | Control::Headers
+            | Control::Values
+            | Control::Json
+            | Control::JsonObject
+            | Control::LocalName
+    )
+}
+
+/// Whether the text control wants a multi-line box.
+pub fn is_area(control: Control) -> bool {
+    matches!(
+        control,
+        Control::Multiline
+            | Control::Verbatim
+            | Control::Lines
+            | Control::Headers
+            | Control::Values
+            | Control::Json
+            | Control::JsonObject
+    )
+}
+
+/// The top-level config keys some spec of `kind` edits; a key outside them
+/// still gets the generic row.
+pub fn spec_keys(kind: Kind) -> HashSet<&'static str> {
+    inspector_fields(kind)
+        .iter()
+        .filter(|s| !s.key.is_empty())
+        .map(|s| s.key.split('.').next().unwrap_or(s.key))
+        .collect()
+}
+
+/// The text a text control starts with, from the config.
+pub fn spec_text(spec: &FieldSpec, cfg: &Value) -> String {
+    let v = get_path(cfg, spec.key).filter(|v| !v.is_null());
+    let scalar = |v: Option<&Value>| match v {
+        Some(v) => js_string(v),
+        None => spec.def.to_string(),
+    };
+    let join = |sep: &str| {
+        v.and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .map(|x| x.as_str().map_or_else(|| js_string(x), String::from))
+                    .collect::<Vec<_>>()
+                    .join(sep)
+            })
+            .unwrap_or_default()
+    };
+    let pairs = |sep: &str| {
+        v.and_then(Value::as_object)
+            .map(|o| {
+                // What a line cannot hold is shown (and edited) as JSON.
+                let sc = sep.trim().chars().next().unwrap_or('=');
+                let lossy = o
+                    .iter()
+                    .any(|(k, x)| k.contains(['\n', sc]) || js_string(x).contains('\n'));
+                if lossy {
+                    return serde_json::to_string_pretty(&Value::Object(o.clone()))
+                        .unwrap_or_default();
+                }
+                o.iter()
+                    .map(|(k, x)| format!("{k}{sep}{}", js_string(x)))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default()
+    };
+    match spec.control {
+        Control::Text
+        | Control::Raw
+        | Control::Loose
+        | Control::Verbatim
+        | Control::Multiline
+        | Control::Int(..)
+        | Control::Float(..) => scalar(v),
+        Control::Lines => join("\n"),
+        Control::Words => join(" "),
+        Control::Headers => pairs(": "),
+        Control::Values => pairs("="),
+        Control::Json => v
+            .map(|v| serde_json::to_string_pretty(v).unwrap_or_default())
+            .unwrap_or_default(),
+        Control::JsonObject => {
+            serde_json::to_string_pretty(v.unwrap_or(&Value::Object(Map::new())))
+                .unwrap_or_default()
+        }
+        Control::LocalName => v
+            .and_then(Value::as_str)
+            .and_then(|s| s.strip_prefix("local:"))
+            .unwrap_or("")
+            .to_string(),
+        _ => String::new(),
+    }
+}
+
+fn fits_message(spec: &FieldSpec, fallback: String) -> String {
+    if spec.err.is_empty() {
+        fallback
+    } else {
+        spec.err.to_string()
+    }
+}
+
+/// The value typed text stands for: `Ok(None)` is "remove the key".
+pub fn parse_text(spec: &FieldSpec, text: &str) -> Result<Option<Value>, String> {
+    let blank = text.trim().is_empty();
+    let missing = |spec: &FieldSpec| {
+        if spec.required {
+            Err(fits_message(
+                spec,
+                format!("{} cannot be empty", spec.label),
+            ))
+        } else {
+            Ok(None)
+        }
+    };
+    match spec.control {
+        Control::Text => {
+            if blank {
+                return missing(spec);
+            }
+            Ok(Some(Value::String(text.trim().to_string())))
+        }
+        Control::Raw | Control::Verbatim => {
+            if text.is_empty() {
+                return missing(spec);
+            }
+            Ok(Some(Value::String(text.to_string())))
+        }
+        Control::Loose | Control::Multiline => {
+            if blank {
+                return missing(spec);
+            }
+            Ok(Some(Value::String(text.to_string())))
+        }
+        Control::Int(lo, hi) => {
+            if blank {
+                return missing(spec);
+            }
+            let t = text.trim();
+            let n = (!t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| t.parse::<i64>().ok())
+                .flatten()
+                .filter(|n| (lo..=hi).contains(n));
+            match n {
+                Some(n) => Ok(Some(Value::from(n))),
+                None => Err(fits_message(
+                    spec,
+                    format!("{} must be a whole number from {lo} to {hi}", spec.label),
+                )),
+            }
+        }
+        Control::Float(lo, hi) => {
+            if blank {
+                return missing(spec);
+            }
+            match text
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|n| n.is_finite() && (lo..=hi).contains(n))
+            {
+                Some(n) => Ok(Some(Value::from(n))),
+                None => Err(fits_message(
+                    spec,
+                    format!("{} must be a number from {lo} to {hi}", spec.label),
+                )),
+            }
+        }
+        Control::Lines | Control::Words => {
+            let items: Vec<Value> = if spec.control == Control::Lines {
+                text.lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .map(|l| Value::String(l.to_string()))
+                    .collect()
+            } else {
+                text.split_whitespace()
+                    .map(|w| Value::String(w.to_string()))
+                    .collect()
+            };
+            if items.is_empty() {
+                return missing(spec);
+            }
+            Ok(Some(Value::Array(items)))
+        }
+        // A value with a newline cannot be a line: such an object is edited as
+        // JSON (spec_text shows it so), and a box starting with `{` reads as it.
+        Control::Headers | Control::Values if text.trim_start().starts_with('{') => {
+            let v: Value = serde_json::from_str(text)
+                .map_err(|e| format!("{} is not valid JSON: {e}", spec.label))?;
+            let all_text = v
+                .as_object()
+                .is_some_and(|o| o.values().all(Value::is_string));
+            if !all_text {
+                return Err(format!("{} must be a JSON object of strings", spec.label));
+            }
+            Ok(Some(v))
+        }
+        Control::Headers => {
+            let mut map = Map::new();
+            for line in text.lines().filter(|l| !l.trim().is_empty()) {
+                match line.split_once(':') {
+                    Some((k, v)) if !k.trim().is_empty() => {
+                        map.insert(k.trim().to_string(), Value::String(v.trim().to_string()));
+                    }
+                    _ => {
+                        return Err(format!(
+                            "header \"{}\" needs a \"Name: value\" form",
+                            line.trim()
+                        ));
+                    }
+                }
+            }
+            Ok((!map.is_empty()).then_some(Value::Object(map)))
+        }
+        Control::Values => {
+            let mut map = Map::new();
+            for line in text.lines() {
+                let (k, v) = line.split_once('=').unwrap_or((line, ""));
+                if !k.trim().is_empty() {
+                    map.insert(k.trim().to_string(), Value::String(v.to_string()));
+                }
+            }
+            Ok(Some(Value::Object(map)))
+        }
+        Control::Json | Control::JsonObject => {
+            if blank {
+                return missing(spec).and_then(|v| match v {
+                    None if spec.control == Control::JsonObject => {
+                        Err(format!("{} is not valid JSON", spec.label))
+                    }
+                    other => Ok(other),
+                });
+            }
+            let v: Value = serde_json::from_str(text).map_err(|e| {
+                if spec.control == Control::JsonObject {
+                    format!("{} is not valid JSON", spec.label)
+                } else {
+                    format!("{} is not valid JSON: {e}", spec.label)
+                }
+            })?;
+            if spec.control == Control::JsonObject && !v.is_object() {
+                return Err(format!("{} must be a JSON object", spec.label));
+            }
+            Ok(Some(v))
+        }
+        Control::LocalName => Ok(Some(Value::String(format!("local:{}", text.trim())))),
+        _ => Ok(None),
+    }
+}
+
+// --- the structural controls (kept in the working config) ---
+
+/// The values a derived control offers.
+pub fn derived_options(d: Derived) -> Vec<&'static str> {
+    match d {
+        Derived::Repeat => vec!["interval", "cron"],
+        Derived::Wait => vec!["duration", "until"],
+        Derived::Model => PROMPT_MODELS
+            .iter()
+            .copied()
+            .chain(std::iter::once("local"))
+            .collect(),
+    }
+}
+
+/// The button text of a derived control's value.
+pub fn derived_label(d: Derived, value: &str) -> String {
+    match (d, value) {
+        (Derived::Repeat, "interval") => "Every N minutes".into(),
+        (Derived::Repeat, "cron") => "Cron".into(),
+        (Derived::Wait, "duration") => "Duration".into(),
+        (Derived::Wait, "until") => "Until".into(),
+        (Derived::Model, "local") => "local:<name>".into(),
+        _ => value.to_string(),
+    }
+}
+
+/// The value of a derived control for `cfg`.
+pub fn derived_read(d: Derived, cfg: &Value) -> String {
+    match d {
+        Derived::Repeat => if cond_holds(&Cond::Has("cron"), cfg) {
+            "cron"
+        } else {
+            "interval"
+        }
+        .into(),
+        Derived::Wait => if cond_holds(&Cond::Has("until"), cfg) {
+            "until"
+        } else {
+            "duration"
+        }
+        .into(),
+        Derived::Model => {
+            let m = str_or(cfg, "model", "haiku");
+            if m.starts_with("local:") {
+                "local".into()
+            } else {
+                m
+            }
+        }
+    }
+}
+
+/// `cfg` after picking `value` on a derived control.
+pub fn derived_write(d: Derived, cfg: &Value, value: &str) -> Value {
+    let mut c = if cfg.is_object() {
+        cfg.clone()
+    } else {
+        Value::Object(Map::new())
+    };
+    match (d, value) {
+        (Derived::Repeat, "cron") => {
+            if !cond_holds(&Cond::Has("cron"), &c) {
+                set_path(&mut c, "cron", Value::String("* * * * *".into()));
+            }
+            remove_path(&mut c, "every_minutes");
+        }
+        (Derived::Repeat, _) => {
+            remove_path(&mut c, "cron");
+            if !cond_holds(&Cond::Has("every_minutes"), &c) {
+                set_path(&mut c, "every_minutes", Value::from(60));
+            }
+        }
+        (Derived::Wait, "until") => {
+            if !cond_holds(&Cond::Has("until"), &c) {
+                set_path(&mut c, "until", Value::String("12:00".into()));
+            }
+            remove_path(&mut c, "seconds");
+        }
+        (Derived::Wait, _) => {
+            remove_path(&mut c, "until");
+            if !cond_holds(&Cond::Has("seconds"), &c) {
+                set_path(&mut c, "seconds", Value::from(5));
+            }
+        }
+        (Derived::Model, "local") => {
+            if !str_or(&c, "model", "").starts_with("local:") {
+                set_path(&mut c, "model", Value::String("local:".into()));
+            }
+        }
+        (Derived::Model, v) => set_path(&mut c, "model", Value::String(v.to_string())),
+    }
+    c
+}
+
+/// `cfg` with `key` set to the string `value` (a choice or picker click).
+pub fn apply_choice(cfg: &Value, key: &str, value: &str) -> Value {
+    let mut c = if cfg.is_object() {
+        cfg.clone()
+    } else {
+        Value::Object(Map::new())
+    };
+    set_path(&mut c, key, Value::String(value.to_string()));
+    c
+}
+
+/// `cfg` with the boolean at `key` set.
+pub fn apply_flag(cfg: &Value, key: &str, flag: bool) -> Value {
+    let mut c = if cfg.is_object() {
+        cfg.clone()
+    } else {
+        Value::Object(Map::new())
+    };
+    set_path(&mut c, key, Value::Bool(flag));
+    c
+}
+
+/// `cfg` with `option` ticked or unticked in the array at `key`.
+pub fn toggle_check(cfg: &Value, key: &str, option: &str) -> Value {
+    let mut c = if cfg.is_object() {
+        cfg.clone()
+    } else {
+        Value::Object(Map::new())
+    };
+    let mut list = checked(&c, key);
+    if let Some(at) = list.iter().position(|x| x == option) {
+        list.remove(at);
+    } else {
+        list.push(option.to_string());
+    }
+    set_path(
+        &mut c,
+        key,
+        Value::Array(list.into_iter().map(Value::String).collect()),
+    );
+    c
+}
+
+/// The strings in the array at `key`.
+pub fn checked(cfg: &Value, key: &str) -> Vec<String> {
+    option_list(get_path(cfg, key))
+}
+
+/// The current value of a choice or picker: the key's string, else the default.
+pub fn choice_value(spec: &FieldSpec, cfg: &Value) -> String {
+    str_or(cfg, spec.key, spec.def)
+}
+
+/// The current value of a toggle.
+pub fn flag_value(spec: &FieldSpec, cfg: &Value) -> bool {
+    let default = matches!(spec.control, Control::Toggle { default: true, .. });
+    get_path(cfg, spec.key)
+        .and_then(Value::as_bool)
+        .unwrap_or(default)
+}
+
+/// A script a picker offers, with its declared argument names.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct RefScript {
+    pub name: String,
+    pub args: Vec<String>,
+}
+
+/// The live data the pickers offer.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Refs {
+    pub scripts: Vec<RefScript>,
+    pub agents: Vec<String>,
+    /// Every workflow but this one.
+    pub workflows: Vec<String>,
+}
+
+/// A picker's options.
+pub fn picker_options(source: Source, refs: &Refs, types: &[WorkflowType]) -> Vec<String> {
+    let user = |lists: bool| {
+        types.iter().flat_map(move |t| {
+            let mut v = vec![t.name.clone()];
+            if lists {
+                v.push(format!("list<{}>", t.name));
+            }
+            v
+        })
+    };
+    match source {
+        Source::Script => refs.scripts.iter().map(|s| s.name.clone()).collect(),
+        Source::Agent => refs.agents.clone(),
+        Source::Workflow => refs.workflows.clone(),
+        Source::BodyType => [
+            "any",
+            "string",
+            "number",
+            "bool",
+            "list<string>",
+            "list<number>",
+            "list<bool>",
+        ]
+        .into_iter()
+        .map(String::from)
+        .chain(user(true))
+        .collect(),
+        Source::ResultType => std::iter::once("text".to_string())
+            .chain(user(false))
+            .collect(),
+    }
+}
+
+/// The text of a [`Control::Note`], with `{workflow}` and `{struct}` filled in.
+pub fn note_text(spec: &FieldSpec, workflow: i64, cfg: &Value) -> String {
+    spec.hint
+        .replace("{workflow}", &workflow.to_string())
+        .replace("{struct}", &str_or(cfg, "struct", "?"))
+}
+
+/// The config rows the specs of the kind do not name: the generic fallback.
+/// A parallel's outputs and a join's inputs have their own rows.
+pub fn generic_fields(kind: Kind, config: &Value) -> Vec<Field> {
+    let named = spec_keys(kind);
+    config_fields(config)
+        .into_iter()
+        .filter(|f| {
+            !named.contains(f.key.as_str())
+                && !(kind == Kind::Parallel && f.key == "outputs")
+                && !(kind == Kind::Join && f.key == "inputs")
+        })
+        .collect()
+}
+
+// --- the cheap client-side checks of buildConfig ---
+
+const CRON_FIELDS: [(&str, i64, i64); 5] = [
+    ("minute", 0, 59),
+    ("hour", 0, 23),
+    ("day-of-month", 1, 31),
+    ("month", 1, 12),
+    ("day-of-week", 0, 7),
+];
+
+/// The first thing wrong with a 5-field UTC cron expression (a port of
+/// `cronError`; the server is authoritative).
+pub fn cron_error(expr: &str) -> Option<String> {
+    let parts: Vec<&str> = expr.split_whitespace().collect();
+    if parts.len() != 5 {
+        return Some(format!(
+            "cron needs 5 fields (minute hour day-of-month month day-of-week), got {}",
+            parts.len()
+        ));
+    }
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    for (part, (what, lo, hi)) in parts.iter().zip(CRON_FIELDS) {
+        for item in part.split(',') {
+            let mut it = item.split('/');
+            let range = it.next().unwrap_or("");
+            let (step, extra) = (it.next(), it.next());
+            if extra.is_some() || step.is_some_and(|s| !digits(s)) || step == Some("0") {
+                return Some(format!("cron {what} field \"{part}\" has a bad step"));
+            }
+            let nums: Vec<&str> = if range == "*" {
+                vec![]
+            } else {
+                range.split('-').collect()
+            };
+            if nums.len() > 2 || !nums.iter().all(|n| digits(n)) {
+                return Some(format!(
+                    "cron {what} field \"{part}\" is not a number or range"
+                ));
+            }
+            let vals: Vec<i64> = nums.iter().map(|n| n.parse().unwrap_or(i64::MAX)).collect();
+            if vals.iter().any(|&v| v < lo || v > hi) {
+                return Some(format!(
+                    "cron {what} field \"{part}\" is out of range {lo} to {hi}"
+                ));
+            }
+            if vals.len() == 2 && vals[0] > vals[1] {
+                return Some(format!("cron {what} field \"{part}\" runs backwards"));
+            }
+        }
+    }
+    None
+}
+
+/// A branch name or diff base is one argv word to git (a port of
+/// `gitRefError`).
+pub fn git_ref_error(key: &str, value: &str) -> Option<String> {
+    let v = value.trim();
+    if v.is_empty() {
+        return Some(format!("{key} cannot be empty"));
+    }
+    if v.starts_with('-') {
+        return Some(format!("{key} cannot start with -"));
+    }
+    if v.chars().any(|c| c.is_whitespace() || (c as u32) < 32) {
+        return Some(format!("{key} cannot contain whitespace"));
+    }
+    None
+}
+
+/// `HH:MM` or `YYYY-MM-DDTHH:MM:SSZ`.
+fn delay_until_ok(s: &str) -> bool {
+    let hm = |s: &str| {
+        s.split_once(':').is_some_and(|(h, m)| {
+            (1..=2).contains(&h.len())
+                && m.len() == 2
+                && h.bytes().chain(m.bytes()).all(|c| c.is_ascii_digit())
+                && h.parse::<u32>().is_ok_and(|h| h < 24)
+                && m.parse::<u32>().is_ok_and(|m| m < 60)
+        })
+    };
+    if s.len() <= 5 {
+        return hm(s);
+    }
+    let b = s.as_bytes();
+    let d = |i: usize| b.get(i).is_some_and(u8::is_ascii_digit);
+    b.len() == 20
+        && (0..4).all(d)
+        && b[4] == b'-'
+        && (5..7).all(d)
+        && b[7] == b'-'
+        && (8..10).all(d)
+        && b[10] == b'T'
+        && (11..13).all(d)
+        && b[13] == b':'
+        && (14..16).all(d)
+        && b[16] == b':'
+        && (17..19).all(d)
+        && b[19] == b'Z'
+}
+
+fn cfg_str(cfg: &Value, key: &str) -> String {
+    get_path(cfg, key)
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string()
+}
+
+/// The kind-wide checks and rewrites after every field is applied (the parts
+/// of `buildConfig` that look across fields).
+fn finish(kind: Kind, c: &mut Value) -> Result<(), String> {
+    match kind {
+        Kind::Schedule => {
+            if let Some(cron) = get_path(c, "cron")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+            {
+                if let Some(e) = cron_error(&cron) {
+                    return Err(e);
+                }
+                let one = cron.split_whitespace().collect::<Vec<_>>().join(" ");
+                set_path(c, "cron", Value::String(one));
+            }
+        }
+        Kind::Prompt => {
+            let model = cfg_str(c, "model");
+            let local = model.strip_prefix("local:");
+            let ok = PROMPT_MODELS.contains(&model.as_str())
+                || local.is_some_and(|n| {
+                    !n.is_empty()
+                        && n.chars()
+                            .all(|ch| ch.is_ascii_alphanumeric() || "._:/-".contains(ch))
+                });
+            if !ok {
+                return Err("model must be haiku, sonnet, opus or local:<name>".into());
+            }
+        }
+        Kind::Branch => {
+            let op = cfg_str(c, "op");
+            if op.starts_with("score_") {
+                let v = cfg_str(c, "value");
+                match v.trim().parse::<f64>().ok().filter(|n| n.is_finite()) {
+                    Some(n) => set_path(c, "value", Value::from(n)),
+                    None => return Err(format!("{op} needs a numeric value")),
+                }
+            }
+        }
+        Kind::Decide => {
+            let options = checked(c, "options");
+            let mut seen = HashSet::new();
+            if options.len() < 2 {
+                return Err("a decide node needs at least two options".into());
+            }
+            if !options.iter().all(|o| seen.insert(o.clone())) {
+                return Err("options must be distinct".into());
+            }
+            if options.iter().any(|o| o == DECIDE_FALLBACK) {
+                return Err(format!(
+                    "an option cannot be \"{DECIDE_FALLBACK}\"; that is the catch-all edge"
+                ));
+            }
+            if get_path(c, "threshold").is_none() {
+                set_path(c, "threshold", Value::from(DEFAULT_DECIDE_THRESHOLD));
+            }
+        }
+        Kind::Switch => {
+            let cases = get_path(c, "cases").cloned().unwrap_or(Value::Null);
+            let Some(list) = cases.as_array() else {
+                return Err("cases must be a JSON list".into());
+            };
+            let mut out = Vec::new();
+            for k in list {
+                let m = k.get("match").and_then(Value::as_str).unwrap_or("").trim();
+                if m.is_empty() {
+                    return Err("every case needs a match".into());
+                }
+                let l = k.get("label").and_then(Value::as_str).unwrap_or("").trim();
+                out.push(
+                    serde_json::json!({"match": m, "label": if l.is_empty() { m } else { l }}),
+                );
+            }
+            if out.len() < 2 {
+                return Err("a switch node needs at least two cases".into());
+            }
+            let labels: HashSet<&str> = out.iter().filter_map(|k| k["label"].as_str()).collect();
+            if labels.len() != out.len() {
+                return Err("case labels must be distinct".into());
+            }
+            if labels.contains(SWITCH_DEFAULT) {
+                return Err(format!(
+                    "a case cannot be labelled \"{SWITCH_DEFAULT}\"; that is the catch-all edge"
+                ));
+            }
+            set_path(c, "cases", Value::Array(out));
+        }
+        Kind::Output => {
+            if cfg_str(c, "target") == "log" && cfg_str(c, "log").is_empty() {
+                set_path(c, "log", Value::String("default".into()));
+            }
+        }
+        Kind::Delay => {
+            if let Some(u) = get_path(c, "until").and_then(Value::as_str)
+                && !delay_until_ok(u)
+            {
+                return Err(ERR_UNTIL.into());
+            }
+        }
+        Kind::MapFilter => {
+            if cfg_str(c, "mode") == "filter" {
+                let e = cfg_str(c, "expr");
+                let known = ["contains:", "not-contains:", "eq:", "regex:"]
+                    .iter()
+                    .any(|p| e.strip_prefix(p).is_some_and(|r| !r.is_empty()));
+                if e != "nonempty" && !known {
+                    return Err("unknown predicate: use contains:X, not-contains:X, eq:X, regex:RE or nonempty".into());
+                }
+            }
+        }
+        Kind::Task => {
+            for k in [
+                "project",
+                "task",
+                "description",
+                "status",
+                "priority",
+                "result",
+            ] {
+                if let Some(s) = get_path(c, k)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .map(str::to_string)
+                {
+                    if s.is_empty() {
+                        remove_path(c, k);
+                    } else {
+                        set_path(c, k, Value::String(s));
+                    }
+                }
+            }
+            let action = str_or(c, "action", "create");
+            if action != "create" {
+                let t = cfg_str(c, "task");
+                if !t.contains("{input}") && !t.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err("task must be a whole number id".into());
+                }
+            }
+            if action == "update"
+                && !["description", "status", "priority", "result"]
+                    .iter()
+                    .any(|k| get_path(c, k).is_some())
+            {
+                return Err(
+                    "an update needs at least one of description, status, priority, result".into(),
+                );
+            }
+        }
+        Kind::Http => {
+            let url = cfg_str(c, "url");
+            let low = url.to_lowercase();
+            if low.starts_with("https://") {
+                return Err("https is not supported in this build; use an http:// URL".into());
+            }
+            if !low.starts_with("http://") && !low.starts_with("{input}") {
+                return Err("the URL must start with http://".into());
+            }
+        }
+        Kind::Notify => {
+            let msg = cfg_str(c, "message");
+            if msg.trim().chars().count() > 4096 {
+                return Err("message must be at most 4096 characters".into());
+            }
+            if let Some(open) = get_path(c, "open").and_then(Value::as_str) {
+                let ok = !open.is_empty()
+                    && open
+                        .chars()
+                        .all(|ch| ch.is_ascii_alphanumeric() || "_-./".contains(ch))
+                    && !open.split('/').any(|p| p == "..");
+                if !ok {
+                    return Err("open must be a route like live or workflows/3".into());
+                }
+            }
+        }
+        Kind::Board => {
+            if cfg_str(c, "title").chars().count() > 200 {
+                return Err("title must be at most 200 characters".into());
+            }
+        }
+        Kind::Git => {
+            let probe = |k: &str| cfg_str(c, k).replace("{input}", "x");
+            match cfg_str(c, "op").as_str() {
+                "branch" => {
+                    if let Some(e) = git_ref_error("name", &probe("name")) {
+                        return Err(e);
+                    }
+                }
+                "diff" if get_path(c, "base").is_some() => {
+                    if let Some(e) = git_ref_error("base", &probe("base")) {
+                        return Err(e);
+                    }
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// The whole config a draft saves as, or the first thing wrong with it.
+///
+/// `cfg` is the working config (every non-text control lives in it);
+/// `texts` holds each text field's typed text by field id, `generic` each
+/// generic row's `(key, kind, text)`. Fields hidden by their condition drop
+/// their key; a key no spec names is kept as it is unless a generic row
+/// edits it.
+pub fn build_config(
+    kind: Kind,
+    cfg: &Value,
+    texts: &HashMap<String, String>,
+    generic: &[(String, FieldKind, String)],
+) -> Result<Value, String> {
+    let specs = inspector_fields(kind);
+    let mut c = if cfg.is_object() {
+        cfg.clone()
+    } else {
+        Value::Object(Map::new())
+    };
+    let mut first: Option<String> = None;
+    let mut fail = |e: String| {
+        first.get_or_insert(e);
+    };
+    for spec in specs.iter().filter(|s| visible(s, cfg)) {
+        if spec.key.is_empty() {
+            continue;
+        }
+        match spec.control {
+            ctl if is_text(ctl) => {
+                let text = texts
+                    .get(spec.id)
+                    .cloned()
+                    .unwrap_or_else(|| spec_text(spec, cfg));
+                match parse_text(spec, &text) {
+                    Ok(Some(v)) => set_path(&mut c, spec.key, v),
+                    Ok(None) => remove_path(&mut c, spec.key),
+                    Err(e) => fail(e),
+                }
+            }
+            Control::Choice(_) | Control::Picker(_) => {
+                let cur = choice_value(spec, &c);
+                if spec.required && cur.trim().is_empty() {
+                    fail(spec.err.to_string());
+                } else if cur.is_empty() || (spec.omit && cur == spec.def) {
+                    remove_path(&mut c, spec.key);
+                } else {
+                    set_path(&mut c, spec.key, Value::String(cur.trim().to_string()));
+                }
+            }
+            Control::Toggle { default, always } => {
+                let on = flag_value(spec, &c);
+                if on == default && !always {
+                    remove_path(&mut c, spec.key);
+                } else {
+                    set_path(&mut c, spec.key, Value::Bool(on));
+                }
+            }
+            Control::Checks(vocab) => {
+                let ticked = checked(&c, spec.key);
+                let ordered: Vec<Value> = vocab
+                    .iter()
+                    .filter(|v| ticked.iter().any(|t| t == **v))
+                    .map(|v| Value::String((*v).to_string()))
+                    .collect();
+                if ordered.is_empty() {
+                    if spec.required {
+                        fail(spec.err.to_string());
+                    }
+                    remove_path(&mut c, spec.key);
+                } else {
+                    set_path(&mut c, spec.key, Value::Array(ordered));
+                }
+            }
+            _ => {}
+        }
+    }
+    for spec in specs {
+        let keyed =
+            !spec.key.is_empty() && !matches!(spec.control, Control::Note | Control::Derived(_));
+        if keyed && !specs.iter().any(|s| s.key == spec.key && visible(s, cfg)) {
+            remove_path(&mut c, spec.key);
+        }
+    }
+    for (key, fk, text) in generic {
+        match apply_text(&c, key, *fk, text) {
+            Ok(next) => c = next,
+            Err(e) => fail(e),
+        }
+    }
+    if let Some(e) = first {
+        return Err(e);
+    }
+    finish(kind, &mut c)?;
+    Ok(c)
+}
+
+/// The config as the fields show it, ignoring text that does not parse (for
+/// asking what a draft would look like to a condition).
+pub fn initial_texts(kind: Kind, cfg: &Value) -> HashMap<String, String> {
+    inspector_fields(kind)
+        .iter()
+        .filter(|s| is_text(s.control))
+        .map(|s| (s.id.to_string(), spec_text(s, cfg)))
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -3368,8 +5438,6 @@ mod tests {
         assert_eq!(c["model"], json!("opus"));
         // The rest of the config is untouched.
         assert_eq!(c["attempts"], json!(3));
-        assert_eq!(apply_bool(&cfg, "thinking", true)["thinking"], json!(true));
-        assert!(remove_field(&cfg, "model").get("model").is_none());
         // A new key on an empty config.
         assert_eq!(
             apply_text(&json!({}), "x", FieldKind::Text, "y").unwrap(),
@@ -3809,5 +5877,588 @@ mod tests {
         assert!(p.left >= 0.0);
         assert!(p.top + PANEL_H <= VP.1);
         assert!(p.left + PANEL_W <= VP.0);
+    }
+
+    // --- the typed inspector ---
+
+    fn built(kind: Kind, cfg: Value) -> Result<Value, String> {
+        let texts = initial_texts(kind, &cfg);
+        build_config(kind, &cfg, &texts, &[])
+    }
+
+    fn typed(kind: Kind, cfg: Value, id: &str, text: &str) -> Result<Value, String> {
+        let mut texts = initial_texts(kind, &cfg);
+        texts.insert(id.to_string(), text.to_string());
+        build_config(kind, &cfg, &texts, &[])
+    }
+
+    #[test]
+    fn every_kind_has_a_spec_table_unless_its_rows_are_the_labels() {
+        for info in NODE_KINDS {
+            let specs = inspector_fields(info.kind);
+            match info.kind {
+                Kind::Parallel | Kind::Join => assert!(specs.is_empty()),
+                k => assert!(!specs.is_empty(), "{k:?}"),
+            }
+            // A field edits one key; ids of fields that can show together differ.
+            for (i, a) in specs.iter().enumerate() {
+                for b in &specs[i + 1..] {
+                    if a.id == b.id {
+                        // Same id = the same control with a different hint.
+                        assert_eq!(a.control, b.control, "{:?} {}", info.kind, a.id);
+                        assert_eq!(a.key, b.key);
+                    }
+                }
+            }
+            // The default config of every kind builds as it is.
+            let cfg = default_config(info.kind, Some("s"), Some("a"), Some("w"));
+            let out = built(info.kind, cfg.clone());
+            assert!(out.is_ok(), "{:?}: {out:?}", info.kind);
+        }
+    }
+
+    #[test]
+    fn a_spec_key_that_is_a_choice_matches_the_choices_table() {
+        for info in NODE_KINDS {
+            for s in inspector_fields(info.kind) {
+                if let (Control::Choice(list), Some(old)) = (s.control, choices(info.kind, s.key)) {
+                    // The generic table and the spec agree (a spec may add a "none").
+                    assert!(
+                        old.iter().all(|o| list.contains(o)),
+                        "{:?} {}",
+                        info.kind,
+                        s.id
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_trigger_shows_every_minutes_only_for_mode_time() {
+        let ids = |cfg: &Value| -> Vec<&'static str> {
+            visible_fields(Kind::Trigger, cfg)
+                .iter()
+                .map(|s| s.id)
+                .collect()
+        };
+        assert_eq!(ids(&json!({"mode": "manual"})), ["mode", "phrase"]);
+        assert_eq!(
+            ids(&json!({"mode": "time"})),
+            ["mode", "every_minutes", "phrase"]
+        );
+        assert_eq!(
+            ids(&json!({"mode": "ambient"})),
+            ["mode", "events", "phrase"]
+        );
+        assert_eq!(ids(&json!({"mode": "hook"})), ["mode", "hook", "phrase"]);
+        // Saving manual drops a stale number; time writes it as a number.
+        let out = built(Kind::Trigger, json!({"mode": "manual", "every_minutes": 5})).unwrap();
+        assert_eq!(out, json!({"mode": "manual"}));
+        let out = typed(
+            Kind::Trigger,
+            json!({"mode": "time"}),
+            "every_minutes",
+            " 15 ",
+        )
+        .unwrap();
+        assert_eq!(out, json!({"mode": "time", "every_minutes": 15}));
+        assert_eq!(
+            typed(Kind::Trigger, json!({"mode": "time"}), "every_minutes", "0").unwrap_err(),
+            "every minutes must be a whole number from 1 to 10080"
+        );
+        assert_eq!(
+            typed(Kind::Trigger, json!({"mode": "time"}), "every_minutes", "").unwrap_err(),
+            "every minutes must be a whole number from 1 to 10080"
+        );
+    }
+
+    #[test]
+    fn ambient_events_are_kept_in_vocabulary_order_and_one_is_needed() {
+        let cfg = toggle_check(&json!({"mode": "ambient"}), "events", "wake");
+        let cfg = toggle_check(&cfg, "events", "idea");
+        assert_eq!(
+            built(Kind::Trigger, cfg.clone()).unwrap()["events"],
+            json!(["idea", "wake"])
+        );
+        let none = toggle_check(&cfg, "events", "wake");
+        let none = toggle_check(&none, "events", "idea");
+        assert_eq!(
+            built(Kind::Trigger, none).unwrap_err(),
+            "an ambient trigger needs at least one event"
+        );
+    }
+
+    #[test]
+    fn a_blank_optional_number_removes_its_key() {
+        let cfg = json!({"command": "ls", "timeout_secs": 30});
+        assert_eq!(
+            typed(Kind::Cli, cfg.clone(), "timeout_secs", "").unwrap(),
+            json!({"command": "ls"})
+        );
+        assert_eq!(
+            typed(Kind::Cli, cfg.clone(), "timeout_secs", "90").unwrap()["timeout_secs"],
+            90
+        );
+        assert_eq!(
+            typed(Kind::Cli, cfg.clone(), "timeout_secs", "100000").unwrap_err(),
+            "timeout must be a whole number of seconds from 1 to 86400"
+        );
+        assert_eq!(
+            typed(Kind::Cli, cfg.clone(), "timeout_secs", "1.5").unwrap_err(),
+            "timeout must be a whole number of seconds from 1 to 86400"
+        );
+        assert_eq!(
+            typed(Kind::Cli, cfg, "command", "  ").unwrap_err(),
+            "the command cannot be empty"
+        );
+    }
+
+    #[test]
+    fn decide_options_are_lines_and_round_trip() {
+        let cfg = json!({"question": "q?", "options": ["yes", "no"], "threshold": 0.5});
+        let f = &inspector_fields(Kind::Decide)[1];
+        assert_eq!(spec_text(f, &cfg), "yes\nno");
+        let out = typed(Kind::Decide, cfg.clone(), "options", " a \n\nb\nc ").unwrap();
+        assert_eq!(out["options"], json!(["a", "b", "c"]));
+        assert_eq!(
+            typed(Kind::Decide, cfg.clone(), "options", "only").unwrap_err(),
+            "a decide node needs at least two options"
+        );
+        assert_eq!(
+            typed(Kind::Decide, cfg.clone(), "options", "a\na").unwrap_err(),
+            "options must be distinct"
+        );
+        assert!(typed(Kind::Decide, cfg.clone(), "options", "a\nfallback").is_err());
+        assert_eq!(
+            typed(Kind::Decide, cfg.clone(), "threshold", "2").unwrap_err(),
+            "threshold must be a number from 0 to 1"
+        );
+        // A blank threshold takes the default.
+        assert_eq!(
+            typed(Kind::Decide, cfg, "threshold", "").unwrap()["threshold"],
+            0.5
+        );
+    }
+
+    #[test]
+    fn cron_and_git_errors_are_the_webs() {
+        assert_eq!(cron_error("* * * * *"), None);
+        assert_eq!(cron_error("*/5 0-12 1,15 * 1-5"), None);
+        assert_eq!(
+            cron_error("* * *").unwrap(),
+            "cron needs 5 fields (minute hour day-of-month month day-of-week), got 3"
+        );
+        assert_eq!(
+            cron_error("").unwrap(),
+            "cron needs 5 fields (minute hour day-of-month month day-of-week), got 0"
+        );
+        assert_eq!(
+            cron_error("61 * * * *").unwrap(),
+            "cron minute field \"61\" is out of range 0 to 59"
+        );
+        assert_eq!(
+            cron_error("*/0 * * * *").unwrap(),
+            "cron minute field \"*/0\" has a bad step"
+        );
+        assert_eq!(
+            cron_error("5-1 * * * *").unwrap(),
+            "cron minute field \"5-1\" runs backwards"
+        );
+        assert_eq!(
+            cron_error("a * * * *").unwrap(),
+            "cron minute field \"a\" is not a number or range"
+        );
+        assert_eq!(
+            git_ref_error("name", " "),
+            Some("name cannot be empty".into())
+        );
+        assert_eq!(
+            git_ref_error("base", "-x"),
+            Some("base cannot start with -".into())
+        );
+        assert_eq!(
+            git_ref_error("name", "a b"),
+            Some("name cannot contain whitespace".into())
+        );
+        assert_eq!(git_ref_error("name", "feature/x"), None);
+        // Through the schedule's and the git node's own fields.
+        let sched = json!({"cron": "* * * * *"});
+        assert_eq!(
+            typed(Kind::Schedule, sched.clone(), "cron", "* * *").unwrap_err(),
+            "cron needs 5 fields (minute hour day-of-month month day-of-week), got 3"
+        );
+        assert_eq!(
+            typed(Kind::Schedule, sched, "cron", " 0   9 * * 1 ").unwrap(),
+            json!({"cron": "0 9 * * 1"})
+        );
+        let git = json!({"op": "branch", "name": "main"});
+        assert_eq!(
+            typed(Kind::Git, git.clone(), "name", "a b").unwrap_err(),
+            "name cannot contain whitespace"
+        );
+        assert_eq!(
+            typed(Kind::Git, git, "name", "{input}").unwrap()["name"],
+            "{input}"
+        );
+    }
+
+    #[test]
+    fn a_schedule_switches_between_interval_and_cron() {
+        let every = json!({"every_minutes": 30});
+        assert_eq!(derived_read(Derived::Repeat, &every), "interval");
+        let cron = derived_write(Derived::Repeat, &every, "cron");
+        assert_eq!(cron, json!({"cron": "* * * * *"}));
+        assert_eq!(derived_read(Derived::Repeat, &cron), "cron");
+        assert_eq!(
+            derived_write(Derived::Repeat, &cron, "interval"),
+            json!({"every_minutes": 60})
+        );
+        let ids: Vec<_> = visible_fields(Kind::Schedule, &cron)
+            .iter()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(ids, ["repeat", "cron"]);
+    }
+
+    #[test]
+    fn a_delay_switches_between_duration_and_until() {
+        let d = json!({"seconds": 9});
+        assert_eq!(derived_read(Derived::Wait, &d), "duration");
+        let u = derived_write(Derived::Wait, &d, "until");
+        assert_eq!(derived_read(Derived::Wait, &u), "until");
+        assert_eq!(built(Kind::Delay, u).unwrap(), json!({"until": "12:00"}));
+        assert_eq!(
+            typed(Kind::Delay, json!({"until": "12:00"}), "until", "25:00").unwrap_err(),
+            "until must be HH:MM or 2026-10-17T14:30:00Z (UTC)"
+        );
+        assert!(
+            typed(
+                Kind::Delay,
+                json!({"until": "12:00"}),
+                "until",
+                "2026-10-17T14:30:00Z"
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            typed(Kind::Delay, d, "seconds", "abc").unwrap_err(),
+            "seconds must be a whole number from 0 to 3600"
+        );
+    }
+
+    #[test]
+    fn a_prompt_model_may_be_local() {
+        let cfg = json!({"model": "haiku", "thinking": false, "prompt": "hi"});
+        assert_eq!(derived_read(Derived::Model, &cfg), "haiku");
+        let ids: Vec<_> = visible_fields(Kind::Prompt, &cfg)
+            .iter()
+            .map(|s| s.id)
+            .collect();
+        assert!(!ids.contains(&"model-name"));
+        let local = derived_write(Derived::Model, &cfg, "local");
+        assert_eq!(derived_read(Derived::Model, &local), "local");
+        assert!(
+            visible_fields(Kind::Prompt, &local)
+                .iter()
+                .any(|s| s.id == "model-name")
+        );
+        assert_eq!(
+            built(Kind::Prompt, local.clone()).unwrap_err(),
+            "model must be haiku, sonnet, opus or local:<name>"
+        );
+        let out = typed(Kind::Prompt, local, "model-name", "llama3.2").unwrap();
+        assert_eq!(out["model"], "local:llama3.2");
+        // Back to a named model.
+        assert_eq!(derived_write(Derived::Model, &out, "opus")["model"], "opus");
+        // Thinking is always written.
+        assert_eq!(
+            built(Kind::Prompt, json!({"model": "opus", "prompt": "x"})).unwrap()["thinking"],
+            false
+        );
+    }
+
+    #[test]
+    fn pickers_offer_live_data_and_the_workflows_types() {
+        let refs = Refs {
+            scripts: vec![RefScript {
+                name: "deploy".into(),
+                args: vec!["env".into()],
+            }],
+            agents: vec!["reviewer".into()],
+            workflows: vec!["child".into()],
+        };
+        let types = vec![WorkflowType {
+            name: "Pt".into(),
+            fields: vec![],
+        }];
+        assert_eq!(picker_options(Source::Script, &refs, &types), ["deploy"]);
+        assert_eq!(picker_options(Source::Agent, &refs, &types), ["reviewer"]);
+        assert_eq!(picker_options(Source::Workflow, &refs, &types), ["child"]);
+        assert_eq!(
+            picker_options(Source::ResultType, &refs, &types),
+            ["text", "Pt"]
+        );
+        let body = picker_options(Source::BodyType, &refs, &types);
+        assert_eq!(&body[body.len() - 2..], ["Pt", "list<Pt>"]);
+        // A blank pick is refused; a type equal to its default is omitted.
+        assert_eq!(
+            built(Kind::Script, json!({"script": ""})).unwrap_err(),
+            "pick a script"
+        );
+        assert_eq!(
+            built(Kind::ParseJson, json!({"type": "any"})).unwrap(),
+            json!({})
+        );
+        assert_eq!(
+            built(Kind::ParseJson, json!({"type": "Pt"})).unwrap(),
+            json!({"type": "Pt"})
+        );
+    }
+
+    #[test]
+    fn script_values_and_http_headers_are_lines() {
+        let cfg = json!({"script": "s", "values": {"a": "1", "b": "x y"}});
+        let spec = &inspector_fields(Kind::Script)[1];
+        assert_eq!(spec_text(spec, &cfg), "a=1\nb=x y");
+        let out = typed(Kind::Script, cfg, "values", "a=2\nc=\n=skipped").unwrap();
+        assert_eq!(out["values"], json!({"a": "2", "c": ""}));
+        let http = json!({"method": "POST", "url": "http://x/", "headers": {"A": "b"}});
+        let out = typed(Kind::Http, http.clone(), "headers", "A: b\nC:d").unwrap();
+        assert_eq!(out["headers"], json!({"A": "b", "C": "d"}));
+        assert_eq!(
+            typed(Kind::Http, http.clone(), "headers", "nocolon").unwrap_err(),
+            "header \"nocolon\" needs a \"Name: value\" form"
+        );
+        assert_eq!(
+            typed(Kind::Http, http, "url", "https://x").unwrap_err(),
+            "https is not supported in this build; use an http:// URL"
+        );
+    }
+
+    #[test]
+    fn a_task_node_shows_the_fields_of_its_action() {
+        let ids = |a: &str| -> Vec<&'static str> {
+            visible_fields(Kind::Task, &json!({"action": a}))
+                .iter()
+                .map(|s| s.id)
+                .collect()
+        };
+        assert_eq!(
+            ids("create"),
+            ["action", "project", "description", "status", "priority"]
+        );
+        assert_eq!(
+            ids("update"),
+            [
+                "action",
+                "task",
+                "description",
+                "status",
+                "priority",
+                "result"
+            ]
+        );
+        assert_eq!(ids("read"), ["action", "task"]);
+        assert_eq!(
+            built(Kind::Task, json!({"action": "update", "task": "7"})).unwrap_err(),
+            "an update needs at least one of description, status, priority, result"
+        );
+        assert_eq!(
+            built(Kind::Task, json!({"action": "read", "task": "x"})).unwrap_err(),
+            "task must be a whole number id"
+        );
+        // The fields of another action are dropped.
+        let out = built(
+            Kind::Task,
+            json!({"action": "read", "task": "7", "project": "p", "description": "d"}),
+        )
+        .unwrap();
+        assert_eq!(out, json!({"action": "read", "task": "7"}));
+    }
+
+    #[test]
+    fn a_branch_score_value_is_a_number() {
+        let out = built(Kind::Branch, json!({"op": "score_above", "value": "0.7"})).unwrap();
+        assert_eq!(out["value"], 0.7);
+        assert_eq!(
+            built(Kind::Branch, json!({"op": "score_above", "value": "high"})).unwrap_err(),
+            "score_above needs a numeric value"
+        );
+        let hints: Vec<_> = ["contains", "regex", "score_below"]
+            .iter()
+            .map(|op| visible_fields(Kind::Branch, &json!({"op": op}))[1].hint)
+            .collect();
+        assert_eq!(hints[0], "");
+        assert_eq!(hints[1], "POSIX extended regex (grep -E)");
+        assert!(hints[2].starts_with("a number"));
+    }
+
+    #[test]
+    fn wrap_fields_edit_the_nested_config() {
+        let cfg = json!({"wrap": {"kind": "cli", "config": {"command": "cat"}}, "attempts": 3});
+        let ids: Vec<_> = inspector_fields(Kind::Retry)
+            .iter()
+            .map(|s| s.key)
+            .collect();
+        assert_eq!(&ids[..2], ["wrap.kind", "wrap.config"]);
+        let spec = &inspector_fields(Kind::Retry)[1];
+        assert!(spec_text(spec, &cfg).contains("\"command\": \"cat\""));
+        let out = typed(
+            Kind::Retry,
+            cfg.clone(),
+            "wrap-config",
+            "{\"command\": \"ls\"}",
+        )
+        .unwrap();
+        assert_eq!(
+            out["wrap"],
+            json!({"kind": "cli", "config": {"command": "ls"}})
+        );
+        assert_eq!(
+            typed(Kind::Retry, cfg.clone(), "wrap-config", "[1]").unwrap_err(),
+            "wrapped config must be a JSON object"
+        );
+        assert_eq!(
+            typed(Kind::Retry, cfg.clone(), "wrap-config", "{").unwrap_err(),
+            "wrapped config is not valid JSON"
+        );
+        let picked = apply_choice(&cfg, "wrap.kind", "script");
+        assert_eq!(
+            built(Kind::Retry, picked).unwrap()["wrap"]["kind"],
+            "script"
+        );
+        assert_eq!(
+            typed(Kind::Retry, cfg, "attempts", "11").unwrap_err(),
+            "attempts must be a whole number from 1 to 10"
+        );
+    }
+
+    #[test]
+    fn a_key_no_spec_names_keeps_its_generic_row_and_survives() {
+        let cfg = json!({"command": "ls", "extra": "kept", "pins": {"outputs": []}});
+        let rows: Vec<_> = generic_fields(Kind::Cli, &cfg)
+            .into_iter()
+            .map(|f| f.key)
+            .collect();
+        assert_eq!(rows, ["extra", "pins"]);
+        // A parallel's outputs have their own rows, so no generic one.
+        assert!(generic_fields(Kind::Parallel, &json!({"outputs": ["1"]})).is_empty());
+        // A break's struct is a note, not an input.
+        assert!(generic_fields(Kind::Break, &json!({"struct": "Pt"})).is_empty());
+        let out = built(Kind::Cli, cfg.clone()).unwrap();
+        assert_eq!(out, cfg);
+        let texts = initial_texts(Kind::Cli, &cfg);
+        let generic = vec![("extra".to_string(), FieldKind::Text, "changed".to_string())];
+        assert_eq!(
+            build_config(Kind::Cli, &cfg, &texts, &generic).unwrap()["extra"],
+            "changed"
+        );
+    }
+
+    #[test]
+    fn output_fields_follow_the_target() {
+        let ids = |t: &str| -> Vec<&'static str> {
+            visible_fields(Kind::Output, &json!({"target": t}))
+                .iter()
+                .map(|s| s.id)
+                .collect()
+        };
+        assert_eq!(ids("log"), ["target", "log"]);
+        assert_eq!(ids("task"), ["target", "project"]);
+        assert_eq!(ids("inbox"), ["target", "task_id", "kind"]);
+        assert_eq!(ids("reply"), ["target", "decision", "message"]);
+        assert_eq!(ids("board"), ["target", "title"]);
+        assert_eq!(
+            built(Kind::Output, json!({"target": "log"})).unwrap(),
+            json!({"target": "log", "log": "default"})
+        );
+        assert_eq!(
+            built(Kind::Output, json!({"target": "task"})).unwrap_err(),
+            "a task target needs a project (id or name)"
+        );
+        assert_eq!(
+            built(Kind::Output, json!({"target": "inbox", "task_id": 4})).unwrap(),
+            json!({"target": "inbox", "task_id": 4, "kind": "task-summary"})
+        );
+    }
+
+    #[test]
+    fn a_value_a_line_cannot_hold_is_edited_as_json() {
+        let cfg = json!({"script": "s", "values": {"a": "x\ny", "b": "1"}});
+        let spec = &inspector_fields(Kind::Script)[1];
+        let text = spec_text(spec, &cfg);
+        assert!(text.trim_start().starts_with('{'));
+        // The text reads back as it was.
+        assert_eq!(
+            typed(Kind::Script, cfg.clone(), "values", &text).unwrap(),
+            cfg
+        );
+        assert!(typed(Kind::Script, cfg.clone(), "values", "{\"a\": 1}").is_err());
+        let http = json!({"method": "GET", "url": "http://x/", "headers": {"A": "b\nc"}});
+        let text = spec_text(&inspector_fields(Kind::Http)[2], &http);
+        assert_eq!(
+            typed(Kind::Http, http.clone(), "headers", &text).unwrap(),
+            http
+        );
+    }
+
+    #[test]
+    fn blank_is_judged_per_field_as_the_web_does() {
+        // `=== ''` drops: whitespace is kept.
+        let file = json!({"op": "write", "path": "p", "content": "x"});
+        assert_eq!(
+            typed(Kind::File, file.clone(), "content", "  ").unwrap()["content"],
+            "  "
+        );
+        assert!(
+            typed(Kind::File, file, "content", "")
+                .unwrap()
+                .get("content")
+                .is_none()
+        );
+        let http = json!({"method": "POST", "url": "http://x/", "body": "x"});
+        assert_eq!(typed(Kind::Http, http, "body", " ").unwrap()["body"], " ");
+        let cm = json!({"text": "x", "color": "accent"});
+        assert_eq!(typed(Kind::Comment, cm, "text", " ").unwrap()["text"], " ");
+        // `trim() === ''` drops.
+        let mem = json!({"op": "search", "query": "q"});
+        assert!(
+            typed(Kind::Memory, mem, "query", "  ")
+                .unwrap()
+                .get("query")
+                .is_none()
+        );
+        let rep = json!({"target": "reply", "decision": "block", "message": "m"});
+        assert!(
+            typed(Kind::Output, rep, "message", " ")
+                .unwrap()
+                .get("message")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_blank_score_value_asks_for_a_number() {
+        assert_eq!(
+            typed(
+                Kind::Branch,
+                json!({"op": "score_below", "value": 3}),
+                "value",
+                ""
+            )
+            .unwrap_err(),
+            "score_below needs a numeric value"
+        );
+        assert_eq!(
+            typed(
+                Kind::Branch,
+                json!({"op": "contains", "value": "x"}),
+                "value",
+                ""
+            )
+            .unwrap_err(),
+            "the value cannot be empty"
+        );
     }
 }

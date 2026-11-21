@@ -5955,22 +5955,6 @@ async fn export_workflow(
         let store = state.store.lock().unwrap();
         store.export_workflow(id)?
     };
-    let slug: String = doc
-        .workflow
-        .name
-        .to_lowercase()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect::<String>()
-        .split('-')
-        .filter(|p| !p.is_empty())
-        .collect::<Vec<_>>()
-        .join("-");
-    let slug = if slug.is_empty() {
-        "workflow".into()
-    } else {
-        slug
-    };
     let body = serde_json::to_string_pretty(&doc).unwrap_or_default();
     Ok((
         StatusCode::OK,
@@ -5978,7 +5962,7 @@ async fn export_workflow(
             (header::CONTENT_TYPE, "application/json".to_string()),
             (
                 header::CONTENT_DISPOSITION,
-                content_disposition(&format!("{slug}.naru-workflow.json")),
+                content_disposition(&crate::core::workflow::export_file_name(&doc.workflow.name)),
             ),
         ],
         body,

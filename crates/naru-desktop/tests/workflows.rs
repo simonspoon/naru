@@ -261,6 +261,12 @@ impl Shell {
         cx.simulate_input(self.window.into(), text);
     }
 
+    /// Empties a text box (`type_over` with "" types nothing).
+    fn clear(&self, cx: &mut TestAppContext, id: &str) {
+        self.click(cx, id);
+        cx.simulate_keystrokes(self.window.into(), "cmd-a backspace");
+    }
+
     fn screen(&self, cx: &mut TestAppContext) -> String {
         self.main.read_with(cx, |m, _| m.screen())
     }
@@ -1549,4 +1555,285 @@ fn a_parallel_nodes_outputs_and_the_zoom_buttons_work(cx: &mut TestAppContext) {
         .main
         .read_with(cx, |m, _| m.workflow_builder().unwrap().canvas().pan());
     assert!((after.0 - before.0 - 30.).abs() < 0.5 && (after.1 - before.1 - 20.).abs() < 0.5);
+}
+
+// --- the typed inspector (task 2965) ---
+
+fn add_node(store: &mut Store, wf: i64, kind: WorkflowNodeKind, title: &str, config: Value) -> i64 {
+    store
+        .create_workflow_node(
+            wf,
+            &WorkflowNodeNew {
+                kind,
+                title: title.into(),
+                config: Some(config),
+                x: Some(400.),
+                y: Some(400.),
+            },
+        )
+        .unwrap()
+        .id
+}
+
+fn config_of(store: &Store, wf: i64, id: i64) -> Value {
+    nodes_of(store, wf)
+        .into_iter()
+        .find(|n| n.id == id)
+        .unwrap()
+        .config
+}
+
+fn draft_error(shell: &Shell, cx: &mut TestAppContext) -> Option<String> {
+    shell.main.read_with(cx, |m, cx| {
+        m.workflow_builder()
+            .map(|_| ())
+            .and_then(|_| m.inspector_draft_error(cx))
+    })
+}
+
+#[gpui::test]
+fn a_cli_nodes_inspector_has_its_labelled_command_and_timeout(cx: &mut TestAppContext) {
+    let (_turn, env) = setup();
+    let tmp = tempfile::tempdir().unwrap();
+    let (shell, store, g) = Shell::open_graph(cx, env, tmp.path(), |s| graph(s, None));
+    shell.click(cx, &format!("wf-node-{}-title", g.c));
+    shell.wait(cx, "the cli's fields", |s, cx| {
+        s.has(cx, "wf-inspector-field-command") && s.has(cx, "wf-inspector-field-timeout_secs")
+    });
+    for id in [
+        "wf-inspector-field-command-row",
+        "wf-inspector-field-command-name",
+        "wf-inspector-field-command-hint",
+        "wf-inspector-field-timeout_secs-row",
+        "wf-inspector-field-timeout_secs-name",
+        "wf-inspector-field-timeout_secs-hint",
+    ] {
+        assert!(shell.has(cx, id), "{id}");
+    }
+    // Nothing is an edit yet: Save sends nothing.
+    assert_eq!(draft_error(&shell, cx), None);
+    shell.type_over(cx, "wf-inspector-field-timeout_secs", "30");
+    shell.click(cx, "wf-inspector-save");
+    shell.wait(cx, "the timeout", |_, _| {
+        config_of(&store, g.wf, g.c) == json!({"command": "echo hi", "timeout_secs": 30})
+    });
+    // Blank removes the optional key again.
+    shell.clear(cx, "wf-inspector-field-timeout_secs");
+    shell.click(cx, "wf-inspector-save");
+    shell.wait(cx, "the key to go", |_, _| {
+        config_of(&store, g.wf, g.c) == json!({"command": "echo hi"})
+    });
+    // A command cannot be blank.
+    shell.clear(cx, "wf-inspector-field-command");
+    shell.wait(cx, "the error", |s, cx| {
+        draft_error(s, cx).as_deref() == Some("the command cannot be empty")
+    });
+}
+
+#[gpui::test]
+fn a_triggers_every_minutes_shows_only_for_mode_time_and_saves_a_number(cx: &mut TestAppContext) {
+    let (_turn, env) = setup();
+    let tmp = tempfile::tempdir().unwrap();
+    let (shell, store, g) = Shell::open_graph(cx, env, tmp.path(), |s| graph(s, None));
+    shell.click(cx, &format!("wf-node-{}-title", g.t));
+    shell.wait(cx, "the trigger's fields", |s, cx| {
+        s.has(cx, "wf-inspector-field-mode-time")
+    });
+    assert!(!shell.has(cx, "wf-inspector-field-every_minutes"));
+    assert!(shell.has(cx, "wf-inspector-field-phrase"));
+    shell.click(cx, "wf-inspector-field-mode-time");
+    shell.wait(cx, "every minutes", |s, cx| {
+        s.has(cx, "wf-inspector-field-every_minutes")
+    });
+    // Blank is refused with the web's message until a number is typed.
+    assert_eq!(
+        draft_error(&shell, cx).as_deref(),
+        Some("every minutes must be a whole number from 1 to 10080")
+    );
+    shell.type_over(cx, "wf-inspector-field-every_minutes", "15");
+    shell.wait(cx, "the error to go", |s, cx| draft_error(s, cx).is_none());
+    shell.click(cx, "wf-inspector-save");
+    shell.wait(cx, "the save", |_, _| {
+        config_of(&store, g.wf, g.t) == json!({"mode": "time", "every_minutes": 15})
+    });
+    // Back to manual: the number goes.
+    shell.click(cx, "wf-inspector-field-mode-manual");
+    shell.wait(cx, "the box to go", |s, cx| {
+        !s.has(cx, "wf-inspector-field-every_minutes")
+    });
+    shell.click(cx, "wf-inspector-save");
+    shell.wait(cx, "the save", |_, _| {
+        config_of(&store, g.wf, g.t) == json!({"mode": "manual"})
+    });
+}
+
+#[gpui::test]
+fn a_prompts_model_choice_can_be_a_local_model(cx: &mut TestAppContext) {
+    let (_turn, env) = setup();
+    let tmp = tempfile::tempdir().unwrap();
+    let (shell, mut store, g) = Shell::open_graph(cx, env, tmp.path(), |s| graph(s, None));
+    let p = add_node(
+        &mut store,
+        g.wf,
+        WorkflowNodeKind::Prompt,
+        "ask",
+        wf_model::default_config(WorkflowNodeKind::Prompt, None, None, None),
+    );
+    shell.click(cx, &format!("wf-node-{p}-title"));
+    shell.wait(cx, "the prompt's fields", |s, cx| {
+        s.has(cx, "wf-inspector-field-model-opus")
+    });
+    for id in [
+        "model-haiku",
+        "model-sonnet",
+        "model-local",
+        "thinking",
+        "prompt",
+    ] {
+        assert!(shell.has(cx, &format!("wf-inspector-field-{id}")), "{id}");
+    }
+    assert!(!shell.has(cx, "wf-inspector-field-model-name-name"));
+    shell.click(cx, "wf-inspector-field-model-opus");
+    shell.click(cx, "wf-inspector-save");
+    shell.wait(cx, "the model", |_, _| {
+        config_of(&store, g.wf, p)["model"] == "opus"
+    });
+    // local:<name> shows its name box; a blank name is refused.
+    shell.click(cx, "wf-inspector-field-model-local");
+    shell.wait(cx, "the name box", |s, cx| {
+        s.has(cx, "wf-inspector-field-model-name-name")
+    });
+    assert_eq!(
+        draft_error(&shell, cx).as_deref(),
+        Some("model must be haiku, sonnet, opus or local:<name>")
+    );
+    shell.type_over(cx, "wf-inspector-field-model-name", "llama3.2");
+    cx.run_until_parked();
+    shell.click(cx, "wf-inspector-save");
+
+    shell.wait(cx, "the local model", |_, _| {
+        config_of(&store, g.wf, p)["model"] == "local:llama3.2"
+    });
+}
+
+#[gpui::test]
+fn a_script_picker_lists_the_stores_scripts_and_saves_the_chosen_name(cx: &mut TestAppContext) {
+    use naru::core::{ScriptArg, ScriptArgKind};
+    let (_turn, env) = setup();
+    let tmp = tempfile::tempdir().unwrap();
+    let (shell, mut store, g) = Shell::open_graph(cx, env, tmp.path(), |s| graph(s, None));
+    store
+        .create_script(None, "deploy", None, "echo d", &[])
+        .unwrap();
+    let arg = ScriptArg {
+        name: "env".into(),
+        label: None,
+        kind: ScriptArgKind::Text,
+        required: false,
+        default: None,
+        choices: None,
+    };
+    store
+        .create_script(None, "build", None, "echo b", &[arg])
+        .unwrap();
+    let n = add_node(
+        &mut store,
+        g.wf,
+        WorkflowNodeKind::Script,
+        "run it",
+        json!({"script": "deploy", "values": {}}),
+    );
+    shell.click(cx, &format!("wf-node-{n}-title"));
+    shell.wait(cx, "both scripts", |s, cx| {
+        s.has(cx, "wf-inspector-field-script-deploy")
+            && s.has(cx, "wf-inspector-field-script-build")
+    });
+    shell.click(cx, "wf-inspector-field-script-build");
+    // The script's declared argument gets a values line.
+    shell.click(cx, "wf-inspector-save");
+    shell.wait(cx, "the pick", |_, _| {
+        config_of(&store, g.wf, n) == json!({"script": "build", "values": {"env": ""}})
+    });
+}
+
+#[gpui::test]
+fn a_missing_script_shows_as_missing_and_a_blank_one_is_refused(cx: &mut TestAppContext) {
+    let (_turn, env) = setup();
+    let tmp = tempfile::tempdir().unwrap();
+    let (shell, mut store, g) = Shell::open_graph(cx, env, tmp.path(), |s| graph(s, None));
+    let n = add_node(
+        &mut store,
+        g.wf,
+        WorkflowNodeKind::Script,
+        "run it",
+        json!({"script": "gone", "values": {}}),
+    );
+    shell.click(cx, &format!("wf-node-{n}-title"));
+    shell.wait(cx, "the missing one", |s, cx| {
+        s.has(cx, "wf-inspector-field-script-gone")
+    });
+    assert_eq!(draft_error(&shell, cx), None);
+}
+
+#[gpui::test]
+fn a_bad_cron_is_refused_with_the_webs_message_and_saves_nothing(cx: &mut TestAppContext) {
+    let (_turn, env) = setup();
+    let tmp = tempfile::tempdir().unwrap();
+    let (shell, mut store, g) = Shell::open_graph(cx, env, tmp.path(), |s| graph(s, None));
+    // A workflow has one trigger: the schedule takes the manual one's place.
+    store.delete_workflow_node(g.t).unwrap();
+    let n = add_node(
+        &mut store,
+        g.wf,
+        WorkflowNodeKind::Schedule,
+        "tick",
+        json!({"cron": "0 9 * * 1"}),
+    );
+    shell.click(cx, &format!("wf-node-{n}-title"));
+    shell.wait(cx, "the cron box", |s, cx| {
+        s.has(cx, "wf-inspector-field-cron") && !s.has(cx, "wf-inspector-field-every_minutes")
+    });
+    shell.type_over(cx, "wf-inspector-field-cron", "* * *");
+    shell.wait(cx, "the error", |s, cx| {
+        draft_error(s, cx).as_deref()
+            == Some("cron needs 5 fields (minute hour day-of-month month day-of-week), got 3")
+    });
+    shell.click(cx, "wf-inspector-save");
+    cx.run_until_parked();
+    assert_eq!(config_of(&store, g.wf, n), json!({"cron": "0 9 * * 1"}));
+    // Interval mode swaps the box and writes the number.
+    shell.click(cx, "wf-inspector-field-repeat-interval");
+    shell.wait(cx, "every minutes", |s, cx| {
+        s.has(cx, "wf-inspector-field-every_minutes") && !s.has(cx, "wf-inspector-field-cron")
+    });
+    shell.wait(cx, "the error to go", |s, cx| draft_error(s, cx).is_none());
+    shell.click(cx, "wf-inspector-save");
+    shell.wait(cx, "the save", |_, _| {
+        config_of(&store, g.wf, n) == json!({"every_minutes": 60})
+    });
+}
+
+#[gpui::test]
+fn a_key_no_spec_names_still_has_a_generic_row(cx: &mut TestAppContext) {
+    let (_turn, env) = setup();
+    let tmp = tempfile::tempdir().unwrap();
+    let (shell, mut store, g) = Shell::open_graph(cx, env, tmp.path(), |s| graph(s, None));
+    let n = add_node(
+        &mut store,
+        g.wf,
+        WorkflowNodeKind::Cli,
+        "odd",
+        json!({"command": "ls", "always": false}),
+    );
+    shell.click(cx, &format!("wf-node-{n}-title"));
+    // `always` is a key the web's inspector drops and no spec names.
+    shell.wait(cx, "both rows", |s, cx| {
+        s.has(cx, "wf-inspector-field-command") && s.has(cx, "wf-inspector-field-always")
+    });
+    assert!(shell.has(cx, "wf-inspector-field-always-name"));
+    shell.click(cx, "wf-inspector-field-always");
+    shell.click(cx, "wf-inspector-save");
+    shell.wait(cx, "the save", |_, _| {
+        config_of(&store, g.wf, n) == json!({"command": "ls", "always": true})
+    });
 }

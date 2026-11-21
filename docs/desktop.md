@@ -38,6 +38,7 @@ scripts/desktop-prefs-live.sh     # loki check: the global Settings tabs and the
 scripts/desktop-library-live.sh   # loki check: the Library's items and scripts reach the db and a run streams from dev serve (see Library below)
 scripts/desktop-library-hooks-live.sh # loki check (app started with a throwaway HOME): adopt an orphan hook, its switch and panel write settings.json, export through a save panel, import a bundle through an open panel with a per-item pick (see Library below)
 scripts/desktop-workflows-live.sh # loki check: the Workflows screens and canvas drive the db and a run goes through dev serve (see Workflows below)
+scripts/desktop-workflows-parity-live.sh # loki check: export and import through the native panels, the typed inspector, History diff and restore (task 2965)
 scripts/desktop-create-task-live.sh       # loki check: the create-task form's creates reach `naru task show` (see Create task below)
 scripts/desktop-project-dashboard-live.sh # loki check: a project's Dashboard tab equals serve's project-scoped dashboard (see Project dashboard below)
 scripts/desktop-nav-custom-live.sh        # loki check: a drag reorders the nav and `naru project list`, a collapsed subtree survives a relaunch, nav-toggle hides and shows the nav (see Nav arrangement below)
@@ -1474,7 +1475,7 @@ route), the global builder sits on `nav-workflows`.
 - **Builder shell**: back, name, description cut to a line, run input, `▶ Run`
   (`running…` while a run is going), turn on/off, duplicate (`Duplicate to customise`
   on a built-in), delete (hidden on a built-in); the run state word and summary; the
-  tab row `Canvas | Last run | Recent runs | Log` (`(selected)`). **Last run**: the
+  tab row `Canvas | Last run | Recent runs | Log | History` (`(selected)`). **Last run**: the
   shown run (the live one, else the one opened from Recent runs, else the newest;
   the web shows none until one is picked) with each step's status (`failed ·
   handled` when the node has a wired failure exit), kind, duration, error and output.
@@ -1503,11 +1504,33 @@ route), the global builder sits on `nav-workflows`.
     `create_workflow_node` with `default_config` (first script / agent / other workflow
     filled in) at the web's free spot (80 px in from the corner, staggered by the node
     count) and selects it.
-  - **Inspector** (right, on a selection): a node's title, one control per config key
-    (`config_fields`: text or number input, switch, JSON box; a key with `choices` is a
-    row of buttons), the first error live (`wf-inspector-draft-error`), Save is one
+  - **Inspector** (right, on a selection): a node's title and the typed controls of its
+    kind, in the web `NodeInspector`'s order and with its labels and hints. They are a
+    data table, `wf_model::inspector_fields(kind)` (task 2965): per field the config key
+    (a dotted path for a try / catch or retry node's `wrap.kind` / `wrap.config`), label,
+    hint, a `Control` (text, raw, multi-line, whole number or decimal with its range,
+    switch, buttons, check boxes, one-per-line list, `Name: value` / `name=value` lines,
+    JSON, a picker over live data, a derived button row, a read-only note) and an
+    optional condition on another key (trigger mode, schedule interval vs cron, a prompt's
+    local model, a task's action, an output's target, an http method, an agent's result
+    type, a git / file / memory / verify op or mode ...). A hidden field's key is dropped
+    from the saved config, as the web's `buildConfig` does. Conditions read the working
+    config, never unsaved text, so typing does not move a field. The pickers (script, agent
+    from the library, workflow other than this one, body / result type from the workflow's
+    types, with `<x> (missing)` for an unknown current value) read their lists when an
+    inspector is built; picking a script adds a `name=` line for each of its declared
+    arguments. A config key no spec names (`always` on a cli, an agent's `result_prompt`,
+    `pins`, anything a newer server adds) keeps the old generic row (`config_fields`: text
+    or number input, switch, JSON box; `choices` buttons), so nothing is uneditable. The
+    first error is live (`wf-inspector-draft-error`): `wf_model::build_config` ports
+    `buildConfig`'s cheap checks (the numbers' ranges and whole-number rule with the web's
+    messages, `cronError`, `gitRefError`, required fields, decide options, switch cases,
+    task action rules, http URL, notify route, delay `until`, map/filter predicates) and
+    the server's refusal is shown otherwise. Save is one
     `update_workflow_node` of the title and the whole config (a refusal shows in
-    `wf-inspector-error` and keeps the draft); a parallel's outputs and a join's
+    `wf-inspector-error` and keeps the draft; the error line, Save and delete stay under
+    the scrolling fields); an untouched draft is not an edit even where it normalises (a
+    stale hidden key, `5.0`); a parallel's outputs and a join's
     inputs have `+ output` / `+ input` and `×` (one node update, `can_remove_output`);
     "wired by data" lists the data wires in (`data_inputs`); delete node and, for an
     edge, delete edge (no Delete key). The draft is held by the canvas: a clean one
@@ -1525,15 +1548,63 @@ route), the global builder sits on `nav-workflows`.
   - **Auto layout** is `wf_model::auto_layout`, then one update per node that moved.
   - **Read-only** (a built-in): the palette, drags that write, wires, Auto layout and
     the inspector's Save and delete do nothing (selection still opens the inspector).
+- **History** (task 2965, `WorkflowHistory.tsx` / `workflowHistory.ts`): the builder's
+  History tab lists every revision, newest first (`#<rev> <reason> · <author> · <age>`
+  and `+a -r`, the lines added and removed against the previous one; none on the oldest
+  or when the diff carries a truncation marker; `revision_entries`), read with
+  `Store::list_workflow_revisions` on opening the tab and on every reload while the tab
+  is open (`Changes` included; a failed reload keeps the revisions shown). The picked
+  revision (the newest at first) shows its diff against the previous one, or against the
+  one named in `compare with…` (a row of buttons, `previous` or `#<rev>`, standing in
+  for the web's `<select>`); `-` is always the older of the two, `+` the newer, read
+  from `core::workflow::snapshot_lines` through `core::library::diff_lines`, as the
+  CLI's `workflow revision diff`. `diff` / `full` switch between the diff and the
+  whole graph as text; the oldest reads `Initial revision` with its graph, two equal
+  graphs `No differences.`. `restore` is `Store::restore_workflow_revision` (a new
+  `restore of N` revision, nothing deleted) after a `confirm` / `cancel` step, disabled
+  on the newest revision and on a built-in (`Builder::read_only`); it then shows `Restored
+  #N as #M`, reloads the builder's graph (the canvas included), and a store failure
+  shows inline. Picking another revision clears the compare, confirm, note and error.
+  Authorship: the desktop's `Store` keeps core's default actor (`cli`), so a revision
+  written from the native canvas reads `cli` as the author; left as is.
+  **Deviation**: the web puts History in a `⋯` menu; here it is a fifth tab.
+- **Export** (`export` in the builder header): the platform's save panel
+  (`cx.prompt_for_new_path`, opening in Downloads, suggested name
+  `core::workflow::export_file_name`, the same slug the API's download uses:
+  `<slug>.naru-workflow.json`), then `Store::export_workflow` written as pretty JSON.
+  `Exported to <path>` shows in `wf-export-status`, a failure (a path that cannot be
+  written) in `wf-export-error`; cancelling the panel does nothing.
+- **Import** (`import…`, on the overview and the Library's Workflows tab, and on a
+  project's list, which binds the workflow to that project): the platform's open panel
+  (`cx.prompt_for_paths`, one file), then `Main::import_from`: the file is read and
+  pre-checked (`parse_export_file`: JSON, an object, `format` is `naru-workflow`; the
+  messages are the web's) and `Store::import_workflow` creates the disabled workflow,
+  renamed on a name clash. The result panel (`importHeadline`, `open`, `dismiss`, the
+  warnings, `No missing references.` or one line per reference this instance lacks,
+  `missingLines`) stays until dismissed or the page changes; a failure shows inline in
+  `wf-import-error`. The list reloads after an import.
 
 ### Not ported
 
-Version history and restore, export and import, the built-in update banner and
+The built-in update banner and
 Install built-ins, the types card, the dock panel, the cli/script node output panel,
 gate approvals, the palette's collapse memory and drag from it, the minimap, the
 header's inline rename and description edit, a pinch gesture (the wheel zooms), the
 card's own `+ output` / `+ input` rows (they are the inspector's), the pin context
-menu and break/make shaping.
+menu and break/make shaping, the inspector's expanded modal editor, pins editor and
+the webhook's copy-curl button (its endpoint is shown as text).
+
+The inspector's typed controls are all ported except the structures the web edits with a
+widget of its own, which stay text: a switch node's `cases` (a JSON list of
+`{"match", "label"}`, checked and normalised like the web's rows), a try / catch or retry
+node's wrapped config (a JSON object), and the generic rows above. Deviations from the
+web: a script's `values` and an http node's `headers` are one `name=value` / `Name: value`
+per line, not name and value boxes (one holding a newline, or a key holding the separator, is shown and edited as a JSON object instead); a decide node's options are one per line; a
+`<select>` is a row of buttons; a one-line text keeps what the web trims or does not (the
+branch value, a reply message, a memory query and a verify `expect` are kept as typed,
+the rest trimmed); the schedule's "Cron" button starts from `* * * * *` and "Until" from
+`12:00`, as the web's default text; a regular expression's own validity (a switch case's,
+a filter's `regex:`) is the server's to refuse.
 
 | Id | Element |
 | --- | --- |
@@ -1551,10 +1622,22 @@ menu and break/make shaping.
 | `wf-run-input`, `wf-run`, `wf-toggle`, `wf-duplicate`, `wf-delete`, `wf-delete-confirm`, `wf-delete-cancel` | Header controls |
 | `wf-run-unavailable`, `wf-error`, `wf-missing` | A refused run start (serve down); a failed write or reload; no such workflow |
 | `wf-run-state`, `wf-run-summary` | The shown run's status word and one-line summary |
-| `wf-tab-<canvas\|last-run\|recent-runs\|log>` | The tab row; ` (selected)` on the open tab |
+| `wf-tab-<canvas\|last-run\|recent-runs\|log\|history>` | The tab row; ` (selected)` on the open tab |
 | `wf-steps-empty`, `wf-run-header`, `wf-run-input-echo`, `wf-step-<node id>` (group), `-status`, `-title`, `-duration`, `-error`, `-output` | Last run |
 | `wf-runs-empty`, `wf-run-row-<run id>` | Recent runs |
 | `wf-log-name`, `wf-log-every` (switch), `wf-log-error`, `wf-log-empty`, `wf-log-row-<id>` | Log |
+| `wf-history-empty`, `wf-history-error` | History: no revisions; a failed read, or a failed restore (above the diff) |
+| `wf-history-rev-<rev>` | A revision's button (`#<rev> <reason> · <author> · <age>  +a -r`; ` (selected)` on the shown one) |
+| `wf-history-diff`, `wf-history-full` | The diff / full-graph switch (` (selected)` on the active one) |
+| `wf-history-compare-previous`, `wf-history-compare-<rev>` | `compare with…`: the previous revision (default) or another one (` (selected)`) |
+| `wf-history-versus`, `wf-history-initial`, `wf-history-unchanged` | `#N vs #M (- older, + newer)`; `Initial revision`; `No differences.` |
+| `wf-history-body` | The diff (`-`, `+` or blank mark, a space, the line) or the full graph text; its label is the text |
+| `wf-history-restore`, `wf-history-confirm`, `wf-history-cancel` | Restore, then its confirm step (`restoring…` while it runs) |
+| `wf-history-note` | `Restored #N as #M` after a restore |
+| `wf-export`, `wf-export-status`, `wf-export-error` | The export button, `Exported to <path>`, a failed write |
+| `wf-import` | `import…` (`importing…` while it runs), on the overview, the Library tab and a project's list |
+| `wf-import-panel` (group), `-headline`, `-open`, `-dismiss`, `-warning-<n>`, `-none-missing`, `-missing-head`, `-missing-<n>` | The import result panel |
+| `wf-import-error` | A failed import (unreadable file, not an export, the store's refusal) |
 | `wf-canvas` | The canvas (group: toolbar, palette, stage, inspector) |
 | `wf-stage` | The stage (a debug selector for the headless tests) |
 | `wf-zoom-out`, `wf-zoom` (the percent), `wf-zoom-in`, `wf-zoom-fit`, `wf-auto-layout` | Toolbar |
@@ -1563,7 +1646,9 @@ menu and break/make shaping.
 | `wf-node-<id>` (group; label `<title> · <kind>[ · <status>]`), `-title`, `-summary`, `-status` | A card (`-status` only when the shown run has a step for it: `ok`, `failed`, `failed · handled`, `skipped`, `running`) |
 | `wf-node-<id>-handle-<handle id>` | Every handle: `flow-in`, `flow-out`, `failure`, an exit label (`true`, `false`, an option, `approved`…), `join-in:<label>`, `in:<pin>`, `out:<pin>` |
 | `wf-edge-<id>` (label `<from> → <to> (<branch or kind>)`) | An edge's pill at its midpoint |
-| `wf-inspector` (group), `-kind`, `-title` (input), `-field-<key>` (+ `-name`; `-<choice>` per choice button), `-draft-error`, `-error`, `-save`, `-delete` | Node inspector |
+| `wf-inspector` (group), `-kind`, `-title` (input), `-draft-error`, `-error`, `-save`, `-delete` | Node inspector (the field rows scroll; the last three sit under them) |
+| `wf-inspector-field-<id>-row` (group; label = the field's label), `wf-inspector-field-<id>-hint` | A typed field: its row, and its hint (a note's text is its hint). `<id>` is the config key, except `model-name` (a local model's name), `repeat` and `wait` (a schedule's and a delay's mode), `wrap` / `wrap-config` (a try / catch or retry's wrapped kind and config) |
+| `wf-inspector-field-<id>` (+ `-name`, the label), `-<value>` | The control of that field: the input or text area; for buttons one `wf-inspector-field-<id>-<value>` per value (`-none` for the blank one; ` (selected)` on the chosen); for check boxes one switch per value; a picker's unknown value is `-<value>` labelled `<value> (missing)`. A generic row (a key no spec names) uses the same `wf-inspector-field-<key>` ids and no `-row` or `-hint` |
 | `wf-inspector-outputs`/`-inputs`, `-output-<label>`/`-input-<label>`, `-add-output`/`-add-input`, `-remove-output-<label>`/`-remove-input-<label>`, `-wired`, `-data-<i>` | Parallel / join labels; data wires |
 | `wf-inspector-edge`, `wf-inspector-edge-delete` | Edge inspector |
 

@@ -34,17 +34,22 @@ use crate::{Main, route, theme};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, InteractiveElement, IntoElement,
-    ParentElement, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div, px,
+    ParentElement, PathPromptOptions, StatefulInteractiveElement, Styled, Subscription, WeakEntity,
+    Window, div, px,
 };
 use gpui_component::ActiveTheme;
 use gpui_component::input::{Escape, Input, InputEvent, InputState};
+use naru::core::library as core_library;
+use naru::core::workflow::{export_file_name, snapshot_lines};
 use naru::core::{
-    Project, Workflow, WorkflowEdge, WorkflowEdgeKind, WorkflowLogEntry, WorkflowPatch,
-    WorkflowRun, WorkflowRunStatus, WorkflowStepStatus, WorkflowTrigger, WorkflowView,
+    LibraryDiffKind, LibraryDiffLine, Project, Workflow, WorkflowEdge, WorkflowEdgeKind,
+    WorkflowImportResult, WorkflowLogEntry, WorkflowPatch, WorkflowRevision, WorkflowRun,
+    WorkflowRunStatus, WorkflowSnapshot, WorkflowStepStatus, WorkflowTrigger, WorkflowView,
 };
 use route::WorkflowsAt;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::time::Duration;
 
 /// Log lines the Log tab asks for (`LogPanel`).
@@ -262,6 +267,132 @@ pub fn display_run(runs: &[WorkflowRun], shown: Option<i64>) -> Option<&Workflow
         .or_else(|| runs.first())
 }
 
+// --- pure: workflowHistory.ts, workflowImport.ts -----------------------------
+
+/// The line diff of `from` (older) to `to`: `-` (`MesaOnly`) only in from, `+`
+/// (`DiskOnly`) only in to.
+pub fn diff_revisions(from: &WorkflowSnapshot, to: &WorkflowSnapshot) -> Vec<LibraryDiffLine> {
+    core_library::diff_lines(
+        &snapshot_lines(from).join("\n"),
+        &snapshot_lines(to).join("\n"),
+    )
+}
+
+/// A line that is neither side's content: how a diff says it stopped.
+fn is_marker(line: &LibraryDiffLine) -> bool {
+    line.mesa_line.is_none() && line.disk_line.is_none()
+}
+
+/// True when a diff states no change.
+pub fn is_unchanged(diff: &[LibraryDiffLine]) -> bool {
+    diff.iter()
+        .all(|l| l.kind == LibraryDiffKind::Context && !is_marker(l))
+}
+
+/// One row of the revision list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RevisionEntry {
+    pub revision: WorkflowRevision,
+    /// Lines added / removed against the previous revision; `None` for the
+    /// oldest or when the diff is incomplete (a marker line).
+    pub added: Option<usize>,
+    pub removed: Option<usize>,
+}
+
+/// The list rows, in the order the revisions arrived (newest first).
+pub fn revision_entries(revisions: &[WorkflowRevision]) -> Vec<RevisionEntry> {
+    revisions
+        .iter()
+        .enumerate()
+        .map(|(i, revision)| {
+            let counts = revisions.get(i + 1).and_then(|older| {
+                let diff = diff_revisions(&older.snapshot, &revision.snapshot);
+                (!diff.iter().any(is_marker)).then(|| {
+                    let n = |k| diff.iter().filter(|l| l.kind == k).count();
+                    (n(LibraryDiffKind::DiskOnly), n(LibraryDiffKind::MesaOnly))
+                })
+            });
+            RevisionEntry {
+                revision: revision.clone(),
+                added: counts.map(|c| c.0),
+                removed: counts.map(|c| c.1),
+            }
+        })
+        .collect()
+}
+
+/// A history row's one line: `#rev reason · author · age` and its counts.
+pub fn revision_line(e: &RevisionEntry, now: i64) -> String {
+    let r = &e.revision;
+    let counts = match (e.added, e.removed) {
+        (Some(a), Some(d)) => format!("  +{a} -{d}"),
+        _ => String::new(),
+    };
+    format!(
+        "#{} {} · {} · {}{counts}",
+        r.rev,
+        r.reason,
+        r.author,
+        time_ago(&r.created_at, now)
+    )
+}
+
+/// The `format` a Naru workflow export carries.
+pub const EXPORT_FORMAT: &str = "naru-workflow";
+
+/// Cheap pre-flight on a picked file: JSON, an object, with the right
+/// `format`. The store judges the rest and its message is shown as-is.
+pub fn parse_export_file(text: &str) -> Result<serde_json::Value, String> {
+    let doc: serde_json::Value = serde_json::from_str(text)
+        .map_err(|_| "That file is not JSON, so it is not a Naru workflow export.".to_string())?;
+    let Some(obj) = doc.as_object() else {
+        return Err("That file is not a Naru workflow export (expected a JSON object).".into());
+    };
+    if obj.get("format").and_then(|f| f.as_str()) != Some(EXPORT_FORMAT) {
+        return Err(format!(
+            "That file is not a Naru workflow export (its \"format\" is not \"{EXPORT_FORMAT}\")."
+        ));
+    }
+    Ok(doc)
+}
+
+/// One line per thing the imported graph names that this instance lacks.
+pub fn missing_lines(result: &WorkflowImportResult) -> Vec<String> {
+    result
+        .missing
+        .iter()
+        .map(|m| {
+            format!(
+                "{} ({}): {} \"{}\" not found here",
+                m.node_title,
+                m.kind.as_str(),
+                m.what,
+                m.reference
+            )
+        })
+        .collect()
+}
+
+/// The panel headline: what was created, and under what name.
+pub fn import_headline(result: &WorkflowImportResult) -> String {
+    let renamed = result
+        .renamed_from
+        .as_ref()
+        .map(|from| format!(" — renamed from \"{from}\""))
+        .unwrap_or_default();
+    format!("Imported \"{}\" — disabled{renamed}", result.workflow.name)
+}
+
+/// Where the save panel opens: Downloads, else the home directory.
+fn export_dir() -> PathBuf {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    match home {
+        Some(h) if h.join("Downloads").is_dir() => h.join("Downloads"),
+        Some(h) => h,
+        None => PathBuf::from("/"),
+    }
+}
+
 // --- state -------------------------------------------------------------------
 
 /// The builder's tabs, in tab-row order: id slug, label.
@@ -271,10 +402,11 @@ pub enum Tab {
     Steps,
     Runs,
     Log,
+    History,
 }
 
 impl Tab {
-    const ALL: [Tab; 4] = [Tab::Canvas, Tab::Steps, Tab::Runs, Tab::Log];
+    const ALL: [Tab; 5] = [Tab::Canvas, Tab::Steps, Tab::Runs, Tab::Log, Tab::History];
 
     pub fn slug(self) -> &'static str {
         match self {
@@ -282,6 +414,7 @@ impl Tab {
             Tab::Steps => "last-run",
             Tab::Runs => "recent-runs",
             Tab::Log => "log",
+            Tab::History => "history",
         }
     }
 
@@ -291,6 +424,7 @@ impl Tab {
             Tab::Steps => "Last run",
             Tab::Runs => "Recent runs",
             Tab::Log => "Log",
+            Tab::History => "History",
         }
     }
 }
@@ -342,6 +476,31 @@ impl RowRun {
     }
 }
 
+/// The History tab: the revisions and what the person has picked.
+#[derive(Default)]
+struct History {
+    /// `None` until the tab's first read answers.
+    entries: Option<Result<Vec<RevisionEntry>, String>>,
+    /// The revision on show (`None` = the newest).
+    selected: Option<i64>,
+    /// The revision it is diffed against (`None` = the previous one).
+    compare: Option<i64>,
+    full: bool,
+    confirming: bool,
+    restoring: bool,
+    note: Option<String>,
+    error: Option<String>,
+}
+
+/// The import control's state: the last pick's outcome.
+#[derive(Default)]
+struct Import {
+    /// A pick or an import is in flight (from the open panel to the answer).
+    busy: bool,
+    error: Option<String>,
+    result: Option<WorkflowImportResult>,
+}
+
 /// A name form: the overview's Add workflow, or a project list's create.
 struct AddForm {
     /// The project the workflow is created in; `None` = a global one.
@@ -381,6 +540,9 @@ pub struct Builder {
     log_error: Option<String>,
     log_name: Entity<InputState>,
     log_every: bool,
+    history: History,
+    /// The last export: where it went, or why not.
+    export: Option<Result<String, String>>,
     pub(crate) canvas: crate::workflow_canvas::Canvas,
     _subs: Vec<Subscription>,
 }
@@ -429,6 +591,15 @@ impl Builder {
         &self.runs
     }
 
+    /// The revision numbers the History tab lists, newest first; empty until
+    /// the tab has read them.
+    pub fn history_revs(&self) -> Vec<i64> {
+        match &self.history.entries {
+            Some(Ok(e)) => e.iter().map(|e| e.revision.rev).collect(),
+            _ => Vec::new(),
+        }
+    }
+
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref().or(self.read_error.as_deref())
     }
@@ -454,6 +625,7 @@ pub struct Workflows {
     /// The workflow whose delete is armed.
     armed: Option<i64>,
     row_runs: HashMap<i64, RowRun>,
+    import: Import,
     pub(crate) builder: Option<Builder>,
     polling: bool,
 }
@@ -490,6 +662,11 @@ impl Workflows {
         self.armed
     }
 
+    /// The import result panel's headline, while it is shown.
+    pub fn import_headline(&self) -> Option<String> {
+        self.import.result.as_ref().map(import_headline)
+    }
+
     /// The one line under a list row's run button.
     pub fn row_summary(&self, id: i64) -> Option<String> {
         self.row_runs.get(&id).map(|r| r.line().0)
@@ -511,6 +688,7 @@ struct BuilderRead {
     view: Result<WorkflowView, String>,
     runs: Result<Vec<WorkflowRun>, String>,
     log: Option<Result<Vec<WorkflowLogEntry>, String>>,
+    revisions: Option<Result<Vec<RevisionEntry>, String>>,
 }
 
 impl Main {
@@ -632,6 +810,7 @@ impl Main {
                 let Some(b) = self.workflows.builder.as_ref() else {
                     return;
                 };
+                let history = b.tab == Tab::History;
                 let log = (b.tab == Tab::Log).then(|| {
                     let name = b.log_name.read(cx).value().trim().to_string();
                     (name, b.log_every)
@@ -652,6 +831,12 @@ impl Main {
                                         (!every).then_some(id),
                                         LOG_LINES,
                                     )
+                                    .map_err(describe)
+                            }),
+                            revisions: history.then(|| {
+                                store
+                                    .list_workflow_revisions(id)
+                                    .map(|r| revision_entries(&r))
                                     .map_err(describe)
                             }),
                         })
@@ -683,6 +868,10 @@ impl Main {
             w.armed = None;
             // The web remounts the list empty: no row keeps an old run line.
             w.row_runs.clear();
+            // An import in flight keeps its busy flag; its answer is judged by `page`.
+            if !w.import.busy {
+                w.import = Import::default();
+            }
         }
         match page {
             Page::List(p) => {
@@ -749,6 +938,8 @@ impl Main {
             log_error: None,
             log_name,
             log_every: false,
+            history: History::default(),
+            export: None,
             canvas: crate::workflow_canvas::Canvas::default(),
             _subs: subs,
         }
@@ -811,7 +1002,6 @@ impl Main {
             Ok(runs) => b.runs = runs,
             Err(e) => failed = Some(format!("Could not reload runs: {e}")),
         }
-        b.read_error = failed;
         if let Some(log) = read.log {
             match log {
                 Ok(lines) => {
@@ -821,6 +1011,17 @@ impl Main {
                 Err(e) => b.log_error = Some(e),
             }
         }
+        if let Some(revisions) = read.revisions {
+            match revisions {
+                Ok(entries) => b.history.entries = Some(Ok(entries)),
+                // A failed read keeps the revisions already loaded.
+                Err(e) if !matches!(b.history.entries, Some(Ok(_))) => {
+                    b.history.entries = Some(Err(e))
+                }
+                Err(e) => failed = Some(format!("Could not reload revisions: {e}")),
+            }
+        }
+        b.read_error = failed;
         // A run this screen started and has seen end is no longer waited on.
         if b.started_here && !b.starting && running_run_id(&b.runs).is_none() {
             b.started_here = false;
@@ -1112,9 +1313,242 @@ impl Main {
             b.tab = tab;
             cx.notify();
         }
-        if tab == Tab::Log {
+        if tab == Tab::Log || tab == Tab::History {
             self.load_workflows(window, cx);
         }
+    }
+
+    // --- history ---
+
+    /// Picks a revision on the History tab; the compare, confirm, note and
+    /// error of the one before go.
+    fn pick_revision(&mut self, rev: i64, cx: &mut Context<Self>) {
+        if let Some(b) = self.workflows.builder.as_mut() {
+            let h = &mut b.history;
+            h.selected = Some(rev);
+            h.compare = None;
+            h.confirming = false;
+            h.error = None;
+            h.note = None;
+            cx.notify();
+        }
+    }
+
+    /// `Store::restore_workflow_revision`: the graph goes back as a new
+    /// `restore of N` revision. Refused on the newest revision and on a
+    /// built-in.
+    fn restore_revision(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(b) = self.workflows.builder.as_mut() else {
+            return;
+        };
+        let Some(Ok(entries)) = b.history.entries.as_ref() else {
+            return;
+        };
+        let newest = entries.first().map(|e| e.revision.rev);
+        let rev = b.history.selected.or(newest);
+        let total = entries.len();
+        let Some(rev) = rev else {
+            return;
+        };
+        if b.history.restoring || b.read_only() || Some(rev) == newest {
+            return;
+        }
+        let id = b.id;
+        b.history.restoring = true;
+        b.history.error = None;
+        cx.notify();
+        self.db_call(
+            window,
+            cx,
+            move |store| store.restore_workflow_revision(id, rev).map(drop),
+            move |this, done, window, cx| {
+                if let Some(b) = this.workflows.builder.as_mut().filter(|b| b.id == id) {
+                    let h = &mut b.history;
+                    h.restoring = false;
+                    match done {
+                        Ok(()) => {
+                            h.confirming = false;
+                            h.selected = None;
+                            h.compare = None;
+                            h.note = Some(format!("Restored #{rev} as #{}", total + 1));
+                        }
+                        Err(e) => h.error = Some(e),
+                    }
+                }
+                this.load_workflows(window, cx);
+                cx.notify();
+            },
+        );
+    }
+
+    // --- export and import ---
+
+    /// The builder's `export`: the native save panel, then the file.
+    fn export_workflow_file(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(b) = self.workflows.builder.as_ref() else {
+            return;
+        };
+        let Some(view) = b.view() else {
+            return;
+        };
+        let (id, name) = (b.id, export_file_name(&view.workflow.name));
+        let picked = cx.prompt_for_new_path(&export_dir(), Some(&name));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(path))) = picked.await else {
+                return;
+            };
+            this.update_in(cx, |this, window, cx| this.export_to(id, path, window, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    /// `Store::export_workflow` written to `path` as pretty JSON; the
+    /// serialising and the write run off the UI thread.
+    fn export_to(&mut self, id: i64, path: PathBuf, window: &Window, cx: &mut Context<Self>) {
+        self.db_call(
+            window,
+            cx,
+            move |store| store.export_workflow(id),
+            move |_, got, window, cx| {
+                let write = got.map(|doc| {
+                    let shown = path.display().to_string();
+                    cx.background_spawn(async move {
+                        let text = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
+                        std::fs::write(&path, text).map_err(|e| format!("{shown}: {e}"))?;
+                        Ok(format!("Exported to {shown}"))
+                    })
+                });
+                cx.spawn_in(window, async move |this, cx| {
+                    let status = match write {
+                        Ok(task) => task.await,
+                        Err(e) => Err(e),
+                    };
+                    this.update(cx, |this, cx| {
+                        if let Some(b) = this.workflows.builder.as_mut().filter(|b| b.id == id) {
+                            b.export = Some(status);
+                        }
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .detach();
+            },
+        );
+    }
+
+    /// `import…`: the native open panel (one file), then [`Main::import_from`].
+    /// `project` binds the workflow to a project list's project. The control
+    /// is busy from the click to the answer.
+    fn import_workflow_file(
+        &mut self,
+        project: Option<i64>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workflows.import.busy {
+            return;
+        }
+        self.workflows.import = Import {
+            busy: true,
+            ..Import::default()
+        };
+        cx.notify();
+        let page = self.workflows_page();
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Import workflow".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let path = match picked.await {
+                Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                Ok(Ok(None)) | Err(_) => None,
+                Ok(Err(e)) => {
+                    this.update(cx, |this, cx| {
+                        this.workflows.import.busy = false;
+                        this.workflows.import.error =
+                            Some(format!("Could not open the panel: {e}"));
+                        cx.notify();
+                    })
+                    .ok();
+                    return;
+                }
+            };
+            this.update_in(cx, |this, window, cx| match path {
+                Some(path) => this.import_from(project, page, path, window, cx),
+                None => {
+                    this.workflows.import.busy = false;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Reads (off the UI thread), checks and imports the export file at
+    /// `path`, picked on `page` (`Store::import_workflow`: disabled, renamed on a clash); the
+    /// result panel stays until dismissed, a failure shows inline.
+    fn import_from(
+        &mut self,
+        project: Option<i64>,
+        page: Option<Page>,
+        path: PathBuf,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.workflows.import = Import {
+            busy: true,
+            ..Import::default()
+        };
+        cx.notify();
+        let read = cx.background_spawn(async move {
+            std::fs::read_to_string(&path)
+                .map_err(|e| format!("{}: {e}", path.display()))
+                .and_then(|text| parse_export_file(&text))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let doc = read.await;
+            this.update_in(cx, move |this, window, cx| match doc {
+                Err(e) => this.import_landed(page, Err(e), window, cx),
+                Ok(doc) => this.db_call(
+                    window,
+                    cx,
+                    move |store| store.import_workflow(&doc, project),
+                    move |this, done, window, cx| this.import_landed(page, done, window, cx),
+                ),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// An import's answer: shown when its page is still open, else dropped.
+    fn import_landed(
+        &mut self,
+        page: Option<Page>,
+        got: Result<WorkflowImportResult, String>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.workflows.import = if self.workflows_page() != page {
+            Import::default()
+        } else {
+            match got {
+                Ok(result) => Import {
+                    result: Some(result),
+                    ..Import::default()
+                },
+                Err(error) => Import {
+                    error: Some(error),
+                    ..Import::default()
+                },
+            }
+        };
+        self.load_workflows(window, cx);
+        cx.notify();
     }
 }
 
@@ -1251,10 +1685,17 @@ pub fn overview(main: &WeakEntity<Main>, state: &Main, cx: &App) -> AnyElement {
         .flex()
         .flex_col()
         .gap_2()
-        .child(div().flex().gap_2().children(add.is_none().then(|| {
-            button("workflows-add".to_string(), "Add workflow", false, true, cx)
-                .on_click(act(main, |m, window, cx| m.open_add(None, window, cx)))
-        })))
+        .child(
+            div()
+                .flex()
+                .gap_2()
+                .children(add.is_none().then(|| {
+                    button("workflows-add".to_string(), "Add workflow", false, true, cx)
+                        .on_click(act(main, |m, window, cx| m.open_add(None, window, cx)))
+                }))
+                .child(import_button(main, w, None, cx)),
+        )
+        .children(import_panel(main, w, cx))
         .children(add.map(|a| name_form(main, a, "workflows-add", true, cx)))
         .child(muted(
             "Every workflow across all projects. A workflow that is on fires from its trigger \
@@ -1509,6 +1950,13 @@ fn project_list(main: &WeakEntity<Main>, state: &Main, project: i64, cx: &App) -
                 .filter(|a| a.project == Some(project))
                 .map(|a| name_form(main, a, "workflows-create", false, cx)),
         )
+        .child(
+            div()
+                .flex()
+                .gap_2()
+                .child(import_button(main, w, Some(project), cx)),
+        )
+        .children(import_panel(main, w, cx))
         .when_some(w.error().map(String::from), |d, e| {
             d.child(error_label("workflows-error", e, cx))
         })
@@ -1722,6 +2170,12 @@ fn builder(main: &WeakEntity<Main>, state: &Main, cx: &App) -> AnyElement {
                 m.duplicate_workflow(id, window, cx)
             })),
         )
+        .child(
+            button("wf-export".to_string(), "export", false, true, cx)
+                .on_click(act(main, |m, window, cx| {
+                    m.export_workflow_file(window, cx)
+                })),
+        )
         .child(delete);
     let display = b.run();
     let tabs = Tab::ALL.iter().map(|&t| {
@@ -1749,6 +2203,7 @@ fn builder(main: &WeakEntity<Main>, state: &Main, cx: &App) -> AnyElement {
         Tab::Steps => run_steps(display, &view.edges, cx),
         Tab::Runs => recent_runs(main, b, cx),
         Tab::Log => log_panel(main, b, cx),
+        Tab::History => history_panel(main, b, cx),
     };
     group("wf-page", &wf.name)
         .flex()
@@ -1767,6 +2222,14 @@ fn builder(main: &WeakEntity<Main>, state: &Main, cx: &App) -> AnyElement {
                 .or_else(|| b.read_error.clone())
                 .map(|e| error_label("wf-error", e, cx)),
         )
+        .children(b.export.as_ref().map(|r| {
+            match r {
+                Ok(done) => label("wf-export-status", done.clone())
+                    .text_color(muted_color)
+                    .into_any_element(),
+                Err(e) => error_label("wf-export-error", e.clone(), cx).into_any_element(),
+            }
+        }))
         .children(display.map(|r| {
             let (state_word, summary) = (r.status.as_str().to_string(), run_summary(r));
             div()
@@ -1968,6 +2431,361 @@ fn log_panel(main: &WeakEntity<Main>, b: &Builder, cx: &App) -> AnyElement {
                 }))
                 .into_any_element()
         })
+        .into_any_element()
+}
+
+/// `import…` (`WorkflowImportControl`): `project` binds the import to a
+/// project list's project.
+fn import_button(
+    main: &WeakEntity<Main>,
+    w: &Workflows,
+    project: Option<i64>,
+    cx: &App,
+) -> gpui::Stateful<Div> {
+    let busy = w.import.busy;
+    button(
+        "wf-import".to_string(),
+        if busy { "importing…" } else { "import…" },
+        false,
+        !busy,
+        cx,
+    )
+    .on_click(act(main, move |m, window, cx| {
+        m.import_workflow_file(project, window, cx)
+    }))
+}
+
+/// The import's error line or result panel: what was created, what it names
+/// that this instance lacks, until dismissed.
+fn import_panel(main: &WeakEntity<Main>, w: &Workflows, cx: &App) -> Option<AnyElement> {
+    let imp = &w.import;
+    if let Some(e) = &imp.error {
+        return Some(error_label("wf-import-error", e.clone(), cx).into_any_element());
+    }
+    let r = imp.result.as_ref()?;
+    let theme = cx.theme();
+    let muted_color = theme.muted_foreground;
+    let open = route::workflow_route(r.workflow.project_id, r.workflow.id);
+    let missing = missing_lines(r);
+    Some(
+        group("wf-import-panel", "Import result")
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(label("wf-import-headline", import_headline(r)))
+                    .child(
+                        button("wf-import-open".to_string(), "open", false, true, cx).on_click(
+                            act(main, move |m, window, cx| m.open(open.clone(), window, cx)),
+                        ),
+                    )
+                    .child(
+                        button("wf-import-dismiss".to_string(), "dismiss", false, true, cx)
+                            .on_click(act(main, |m, _, cx| {
+                                m.workflows.import.result = None;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .children(r.warnings.iter().enumerate().map(|(i, text)| {
+                label(&format!("wf-import-warning-{i}"), text.clone()).text_color(muted_color)
+            }))
+            .child(if missing.is_empty() {
+                label("wf-import-none-missing", "No missing references.".into())
+                    .text_color(muted_color)
+                    .into_any_element()
+            } else {
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        label(
+                            "wf-import-missing-head",
+                            "Missing here — fix these before enabling:".into(),
+                        )
+                        .text_color(muted_color),
+                    )
+                    .children(missing.into_iter().enumerate().map(|(i, l)| {
+                        label(&format!("wf-import-missing-{i}"), l).text_color(muted_color)
+                    }))
+                    .into_any_element()
+            })
+            .into_any_element(),
+    )
+}
+
+/// A workflow's version history (`WorkflowHistory`): the revisions down the
+/// left, newest first, and beside them the picked one's diff against the
+/// previous revision (or the chosen one) or its whole graph as text.
+fn history_panel(main: &WeakEntity<Main>, b: &Builder, cx: &App) -> AnyElement {
+    let h = &b.history;
+    let muted_color = cx.theme().muted_foreground;
+    let entries = match &h.entries {
+        None => return muted("Loading…", cx).into_any_element(),
+        Some(Err(e)) => return error_label("wf-history-error", e.clone(), cx).into_any_element(),
+        Some(Ok(e)) if e.is_empty() => {
+            return label("wf-history-empty", "No history yet.".into())
+                .text_color(muted_color)
+                .into_any_element();
+        }
+        Some(Ok(e)) => e,
+    };
+    let now = now_secs();
+    let index = h
+        .selected
+        .and_then(|rev| entries.iter().position(|e| e.revision.rev == rev))
+        .unwrap_or(0);
+    let entry = &entries[index];
+    let rev = entry.revision.rev;
+    let latest = index == 0;
+    // What the shown revision is diffed against: the chosen one, else the
+    // previous (older) revision, else nothing (the oldest).
+    let other = entries
+        .iter()
+        .find(|e| Some(e.revision.rev) == h.compare && e.revision.rev != rev)
+        .or_else(|| entries.get(index + 1))
+        .map(|e| &e.revision);
+    // `-` is always the older of the two, `+` the newer.
+    let pair = other.map(|o| {
+        if o.rev > rev {
+            (&entry.revision, o)
+        } else {
+            (o, &entry.revision)
+        }
+    });
+    let diff = pair.map(|(older, newer)| diff_revisions(&older.snapshot, &newer.snapshot));
+
+    let list = entries.iter().map(|e| {
+        let r = e.revision.rev;
+        button(
+            format!("wf-history-rev-{r}"),
+            &revision_line(e, now),
+            r == rev,
+            true,
+            cx,
+        )
+        .on_click(act(main, move |m, _, cx| m.pick_revision(r, cx)))
+    });
+    let mode = |id: &str, text: &str, on: bool, full: bool| {
+        button(id.to_string(), text, on, true, cx).on_click(act(main, move |m, _, cx| {
+            if let Some(b) = m.workflows.builder.as_mut() {
+                b.history.full = full;
+                cx.notify();
+            }
+        }))
+    };
+    let compare = |id: String, text: &str, on: bool, with: Option<i64>| {
+        button(id, text, on, true, cx).on_click(act(main, move |m, _, cx| {
+            if let Some(b) = m.workflows.builder.as_mut() {
+                b.history.compare = with;
+                cx.notify();
+            }
+        }))
+    };
+    let readonly = b.read_only();
+    let can_restore = !latest && !h.restoring && !readonly;
+    let restore: AnyElement = if h.confirming {
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .child(muted(
+                format!("Restore #{rev}? Creates a new revision; nothing is deleted."),
+                cx,
+            ))
+            .child(
+                button(
+                    "wf-history-confirm".to_string(),
+                    if h.restoring {
+                        "restoring…"
+                    } else {
+                        "confirm"
+                    },
+                    false,
+                    !h.restoring,
+                    cx,
+                )
+                .on_click(act(main, |m, window, cx| m.restore_revision(window, cx))),
+            )
+            .child(
+                button(
+                    "wf-history-cancel".to_string(),
+                    "cancel",
+                    false,
+                    !h.restoring,
+                    cx,
+                )
+                .on_click(act(main, |m, _, cx| {
+                    if let Some(b) = m.workflows.builder.as_mut()
+                        && !b.history.restoring
+                    {
+                        b.history.confirming = false;
+                        cx.notify();
+                    }
+                })),
+            )
+            .into_any_element()
+    } else {
+        button(
+            "wf-history-restore".to_string(),
+            "restore",
+            false,
+            can_restore,
+            cx,
+        )
+        .on_click(act(main, move |m, _, cx| {
+            if can_restore && let Some(b) = m.workflows.builder.as_mut() {
+                b.history.confirming = true;
+                cx.notify();
+            }
+        }))
+        .into_any_element()
+    };
+    let body: AnyElement = match (&diff, h.full) {
+        (Some(d), false) if !is_unchanged(d) => diff_block("wf-history-body", d, cx),
+        (Some(_), false) => label("wf-history-unchanged", "No differences.".into())
+            .text_color(muted_color)
+            .into_any_element(),
+        _ => text_block(
+            "wf-history-body",
+            &snapshot_lines(&entry.revision.snapshot).join("\n"),
+            cx,
+        ),
+    };
+    div()
+        .flex()
+        .gap_3()
+        .items_start()
+        .child(
+            div()
+                .w(px(340.))
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .children(list),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1()
+                        .child(mode("wf-history-diff", "diff", !h.full, false))
+                        .child(mode("wf-history-full", "full", h.full, true))
+                        .child(muted("compare with…", cx))
+                        .child(compare(
+                            "wf-history-compare-previous".into(),
+                            "previous",
+                            h.compare.is_none(),
+                            None,
+                        ))
+                        .children(entries.iter().filter(|e| e.revision.rev != rev).map(|e| {
+                            let r = e.revision.rev;
+                            compare(
+                                format!("wf-history-compare-{r}"),
+                                &format!("#{r}"),
+                                h.compare == Some(r),
+                                Some(r),
+                            )
+                        }))
+                        .child(restore),
+                )
+                .children(
+                    h.note
+                        .clone()
+                        .map(|n| label("wf-history-note", n).text_color(muted_color)),
+                )
+                .children(
+                    h.error
+                        .clone()
+                        .map(|e| error_label("wf-history-error", e, cx)),
+                )
+                .children((!h.full).then_some(pair).flatten().map(|(older, newer)| {
+                    label(
+                        "wf-history-versus",
+                        format!("#{} vs #{} (- older, + newer)", newer.rev, older.rev),
+                    )
+                    .text_color(muted_color)
+                }))
+                .children((diff.is_none() && !h.full).then(|| {
+                    label("wf-history-initial", "Initial revision".into()).text_color(muted_color)
+                }))
+                .child(body),
+        )
+        .into_any_element()
+}
+
+/// A scrolling monospace text block whose accessibility label is its text.
+fn text_block(id: &str, text: &str, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    group(id, text)
+        .max_h(px(360.))
+        .overflow_y_scroll()
+        .p_1()
+        .rounded(theme.radius)
+        .border_1()
+        .border_color(theme.border)
+        .font_family(theme.mono_font_family.clone())
+        .text_sm()
+        .flex()
+        .flex_col()
+        .children(text.lines().map(|l| div().child(l.to_string())))
+        .into_any_element()
+}
+
+/// A line diff, `-` red and `+` green, labelled with its own text.
+fn diff_block(id: &str, diff: &[LibraryDiffLine], cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let (red, green) = {
+        let p = theme::palette(cx);
+        (p.red, p.green)
+    };
+    let mark = |l: &LibraryDiffLine| match l.kind {
+        LibraryDiffKind::MesaOnly => "-",
+        LibraryDiffKind::DiskOnly => "+",
+        LibraryDiffKind::Context => " ",
+    };
+    let lines: Vec<String> = diff
+        .iter()
+        .map(|l| format!("{} {}", mark(l), l.text))
+        .collect();
+    group(id, &lines.join("\n"))
+        .max_h(px(360.))
+        .overflow_y_scroll()
+        .p_1()
+        .rounded(theme.radius)
+        .border_1()
+        .border_color(theme.border)
+        .font_family(theme.mono_font_family.clone())
+        .text_sm()
+        .flex()
+        .flex_col()
+        .children(diff.iter().zip(lines).map(|(l, text)| {
+            let line = div().child(text);
+            match l.kind {
+                LibraryDiffKind::MesaOnly => line.text_color(red).bg(red.opacity(0.1)),
+                LibraryDiffKind::DiskOnly => line.text_color(green).bg(green.opacity(0.1)),
+                LibraryDiffKind::Context => line,
+            }
+        }))
         .into_any_element()
 }
 
@@ -2294,5 +3112,136 @@ mod tests {
     fn a_description_is_cut_to_its_first_line() {
         assert_eq!(first_line("one\ntwo"), "one");
         assert_eq!(first_line(""), "");
+    }
+
+    fn snap(description: Option<&str>, titles: &[&str]) -> WorkflowSnapshot {
+        let nodes: Vec<_> = titles
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                json!({"id": i + 1, "kind": "cli", "title": t, "config": {}, "x": 0.0, "y": 0.0})
+            })
+            .collect();
+        serde_json::from_value(json!({
+            "name": "w", "description": description, "enabled": true,
+            "types": [], "nodes": nodes, "edges": [],
+        }))
+        .unwrap()
+    }
+
+    fn rev(n: i64, snapshot: WorkflowSnapshot) -> WorkflowRevision {
+        WorkflowRevision {
+            id: n,
+            workflow_id: 7,
+            rev: n,
+            author: "cli".into(),
+            reason: "edit".into(),
+            created_at: "2026-01-01 11:00:00".into(),
+            snapshot,
+        }
+    }
+
+    #[test]
+    fn revision_entries_count_lines_against_the_older_revision() {
+        // Newest first, as the store answers.
+        let entries = revision_entries(&[
+            rev(3, snap(Some("d"), &["a", "b"])),
+            rev(2, snap(None, &["a", "b"])),
+            rev(1, snap(None, &["a"])),
+        ]);
+        assert_eq!(entries.len(), 3);
+        // 3 vs 2: the description line is new.
+        assert_eq!((entries[0].added, entries[0].removed), (Some(1), Some(0)));
+        // 2 vs 1: one node (two lines: header and config) is new.
+        assert_eq!(entries[1].removed, Some(0));
+        assert!(entries[1].added.unwrap() >= 1);
+        // The oldest has nothing before it.
+        assert_eq!((entries[2].added, entries[2].removed), (None, None));
+        assert!(revision_entries(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_diff_is_unchanged_only_when_every_line_is_context() {
+        let same = diff_revisions(&snap(None, &["a"]), &snap(None, &["a"]));
+        assert!(is_unchanged(&same));
+        let changed = diff_revisions(&snap(None, &["a"]), &snap(None, &["b"]));
+        assert!(!is_unchanged(&changed));
+        assert!(changed.iter().any(|l| l.kind == LibraryDiffKind::MesaOnly));
+        assert!(changed.iter().any(|l| l.kind == LibraryDiffKind::DiskOnly));
+    }
+
+    #[test]
+    fn a_history_row_reads_rev_reason_author_age_and_counts() {
+        let e = RevisionEntry {
+            revision: rev(4, snap(None, &[])),
+            added: Some(2),
+            removed: Some(1),
+        };
+        // The revision is an hour old at NOW.
+        assert_eq!(revision_line(&e, NOW), "#4 edit · cli · 1h ago  +2 -1");
+        let oldest = RevisionEntry {
+            added: None,
+            removed: None,
+            ..e
+        };
+        assert_eq!(revision_line(&oldest, NOW), "#4 edit · cli · 1h ago");
+    }
+
+    #[test]
+    fn an_export_file_must_be_a_json_object_with_the_right_format() {
+        assert!(parse_export_file("nope").unwrap_err().contains("not JSON"));
+        assert!(
+            parse_export_file("[1]")
+                .unwrap_err()
+                .contains("expected a JSON object")
+        );
+        assert!(
+            parse_export_file("{\"format\": \"other\"}")
+                .unwrap_err()
+                .contains("\"naru-workflow\"")
+        );
+        assert!(parse_export_file("{}").is_err());
+        let doc = parse_export_file("{\"format\": \"naru-workflow\", \"x\": 1}").unwrap();
+        assert_eq!(doc["x"], 1);
+    }
+
+    fn imported(renamed_from: Option<&str>) -> WorkflowImportResult {
+        WorkflowImportResult {
+            workflow: wf(|w| w.name = "Nightly".into()),
+            nodes: vec![],
+            edges: vec![],
+            renamed_from: renamed_from.map(String::from),
+            missing: vec![naru::core::WorkflowMissingRef {
+                node_id: 2,
+                node_title: "ask".into(),
+                kind: WorkflowNodeKind::Agent,
+                what: "agent".into(),
+                reference: "ghost".into(),
+            }],
+            warnings: vec![],
+        }
+    }
+
+    #[test]
+    fn the_import_headline_names_the_workflow_and_a_rename() {
+        assert_eq!(
+            import_headline(&imported(None)),
+            "Imported \"Nightly\" — disabled"
+        );
+        assert_eq!(
+            import_headline(&imported(Some("Old"))),
+            "Imported \"Nightly\" — disabled — renamed from \"Old\""
+        );
+    }
+
+    #[test]
+    fn a_missing_reference_is_one_line_and_none_is_empty() {
+        assert_eq!(
+            missing_lines(&imported(None)),
+            vec!["ask (agent): agent \"ghost\" not found here".to_string()]
+        );
+        let mut none = imported(None);
+        none.missing.clear();
+        assert!(missing_lines(&none).is_empty());
     }
 }
