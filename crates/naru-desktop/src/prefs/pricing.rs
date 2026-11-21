@@ -16,13 +16,22 @@
 //! in-process sync gate; here it runs on its own connection, in the background,
 //! and SQLite's busy timeout orders its writes against the data thread's).
 //!
-//! **Not ported**: editing a row's context-size tiers (`TierRows`). A tier a row
-//! already has is carried through a save unchanged (a row's own, else the
-//! built-in's) and is dropped only by clearing the row; the tab says how many
-//! a row holds. A rate is parsed as a decimal (`1.5`, `.5`, `1e3`), so the
-//! JavaScript-only `0x10` is refused. The Reset CC index button arms first and
-//! runs on the second press, as the web's confirm does; the 10-30 s re-read runs
-//! in the background on a connection of its own.
+//! Context tiers (`TierRows` on the web): a row shows the tiers it has (its
+//! own, else the built-in's), each a threshold and five rates, and `add tier` /
+//! `remove tier` edit them in place. As on the web a row's tiers are untouched
+//! (`Draft::tiers == None`: carried through a save as they are) until they
+//! differ from what the row started with, then they are sent as typed, sorted
+//! ascending; every box is required, a threshold is a whole number >= 1 and no
+//! two share one. Removing the last tier of a built-in family leaves its boxes
+//! blank, so it is not an override (the web's `isBlank` counts the same).
+//!
+//! **Not ported**: nothing of the Pricing tab. A rate is parsed as a decimal
+//! (`1.5`, `.5`, `1e3`), so the JavaScript-only `0x10` is refused. Blanking
+//! every rate box of a row whose configured value holds tiers is refused
+//! (`tier_loss`), as the tiers would silently stay; `reset to default` is the
+//! deliberate way to drop them. The Reset CC index button arms first and runs
+//! on the second press, as the web's confirm does; the 10-30 s re-read runs in
+//! the background on a connection of its own.
 
 use super::{
     Save, button, error_label, heading_h, label, line_input, muted, save_error, save_row, unloaded,
@@ -35,7 +44,7 @@ use gpui::{
 };
 use gpui_component::ActiveTheme;
 use gpui_component::input::{InputEvent, InputState};
-use naru::core::{ConfigPrice, ModelRates, cc, config};
+use naru::core::{ConfigPrice, ContextTier, ModelRates, cc, config};
 use std::collections::{HashMap, HashSet};
 
 /// The five rate fields, in the order the editor lays them out: `cache_write`
@@ -108,16 +117,103 @@ pub fn prefix_error(text: &str) -> Option<String> {
     None
 }
 
+/// One context tier's boxes as typed: the token threshold, then the five rates
+/// in [`RATE_FIELDS`] order.
+pub type TierText = [String; 6];
+
+/// The tier boxes' names: the threshold, then the five rates.
+pub const TIER_FIELDS: [&str; 6] = [
+    "above_tokens",
+    "input",
+    "output",
+    "cache_read",
+    "cache_write",
+    "cache_write_1h",
+];
+
+/// The boxes for a configured tier.
+pub fn tier_text_of(t: &ContextTier) -> TierText {
+    [
+        t.above_tokens.to_string(),
+        t.input.to_string(),
+        t.output.to_string(),
+        t.cache_read.to_string(),
+        t.cache_write.to_string(),
+        t.cache_write_1h.to_string(),
+    ]
+}
+
+/// The boxes for a rate set's tiers, in its order.
+pub fn tier_texts_of(value: Option<&ModelRates>) -> Vec<TierText> {
+    value.map_or_else(Vec::new, |r| r.tiers.iter().map(tier_text_of).collect())
+}
+
+/// One row as drafted: the five boxes, and the context tiers if they were
+/// edited. `tiers` has two states, as the web's: `None` = untouched (the tiers
+/// the row already has, its own else the built-in's); `Some` = as typed,
+/// possibly empty (explicitly flat).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Draft {
+    pub texts: Texts,
+    pub tiers: Option<Vec<TierText>>,
+}
+
+impl Draft {
+    /// Boxes only, tiers untouched.
+    pub fn of(texts: Texts) -> Self {
+        Draft { texts, tiers: None }
+    }
+}
+
+/// True when the boxes are blank and no tier was drafted: the "no override"
+/// state (an untouched row is blank whatever tiers it holds).
+pub fn is_draft_blank(draft: &Draft) -> bool {
+    is_blank(&draft.texts) && draft.tiers.as_ref().is_none_or(|t| t.is_empty())
+}
+
+/// The complaints about a row's drafted tiers: every box is required, a
+/// threshold is a whole number ≥ 1, and no two tiers share a threshold (the
+/// server rejects a duplicate, naming it).
+pub fn tier_errors(tiers: Option<&[TierText]>) -> Vec<String> {
+    let mut errors = Vec::new();
+    let mut seen = HashSet::new();
+    for (i, tier) in tiers.unwrap_or_default().iter().enumerate() {
+        let n = i + 1;
+        let t = tier[0].trim();
+        match threshold_of(t) {
+            _ if t.is_empty() => errors.push(format!("tier {n} above_tokens: required")),
+            None => errors.push(format!("tier {n} above_tokens: must be a whole number ≥ 1")),
+            Some(v) if !seen.insert(v) => errors.push(format!(
+                "tier {n} above_tokens: {v} is already used by another tier"
+            )),
+            Some(_) => {}
+        }
+        for (field, text) in RATE_FIELDS.iter().zip(&tier[1..]) {
+            if let Some(e) = rate_error(text) {
+                errors.push(format!("tier {n} {field}: {e}"));
+            }
+        }
+    }
+    errors
+}
+
+/// A threshold box as a whole number ≥ 1 (`100000`, `1e5`), else `None`.
+fn threshold_of(text: &str) -> Option<u64> {
+    let v: f64 = text.parse().ok()?;
+    (v.is_finite() && v.fract() == 0.0 && (1.0..=9_007_199_254_740_991.0).contains(&v))
+        .then_some(v as u64)
+}
+
 /// Every error in one drafted row: the prefix's, plus each rate's unless the
-/// row is entirely blank (the legitimate "remove this override"). `defaults`
-/// is the built-in rate the boxes show as placeholders: a blank box of a
-/// part-filled row means "that rate" and is no error; a prefix the person
-/// added has none, so there a blank box is `required`.
-pub fn row_errors(prefix: &str, texts: &Texts, defaults: Option<&ModelRates>) -> Vec<String> {
+/// row is entirely blank (the legitimate "remove this override"), plus its
+/// tiers'. `defaults` is the built-in rate the boxes show as placeholders: a
+/// blank box of a part-filled row means "that rate" and is no error; a prefix
+/// the person added has none, so there a blank box is `required`.
+pub fn row_errors(prefix: &str, draft: &Draft, defaults: Option<&ModelRates>) -> Vec<String> {
     let mut errors = Vec::new();
     errors.extend(prefix_error(prefix));
-    if !is_blank(texts) {
-        for (field, text) in RATE_FIELDS.iter().zip(texts) {
+    if !is_draft_blank(draft) {
+        for (field, text) in RATE_FIELDS.iter().zip(&draft.texts) {
             if defaults.is_some() && text.trim().is_empty() {
                 continue;
             }
@@ -126,23 +222,43 @@ pub fn row_errors(prefix: &str, texts: &Texts, defaults: Option<&ModelRates>) ->
             }
         }
     }
+    errors.extend(tier_errors(draft.tiers.as_deref()));
     errors
 }
 
 /// The rates a part-filled row resolves to: each box as typed, each blank one
 /// from the built-in rate. Only meaningful once [`row_errors`] is empty. The
-/// context tiers are `base`'s (the configured value's, else the built-in's):
-/// they are not edited here.
+/// context tiers are the drafted ones, ascending (the order the server stores;
+/// none left off), else `base`'s (the configured value's, else the built-in's).
 pub fn resolve_rates(
-    texts: &Texts,
+    draft: &Draft,
     defaults: Option<&ModelRates>,
     base: Option<&ModelRates>,
 ) -> ModelRates {
     let at = |i: usize| {
-        let text = texts[i].trim();
+        let text = draft.texts[i].trim();
         match defaults {
             Some(d) if text.is_empty() => rate_of(d, i),
             _ => text.parse().unwrap_or(0.0),
+        }
+    };
+    let tiers = match &draft.tiers {
+        None => base.map(|b| b.tiers.clone()).unwrap_or_default(),
+        Some(tiers) => {
+            let num = |t: &str| t.trim().parse().unwrap_or(0.0);
+            let mut out: Vec<ContextTier> = tiers
+                .iter()
+                .map(|t| ContextTier {
+                    above_tokens: threshold_of(t[0].trim()).unwrap_or(0),
+                    input: num(&t[1]),
+                    output: num(&t[2]),
+                    cache_read: num(&t[3]),
+                    cache_write: num(&t[4]),
+                    cache_write_1h: num(&t[5]),
+                })
+                .collect();
+            out.sort_by_key(|t| t.above_tokens);
+            out
         }
     };
     ModelRates {
@@ -151,32 +267,33 @@ pub fn resolve_rates(
         cache_read: at(2),
         cache_write: at(3),
         cache_write_1h: at(4),
-        tiers: base.map(|b| b.tiers.clone()).unwrap_or_default(),
+        tiers,
     }
 }
 
 /// What a row's cost will be computed from: the draft, else the default.
-pub fn effective_rates(price: &ConfigPrice, texts: &Texts) -> Option<ModelRates> {
-    if is_blank(texts) || !row_errors(&price.prefix, texts, price.default.as_ref()).is_empty() {
+pub fn effective_rates(price: &ConfigPrice, draft: &Draft) -> Option<ModelRates> {
+    if is_draft_blank(draft) || !row_errors(&price.prefix, draft, price.default.as_ref()).is_empty()
+    {
         return price.default.clone();
     }
     Some(resolve_rates(
-        texts,
+        draft,
         price.default.as_ref(),
         price.value.as_ref().or(price.default.as_ref()),
     ))
 }
 
 /// True when this row's boxes differ from what was last read.
-pub fn is_row_changed(price: &ConfigPrice, texts: &Texts) -> bool {
-    if is_blank(texts) {
+pub fn is_row_changed(price: &ConfigPrice, draft: &Draft) -> bool {
+    if is_draft_blank(draft) {
         return price.value.is_some();
     }
-    if !row_errors(&price.prefix, texts, price.default.as_ref()).is_empty() {
+    if !row_errors(&price.prefix, draft, price.default.as_ref()).is_empty() {
         return true;
     }
     let resolved = resolve_rates(
-        texts,
+        draft,
         price.default.as_ref(),
         price.value.as_ref().or(price.default.as_ref()),
     );
@@ -188,23 +305,23 @@ pub fn is_row_changed(price: &ConfigPrice, texts: &Texts) -> bool {
 /// untouched.
 pub fn changed_pricing(
     prices: &[ConfigPrice],
-    drafts: &HashMap<String, Texts>,
+    drafts: &HashMap<String, Draft>,
 ) -> HashMap<String, Option<ModelRates>> {
     let mut changed = HashMap::new();
     for p in prices {
-        let Some(texts) = drafts.get(&p.prefix) else {
+        let Some(draft) = drafts.get(&p.prefix) else {
             continue;
         };
-        if !is_row_changed(p, texts) {
+        if !is_row_changed(p, draft) {
             continue;
         }
         changed.insert(
             p.prefix.clone(),
-            if is_blank(texts) {
+            if is_draft_blank(draft) {
                 None
             } else {
                 Some(resolve_rates(
-                    texts,
+                    draft,
                     p.default.as_ref(),
                     p.value.as_ref().or(p.default.as_ref()),
                 ))
@@ -214,13 +331,18 @@ pub fn changed_pricing(
     changed
 }
 
-/// The refusal of a row whose boxes were all blanked while it holds context
-/// tiers. The web counts tiers as "not blank", so only its explicit reset drops
-/// them; here too, `cleared` being that reset (the row's reset button).
-pub fn tier_loss(price: &ConfigPrice, texts: &Texts, cleared: bool) -> Option<String> {
-    let n = price.value.as_ref().map_or(0, |v| v.tiers.len());
-    (is_blank(texts) && !cleared && n > 0).then(|| {
-        format!("it holds {n} context tier(s); blank boxes would drop them, use \"reset to default\" to do that on purpose")
+/// The refusal of a row whose boxes were all blanked while its configured
+/// value holds context tiers that are still shown. The web counts tiers as
+/// "not blank", so only its explicit reset drops them; here too, `cleared`
+/// being that reset (the row's reset button), or removing the tiers by hand.
+pub fn tier_loss(price: &ConfigPrice, draft: &Draft, cleared: bool) -> Option<String> {
+    let held = price.value.as_ref().map_or(0, |v| v.tiers.len());
+    let n = match &draft.tiers {
+        Some(t) => t.len(),
+        None => held,
+    };
+    (is_blank(&draft.texts) && !cleared && held > 0 && n > 0).then(|| {
+        format!("it holds {n} context tier(s); blank boxes would keep them, use \"reset to default\" to drop them on purpose")
     })
 }
 
@@ -228,12 +350,12 @@ pub fn tier_loss(price: &ConfigPrice, texts: &Texts, cleared: bool) -> Option<St
 /// button was pressed.
 pub fn is_dirty(
     prices: &[ConfigPrice],
-    drafts: &HashMap<String, Texts>,
+    drafts: &HashMap<String, Draft>,
     cleared: &HashSet<String>,
 ) -> bool {
     prices.iter().any(|p| {
-        drafts.get(&p.prefix).is_some_and(|t| {
-            is_row_changed(p, t) || tier_loss(p, t, cleared.contains(&p.prefix)).is_some()
+        drafts.get(&p.prefix).is_some_and(|d| {
+            is_row_changed(p, d) || tier_loss(p, d, cleared.contains(&p.prefix)).is_some()
         })
     })
 }
@@ -241,13 +363,13 @@ pub fn is_dirty(
 /// True when nothing drafted would be refused.
 pub fn is_savable(
     prices: &[ConfigPrice],
-    drafts: &HashMap<String, Texts>,
+    drafts: &HashMap<String, Draft>,
     cleared: &HashSet<String>,
 ) -> bool {
     prices.iter().all(|p| {
-        drafts.get(&p.prefix).is_none_or(|t| {
-            row_errors(&p.prefix, t, p.default.as_ref()).is_empty()
-                && tier_loss(p, t, cleared.contains(&p.prefix)).is_none()
+        drafts.get(&p.prefix).is_none_or(|d| {
+            row_errors(&p.prefix, d, p.default.as_ref()).is_empty()
+                && tier_loss(p, d, cleared.contains(&p.prefix)).is_none()
         })
     })
 }
@@ -257,11 +379,21 @@ pub fn is_savable(
 pub struct NewRow {
     pub prefix: String,
     pub texts: Texts,
+    pub tiers: Vec<TierText>,
+}
+
+impl NewRow {
+    fn draft(&self) -> Draft {
+        Draft {
+            texts: self.texts.clone(),
+            tiers: Some(self.tiers.clone()),
+        }
+    }
 }
 
 /// True for a new row the person has started filling in (so it must be saved).
 pub fn is_new_row_started(row: &NewRow) -> bool {
-    !row.prefix.trim().is_empty() || !is_blank(&row.texts)
+    !row.prefix.trim().is_empty() || !is_draft_blank(&row.draft())
 }
 
 /// Every complaint across the new rows.
@@ -269,7 +401,7 @@ pub fn new_row_errors(rows: &[NewRow]) -> Vec<String> {
     rows.iter()
         .filter(|r| is_new_row_started(r))
         .flat_map(|r| {
-            let mut e = row_errors(&r.prefix, &r.texts, None);
+            let mut e = row_errors(&r.prefix, &r.draft(), None);
             if is_blank(&r.texts) {
                 e.push("every rate is required on a new prefix".to_string());
             }
@@ -285,15 +417,23 @@ pub fn added_pricing(rows: &[NewRow]) -> HashMap<String, Option<ModelRates>> {
         .map(|r| {
             (
                 r.prefix.trim().to_string(),
-                Some(resolve_rates(&r.texts, None, None)),
+                Some(resolve_rates(&r.draft(), None, None)),
             )
         })
         .collect()
 }
 
+/// One context tier's six inputs: the threshold, then the five rates.
+struct TierInputs {
+    fields: [Entity<InputState>; 6],
+    _subs: Vec<Subscription>,
+}
+
 struct RowInputs {
     prefix: String,
     fields: [Entity<InputState>; 5],
+    /// The tiers shown (the row's own, else the built-in's), edited in place.
+    tiers: Vec<TierInputs>,
     _subs: Vec<Subscription>,
 }
 
@@ -302,7 +442,23 @@ struct NewInputs {
     n: u64,
     prefix: Entity<InputState>,
     fields: [Entity<InputState>; 5],
+    tiers: Vec<TierInputs>,
     _subs: Vec<Subscription>,
+}
+
+/// Which row a tier button belongs to.
+#[derive(Clone)]
+enum TierOf {
+    Row(String),
+    New(u64),
+}
+
+fn tier_text_in(tier: &TierInputs, cx: &App) -> TierText {
+    std::array::from_fn(|i| tier.fields[i].read(cx).value().to_string())
+}
+
+fn tiers_in(tiers: &[TierInputs], cx: &App) -> Vec<TierText> {
+    tiers.iter().map(|t| tier_text_in(t, cx)).collect()
 }
 
 /// The CC index reset's state.
@@ -360,10 +516,25 @@ impl Pricing {
         }
     }
 
-    fn drafts(&self, cx: &App) -> HashMap<String, Texts> {
+    /// The rows as typed. A row's tiers are `None` while they still read as the
+    /// ones it started with (its own, else the built-in's), as the web's.
+    fn drafts(&self, cx: &App) -> HashMap<String, Draft> {
         self.rows
             .iter()
-            .map(|r| (r.prefix.clone(), texts_in(&r.fields, cx)))
+            .map(|r| {
+                let started = self
+                    .prices()
+                    .iter()
+                    .find(|p| p.prefix == r.prefix)
+                    .map(|p| tier_texts_of(p.value.as_ref().or(p.default.as_ref())))
+                    .unwrap_or_default();
+                let typed = tiers_in(&r.tiers, cx);
+                let draft = Draft {
+                    texts: texts_in(&r.fields, cx),
+                    tiers: (typed != started).then_some(typed),
+                };
+                (r.prefix.clone(), draft)
+            })
             .collect()
     }
 
@@ -373,8 +544,24 @@ impl Pricing {
             .map(|r| NewRow {
                 prefix: r.prefix.read(cx).value().to_string(),
                 texts: texts_in(&r.fields, cx),
+                tiers: tiers_in(&r.tiers, cx),
             })
             .collect()
+    }
+
+    fn tiers_mut(&mut self, of: &TierOf) -> Option<&mut Vec<TierInputs>> {
+        match of {
+            TierOf::Row(prefix) => self
+                .rows
+                .iter_mut()
+                .find(|r| &r.prefix == prefix)
+                .map(|r| &mut r.tiers),
+            TierOf::New(n) => self
+                .extra
+                .iter_mut()
+                .find(|r| r.n == *n)
+                .map(|r| &mut r.tiers),
+        }
     }
 
     fn dirty(&self, cx: &App) -> bool {
@@ -440,6 +627,37 @@ fn rate_inputs(
     (fields, subs)
 }
 
+/// The inputs of the tiers in `texts`; `row` is the prefix whose reset they end.
+fn tier_inputs(
+    texts: &[TierText],
+    row: Option<&str>,
+    window: &mut Window,
+    cx: &mut Context<Main>,
+) -> Vec<TierInputs> {
+    texts
+        .iter()
+        .map(|t| {
+            let mut subs = Vec::new();
+            let fields = std::array::from_fn(|i| {
+                let placeholder = if i == 0 { "100000" } else { "0" };
+                let (e, s) = input(
+                    t[i].clone(),
+                    placeholder.to_string(),
+                    row.map(String::from),
+                    window,
+                    cx,
+                );
+                subs.push(s);
+                e
+            });
+            TierInputs {
+                fields,
+                _subs: subs,
+            }
+        })
+        .collect()
+}
+
 impl Main {
     pub(crate) fn load_pricing(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.prefs.pricing.seq += 1;
@@ -462,7 +680,7 @@ impl Main {
         // After a save: the rows and new rows as they were when it started. A
         // row is re-seeded only if it still holds that, and only the new rows
         // that were saved (and are unchanged) are dropped.
-        snapshot: Option<(HashMap<String, Texts>, Vec<NewRow>)>,
+        snapshot: Option<(HashMap<String, Draft>, Vec<NewRow>)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -493,9 +711,13 @@ impl Main {
                                 window,
                                 cx,
                             );
+                            let started =
+                                tier_texts_of(price.value.as_ref().or(price.default.as_ref()));
+                            let tiers = tier_inputs(&started, Some(&price.prefix), window, cx);
                             p.rows.push(RowInputs {
                                 prefix: price.prefix.clone(),
                                 fields,
+                                tiers,
                                 _subs: subs,
                             });
                         }
@@ -511,6 +733,14 @@ impl Main {
                                     field.update(cx, |i, cx| i.set_value(text, window, cx));
                                 }
                                 p.cleared.remove(&price.prefix);
+                                let started =
+                                    tier_texts_of(price.value.as_ref().or(price.default.as_ref()));
+                                let tiers = tier_inputs(&started, Some(&price.prefix), window, cx);
+                                if let Some(row) =
+                                    p.rows.iter_mut().find(|r| r.prefix == price.prefix)
+                                {
+                                    row.tiers = tiers;
+                                }
                             }
                         }
                     }
@@ -555,6 +785,7 @@ impl Main {
             n: p.next_new,
             prefix,
             fields,
+            tiers: Vec::new(),
             _subs: subs,
         });
         if p.status == Save::Saved {
@@ -571,12 +802,66 @@ impl Main {
     /// Puts the row of `prefix` back to blank (the reset, or the delete for a
     /// prefix the person added); nothing is saved until Save.
     fn clear_price_row(&mut self, prefix: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(row) = self.prefs.pricing.rows.iter().find(|r| r.prefix == prefix) {
+        let started = self
+            .prefs
+            .pricing
+            .prices()
+            .iter()
+            .find(|p| p.prefix == prefix)
+            .map(|p| tier_texts_of(p.value.as_ref().or(p.default.as_ref())));
+        let Some(started) = started else { return };
+        // The tiers go back to what the row would start with, as the web's reset.
+        let tiers = tier_inputs(&started, Some(prefix), window, cx);
+        if let Some(row) = self
+            .prefs
+            .pricing
+            .rows
+            .iter_mut()
+            .find(|r| r.prefix == prefix)
+        {
             for field in &row.fields {
                 field.update(cx, |i, cx| i.set_value("", window, cx));
             }
+            row.tiers = tiers;
             self.prefs.pricing.cleared.insert(prefix.to_string());
         }
+        cx.notify();
+    }
+
+    /// Appends a blank tier to a row (after the ones it shows).
+    fn add_tier(&mut self, of: &TierOf, window: &mut Window, cx: &mut Context<Self>) {
+        let row = match of {
+            TierOf::Row(prefix) => Some(prefix.clone()),
+            TierOf::New(_) => None,
+        };
+        let blank: TierText = Default::default();
+        let tier = tier_inputs(std::slice::from_ref(&blank), row.as_deref(), window, cx);
+        if let Some(tiers) = self.prefs.pricing.tiers_mut(of) {
+            tiers.extend(tier);
+        }
+        self.tiers_edited(of, cx);
+    }
+
+    /// Removes the tier at `index`; removing the last one leaves the row flat.
+    fn remove_tier(&mut self, of: &TierOf, index: usize, cx: &mut Context<Self>) {
+        if let Some(tiers) = self.prefs.pricing.tiers_mut(of)
+            && index < tiers.len()
+        {
+            tiers.remove(index);
+        }
+        self.tiers_edited(of, cx);
+    }
+
+    /// A tier was added or removed: like typing, it ends the row's reset.
+    fn tiers_edited(&mut self, of: &TierOf, cx: &mut Context<Self>) {
+        let p = &mut self.prefs.pricing;
+        if p.status == Save::Saved {
+            p.status = Save::Idle;
+        }
+        if let TierOf::Row(prefix) = of {
+            p.cleared.remove(prefix);
+        }
+        cx.notify();
     }
 
     pub(crate) fn save_pricing(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -702,16 +987,11 @@ pub fn render(main: &WeakEntity<Main>, prefs: &super::Prefs, cx: &App) -> AnyEle
     let rows = prices.iter().filter_map(|price| {
         let row = p.rows.iter().find(|r| r.prefix == price.prefix)?;
         let prefix = &price.prefix;
-        let texts = texts_in(&row.fields, cx);
-        let loss = tier_loss(price, &texts, p.cleared.contains(prefix));
-        let overridden = !is_blank(&texts) || loss.is_some();
-        let mut errors = row_errors(prefix, &texts, price.default.as_ref());
+        let draft = drafts.get(prefix)?;
+        let loss = tier_loss(price, draft, p.cleared.contains(prefix));
+        let overridden = !is_draft_blank(draft) || loss.is_some();
+        let mut errors = row_errors(prefix, draft, price.default.as_ref());
         errors.extend(loss);
-        let tiers = price
-            .value
-            .as_ref()
-            .or(price.default.as_ref())
-            .map_or(0, |r| r.tiers.len());
         let clear = main.clone();
         let key = prefix.clone();
         Some(
@@ -749,15 +1029,14 @@ pub fn render(main: &WeakEntity<Main>, prefs: &super::Prefs, cx: &App) -> AnyEle
                             muted("built-in", cx).into_any_element()
                         }),
                 )
-                .when(tiers > 0, |d| {
-                    d.child(
-                        label(
-                            &format!("prefs-price-{prefix}-tiers"),
-                            format!("{tiers} context tier(s), kept as they are"),
-                        )
-                        .text_color(theme.muted_foreground),
-                    )
-                })
+                .child(render_tiers(
+                    main,
+                    &format!("prefs-price-{prefix}"),
+                    &format!("{prefix} tier"),
+                    TierOf::Row(prefix.clone()),
+                    &row.tiers,
+                    cx,
+                ))
                 .when(!errors.is_empty(), |d| {
                     d.child(error_label(
                         &format!("prefs-price-{prefix}-error"),
@@ -770,7 +1049,7 @@ pub fn render(main: &WeakEntity<Main>, prefs: &super::Prefs, cx: &App) -> AnyEle
     let new_rows = p.extra.iter().map(|row| {
         let n = row.n;
         let remove = main.clone();
-        div()
+        let line = div()
             .flex()
             .gap_1()
             .items_center()
@@ -797,7 +1076,20 @@ pub fn render(main: &WeakEntity<Main>, prefs: &super::Prefs, cx: &App) -> AnyEle
                 .on_click(move |_, _, cx| {
                     remove.update(cx, |m, cx| m.remove_price_row(n, cx)).ok();
                 }),
-            )
+            );
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(line)
+            .child(render_tiers(
+                main,
+                &format!("prefs-price-new{n}"),
+                "new prefix tier",
+                TierOf::New(n),
+                &row.tiers,
+                cx,
+            ))
     });
     let (add, save) = (main.clone(), main.clone());
     div()
@@ -861,6 +1153,92 @@ pub fn render(main: &WeakEntity<Main>, prefs: &super::Prefs, cx: &App) -> AnyEle
         })
         .child(render_cc(main, &p.cc, cx))
         .into_any_element()
+}
+
+/// A row's context-size tiers: for each, the prompt-token threshold and the
+/// five rates a request over it pays, then `add tier`. `base` is the row's
+/// accessibility id prefix; the tier boxes are `<base>-tier<i>-<field>`.
+fn render_tiers(
+    main: &WeakEntity<Main>,
+    base: &str,
+    aria: &str,
+    of: TierOf,
+    tiers: &[TierInputs],
+    cx: &App,
+) -> Div {
+    let theme = cx.theme();
+    let add = main.clone();
+    let add_of = of.clone();
+    let rows = tiers.iter().enumerate().map(|(i, tier)| {
+        let remove = main.clone();
+        let of = of.clone();
+        div()
+            .flex()
+            .gap_1()
+            .items_center()
+            .child(
+                div()
+                    .w(px(150.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .text_color(theme.muted_foreground)
+                    .child("above")
+                    .child(div().flex_1().child(line_input(
+                        &format!("{base}-tier{i}-above"),
+                        "context tier threshold (tokens)",
+                        &tier.fields[0],
+                    ))),
+            )
+            .children(
+                RATE_FIELDS
+                    .iter()
+                    .zip(&tier.fields[1..])
+                    .map(|(field, input)| {
+                        div().w(px(96.)).flex_none().child(line_input(
+                            &format!("{base}-tier{i}-{field}"),
+                            &format!("{aria} {} {field}", i + 1),
+                            input,
+                        ))
+                    }),
+            )
+            .child(
+                button(
+                    format!("{base}-tier{i}-remove"),
+                    "remove tier",
+                    false,
+                    true,
+                    cx,
+                )
+                .on_click(move |_, _, cx| {
+                    remove.update(cx, |m, cx| m.remove_tier(&of, i, cx)).ok();
+                }),
+            )
+    });
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .when(!tiers.is_empty(), |d| {
+            d.child(
+                label(
+                    &format!("{base}-tiers"),
+                    "context tiers: a prompt (input + cache read + cache write tokens) over \
+                     the threshold pays that tier's rates"
+                        .to_string(),
+                )
+                .text_color(theme.muted_foreground),
+            )
+        })
+        .children(rows)
+        .child(div().flex().child(
+            button(format!("{base}-tier-add"), "add tier", false, true, cx).on_click(
+                move |_, window, cx| {
+                    add.update(cx, |m, cx| m.add_tier(&add_of, window, cx)).ok();
+                },
+            ),
+        ))
 }
 
 fn render_cc(main: &WeakEntity<Main>, cc: &CcReset, cx: &App) -> AnyElement {
@@ -955,6 +1333,10 @@ mod tests {
         v.map(String::from)
     }
 
+    fn draft(v: [&str; 5]) -> Draft {
+        Draft::of(texts(v))
+    }
+
     /// A built-in family (`default`), optionally configured (`value`).
     fn price(prefix: &str, value: Option<[f64; 5]>, default: Option<[f64; 5]>) -> ConfigPrice {
         ConfigPrice {
@@ -1003,12 +1385,12 @@ mod tests {
     #[test]
     fn a_blank_box_of_a_built_in_row_means_its_rate_and_a_new_prefix_needs_all_five() {
         let part = texts(["20", "", "", "", ""]);
-        assert!(row_errors("claude-opus", &part, Some(&rates(D))).is_empty());
-        let resolved = resolve_rates(&part, Some(&rates(D)), Some(&rates(D)));
+        assert!(row_errors("claude-opus", &Draft::of(part.clone()), Some(&rates(D))).is_empty());
+        let resolved = resolve_rates(&Draft::of(part.clone()), Some(&rates(D)), Some(&rates(D)));
         assert_eq!(resolved, rates([20.0, 75.0, 1.5, 18.75, 30.0]));
         // No default: each blank box is required.
         assert_eq!(
-            row_errors("mine", &part, None),
+            row_errors("mine", &Draft::of(part.clone()), None),
             [
                 "output: required",
                 "cache_read: required",
@@ -1017,11 +1399,11 @@ mod tests {
             ]
         );
         // A wholly blank row is the reset, not five mistakes.
-        assert!(row_errors("claude-opus", &texts(["", "", "", "", ""]), None).is_empty());
+        assert!(row_errors("claude-opus", &draft(["", "", "", "", ""]), None).is_empty());
         assert_eq!(
             row_errors(
                 "claude-opus",
-                &texts(["x", "", "", "", ""]),
+                &draft(["x", "", "", "", ""]),
                 Some(&rates(D))
             ),
             ["input: not a number"]
@@ -1033,24 +1415,27 @@ mod tests {
         let r = rates([0.3, 1.25, 0.0, 3.0, 4.5]);
         assert_eq!(texts_of(Some(&r)), texts(["0.3", "1.25", "0", "3", "4.5"]));
         assert_eq!(texts_of(None), texts(["", "", "", "", ""]));
-        assert_eq!(resolve_rates(&texts_of(Some(&r)), None, Some(&r)), r);
+        assert_eq!(
+            resolve_rates(&Draft::of(texts_of(Some(&r))), None, Some(&r)),
+            r
+        );
     }
 
     #[test]
     fn a_row_is_changed_only_when_its_values_differ() {
         let built_in = price("claude-opus", None, Some(D));
         // Untouched: blank over no value.
-        assert!(!is_row_changed(&built_in, &texts(["", "", "", "", ""])));
+        assert!(!is_row_changed(&built_in, &draft(["", "", "", "", ""])));
         // Typed an override.
-        assert!(is_row_changed(&built_in, &texts(["20", "", "", "", ""])));
+        assert!(is_row_changed(&built_in, &draft(["20", "", "", "", ""])));
         // A configured row seeded with its own value is unchanged...
         let configured = price("claude-opus", Some([20.0, 75.0, 1.5, 18.75, 30.0]), Some(D));
-        let seeded = texts_of(configured.value.as_ref());
+        let seeded = Draft::of(texts_of(configured.value.as_ref()));
         assert!(!is_row_changed(&configured, &seeded));
         // ...and blanking it is a change (the reset).
-        assert!(is_row_changed(&configured, &texts(["", "", "", "", ""])));
+        assert!(is_row_changed(&configured, &draft(["", "", "", "", ""])));
         // An unparseable box counts as changed: the page must not look clean.
-        assert!(is_row_changed(&built_in, &texts(["abc", "", "", "", ""])));
+        assert!(is_row_changed(&built_in, &draft(["abc", "", "", "", ""])));
     }
 
     #[test]
@@ -1060,9 +1445,9 @@ mod tests {
         let c = price("mine", Some([1.0, 1.0, 1.0, 1.0, 1.0]), None);
         let prices = [a, b, c];
         let drafts = HashMap::from([
-            ("a".to_string(), texts(["20", "", "", "", ""])),
-            ("b".to_string(), texts(["", "", "", "", ""])),
-            ("mine".to_string(), texts(["1", "1", "1", "1", "1"])),
+            ("a".to_string(), draft(["20", "", "", "", ""])),
+            ("b".to_string(), draft(["", "", "", "", ""])),
+            ("mine".to_string(), draft(["1", "1", "1", "1", "1"])),
         ]);
         let changed = changed_pricing(&prices, &drafts);
         assert_eq!(changed.len(), 2);
@@ -1075,7 +1460,7 @@ mod tests {
         assert!(changed_pricing(&prices, &HashMap::new()).is_empty());
         assert!(!is_dirty(&prices, &HashMap::new(), &none));
         // A draft the server would refuse blocks the save.
-        let bad = HashMap::from([("a".to_string(), texts(["-1", "", "", "", ""]))]);
+        let bad = HashMap::from([("a".to_string(), draft(["-1", "", "", "", ""]))]);
         assert!(!is_savable(&prices, &bad, &none));
     }
 
@@ -1092,7 +1477,7 @@ mod tests {
             default: Some(built_in.clone()),
         };
         // Typing over one rate keeps the built-in's tiers.
-        let edited = HashMap::from([(prefix.to_string(), texts(["9", "", "", "", ""]))]);
+        let edited = HashMap::from([(prefix.to_string(), draft(["9", "", "", "", ""]))]);
         let sent = changed_pricing(std::slice::from_ref(&p), &edited)[prefix]
             .clone()
             .unwrap();
@@ -1103,10 +1488,10 @@ mod tests {
             value: Some(built_in.clone()),
             ..p
         };
-        let seeded = texts_of(configured.value.as_ref());
+        let seeded = Draft::of(texts_of(configured.value.as_ref()));
         assert!(!is_row_changed(&configured, &seeded));
         // Clearing the row drops them: the server's reset.
-        let cleared = HashMap::from([(prefix.to_string(), texts(["", "", "", "", ""]))]);
+        let cleared = HashMap::from([(prefix.to_string(), draft(["", "", "", "", ""]))]);
         assert_eq!(
             changed_pricing(std::slice::from_ref(&configured), &cleared)[prefix],
             None
@@ -1124,7 +1509,7 @@ mod tests {
             value: Some(built_in.clone()),
             default: Some(built_in),
         };
-        let drafts = HashMap::from([(prefix.to_string(), texts(["", "", "", "", ""]))]);
+        let drafts = HashMap::from([(prefix.to_string(), draft(["", "", "", "", ""]))]);
         let (none, cleared) = (HashSet::new(), HashSet::from([prefix.to_string()]));
         assert!(
             tier_loss(&p, &drafts[prefix], false)
@@ -1142,7 +1527,7 @@ mod tests {
         );
         // A row without tiers blanks freely.
         let flat = price("flat", Some([1.0; 5]), None);
-        assert!(tier_loss(&flat, &texts(["", "", "", "", ""]), false).is_none());
+        assert!(tier_loss(&flat, &draft(["", "", "", "", ""]), false).is_none());
     }
 
     #[test]
@@ -1150,22 +1535,27 @@ mod tests {
         let blank = NewRow {
             prefix: String::new(),
             texts: texts(["", "", "", "", ""]),
+            tiers: Vec::new(),
         };
         let ok = NewRow {
             prefix: " claude-x ".to_string(),
             texts: texts(["1", "2", "3", "4", "5"]),
+            tiers: Vec::new(),
         };
         let half = NewRow {
             prefix: "p".to_string(),
             texts: texts(["1", "", "", "", ""]),
+            tiers: Vec::new(),
         };
         let nameless = NewRow {
             prefix: "".to_string(),
             texts: texts(["1", "2", "3", "4", "5"]),
+            tiers: Vec::new(),
         };
         let only_prefix = NewRow {
             prefix: "q".to_string(),
             texts: texts(["", "", "", "", ""]),
+            tiers: Vec::new(),
         };
         assert!(!is_new_row_started(&blank));
         assert!(is_new_row_started(&only_prefix));
@@ -1193,17 +1583,169 @@ mod tests {
     fn what_a_row_costs_from_is_the_draft_else_the_default() {
         let p = price("claude-opus", None, Some(D));
         assert_eq!(
-            effective_rates(&p, &texts(["", "", "", "", ""])),
+            effective_rates(&p, &draft(["", "", "", "", ""])),
             Some(rates(D))
         );
         assert_eq!(
-            effective_rates(&p, &texts(["20", "", "", "", ""])),
+            effective_rates(&p, &draft(["20", "", "", "", ""])),
             Some(rates([20.0, 75.0, 1.5, 18.75, 30.0]))
         );
         // A refused draft falls back to the default.
         assert_eq!(
-            effective_rates(&p, &texts(["x", "", "", "", ""])),
+            effective_rates(&p, &draft(["x", "", "", "", ""])),
             Some(rates(D))
         );
+    }
+
+    fn tier(v: [&str; 6]) -> TierText {
+        v.map(String::from)
+    }
+
+    fn tiered(texts_: [&str; 5], tiers: Option<Vec<TierText>>) -> Draft {
+        Draft {
+            texts: texts(texts_),
+            tiers,
+        }
+    }
+
+    const BLANK: [&str; 5] = ["", "", "", "", ""];
+
+    #[test]
+    fn a_tier_needs_every_box_a_whole_threshold_and_a_threshold_of_its_own() {
+        let ok = tier(["100000", "1", "2", "3", "4", "5"]);
+        assert!(tier_errors(Some(std::slice::from_ref(&ok))).is_empty());
+        assert!(tier_errors(None).is_empty());
+        assert!(tier_errors(Some(&[tier(["1e5", "1", "2", "3", "4", "5"])])).is_empty());
+        assert_eq!(
+            tier_errors(Some(&[tier(["", "1", "", "3", "x", "-1"])])),
+            [
+                "tier 1 above_tokens: required",
+                "tier 1 output: required",
+                "tier 1 cache_write: not a number",
+                "tier 1 cache_write_1h: must be ≥ 0",
+            ]
+        );
+        for bad in ["0", "-5", "1.5", "abc", "inf"] {
+            assert_eq!(
+                tier_errors(Some(&[tier([bad, "1", "2", "3", "4", "5"])])),
+                ["tier 1 above_tokens: must be a whole number ≥ 1"],
+                "{bad}"
+            );
+        }
+        assert_eq!(
+            tier_errors(Some(&[
+                ok.clone(),
+                tier(["200", "1", "1", "1", "1", "1"]),
+                ok
+            ])),
+            ["tier 3 above_tokens: 100000 is already used by another tier"]
+        );
+        // The row reports them with its own.
+        let d = tiered(BLANK, Some(vec![tier(["", "", "", "", "", ""])]));
+        assert!(
+            row_errors("mine", &d, None)
+                .iter()
+                .any(|e| e == "tier 1 above_tokens: required")
+        );
+    }
+
+    #[test]
+    fn an_edited_tier_list_is_sent_ascending_and_an_untouched_one_rides_through() {
+        let base = ModelRates {
+            tiers: vec![ContextTier {
+                above_tokens: 100_000,
+                input: 0.5,
+                output: 2.5,
+                cache_read: 0.05,
+                cache_write: 0.625,
+                cache_write_1h: 1.0,
+            }],
+            ..rates(D)
+        };
+        let p = ConfigPrice {
+            prefix: "claude-x".to_string(),
+            value: None,
+            default: Some(base.clone()),
+        };
+        // Untouched tiers over a blank row: no override at all.
+        assert!(!is_row_changed(&p, &draft(BLANK)));
+        assert_eq!(
+            tier_texts_of(Some(&base)),
+            [tier(["100000", "0.5", "2.5", "0.05", "0.625", "1"])]
+        );
+        // A tier added after the built-in's, out of order, is sorted on save.
+        let added = tiered(
+            BLANK,
+            Some(vec![
+                tier(["50000", "1", "2", "3", "4", "5"]),
+                tier(["100000", "0.5", "2.5", "0.05", "0.625", "1"]),
+            ]),
+        );
+        assert!(is_row_changed(&p, &added));
+        let sent = changed_pricing(
+            std::slice::from_ref(&p),
+            &HashMap::from([("claude-x".to_string(), added)]),
+        )["claude-x"]
+            .clone()
+            .unwrap();
+        assert_eq!(sent.input, 15.0, "blank boxes take the built-in rates");
+        assert_eq!(
+            sent.tiers
+                .iter()
+                .map(|t| t.above_tokens)
+                .collect::<Vec<_>>(),
+            [50_000, 100_000]
+        );
+        assert_eq!(sent.tiers[1], base.tiers[0]);
+    }
+
+    #[test]
+    fn removing_every_tier_of_a_configured_row_flattens_it() {
+        let mut v = rates([1.0; 5]);
+        v.tiers = vec![ContextTier {
+            above_tokens: 10,
+            input: 1.0,
+            output: 1.0,
+            cache_read: 1.0,
+            cache_write: 1.0,
+            cache_write_1h: 1.0,
+        }];
+        let p = ConfigPrice {
+            prefix: "mine".to_string(),
+            value: Some(v),
+            default: None,
+        };
+        let flat = tiered(["1", "1", "1", "1", "1"], Some(Vec::new()));
+        assert!(is_row_changed(&p, &flat));
+        let sent = changed_pricing(
+            std::slice::from_ref(&p),
+            &HashMap::from([("mine".to_string(), flat)]),
+        )["mine"]
+            .clone()
+            .unwrap();
+        assert!(sent.tiers.is_empty());
+        // Blank boxes with the tiers removed by hand are the reset, not a loss.
+        let blank_flat = tiered(BLANK, Some(Vec::new()));
+        assert!(tier_loss(&p, &blank_flat, false).is_none());
+        assert!(is_row_changed(&p, &blank_flat));
+        // Blank boxes with the tiers still there are refused.
+        assert!(tier_loss(&p, &draft(BLANK), false).is_some());
+        // A new row's tiers are sent with it.
+        let row = NewRow {
+            prefix: "fresh".to_string(),
+            texts: texts(["1", "2", "3", "4", "5"]),
+            tiers: vec![tier(["200", "1", "1", "1", "1", "1"])],
+        };
+        assert!(new_row_errors(std::slice::from_ref(&row)).is_empty());
+        let added = added_pricing(&[row])["fresh"].clone().unwrap();
+        assert_eq!(added.tiers.len(), 1);
+        assert_eq!(added.tiers[0].above_tokens, 200);
+        // A blank tier on an otherwise blank new row still counts as started.
+        let started = NewRow {
+            prefix: String::new(),
+            texts: texts(BLANK),
+            tiers: vec![tier(["", "", "", "", "", ""])],
+        };
+        assert!(is_new_row_started(&started));
     }
 }

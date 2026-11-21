@@ -74,7 +74,7 @@ pub use types::{
     CcScorecard, CcScorecardRow, CcSessionBucket, CcSessionDetail, CcSessionGraph,
     CcSessionModelStat, CcSessionRow, CcSessionSkillStat, CcSessionThreadStat, CcSessionToolStat,
     CcSkillStat, CcTokens, CcUsage, CcUsageExtra, CcUsageWindow, ConfigCommand, ConfigPrice,
-    ConfigServe, ContrastWarning, DEFAULT_ARTIFACT_CONTENT_TYPE, Dependency, DiffStat, DirEntry,
+    ConfigServe, ContextTier, ContrastWarning, DEFAULT_ARTIFACT_CONTENT_TYPE, Dependency, DiffStat, DirEntry,
     DirListing, FileContentView, FileTreeEntry, GitBranch, GitBranchDeleteResult, GitBranchKind,
     GitCommit, GitCommitDetail, GitCommitFile, GitCommitInfo, GitCommitResult, GitFile,
     GitFileDiff, GitHeadCommit, GitRef, GitRefKind, GitRefResult, GitRepo, GitRepoView, GitStash,
