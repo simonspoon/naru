@@ -513,11 +513,23 @@ fn log(dir: &Path, all: bool) -> Vec<String> {
     git(dir, &args).lines().map(String::from).collect()
 }
 
+/// The headless window's height (see `open`).
+const WINDOW_H: f32 = 900.;
+
 fn open(cx: &mut TestAppContext, db: &Path, dir: &Path, screen: &str) -> Shell {
     cx.executor().allow_parking();
     let layout = dir.join("layout.json");
+    // Tall enough that the commit card (it shrinks and scrolls, task 2961)
+    // still shows its parent buttons above an open diff: at the default
+    // 1000x680 they sit below the card's clip and a click lands on the diff.
     Layout {
         screen: screen.into(),
+        window: Some(naru_desktop::layout::Rect {
+            x: 0.,
+            y: 0.,
+            w: 1000.,
+            h: WINDOW_H,
+        }),
         ..Layout::default()
     }
     .save(&layout)
@@ -785,7 +797,7 @@ fn load_more_appends_the_next_page(cx: &mut TestAppContext) {
     }
     shell.wait(cx, "Load more in view", |s, cx| {
         s.find(cx, "git-history-more")
-            .is_some_and(|b| b.origin.y < gpui::px(700.))
+            .is_some_and(|b| b.bottom() <= gpui::px(WINDOW_H))
     });
     shell.click(cx, "git-history-more");
     shell.wait_hashes(cx, &full);
