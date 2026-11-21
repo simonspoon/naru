@@ -22,7 +22,7 @@
 #   - "save clip" POSTs a 16 kHz mono 16-bit WAV of 12 s (to 12.6, the capture buffer after the stop) whose peak the stub
 #     measures above -40 dBFS, and the clip is listed with the length the stub measured;
 #   - "play" sounds the stored clip on BlackHole (sox records the loopback:
-#     peak above 0.02 within 4 s), the button reads "stop" while it plays, and
+#     peak above 0.02 within 9 s, the clip opens with about 3 s of the recorder's lead-in silence), the button reads "stop" while it plays, and
 #     "stop" puts it back to "play".
 # config.json is backed up first and restored on exit, whatever happens.
 set -euo pipefail
@@ -227,7 +227,7 @@ echo "ok: the clip is listed ($(label "prefs-clip-1-$clip_id")) and the recorder
 # --- 3. play -----------------------------------------------------------------------------
 click "prefs-clip-1-$clip_id-play"
 # After the click (which may wait for the input lock): the 12 s clip is sounding.
-sox -q -t coreaudio "BlackHole 2ch" "$tmp/heard.wav" trim 0 3 2>/dev/null &
+sox -q -t coreaudio "BlackHole 2ch" "$tmp/heard.wav" trim 0 9 2>/dev/null &
 sox_pid=$!
 wait_for 5 "the button to read stop while playing" label_is "prefs-clip-1-$clip_id-play" stop
 wait "$sox_pid" 2>/dev/null || true

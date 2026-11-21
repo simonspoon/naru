@@ -223,7 +223,17 @@ pub struct VoiceFile {
 
 /// The downloaded file's name: `<voice>.naru-voice.json`.
 pub fn export_filename(name: &str) -> String {
-    format!("{name}.{VOICE_FORMAT}.json")
+    let safe: String = name
+        .chars()
+        .map(|c| {
+            if "/\\:*?\"<>|".contains(c) || (c as u32) < 0x20 {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+    format!("{safe}.{VOICE_FORMAT}.json")
 }
 
 /// The file's text as downloaded: pretty-printed, one final newline.
@@ -346,21 +356,35 @@ pub fn export_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// `dir/<file>`, or `dir/<stem> (n).<ext>` for the first free `n`: an export
-/// never overwrites, as a browser's download does not.
-pub fn free_path(dir: &Path, name: &str) -> PathBuf {
-    let first = dir.join(name);
-    if !first.exists() {
-        return first;
-    }
+/// Writes `text` to `dir/<file>`, or `dir/<stem> (n).<ext>` for the first free
+/// `n`: an export never overwrites, as a browser's download does not. The file
+/// is created exclusively, so a name taken in the meantime moves on to the next.
+pub fn write_unique(dir: &Path, name: &str, text: &str) -> std::io::Result<PathBuf> {
+    use std::io::Write as _;
     let (stem, ext) = match name.split_once('.') {
         Some((s, e)) => (s, format!(".{e}")),
         None => (name, String::new()),
     };
-    (1u32..)
-        .map(|n| dir.join(format!("{stem} ({n}){ext}")))
-        .find(|p| !p.exists())
-        .unwrap_or(first)
+    for n in 0u32.. {
+        let path = if n == 0 {
+            dir.join(name)
+        } else {
+            dir.join(format!("{stem} ({n}){ext}"))
+        };
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut f) => {
+                f.write_all(text.as_bytes())?;
+                return Ok(path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
 }
 
 // --- the daemon's answers as sentences -----------------------------------------------
@@ -821,6 +845,16 @@ impl Main {
 
     // --- playback --------------------------------------------------------------------
 
+    /// Leaving the Voice tab: silences the voice test and any design take
+    /// (dropping the `Playing` sets its stop flag).
+    pub(crate) fn stop_tools_audio(&mut self, cx: &mut Context<Self>) {
+        let t = &mut self.prefs.tools;
+        t.play_seq += 1;
+        if t.playing.take().is_some() {
+            cx.notify();
+        }
+    }
+
     /// Starts `open` sounding as `slot`, stopping what was.
     fn start_playback(&mut self, slot: Slot, open: Open, window: &Window, cx: &mut Context<Self>) {
         use futures::StreamExt as _;
@@ -1227,10 +1261,8 @@ impl Main {
             };
             let dir = export_dir();
             std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-            let path = free_path(&dir, &export_filename(&name));
-            std::fs::write(&path, export_text(&file))
-                .map_err(|e| format!("{}: {e}", path.display()))?;
-            Ok::<_, String>(path)
+            write_unique(&dir, &export_filename(&name), &export_text(&file))
+                .map_err(|e| format!("{}: {e}", dir.display()))
         });
         cx.spawn_in(window, async move |this, cx| {
             let done = task.await;
@@ -2042,16 +2074,24 @@ mod tests {
     fn an_export_never_lands_over_a_file_already_there() {
         let dir = tempfile::tempdir().unwrap();
         let name = export_filename("amy");
-        let first = free_path(dir.path(), &name);
+        let first = write_unique(dir.path(), &name, "one").unwrap();
         assert_eq!(first, dir.path().join("amy.naru-voice.json"));
-        std::fs::write(&first, "x").unwrap();
-        let second = free_path(dir.path(), &name);
+        let second = write_unique(dir.path(), &name, "two").unwrap();
         assert_eq!(second, dir.path().join("amy (1).naru-voice.json"));
-        std::fs::write(&second, "x").unwrap();
         assert_eq!(
-            free_path(dir.path(), &name),
+            write_unique(dir.path(), &name, "three").unwrap(),
             dir.path().join("amy (2).naru-voice.json")
         );
+        // Nothing was truncated.
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "one");
+    }
+
+    #[test]
+    fn a_voice_name_cannot_steer_an_export_out_of_its_folder() {
+        assert_eq!(export_filename("../a/b\\c:d"), "..-a-b-c-d.naru-voice.json");
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_unique(dir.path(), &export_filename("../x"), "t").unwrap();
+        assert_eq!(path.parent(), Some(dir.path()));
     }
 
     #[test]

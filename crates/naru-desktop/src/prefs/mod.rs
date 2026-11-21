@@ -204,6 +204,21 @@ impl Main {
         }
     }
 
+    /// The Settings tab changed (or the screen was left): ends what only
+    /// lives on a tab that is no longer open, a chord recording and the Voice
+    /// tab's recorder and playbacks.
+    pub(crate) fn leave_prefs_tab(&mut self, cx: &mut Context<Self>) {
+        let tab = self.prefs_tab();
+        if tab != Some("keyboard") && self.prefs.keyboard.recording().is_some() {
+            self.prefs.keyboard.end_recording();
+            cx.notify();
+        }
+        if tab != Some("voice") {
+            self.stop_people_audio(cx);
+            self.stop_tools_audio(cx);
+        }
+    }
+
     /// Loads what the open tab shows. Config sections reload when the tab
     /// opens; the db-backed ones also on every `Changes`.
     pub(crate) fn load_prefs(&mut self, source: Source, window: &Window, cx: &mut Context<Self>) {

@@ -234,9 +234,27 @@ fn a_recorded_chord_replaces_the_box_and_save_stores_it(cx: &mut TestAppContext)
     shell.wait(cx, "the hooks tab", |s, cx| {
         s.has(cx, "prefs-watchers-queue")
     });
+    // At once, not at the next key: the recording and its hook are gone.
+    assert_eq!(shell.recording(cx), None);
     shell.keys(cx, "cmd-k");
     shell.wait(cx, "the switcher over the hooks tab", |s, cx| {
         s.has(cx, "switcher-panel")
     });
     assert_eq!(shell.recording(cx), None);
+
+    // Leaving Settings altogether ends one at once too.
+    shell.keys(cx, "escape");
+    shell.wait(cx, "the switcher closed", |s, cx| {
+        !s.has(cx, "switcher-panel")
+    });
+    shell.click(cx, "settings-tab-keyboard");
+    shell.wait(cx, "the keyboard tab", |s, cx| {
+        s.has(cx, "prefs-key-focus-right-record")
+    });
+    shell.record(cx, "focus-right");
+    assert_eq!(shell.recording(cx).as_deref(), Some("focus-right"));
+    shell.click(cx, "nav-kb");
+    shell.wait(cx, "the recording to end", |s, cx| {
+        s.recording(cx).is_none()
+    });
 }

@@ -648,6 +648,7 @@ impl Main {
             self.reveal_project(id);
         }
         self.cursor = Some(route);
+        self.leave_prefs_tab(cx);
         self.load_board(window, cx);
         self.load_inbox(window, cx);
         self.load_kb(window, cx);

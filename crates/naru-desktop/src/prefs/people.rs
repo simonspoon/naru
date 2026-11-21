@@ -31,9 +31,11 @@
 //! **Not ported**: the Mac app's own recorder (the native bridge), renaming a
 //! person or moving "me", and copying a person from before instances.
 
+use super::voice_audio::OutFactory;
 use super::{Save, button, error_label, heading_h, label, line_input, locked, muted, save_error};
 use crate::Main;
 use crate::panels::tagged;
+use crate::resample::{Resampler, to_f32};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement, Role,
@@ -459,6 +461,7 @@ pub struct People {
     status: Save,
     _sub: Option<Subscription>,
     io: Option<IoFactory>,
+    out: Option<OutFactory>,
     /// Bumped by each start and cancel, so an older tick ends.
     rec_seq: u64,
     rec: Option<Recorder>,
@@ -500,23 +503,25 @@ fn capture(io: IoFactory, shared: Arc<Mutex<Shared>>, stop: Arc<AtomicBool>) {
 
 /// Fetches, decodes and plays a kept clip on its own thread; ends when it has
 /// been heard, `stop` is set or something failed (then `error` says what).
-fn play(io: IoFactory, path: String, p: &Playing) {
+fn play(out: OutFactory, path: String, p: &Playing) {
     let (stop, done, error) = (p.stop.clone(), p.done.clone(), p.error.clone());
     std::thread::spawn(move || {
         let heard = (|| {
             let bytes = request_bytes("GET", &path, None)?;
             let (pcm, rate) = decode_wav(&bytes)?;
-            let mut io = io()?;
-            io.play(&pcm, rate);
+            // Output only: playing a clip never opens the microphone.
+            let mut out = out()?;
+            let mut samples = Vec::new();
+            Resampler::new(rate, out.rate()).process(&to_f32(&pcm), &mut samples);
+            out.push(&samples);
             while !stop.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_millis(50));
-                if io.queued() == 0 {
+                if out.queued() == 0 {
                     // The last buffer is still sounding.
                     std::thread::sleep(Duration::from_millis(300));
                     break;
                 }
             }
-            io.reset();
             Ok::<(), String>(())
         })();
         if let Err(e) = heard {
@@ -530,6 +535,15 @@ impl People {
     /// Test seam: the devices to record from and play to.
     pub fn set_io(&mut self, io: IoFactory) {
         self.io = Some(io);
+    }
+    /// Test seam: the output a kept clip is played to.
+    pub fn set_out(&mut self, out: OutFactory) {
+        self.out = Some(out);
+    }
+    fn out(&self) -> OutFactory {
+        self.out
+            .clone()
+            .unwrap_or_else(|| Arc::new(super::voice_audio::open_output))
     }
     fn io(&self) -> IoFactory {
         self.io
@@ -571,9 +585,14 @@ impl People {
 }
 
 impl Main {
-    /// Test seam: the devices a clip is recorded from and played to.
+    /// Test seam: the devices a clip is recorded from.
     pub fn set_clip_io(&mut self, io: IoFactory) {
         self.prefs.people.set_io(io);
+    }
+
+    /// Test seam: the output a kept clip is played to.
+    pub fn set_clip_out(&mut self, out: OutFactory) {
+        self.prefs.people.set_out(out);
     }
 
     pub(crate) fn load_people(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -704,6 +723,16 @@ impl Main {
             problem: None,
         });
         cx.notify();
+    }
+
+    /// Leaving the Voice tab: closes the recorder and silences a clip.
+    pub(crate) fn stop_people_audio(&mut self, cx: &mut Context<Self>) {
+        self.cancel_recorder(cx);
+        let p = &mut self.prefs.people;
+        p.play_seq += 1;
+        if let Some(old) = p.playing.take() {
+            old.stop.store(true, Ordering::SeqCst);
+        }
     }
 
     /// Closes the recorder, cutting a recording short without keeping it.
@@ -856,7 +885,7 @@ impl Main {
             error: Arc::new(Mutex::new(None)),
         };
         play(
-            p.io(),
+            p.out(),
             format!("{PEOPLE}/{person}/clips/{clip}/audio"),
             &playing,
         );

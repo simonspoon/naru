@@ -488,6 +488,29 @@ fn the_voice_test_plays_the_drafted_voice_stops_and_says_why_it_cannot(cx: &mut 
 }
 
 #[gpui::test]
+fn leaving_the_voice_tab_or_settings_silences_the_voice_test(cx: &mut TestAppContext) {
+    let (_turn, _env) = setup();
+    let (_tmp, shell) = fixture(cx);
+    let rec = Rec::new();
+    shell.ready(cx, &rec);
+    rec.hold.store(true, Ordering::SeqCst);
+    for leave in ["settings-tab-hooks", "nav-kb"] {
+        shell.click(cx, "prefs-speech-test");
+        shell.wait(cx, "the sample to sound", |s, cx| {
+            s.tools(cx, |t| t.playing()) == Some((Slot::Test, true))
+        });
+        shell.click(cx, leave);
+        shell.wait(cx, "the sample to stop", |s, cx| {
+            s.tools(cx, |t| t.playing()).is_none()
+        });
+        if leave == "settings-tab-hooks" {
+            shell.click(cx, "settings-tab-voice");
+            shell.wait(cx, "the voice tab", |s, cx| s.has(cx, "prefs-speech-test"));
+        }
+    }
+}
+
+#[gpui::test]
 fn a_voice_test_that_cannot_open_the_device_says_so(cx: &mut TestAppContext) {
     let (_turn, env) = setup();
     let (_tmp, shell) = fixture(cx);

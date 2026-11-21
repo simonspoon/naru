@@ -490,6 +490,10 @@ impl Keyboard {
         let (_, input) = self.inputs.iter().find(|(a, _)| a == action)?;
         Some(input.read(cx).value().to_string())
     }
+    /// Ends a recording, dropping the hook that reads the keys.
+    pub(crate) fn end_recording(&mut self) {
+        self.recording = None;
+    }
     /// The action waiting for a keystroke.
     pub fn recording(&self) -> Option<&str> {
         self.recording.as_ref().map(|(a, _)| a.as_str())

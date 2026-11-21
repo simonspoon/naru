@@ -19,10 +19,12 @@ use naru_desktop::audio::{Io, IoFactory};
 use naru_desktop::data::Data;
 use naru_desktop::layout::Layout;
 use naru_desktop::prefs::people::{decode_wav, encode_wav};
+use naru_desktop::prefs::voice_audio::{Out, OutFactory};
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -193,6 +195,54 @@ fn fake(amp: i16) -> (IoFactory, Played) {
         }) as Box<dyn Io>)
     });
     (factory, played)
+}
+
+/// A speaker at 16 kHz that keeps what it was given and, while `hold` is set,
+/// never finishes playing it.
+struct Speaker {
+    pushed: Arc<Mutex<Vec<usize>>>,
+    hold: Arc<AtomicBool>,
+}
+
+impl Out for Speaker {
+    fn rate(&self) -> u32 {
+        16_000
+    }
+    fn push(&mut self, samples: &[f32]) {
+        self.pushed.lock().unwrap().push(samples.len());
+    }
+    fn queued(&self) -> usize {
+        usize::from(self.hold.load(Ordering::SeqCst))
+    }
+}
+
+/// An output over `Speaker` and an input factory that counts how often the
+/// microphone is opened (clip playback must never).
+type Rig = (
+    OutFactory,
+    Arc<Mutex<Vec<usize>>>,
+    Arc<AtomicBool>,
+    IoFactory,
+    Arc<AtomicUsize>,
+);
+
+fn speaker() -> Rig {
+    let pushed = Arc::new(Mutex::new(Vec::new()));
+    let hold = Arc::new(AtomicBool::new(false));
+    let (p, h) = (pushed.clone(), hold.clone());
+    let out: OutFactory = Arc::new(move || {
+        Ok(Box::new(Speaker {
+            pushed: p.clone(),
+            hold: h.clone(),
+        }) as Box<dyn Out>)
+    });
+    let opened = Arc::new(AtomicUsize::new(0));
+    let o = opened.clone();
+    let io: IoFactory = Arc::new(move || {
+        o.fetch_add(1, Ordering::SeqCst);
+        Err("the microphone must not be opened to play a clip".to_string())
+    });
+    (out, pushed, hold, io, opened)
 }
 
 struct Shell {
@@ -392,15 +442,23 @@ fn a_device_that_will_not_open_is_reported_and_a_kept_clip_plays(cx: &mut TestAp
     shell.click(cx, "prefs-rec-cancel");
     shell.wait(cx, "closed", |s, cx| s.recorder(cx).is_none());
 
-    // Play: the clip's audio is fetched, decoded at its own rate and played.
-    let (io, played) = fake(1);
+    // Play: the clip's audio is fetched, decoded at its own rate, resampled to
+    // the speaker's and played, without opening the microphone.
+    let (out, pushed, _hold, io, opened) = speaker();
     shell.set_io(cx, io);
+    shell.main.update(cx, |m, _| m.set_clip_out(out));
     assert!(shell.has(cx, "prefs-clip-5-51-play"));
     shell.click(cx, "prefs-clip-5-51-play");
     shell.wait(cx, "the clip played", |_, _| {
-        !played.lock().unwrap().is_empty()
+        !pushed.lock().unwrap().is_empty()
     });
-    assert_eq!(played.lock().unwrap()[0], (8000, 8_000));
+    // 8000 samples at 8 kHz into a 16 kHz speaker.
+    assert!(
+        (15_900..=16_100).contains(&pushed.lock().unwrap()[0]),
+        "{:?}",
+        pushed.lock().unwrap()
+    );
+    assert_eq!(opened.load(Ordering::SeqCst), 0, "playback opened capture");
     assert!(
         stub.log
             .lock()
@@ -410,4 +468,34 @@ fn a_device_that_will_not_open_is_reported_and_a_kept_clip_plays(cx: &mut TestAp
     );
     // The fake finishes at once, so the button is "play" again.
     shell.wait(cx, "playing over", |s, cx| s.playing(cx).is_none());
+}
+
+#[gpui::test]
+fn leaving_the_voice_tab_stops_a_playing_clip_and_closes_the_recorder(cx: &mut TestAppContext) {
+    let (_turn, stub) = setup();
+    let tmp = tempfile::tempdir().unwrap();
+    let shell = start(cx, &tmp, stub, true);
+    let (out, pushed, hold, _io, _opened) = speaker();
+    let (io, _) = fake(8000);
+    shell.set_io(cx, io);
+    shell.main.update(cx, |m, _| m.set_clip_out(out));
+
+    // A clip still sounding is silenced by leaving the tab.
+    hold.store(true, Ordering::SeqCst);
+    shell.click(cx, "prefs-clip-5-51-play");
+    shell.wait(cx, "the clip sounding", |s, cx| {
+        s.playing(cx) == Some((5, 51)) && !pushed.lock().unwrap().is_empty()
+    });
+    shell.click(cx, "settings-tab-hooks");
+    shell.wait(cx, "it to stop", |s, cx| s.playing(cx).is_none());
+
+    // So is a recorder that is capturing.
+    shell.click(cx, "settings-tab-voice");
+    shell.click(cx, "prefs-person-5-add-clip");
+    shell.click(cx, "prefs-rec-start");
+    shell.wait(cx, "the clock", |s, cx| s.has(cx, "prefs-rec-clock"));
+    shell.click(cx, "nav-kb");
+    shell.wait(cx, "the recorder to close", |s, cx| {
+        s.recorder(cx).is_none()
+    });
 }
