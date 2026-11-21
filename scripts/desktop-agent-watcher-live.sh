@@ -14,8 +14,12 @@
 # `GET /api/agents/orbit` queue for it; `naru task update --status done` on the
 # running task takes its job node away within 7 s (the 500 ms change poll, or
 # at the latest the 5 s feed poll); clicking a queued task opens its project's
-# board (`screen-title` = the project name) with `task-panel` on it. Everything
-# it made is deleted on exit. Every naru command carries the dev NARU_HOME/NARU_DB.
+# board (`screen-title` = the project name) with `task-panel` on it. Pan and
+# zoom (naru task 2969), driven on the real window: a drag on the background
+# moves Naru's disc by the drag's vector, a wheel over a point scales the disc
+# and keeps that point fixed on screen, the + button zooms about the centre,
+# Fit returns the disc to where it started, and a wheel over the queue leaves
+# the map alone. Everything it made is deleted on exit. Every naru command carries the dev NARU_HOME/NARU_DB.
 set -euo pipefail
 
 if [ "$(uname)" != Darwin ]; then echo "desktop-agent-watcher-live: skipped (macOS only)"; exit 0; fi
@@ -99,6 +103,65 @@ api=$(curl -s -H "Host: ${SERVE#http://}" "$SERVE/api/agents/orbit" |
 [ -n "$api" ] && [ "$api" != "[]" ] || fail "dev serve's /api/agents/orbit shows no queue for project $project (is serve up on $SERVE?)"
 [ "$app" = "$api" ] || fail "the app's queue for project $project is $app, dev serve's is $api"
 echo "ok: the app's queue for project $project equals dev serve's: $app"
+
+# Pan and zoom. Naru's disc is the probe: its frame (absolute screen px) moves
+# with a pan and scales with a zoom. fr prints "cx cy w" (centre and width).
+fr() { loki find "$W" --id "$1" -f json | jq -r '.[0].frame | "\((.x + .width / 2)|floor) \((.y + .height / 2)|floor) \(.width|floor)"'; }
+near() { [ "$(( $1 > $2 ? $1 - $2 : $2 - $1 ))" -le "$3" ]; }
+# settle <ax id> <cx cy w before>: wait up to 3 s for the frame to differ.
+settle() {
+  for _ in $(seq 1 20); do
+    [ "$(fr "$1")" != "$2" ] && return 0
+    sleep 0.15
+  done
+  fail "$1 did not change from '$2' within 3 s"
+}
+read -r wx wy ww wh <<<"$(loki find "$W" --id watcher -f json | jq -r '.[0].frame | "\(.x|floor) \(.y|floor) \(.width|floor) \(.height|floor)"')"
+bgx=$((wx + 40)) bgy=$((wy + 220))   # the map's empty left side, under the zoom buttons
+read -r c0x c0y w0 <<<"$(fr watcher-naru)"
+
+loki drag --window "$W" "$bgx" "$bgy" $((bgx + 90)) $((bgy - 40)) --steps 20 >/dev/null
+settle watcher-naru "$c0x $c0y $w0"
+read -r c1x c1y w1 <<<"$(fr watcher-naru)"
+near "$((c1x - c0x))" 90 4 && near "$((c0y - c1y))" 40 4 || fail "a drag of (90,-40) moved Naru by ($((c1x - c0x)),$((c1y - c0y))), want about (90,-40)"
+near "$w1" "$w0" 1 || fail "a pan changed Naru's size: $w0 -> $w1"
+echo "ok: dragging the background pans the map by the drag's vector"
+
+# A wheel over the map's left side zooms in about that point.
+loki wheel --window "$W" "$bgx" "$bgy" "0,-120" >/dev/null
+settle watcher-naru "$c1x $c1y $w1"
+read -r c2x c2y w2 <<<"$(fr watcher-naru)"
+[ "$w2" -gt "$w1" ] || fail "wheel up did not zoom in: width $w1 -> $w2"
+# The map point under the cursor stays put: (centre - cursor) scales by w2/w1.
+ex=$(( (c1x - bgx) * w2 / w1 + bgx )) ey=$(( (c1y - bgy) * w2 / w1 + bgy ))
+near "$c2x" "$ex" 4 && near "$c2y" "$ey" 4 || fail "zoom was not about the cursor: Naru at ($c2x,$c2y), want about ($ex,$ey)"
+echo "ok: the wheel zooms about the pointer (Naru $w1 -> $w2 px wide, point held)"
+
+wait_for watcher-zoom-in
+click watcher-zoom-in
+settle watcher-naru "$c2x $c2y $w2"
+read -r c3x c3y w3 <<<"$(fr watcher-naru)"
+[ "$w3" -gt "$w2" ] || fail "the + button did not zoom in: $w2 -> $w3"
+click watcher-zoom-out
+click watcher-zoom-out
+settle watcher-naru "$c3x $c3y $w3"
+read -r _ _ w4 <<<"$(fr watcher-naru)"
+[ "$w4" -lt "$w2" ] || fail "the - buttons did not zoom out: $w2 -> $w4"
+echo "ok: the + and - buttons zoom ($w2 -> $w3 -> $w4)"
+
+# A wheel over the queue is the queue's, not the map's.
+read -r c5x c5y w5 <<<"$(fr watcher-naru)"
+read -r qx qy qw qh <<<"$(loki find "$W" --id watcher-queue -f json | jq -r '.[0].frame | "\(.x|floor) \(.y|floor) \(.width|floor) \(.height|floor)"')"
+loki wheel --window "$W" $((qx + qw / 2)) $((qy + qh / 2)) "0,-200" >/dev/null
+sleep 0.5
+[ "$(fr watcher-naru)" = "$c5x $c5y $w5" ] || fail "a wheel over the queue moved or zoomed the map"
+echo "ok: a wheel over the queue leaves the map alone"
+
+click watcher-fit
+settle watcher-naru "$c5x $c5y $w5"
+read -r c6x c6y w6 <<<"$(fr watcher-naru)"
+near "$c6x" "$c0x" 2 && near "$c6y" "$c0y" 2 && near "$w6" "$w0" 1 || fail "Fit left Naru at ($c6x,$c6y) $w6 px, want ($c0x,$c0y) $w0 px"
+echo "ok: Fit returns the map to its auto-fit"
 
 naru_dev task update "$run" --status done --artifact desktop-agent-watcher-live --result "desktop-agent-watcher-live" >/dev/null
 gone=""

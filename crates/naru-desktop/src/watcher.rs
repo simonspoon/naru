@@ -31,6 +31,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, WeakEntity, Window, canvas, div, point, px, quad,
     transparent_black,
 };
+use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollEvent};
 use gpui_component::ActiveTheme;
 use gpui_component::theme::try_parse_color;
 use naru::core::agents;
@@ -116,7 +117,26 @@ pub struct Watcher {
     hover: Option<Hover>,
     /// The map area's size, written by its canvas on every layout.
     map_size: Rc<Cell<(f32, f32)>>,
+    /// The map area's window position, written with the size.
+    map_origin: Rc<Cell<(f32, f32)>>,
+    /// The person's view (pan / zoom), `None` while the map auto-fits the
+    /// content on every update; held across live updates until Fit.
+    user_view: Option<ViewBox>,
+    /// The press a pan is following: the last pointer position (map-area px)
+    /// and where it began.
+    drag: Option<Drag>,
+    /// The press moved far enough to be a drag: its click is dropped.
+    dragged: bool,
 }
+
+#[derive(Clone, Copy, Debug)]
+struct Drag {
+    last: (f32, f32),
+    start: (f32, f32),
+}
+
+/// How far a press must move to be a drag, not a click (px).
+const DRAG_SLOP: f32 = 4.;
 
 impl Default for Watcher {
     fn default() -> Self {
@@ -135,6 +155,10 @@ impl Default for Watcher {
             stats_collapsed: false,
             hover: None,
             map_size: Rc::new(Cell::new(DEFAULT_MAP)),
+            map_origin: Rc::new(Cell::new((0., 0.))),
+            user_view: None,
+            drag: None,
+            dragged: false,
         }
     }
 }
@@ -163,6 +187,55 @@ impl Watcher {
 
     pub fn stats_collapsed(&self) -> bool {
         self.stats_collapsed
+    }
+
+    /// The view on screen: the person's, else the fit of the content.
+    pub fn view(&self) -> Option<ViewBox> {
+        self.user_view.or(self.data.as_ref().map(|l| l.view))
+    }
+
+    /// Whether the map is auto-fitted (no pan or zoom since the last Fit).
+    pub fn fitted(&self) -> bool {
+        self.user_view.is_none()
+    }
+
+    /// The map area's size in px, as the last paint reported it.
+    pub fn map_size(&self) -> (f32, f32) {
+        self.map_size.get()
+    }
+
+    /// Zooms by `factor` about `at` (map-area px; the centre when `None`).
+    pub fn zoom(&mut self, factor: f64, at: Option<(f32, f32)>) {
+        let Some(view) = self.view() else { return };
+        let scale = Scale::new(view, self.map_size.get());
+        let at = at.map_or(
+            Pt {
+                x: view.x + view.w / 2.0,
+                y: view.y + view.h / 2.0,
+            },
+            |p| scale.to_map(p),
+        );
+        self.user_view = Some(geo::zoom_view(view, factor, at));
+        self.hover = None;
+    }
+
+    /// Pans by a pointer move of `dx`, `dy` px.
+    pub fn pan(&mut self, dx: f32, dy: f32) {
+        let Some(view) = self.view() else { return };
+        let k = Scale::new(view, self.map_size.get()).k;
+        self.user_view = Some(geo::pan_view(view, f64::from(dx) / k, f64::from(dy) / k));
+    }
+
+    /// Back to the auto-fit.
+    pub fn fit(&mut self) {
+        self.user_view = None;
+    }
+
+    /// The press ended. Runs after the click it ends (the node's click handler
+    /// is deeper), so that click saw `dragged`.
+    fn release(&mut self) {
+        self.drag = None;
+        self.dragged = false;
     }
 }
 
@@ -280,8 +353,11 @@ impl Main {
             return;
         }
         if full {
-            // Opening the screen: a hover from an earlier visit is stale.
+            // Opening the screen: a hover from an earlier visit is stale, and
+            // the view is the auto-fit (the web page remounts per visit).
             self.watcher.hover = None;
+            self.watcher.user_view = None;
+            self.watcher.drag = None;
         }
         self.start_watcher_poll(window, cx);
         self.refresh_watcher(full, window, cx);
@@ -453,6 +529,14 @@ impl Scale {
         }
     }
 
+    /// Map-area pixels to map units (the inverse of `at`).
+    fn to_map(&self, (x, y): (f32, f32)) -> Pt {
+        Pt {
+            x: self.view.x + (f64::from(x) - self.ox) / self.k,
+            y: self.view.y + (f64::from(y) - self.oy) / self.k,
+        }
+    }
+
     fn at(&self, p: Pt) -> (f32, f32) {
         (
             (self.ox + (p.x - self.view.x) * self.k) as f32,
@@ -493,6 +577,9 @@ fn hoverable(el: Stateful<Div>, main: &WeakEntity<Main>, h: Hover) -> Stateful<D
         let (h, on) = (h.clone(), *on);
         main.update(cx, move |m, cx| {
             if on {
+                if m.watcher.drag.is_some() {
+                    return;
+                }
                 m.watcher.hover = Some(h);
             } else if m.watcher.hover.as_ref().is_some_and(|x| x.key == h.key) {
                 m.watcher.hover = None;
@@ -508,8 +595,13 @@ fn clickable(el: Stateful<Div>, main: &WeakEntity<Main>, target: Option<Target>)
     let main = main.clone();
     el.cursor_pointer().on_click(move |_, window, cx| {
         let target = target.clone();
-        main.update(cx, |m, cx| m.open_target(target, window, cx))
-            .ok();
+        main.update(cx, |m, cx| {
+            // A drag that ends over a job is a pan, not a click on it.
+            if !m.watcher.dragged {
+                m.open_target(target, window, cx);
+            }
+        })
+        .ok();
     })
 }
 
@@ -628,7 +720,8 @@ fn map(main: &WeakEntity<Main>, state: &Main, loaded: &Loaded, cx: &App) -> AnyE
     // `.orbit text`: `--text`.
     let fg = theme::palette(cx).text;
     let size = w.map_size.get();
-    let scale = Scale::new(loaded.view, size);
+    let view = w.view().unwrap_or(loaded.view);
+    let scale = Scale::new(view, size);
     let centre = scale.at(Pt { x: C, y: C });
     let faint = |c: Hsla| c.opacity(0.55);
 
@@ -662,9 +755,11 @@ fn map(main: &WeakEntity<Main>, state: &Main, loaded: &Loaded, cx: &App) -> AnyE
     }
     let ring = (centre, scale.len(RING));
     let reported = w.map_size.clone();
+    let reported_origin = w.map_origin.clone();
     let main_for_size = main.clone();
     let lines = canvas(
         move |bounds, _, cx| {
+            reported_origin.set((f32::from(bounds.origin.x), f32::from(bounds.origin.y)));
             let now = (f32::from(bounds.size.width), f32::from(bounds.size.height));
             if reported.get() != now {
                 reported.set(now);
@@ -864,14 +959,85 @@ fn map(main: &WeakEntity<Main>, state: &Main, loaded: &Loaded, cx: &App) -> AnyE
             .child(div().text_color(muted).child(h.state.clone()))
     });
 
+    let (m_down, m_move, m_up, m_out, m_wheel) = (
+        main.clone(),
+        main.clone(),
+        main.clone(),
+        main.clone(),
+        main.clone(),
+    );
+    let origin = w.map_origin.clone();
+    let local = move |p: gpui::Point<gpui::Pixels>| {
+        let (ox, oy) = origin.get();
+        (f32::from(p.x) - ox, f32::from(p.y) - oy)
+    };
+    let (l_down, l_move, l_wheel) = (local.clone(), local.clone(), local);
     div()
         .id("watcher-map")
+        .debug_selector(|| "watcher-map".to_string())
         .relative()
         .flex_1()
         .min_h(px(0.))
         .overflow_hidden()
+        // Drag to pan, wheel to zoom about the pointer (naru task 2564).
+        .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, _, cx| {
+            let at = l_down(e.position);
+            m_down
+                .update(cx, |m, _| {
+                    m.watcher.drag = Some(Drag {
+                        last: at,
+                        start: at,
+                    });
+                    m.watcher.dragged = false;
+                })
+                .ok();
+        })
+        .on_mouse_move(move |e: &MouseMoveEvent, _, cx| {
+            let at = l_move(e.position);
+            let pressed = e.pressed_button == Some(MouseButton::Left);
+            m_move
+                .update(cx, |m, cx| {
+                    let w = &mut m.watcher;
+                    let Some(d) = w.drag else { return };
+                    if !pressed {
+                        w.drag = None;
+                        return;
+                    }
+                    if !w.dragged && (at.0 - d.start.0).hypot(at.1 - d.start.1) > DRAG_SLOP {
+                        w.dragged = true;
+                        w.hover = None;
+                    }
+                    if w.dragged {
+                        w.pan(at.0 - d.last.0, at.1 - d.last.1);
+                        cx.notify();
+                    }
+                    w.drag = Some(Drag { last: at, ..d });
+                })
+                .ok();
+        })
+        .on_mouse_up(MouseButton::Left, move |_: &MouseUpEvent, _, cx| {
+            m_up.update(cx, |m, _| m.watcher.release()).ok();
+        })
+        .on_mouse_up_out(MouseButton::Left, move |_: &MouseUpEvent, _, cx| {
+            m_out.update(cx, |m, _| m.watcher.release()).ok();
+        })
+        .on_scroll(move |e: &ScrollEvent, _, cx| {
+            // GPUI's delta moves the content; the web's `deltaY` is the other way
+            // (wheel up = negative = zoom in), which `wheel_factor` takes.
+            let dy = -f64::from(f32::from(e.delta.pixel_delta(px(20.)).y));
+            let at = l_wheel(e.position);
+            let factor = geo::wheel_factor(dy, e.modifiers.control);
+            cx.stop_propagation();
+            m_wheel
+                .update(cx, |m, cx| {
+                    m.watcher.zoom(factor, Some(at));
+                    cx.notify();
+                })
+                .ok();
+        })
         .child(lines)
         .children(nodes)
+        .child(zoom_controls(main, cx))
         .child(queue_panel(main, w, loaded, cx))
         .children(hover)
         .into_any_element()
@@ -941,6 +1107,52 @@ fn dot(
 }
 
 /// The queue, over the map's top-right corner.
+/// `.orbit-zoom`: + / - / Fit, top-left over the map.
+fn zoom_controls(main: &WeakEntity<Main>, cx: &App) -> AnyElement {
+    let p = theme::palette(cx).clone();
+    let button =
+        |id: &'static str, text: &'static str, label: &'static str, act: fn(&mut Watcher)| {
+            let main = main.clone();
+            tagged(id.to_string(), label)
+                .min_w(px(32.))
+                .px(px(8.))
+                .py(px(3.2))
+                .flex()
+                .justify_center()
+                .border_1()
+                .border_color(p.border)
+                .rounded(tokens::RADIUS_MD)
+                .bg(card(&p))
+                .text_color(p.text)
+                .text_size(px(14.4))
+                .cursor_pointer()
+                // A press on a button is not the start of a pan.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_, _, cx| {
+                    main.update(cx, |m, cx| {
+                        act(&mut m.watcher);
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .child(text)
+        };
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .flex()
+        .gap(px(4.))
+        .child(button("watcher-zoom-in", "+", "Zoom in", |w| {
+            w.zoom(1.25, None)
+        }))
+        .child(button("watcher-zoom-out", "\u{2212}", "Zoom out", |w| {
+            w.zoom(0.8, None)
+        }))
+        .child(button("watcher-fit", "Fit", "Fit to content", Watcher::fit))
+        .into_any_element()
+}
+
 fn queue_panel(main: &WeakEntity<Main>, w: &Watcher, loaded: &Loaded, cx: &App) -> AnyElement {
     let p = theme::palette(cx).clone();
     let muted = p.muted;
@@ -1084,6 +1296,9 @@ fn queue_panel(main: &WeakEntity<Main>, w: &Watcher, loaded: &Loaded, cx: &App) 
         .rounded(tokens::RADIUS_MD)
         .bg(card(&p))
         .shadow(vec![drop])
+        // The queue is not the map: a press or a wheel over it neither pans nor zooms.
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_scroll(|_, _, cx| cx.stop_propagation())
         .child(head)
         .children(list)
         .into_any_element()

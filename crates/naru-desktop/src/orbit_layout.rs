@@ -578,6 +578,40 @@ pub fn fit_view(boxes: &[Rect], pad: f64) -> ViewBox {
     }
 }
 
+/// Zoom limits, as the narrowest and widest view (map units), as the web's
+/// `VIEW_MIN` / `VIEW_MAX`.
+pub const VIEW_MIN: f64 = 200.0;
+pub const VIEW_MAX: f64 = 4.0 * VIEW;
+
+/// `v` zoomed by `factor` (>1 in) about `at`, which stays put on screen; the
+/// factor is cut so the view stays within `VIEW_MIN`..`VIEW_MAX` across.
+pub fn zoom_view(v: ViewBox, factor: f64, at: Pt) -> ViewBox {
+    let big = v.w.max(v.h);
+    let small = v.w.min(v.h);
+    let f = factor.max(big / VIEW_MAX).min(small / VIEW_MIN);
+    ViewBox {
+        x: at.x - (at.x - v.x) / f,
+        y: at.y - (at.y - v.y) / f,
+        w: v.w / f,
+        h: v.h / f,
+    }
+}
+
+/// `v` dragged by `dx`, `dy` map units (the content moves with the pointer).
+pub fn pan_view(v: ViewBox, dx: f64, dy: f64) -> ViewBox {
+    ViewBox {
+        x: v.x - dx,
+        y: v.y - dy,
+        ..v
+    }
+}
+
+/// The zoom factor of a wheel step of `dy` pixels (the web's `exp(-px * k)`,
+/// with the finer `0.002` for a plain wheel and `0.01` for a ctrl-wheel pinch).
+pub fn wheel_factor(dy: f64, pinch: bool) -> f64 {
+    (-dy * if pinch { 0.01 } else { 0.002 }).exp()
+}
+
 /// Everything the orbit paints, the ring included, for a fit.
 pub fn orbit_boxes(layout: &OrbitLayout) -> Vec<Rect> {
     let mut out = vec![circle_box(Pt { x: C, y: C }, RING)];
@@ -899,5 +933,43 @@ mod tests {
         assert_eq!(tiny.x + tiny.w / 2.0, C);
         let none = fit_view(&[], 30.0);
         assert_eq!((none.w, none.h), (VIEW, VIEW));
+    }
+
+    #[test]
+    fn zoom_keeps_the_point_still_and_clamps() {
+        let v = ViewBox {
+            x: 0.0,
+            y: 0.0,
+            w: 1000.0,
+            h: 1000.0,
+        };
+        let at = Pt { x: 250.0, y: 750.0 };
+        let z = zoom_view(v, 2.0, at);
+        assert_eq!((z.w, z.h), (500.0, 500.0));
+        // `at` sits at the same fraction of the view before and after.
+        assert_eq!((at.x - z.x) / z.w, (at.x - v.x) / v.w);
+        assert_eq!((at.y - z.y) / z.h, (at.y - v.y) / v.h);
+        let max_in = zoom_view(v, 1000.0, at);
+        assert_eq!(max_in.w, VIEW_MIN);
+        let max_out = zoom_view(v, 0.0001, at);
+        assert_eq!(max_out.w, VIEW_MAX);
+        // At a limit a further push changes nothing.
+        assert_eq!(zoom_view(max_in, 2.0, at), max_in);
+    }
+
+    #[test]
+    fn pan_moves_the_content_with_the_pointer_and_wheel_factor_is_signed() {
+        let v = ViewBox {
+            x: 10.0,
+            y: 20.0,
+            w: 300.0,
+            h: 400.0,
+        };
+        let p = pan_view(v, 5.0, -7.0);
+        assert_eq!((p.x, p.y, p.w, p.h), (5.0, 27.0, 300.0, 400.0));
+        assert!(wheel_factor(-100.0, false) > 1.0);
+        assert!(wheel_factor(100.0, false) < 1.0);
+        assert!(wheel_factor(-10.0, true) > wheel_factor(-10.0, false));
+        assert_eq!(wheel_factor(0.0, false), 1.0);
     }
 }

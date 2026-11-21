@@ -923,8 +923,8 @@ fills it.
   within the 500 ms poll. A load carries a sequence number: an older answer never
   replaces a newer one; at most one full read is in flight. A failed load keeps the
   data shown and puts the error in `watcher-error`.
-- **Map**: the 1000 x 1000 map scaled to fit the area (auto-fit only: the view is
-  `fit_view` of every painted box, centred, aspect kept), the ring, spokes Naru to
+- **Map**: the 1000 x 1000 map scaled to fit the area (the view is `fit_view` of
+  every painted box, centred, aspect kept, until the person pans or zooms), the ring, spokes Naru to
   each job and twigs job to dots (and Naru to its own agents) drawn on a GPUI
   `canvas`, Naru's disc at the centre with its state (`Naru: <state>`, `idle`
   with no live session), job discs ringed in the job colour (heavier ring and a
@@ -944,7 +944,18 @@ fills it.
   GPU sparklines over the history with the newest percent (GPU says `unavailable`
   when the host cannot report it) and a disk meter. Both collapse from their
   heading; the state is screen state, not saved.
-- **Not ported**: pan and zoom (and the Fit button), the hover block's message
+- **Pan / zoom** (the web's `usePanZoom`, task 2564): the shown view is
+  `Watcher::view()`, the person's `user_view` once set, else the fit; it is held
+  across live updates until **Fit** (`watcher-fit`) or reopening the screen. Drag
+  the map (also from a node, past 4 px) to pan: the content follows the pointer;
+  that drag's click on a job or queued item is dropped. The wheel zooms about the
+  pointer (`orbit_layout::wheel_factor`, `exp(-dy * 0.002)`, `0.01` with ctrl, wheel
+  up in); `watcher-zoom-in` / `watcher-zoom-out` (top-left, x1.25 / x0.8) zoom about
+  the centre. The pure maths is `orbit_layout::zoom_view` (point under the cursor
+  stays put, view kept within `VIEW_MIN` 200 .. `VIEW_MAX` 4000 across) and
+  `pan_view`. The queue panel and the buttons swallow their own press and wheel.
+  Not ported: the two-finger touch pinch (GPUI reports none).
+- **Not ported**: the hover block's message
   history (and its transcript reads), tool-call bursts, the animated live mark in
   Naru's disc, the small-tab label boost (labels are scaled with the map, never
   under 9 px), the persisted collapse state, and `stalled`: serve's `mark_stalled`
@@ -959,6 +970,7 @@ fills it.
 | `watcher-naru` | Naru's disc; label `Naru: <state>` |
 | `watcher-job-task-<id>`, `watcher-job-workflow-<run id>` | A running job; label = its title (click opens it) |
 | `watcher-agent-<kind>-<id>-<n>`, `watcher-agent-naru-<n>` | The n-th (from 0) sub-agent dot of a job, or of Naru; label = the dot's text (role or step title, ` ✓` when done) |
+| `watcher-zoom-in`, `watcher-zoom-out`, `watcher-fit` | The zoom buttons; Fit returns to the auto-fit |
 | `watcher-queue`, `watcher-queue-toggle` | The queue panel, label `Queue (n)`; its heading (collapse) |
 | `watcher-queue-task-<id>`, `watcher-queue-workflow-<id>` | A queued item; label = its title |
 | `watcher-stat-<cpu\|mem\|gpu\|disk>` | A stats row; label = the newest percent (`23%`) or `unavailable` |
@@ -977,7 +989,10 @@ tasks), opens Agent watcher and asserts the job and queue ids, that the app's qu
 ids for the project equal the ones in dev serve's `GET /api/agents/orbit`, that
 `naru task update --status done` removes the job node within 7 s, and that a click on
 a queued task shows the project's board (`screen-title` = its name) with
-`task-panel`. It deletes the project on exit. Not part of `desktop-check.sh`.
+`task-panel`. It also drives pan and zoom with real loki input, using Naru's disc
+frame as the probe: a drag moves it by the drag's vector, a wheel scales it with the
+pointer's point held, + / - zoom, a wheel over the queue changes nothing, Fit restores
+the start frame. It deletes the project on exit. Not part of `desktop-check.sh`.
 The click needs the throwaway project's queue rows on screen: a dev db holding
 hundreds of other todo/in_progress tasks scrolls them out of the queue panel and
 the click step fails (`NARU_DEV_DIR` / `NARU_DEV_SERVE_URL` point it at a clean

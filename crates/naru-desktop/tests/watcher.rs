@@ -8,8 +8,8 @@
 //! with no sub-agents), and the test never reaches a real session.
 
 use gpui::{
-    AppContext as _, Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext,
-    WindowHandle,
+    AppContext as _, Bounds, Entity, Modifiers, MouseButton, Pixels, ScrollDelta, ScrollEvent,
+    TestAppContext, VisualTestContext, WindowHandle, point, px,
 };
 use gpui_component::Root;
 use naru::core::{Priority, Status, Store, TaskPatch};
@@ -266,4 +266,136 @@ fn the_queue_collapses_from_its_heading(cx: &mut TestAppContext) {
     shell.wait(cx, "the queue to open", |s, cx| {
         s.find(cx, "watcher-queue-task-2").is_some()
     });
+}
+
+fn view(shell: &Shell, cx: &mut TestAppContext) -> naru_desktop::orbit_layout::ViewBox {
+    shell.main.read_with(cx, |m, _| m.watcher().view().unwrap())
+}
+
+fn wheel(shell: &Shell, cx: &mut TestAppContext, at: gpui::Point<Pixels>, dy: f32) {
+    shell.visual(cx).simulate_event(ScrollEvent {
+        position: at,
+        // GPUI's delta is the content's; `dy` is the web's (up = negative).
+        delta: ScrollDelta::Pixels(point(px(0.), px(-dy))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+}
+
+/// A point on the map's empty corner (no node, no queue, no zoom button).
+fn background(shell: &Shell, cx: &mut TestAppContext) -> gpui::Point<Pixels> {
+    let b = shell.find(cx, "watcher-map").unwrap();
+    point(b.left() + px(20.), b.bottom() - px(20.))
+}
+
+#[gpui::test]
+fn the_wheel_zooms_about_the_pointer_within_the_limits_and_fit_returns(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("naru.db");
+    let _store = seed(&db);
+    let shell = open(cx, &db, tmp.path());
+    shell.ready(cx);
+    assert!(shell.main.read_with(cx, |m, _| m.watcher().fitted()));
+    let fit = view(&shell, cx);
+
+    // Wheel up (negative) zooms in; the map point under the cursor stays put.
+    let at = background(&shell, cx);
+    let b = shell.find(cx, "watcher-map").unwrap();
+    let (size, k) = {
+        let (w, h) = shell.main.read_with(cx, |m, _| m.watcher().map_size());
+        ((w, h), (w as f64 / fit.w).min(h as f64 / fit.h))
+    };
+    let local = (f32::from(at.x - b.left()), f32::from(at.y - b.top()));
+    let before = (
+        fit.x + (f64::from(local.0) - (f64::from(size.0) - fit.w * k) / 2.0) / k,
+        fit.y + (f64::from(local.1) - (f64::from(size.1) - fit.h * k) / 2.0) / k,
+    );
+    wheel(&shell, cx, at, -200.);
+    let zoomed = view(&shell, cx);
+    assert!(zoomed.w < fit.w && zoomed.h < fit.h);
+    assert!(!shell.main.read_with(cx, |m, _| m.watcher().fitted()));
+    let k2 = (size.0 as f64 / zoomed.w).min(size.1 as f64 / zoomed.h);
+    let after = (
+        zoomed.x + (f64::from(local.0) - (f64::from(size.0) - zoomed.w * k2) / 2.0) / k2,
+        zoomed.y + (f64::from(local.1) - (f64::from(size.1) - zoomed.h * k2) / 2.0) / k2,
+    );
+    assert!((before.0 - after.0).abs() < 0.01 && (before.1 - after.1).abs() < 0.01);
+
+    // The limits: a huge zoom stops at VIEW_MIN across, a huge out at VIEW_MAX.
+    for _ in 0..20 {
+        wheel(&shell, cx, at, -2000.);
+    }
+    let min = view(&shell, cx);
+    assert!((min.w.min(min.h) - naru_desktop::orbit_layout::VIEW_MIN).abs() < 0.01);
+    for _ in 0..40 {
+        wheel(&shell, cx, at, 2000.);
+    }
+    let max = view(&shell, cx);
+    assert!((max.w.max(max.h) - naru_desktop::orbit_layout::VIEW_MAX).abs() < 0.01);
+
+    shell.click(cx, "watcher-fit");
+    assert!(shell.main.read_with(cx, |m, _| m.watcher().fitted()));
+    assert_eq!(view(&shell, cx), fit);
+}
+
+#[gpui::test]
+fn the_zoom_buttons_zoom_about_the_centre(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("naru.db");
+    let _store = seed(&db);
+    let shell = open(cx, &db, tmp.path());
+    shell.ready(cx);
+    let fit = view(&shell, cx);
+    shell.click(cx, "watcher-zoom-in");
+    let z = view(&shell, cx);
+    assert!((z.w - fit.w / 1.25).abs() < 0.01);
+    assert!((z.x + z.w / 2.0 - (fit.x + fit.w / 2.0)).abs() < 0.01);
+    shell.click(cx, "watcher-zoom-out");
+    let back = view(&shell, cx);
+    assert!((back.w - fit.w).abs() < 0.01 && (back.x - fit.x).abs() < 0.01);
+}
+
+#[gpui::test]
+fn dragging_the_background_pans_and_a_drag_ending_on_a_job_is_not_a_click(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("naru.db");
+    let _store = seed(&db);
+    let shell = open(cx, &db, tmp.path());
+    shell.ready(cx);
+    let fit = view(&shell, cx);
+    let from = background(&shell, cx);
+    let to = from + point(px(60.), px(-40.));
+    let mut v = shell.visual(cx);
+    v.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    v.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    v.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    let panned = view(&shell, cx);
+    assert_eq!((panned.w, panned.h), (fit.w, fit.h));
+    // The content follows the pointer: the view moves the other way.
+    assert!(
+        panned.x < fit.x && panned.y > fit.y,
+        "{fit:?} -> {panned:?}"
+    );
+    assert!(!shell.main.read_with(cx, |m, _| m.watcher().fitted()));
+
+    // A press on the job dragged away and released on it again is a pan.
+    let job = shell.find(cx, "watcher-job-task-1").unwrap().center();
+    let mut v = shell.visual(cx);
+    v.simulate_mouse_down(job, MouseButton::Left, Modifiers::none());
+    v.simulate_mouse_move(
+        job + point(px(30.), px(0.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    let job2 = shell.find(cx, "watcher-job-task-1").unwrap().center();
+    v.simulate_mouse_up(job2, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(shell.screen(cx), "agent-watcher");
+
+    // The wheel over the queue does not zoom the map.
+    let held = view(&shell, cx);
+    let q = shell.find(cx, "watcher-queue").unwrap().center();
+    wheel(&shell, cx, q, -300.);
+    assert_eq!(view(&shell, cx), held);
 }
