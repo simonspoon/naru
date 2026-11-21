@@ -114,6 +114,27 @@ impl Serve {
         answer(&url, self.agent.get(&url).call())
     }
 
+    /// `GET <base><path>` as raw bytes (a turn's PNG, say); a non-2xx status
+    /// is an error naming the URL.
+    pub fn get_bytes(&self, path: &str) -> Result<Vec<u8>, String> {
+        let url = format!("{}{path}", self.base);
+        let mut response = self
+            .agent
+            .get(&url)
+            .call()
+            .map_err(|e| format!("{url}: {e}"))?;
+        let status = response.status().as_u16();
+        if !(200..300).contains(&status) {
+            return Err(format!("{url}: HTTP {status}"));
+        }
+        response
+            .body_mut()
+            .with_config()
+            .limit(BODY_CAP)
+            .read_to_vec()
+            .map_err(|e| format!("{url}: {e}"))
+    }
+
     /// `POST <base><path>` with a JSON body (serve refuses a mutating request
     /// without `Content-Type: application/json`), parsed as JSON.
     pub fn post(&self, path: &str, body: &Value) -> Result<Value, String> {

@@ -148,6 +148,22 @@ fn serve_one(mut stream: TcpStream, s: Arc<Mutex<S>>) {
     let mut line = head.lines().next().unwrap().split(' ');
     let (method, target) = (line.next().unwrap(), line.next().unwrap());
     let path = target.split('?').next().unwrap();
+    // A turn's picture: a 1x1 PNG, as serve's ink route hands one out.
+    if method == "GET" && path.starts_with("/api/live/turns/") && path.ends_with("/ink") {
+        s.lock()
+            .unwrap()
+            .requests
+            .push((method.into(), target.into(), body.clone()));
+        let _ = stream.write_all(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                PNG.len()
+            )
+            .as_bytes(),
+        );
+        let _ = stream.write_all(PNG);
+        return;
+    }
     let (status, answer) = {
         let mut s = s.lock().unwrap();
         s.requests
@@ -392,6 +408,54 @@ impl Shell {
     fn session(&self, cx: &mut TestAppContext) -> Option<i64> {
         self.main.read_with(cx, |m, _| m.live().session_id())
     }
+}
+
+/// A 1x1 PNG.
+const PNG: &[u8] = &[
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+    0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0xf0,
+    0x1f, 0x00, 0x05, 0x00, 0x01, 0xff, 0x89, 0x99, 0x3d, 0x1d, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45,
+    0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+];
+
+#[gpui::test]
+fn turns_are_bubbles_on_their_sides_and_a_pasted_picture_shows_in_its_bubble(
+    cx: &mut TestAppContext,
+) {
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = Stub::start();
+    stub.with(|s| {
+        s.session = Some(5);
+        s.turns = vec![
+            json!({"id": 1, "role": "user", "text": "look at this", "image_path": "/x/1.png"}),
+            turn(2, "naru", "let me see"),
+        ];
+    });
+    let shell = open(cx, &stub, tmp.path());
+    shell.wait(cx, "the picture", |s, cx| {
+        s.find(cx, "live-turn-image-1").is_some()
+    });
+    assert_eq!(stub.requests("GET", "/api/live/turns/1/ink").len(), 1);
+    assert!(stub.requests("GET", "/api/live/turns/2/ink").is_empty());
+    let (user, naru) = (
+        shell.find(cx, "live-turn-1").unwrap(),
+        shell.find(cx, "live-turn-2").unwrap(),
+    );
+    let picture = shell.find(cx, "live-turn-image-1").unwrap();
+    assert!(
+        picture.origin.y >= user.origin.y
+            && picture.origin.y + picture.size.height <= user.origin.y + user.size.height,
+        "the picture sits in the person's turn"
+    );
+    // The rows span the transcript; the bubbles sit at opposite sides.
+    assert!(user.origin.x == naru.origin.x, "{user:?} {naru:?}");
+    assert!(
+        picture.origin.x > naru.origin.x + naru.size.width / 2.,
+        "the person's bubble is on the right"
+    );
+    // No caption line repeats the last Naru turn under the transcript.
+    assert!(shell.find(cx, "live-caption").is_none());
 }
 
 fn turn(id: i64, role: &str, text: &str) -> Value {
@@ -792,7 +856,7 @@ fn joining_streams_audio_posts_utterances_and_speaks_new_turns_with_captions(
         s.main.read_with(cx, |m, _| {
             m.live().speaking().is_none()
                 && m.live().caption().as_deref() == Some("this is spoken aloud")
-        }) && s.find(cx, "live-caption").is_some()
+        })
     });
 
     // Leaving gives the voice back and closes the audio socket.

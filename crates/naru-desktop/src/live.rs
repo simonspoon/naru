@@ -29,7 +29,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, Context, Entity, InteractiveElement, IntoElement, ParentElement, Role,
     ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window, div,
-    px,
+    img, px, relative,
 };
 use gpui_component::ActiveTheme;
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -79,6 +79,10 @@ pub struct Turn {
     pub text: String,
     #[serde(default)]
     pub played_at: Option<String>,
+    /// The person's pasted picture or board ink (a PNG serve hands out at
+    /// `/api/live/turns/<id>/ink`), when the turn carries one.
+    #[serde(default)]
+    pub image_path: Option<String>,
 }
 
 /// The part of `GET /api/live` the screen uses.
@@ -468,6 +472,9 @@ pub struct Speaking {
     pub duration: Option<f64>,
 }
 
+/// A turn's picture and its thumbnail size.
+type TurnPicture = (Arc<gpui::Image>, (f32, f32));
+
 pub struct Live {
     /// Set by [`Main::attach_live`]; without it nothing polls (the headless
     /// tests of the other screens never reach serve).
@@ -510,6 +517,10 @@ pub struct Live {
     io_factory: IoFactory,
     /// The last action's failure.
     action_error: Option<String>,
+    /// Turn pictures by turn id: absent = not asked for yet, `None` = loading
+    /// or gone (the bubble then shows no picture, as the web's broken `<img>`
+    /// would show nothing useful either).
+    images: std::collections::HashMap<i64, Option<TurnPicture>>,
     input: Entity<InputState>,
     scroll: ScrollHandle,
     /// Wakes the poll loop early (after an action).
@@ -552,6 +563,7 @@ impl Live {
             last_claim: None,
             io_factory: Arc::new(crate::devices::open_default),
             action_error: None,
+            images: Default::default(),
             input,
             scroll: ScrollHandle::new(),
             poke: None,
@@ -737,6 +749,7 @@ impl Main {
                 let id = snapshot.session.as_ref().map(|s| s.id);
                 if id != live.turns_session {
                     live.turns.clear();
+                    live.images.clear();
                     live.turns_session = id;
                 }
                 // A cursor taken for another session skipped this one's
@@ -745,6 +758,8 @@ impl Main {
                 if !stale && merge_turns(&mut live.turns, snapshot.turns) {
                     live.scroll.scroll_to_bottom();
                 }
+                self.fetch_turn_images(cx);
+                let live = &mut self.live;
                 live.board_view = whiteboard::view_for(&live.board_view, &snapshot.boards);
                 live.boards = snapshot.boards;
                 live.session = Some(snapshot.session);
@@ -756,6 +771,53 @@ impl Main {
             }
         }
         cx.notify();
+    }
+
+    /// Fetches each turn's picture once, off the main thread, from serve's
+    /// ink route (the bytes the web page's `<img>` loads).
+    fn fetch_turn_images(&mut self, cx: &mut Context<Self>) {
+        let Some(serve) = self.live.serve.clone() else {
+            return;
+        };
+        let wanted: Vec<i64> = self
+            .live
+            .turns
+            .iter()
+            .filter(|t| t.image_path.is_some() && !self.live.images.contains_key(&t.id))
+            .map(|t| t.id)
+            .collect();
+        for id in wanted {
+            self.live.images.insert(id, None);
+            let serve = serve.clone();
+            let got = cx.background_executor().spawn(async move {
+                serve
+                    .get_bytes(&format!("/api/live/turns/{id}/ink"))
+                    .map(|bytes| {
+                        let size = thumb_size(&bytes);
+                        (
+                            Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes)),
+                            size,
+                        )
+                    })
+            });
+            cx.spawn(async move |this, cx| {
+                let got = got.await;
+                this.update(cx, |m, cx| {
+                    match got {
+                        // Only while the turn is still held (a session change
+                        // cleared the map).
+                        Ok(image) if m.live.images.contains_key(&id) => {
+                            m.live.images.insert(id, Some(image));
+                            cx.notify();
+                        }
+                        Ok(_) => {}
+                        Err(e) => eprintln!("naru-desktop: live turn {id} picture: {e}"),
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
     }
 
     /// Holds a control socket exactly while a session is live.
@@ -1206,6 +1268,24 @@ impl Main {
 
 // ---- drawing ------------------------------------------------------------
 
+/// The thumbnail's size for a PNG: its own size scaled down (never up) to fit
+/// 192x144, keeping its shape, as the web's `max-width: 12rem; max-height:
+/// 9rem` does. Bytes that are not a PNG header get the whole box.
+pub fn thumb_size(png: &[u8]) -> (f32, f32) {
+    let (max_w, max_h) = (192.0_f32, 144.0_f32);
+    let dim = |at: usize| {
+        png.get(at..at + 4)
+            .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as f32)
+    };
+    match (png.starts_with(b"\x89PNG"), dim(16), dim(20)) {
+        (true, Some(w), Some(h)) if w > 0.0 && h > 0.0 => {
+            let scale = (max_w / w).min(max_h / h).min(1.0);
+            (w * scale, h * scale)
+        }
+        _ => (max_w, max_h),
+    }
+}
+
 /// The switch's visible text.
 fn mic_text(mic: &Mic) -> String {
     match mic {
@@ -1305,22 +1385,66 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
         };
         div().text_color(muted).child(text)
     });
-    let turns = live.turns.iter().map(|turn| {
+    // `.live-turn` bubbles (LiveHub.tsx): the person's on the right in a
+    // violet tint, Naru's on the left in a cyan tint with a cyan left edge; no
+    // speaker line (naru task 2310), the side and colour say who spoke.
+    // `.live-group`s: a run of one side's turns sits .25rem apart, a change
+    // of side .75rem.
+    let turns = live.turns.iter().enumerate().map(|(i, turn)| {
+        let gap = match i.checked_sub(1).map(|j| live.turns[j].role == "user") {
+            None => px(0.),
+            Some(prev) if prev == (turn.role == "user") => tokens::SPACE_0_25,
+            Some(_) => tokens::SPACE_0_75,
+        };
         let who = speaker(&turn.role);
         let shown = live.shown(turn);
         let label = format!("{who}: {shown}");
+        let user = turn.role == "user";
+        let image = live.images.get(&turn.id).cloned().flatten();
+        let bubble = div()
+            .max_w(relative(0.92))
+            .px(px(15.))
+            .py(px(10.))
+            .text_size(px(14.))
+            .line_height(relative(1.55))
+            .text_color(p.text_h)
+            .when(user, |d| {
+                d.rounded_tl(px(16.))
+                    .rounded_tr(px(16.))
+                    .rounded_bl(px(16.))
+                    .rounded_br(px(6.))
+                    .bg(p.violet.opacity(0.22))
+            })
+            .when(!user, |d| {
+                d.rounded_tl(px(16.))
+                    .rounded_tr(px(16.))
+                    .rounded_br(px(16.))
+                    .rounded_bl(px(6.))
+                    .bg(p.cyan.opacity(0.06))
+                    .border_l_2()
+                    .border_color(p.cyan.opacity(0.55))
+            })
+            .when(!shown.is_empty(), |d| d.child(div().child(shown)))
+            // `.live-turn-image`: a thumbnail of the picture, 12rem x 9rem at most.
+            .when_some(image, |d, (image, (w, h))| {
+                d.child(
+                    img(image)
+                        .debug_selector(move || format!("live-turn-image-{}", turn.id))
+                        .mt(px(5.6))
+                        .w(px(w))
+                        .h(px(h))
+                        .border_1()
+                        .border_color(border)
+                        .rounded(theme.radius),
+                )
+            });
         tagged(format!("live-turn-{}", turn.id), label)
             .role(Role::Label)
             .flex()
-            .gap_2()
-            .child(
-                div()
-                    .w(px(48.))
-                    .flex_none()
-                    .text_color(muted)
-                    .child(who.to_string()),
-            )
-            .child(div().flex_1().min_w(px(0.)).child(shown))
+            .w_full()
+            .mt(gap)
+            .when(user, |d| d.justify_end())
+            .child(bubble)
     });
     let (prev, next) = (main.clone(), main.clone());
     let board_label = live.board_label();
@@ -1338,25 +1462,12 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
                 .flex_1()
                 .min_h(px(0.))
                 .overflow_y_scroll()
-                // `.live-transcript`: no frame, .75rem gap and padding.
+                // `.live-transcript`: no frame, .75rem padding (the rows carry the gaps).
                 .flex()
                 .flex_col()
-                .gap(tokens::SPACE_0_75)
                 .p(tokens::SPACE_0_75)
                 .children(empty)
                 .children(turns),
-        )
-        .when_some(
-            live.caption().filter(|_| session.is_some()),
-            |d, caption| {
-                d.child(
-                    tagged("live-caption".to_string(), caption.clone())
-                        .role(Role::Label)
-                        .px_2()
-                        .text_color(theme.foreground)
-                        .child(caption),
-                )
-            },
         )
         .when(session.is_some(), |d| {
             d.child(
@@ -1499,12 +1610,27 @@ fn mic_switch(main: &WeakEntity<Main>, mic: &Mic, cx: &App) -> AnyElement {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_thumbnail_keeps_the_pictures_shape_and_never_grows() {
+        let png = |w: u32, h: u32| {
+            let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+            b.extend(w.to_be_bytes());
+            b.extend(h.to_be_bytes());
+            b
+        };
+        assert_eq!(thumb_size(&png(700, 293)), (192.0, 192.0 * 293.0 / 700.0));
+        assert_eq!(thumb_size(&png(300, 600)), (72.0, 144.0));
+        assert_eq!(thumb_size(&png(10, 20)), (10.0, 20.0));
+        assert_eq!(thumb_size(b"nope"), (192.0, 144.0));
+    }
+
     fn turn(id: i64) -> Turn {
         Turn {
             id,
             role: "user".into(),
             text: format!("t{id}"),
             played_at: None,
+            image_path: None,
         }
     }
 
@@ -1594,6 +1720,7 @@ mod tests {
             role: role.into(),
             text: text.into(),
             played_at: played.then(|| "2026-01-01 00:00:00".into()),
+            image_path: None,
         }
     }
 

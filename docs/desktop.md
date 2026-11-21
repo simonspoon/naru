@@ -619,7 +619,11 @@ capture, playback and captions are Live audio below; the whiteboard is a later p
 - **Screen**: the session (`Session #5 · live`, or `No live conversation`),
   Start (`POST /api/live`, `{}`: no project, and it spawns the live agent like
   the web page's button) when there is none, End (`DELETE /api/live`) when there
-  is one, the turns oldest first (who and text; scrolls and follows the
+  is one, the turns oldest first as the web's `.live-turn` bubbles (task 2980: the
+  person's on the right in violet, Naru's on the left in cyan with a cyan left
+  edge, no speaker line; a turn carrying a pasted picture or board ink shows it
+  as a thumbnail, at most 192x144, fetched once per turn from serve's
+  `GET /api/live/turns/<id>/ink` off the main thread; scrolls and follows the
   bottom; the transcript clears when the session ends) and a typed line with Send (enter sends too): `POST
   /api/live/utterance` with only `{"text"}` (no `client`: a differing client
   id gets a 409 while another browser holds the speaker claim). The last
@@ -655,6 +659,7 @@ capture, playback and captions are Live audio below; the whiteboard is a later p
 | `live-session` | The session line; label = its text |
 | `live-start`, `live-end` | Start (no session) / End (a live one) |
 | `live-turn-<id>` | A turn; label = `You: <text>` or `Naru: <text>` |
+| `live-turn-image-<id>` | A turn's picture thumbnail (only once its bytes are in) |
 | `live-input`, `live-send` | The typed line and its Send (only while live) |
 | `live-mic` | The mic switch; label = `connecting`, `live` or `muted` (the mode name for any other) |
 | `live-mic-indicator` | The app-wide chip; same label |
@@ -729,18 +734,18 @@ them as captions. All the mechanics are naru-audio's (`live-protocol.md`).
   estimated from the text at 14 characters a second, capped at 95%); a turn this
   client is about to speak is held at nothing; every other turn (history, played,
   another speaker's, not joined) is shown whole, and a finished one in full.
-  The transcript rows and `live-caption` (the newest Naru turn with words) both
-  show the caption text, so their labels read it.
+  The transcript rows show the caption text, so their labels read it. There
+  is no separate caption line under the transcript (it repeated the last Naru
+  turn; the web page has none, task 2980).
 
 | Id | Element |
 | --- | --- |
 | `live-join` | Join / Leave; label `joined` or `not joined` |
-| `live-caption` | The newest Naru turn as captioned (label = the text shown so far) |
 
 `scripts/desktop-live-audio-live.sh` (macOS, loki, the running dev app, dev serve
 and dev naru-audio, **BlackHole 2ch present** or it FAILs) starts a throwaway
 session, presses Join (`live-join` reads `joined`), `naru live say`s a turn and
-asserts it gets `played_at` within 40 s and `live-caption` reads its full text,
+asserts it gets `played_at` within 40 s and its `live-turn-<id>` reads its full text,
 speaks a sentence into `say -a "BlackHole 2ch"` and asserts a user turn with one
 of its words lands, then presses Leave. The dev config (`~/.naru-dev/config.json`)
 needs a `speech` section with a non-cloning model (e.g. `kokoro-v1.0`,

@@ -12,7 +12,7 @@
 # Starts a throwaway session (`naru live start --no-agent`), opens Live, presses
 # Join (`live-join` reads "joined"), then
 #   1. `naru live say` a Naru turn: asserts it gets `played_at` within 40 s and
-#      `live-caption` reaches the full text;
+#      its `live-turn-<id>` row reaches the full text;
 #   2. `say -a "BlackHole 2ch"` a sentence: asserts a user turn containing it
 #      (roughly: one of its words) lands in the conversation within 40 s;
 #   3. presses Leave: `live-join` reads "not joined".
@@ -84,9 +84,9 @@ turn=$(naru_dev live say "$text" | jq -r '.id')
 played() { [ -n "$(naru_dev live turns | jq -r --argjson id "$turn" '.[] | select(.id == $id) | .played_at // empty')" ]; }
 wait_for 40 "turn $turn to get played_at" played
 echo "ok: turn $turn was played"
-caption_full() { [ "$(label live-caption)" = "$text" ]; }
-wait_for 5 "live-caption to read the full text" caption_full
-echo "ok: live-caption reads the full text"
+caption_full() { [ "$(label "live-turn-$turn")" = "Naru: $text" ]; }
+wait_for 5 "live-turn-$turn to read the full text" caption_full
+echo "ok: live-turn-$turn reads the full text"
 
 # 2. Speech into BlackHole 2ch becomes a user turn.
 say -a "BlackHole 2ch" "testing the native microphone one two three"
