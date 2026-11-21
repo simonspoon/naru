@@ -4,6 +4,7 @@
 //! without either of them carrying any of it.
 
 use crate::nav_order::{self, Zone};
+use crate::panes::Pane;
 use crate::theme::{self, tokens};
 use crate::{Main, NavDown, NavOpen, NavRow, NavUp};
 use crate::{
@@ -45,9 +46,10 @@ pub fn tagged(id: String, label: impl Into<SharedString>) -> Stateful<Div> {
 
 /// A dock panel's title as the web's `.dock-tab.active` (App.css): the grip,
 /// then the label at 0.8rem / 600 in `--text-h` over a 2px `--cyan` underline.
-/// Each group here holds one panel, so its tab is always the active one.
-pub(crate) fn dock_tab(label: &'static str, cx: &App) -> impl IntoElement + use<> {
+/// `active` comes from the panel's `Panel::set_active`.
+pub(crate) fn dock_tab(label: &'static str, active: bool, cx: &App) -> impl IntoElement + use<> {
     let p = theme::palette(cx);
+    let selector = format!("dock-tab-active-{}", label.to_lowercase().replace(' ', "-"));
     div()
         .flex()
         .items_center()
@@ -56,10 +58,16 @@ pub(crate) fn dock_tab(label: &'static str, cx: &App) -> impl IntoElement + use<
         .font_weight(tokens::WEIGHT_HEADING)
         .child(div().text_color(p.muted.opacity(0.7)).child("⠿"))
         .child(
+            // The web's `.dock-tab.active`: only the shown tab is underlined.
             div()
                 .border_b_2()
-                .border_color(p.cyan)
-                .text_color(p.text_h)
+                .border_color(if active {
+                    p.cyan
+                } else {
+                    Hsla::transparent_black()
+                })
+                .when(active, |d| d.debug_selector(move || selector))
+                .text_color(if active { p.text_h } else { p.muted })
                 .child(label),
         )
 }
@@ -104,7 +112,7 @@ impl BasePanel for NavPanel {
 
 impl Panel for NavPanel {
     fn title(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        dock_tab("Navigate", cx)
+        dock_tab("Navigate", true, cx)
     }
     fn title_style(&self, cx: &App) -> Option<TitleStyle> {
         dock_tab_style(cx)
@@ -410,6 +418,8 @@ fn project_row(
 pub struct ScreenPanel {
     main: WeakEntity<Main>,
     focus: FocusHandle,
+    /// Whether this is its group's shown tab (`Panel::set_active`).
+    active: bool,
 }
 
 impl ScreenPanel {
@@ -418,9 +428,11 @@ impl ScreenPanel {
         if let Some(main) = main.upgrade() {
             cx.observe(&main, |_, _, cx| cx.notify()).detach();
         }
+        crate::panes::remember(Pane::Main, cx.weak_entity(), cx);
         ScreenPanel {
             main,
             focus: cx.focus_handle(),
+            active: false,
         }
     }
 }
@@ -429,17 +441,20 @@ impl BasePanel for ScreenPanel {
     fn panel_name(&self) -> &'static str {
         SCREEN
     }
-    fn closable(&self, _: &App) -> bool {
-        false
-    }
+    // As the web's Main: closed from its tab, reopened from the `⋯` menu or
+    // by any navigation (`Main::open`).
     fn zoomable(&self, _: &App) -> bool {
         false
+    }
+    fn set_active(&mut self, active: bool, _: &mut Window, cx: &mut Context<Self>) {
+        self.active = active;
+        cx.notify();
     }
 }
 
 impl Panel for ScreenPanel {
     fn title(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        dock_tab("Screen", cx)
+        dock_tab(Pane::Main.label(), self.active, cx)
     }
     fn title_style(&self, cx: &App) -> Option<TitleStyle> {
         dock_tab_style(cx)
@@ -502,11 +517,8 @@ impl Render for ScreenPanel {
         });
         let tabs = main_tabs(&self.main, cx);
         let theme = cx.theme();
-        div()
-            .size_full()
+        crate::panes::body(Pane::Main)
             .p_4()
-            .flex()
-            .flex_col()
             .gap_2()
             .child(match ambient_head {
                 // Ambient's `.ambient-head`: the dot inside the h1, the status

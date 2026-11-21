@@ -9,6 +9,8 @@
 //! Alone in its binary: the config file and `NARU_DOWNLOADS_DIR` are
 //! process-wide, so the tests take turns on them.
 
+mod common;
+
 use gpui::{
     AppContext as _, Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext,
     WindowHandle,
@@ -350,8 +352,7 @@ fn open(cx: &mut TestAppContext, db: &Path, dir: &Path) -> Shell {
     .unwrap();
     let (window, main) = cx.update(|cx| {
         gpui_component::init(cx);
-        naru_desktop::open_main(cx, Data::open(db.to_path_buf()), layout)
-            .expect("open the main window")
+        common::open_main(cx, Data::open(db.to_path_buf()), layout).expect("open the main window")
     });
     Shell { window, main }
 }

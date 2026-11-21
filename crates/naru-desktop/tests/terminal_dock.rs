@@ -3,6 +3,8 @@
 //! screen, which stays where it was; closing the panel ends no shell; the
 //! dock with the panel round-trips through the layout file.
 
+mod common;
+
 use gpui::{
     AppContext as _, Bounds, Entity, Focusable as _, Modifiers, Pixels, TestAppContext,
     VisualTestContext, WindowHandle,
@@ -58,7 +60,7 @@ fn open(cx: &mut TestAppContext, db: &Path, layout: &Path) -> Shell {
     cx.executor().allow_parking();
     let (window, main) = cx.update(|cx| {
         gpui_component::init(cx);
-        naru_desktop::open_main(cx, Data::open(db.to_path_buf()), layout.to_path_buf())
+        common::open_main(cx, Data::open(db.to_path_buf()), layout.to_path_buf())
             .expect("open the main window")
     });
     Shell { window, main }

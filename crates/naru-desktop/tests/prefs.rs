@@ -15,6 +15,8 @@
 //! set once, with an empty Claude Code projects dir so the CC reset reads
 //! nothing real), so the tests take turns on it.
 
+mod common;
+
 use gpui::{
     AppContext as _, Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext,
     WindowHandle,
@@ -236,7 +238,7 @@ fn open_with(cx: &mut TestAppContext, db: &Path, dir: &Path, screen: &str) -> (S
     let handle = data.clone();
     let (window, main) = cx.update(|cx| {
         gpui_component::init(cx);
-        naru_desktop::open_main(cx, (data, changes), layout).expect("open the main window")
+        common::open_main(cx, (data, changes), layout).expect("open the main window")
     });
     (Shell { window, main }, handle)
 }

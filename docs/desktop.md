@@ -135,7 +135,8 @@ and, until its screen is built, "Not built yet"; a project shows its board,
 | Module | What |
 | --- | --- |
 | `route.rs` | The routes (`dashboard`, `inbox`, `terminal`, `kb`, `ambient`, `library[/<tab>]`, `library/scripts/runs/<id>`, `workflows`, `agent-watcher`, `settings[/<tab>]`, `workflows/<id>`, `projects/<id>[/<tab>]`, as the web UI names them), their labels, a project's tabs (`PROJECT_TABS`, the web's `PANE_TABS` order: `dashboard`, the board is the bare route, `workflows`, `git`, `files`, `artifacts`, `terminal`, `settings`; `projects/<id>/workflows/<wid>` is still the Workflows tab and `projects/<id>/create-task` the board), Settings' and the Library's tabs, the saved-route fallback and the switcher's filter. Pure. |
-| `panels.rs` | `NavPanel` and `ScreenPanel`, registered with `register_panel` so a saved dock can rebuild them. They only draw what `Main` holds. |
+| `panels.rs` | `NavPanel` and `ScreenPanel` (Main), registered with `register_panel` so a saved dock can rebuild them. They only draw what `Main` holds. |
+| `panes.rs` | The web's other panes (Chat, Whiteboard, Agents, Agent watcher, Projects), the default layout, the `⋯` menu and the shared reveal. See "Panes". |
 | `theme.rs` | `resolve` (the setting to a `naru::core::Theme`), `Palette` (every core value as a colour), `colors` (the palette onto gpui-component's `ThemeColor`), `tokens` (spacing, radii, type scale) and `apply`. Core derives; this only maps. See "Styling tokens". |
 
 - **Nav**: the globals, then the projects from `Store::list_projects` (the call
@@ -175,11 +176,71 @@ and, until its screen is built, "Not built yet"; a project shows its board,
   changes).
 - **Layout**: the dock's `DockAreaState` (serde) is stored at
   `layout.panels["dock"]` and written whenever the dock reports `LayoutChanged`
-  (a resize, a moved panel) and no value changed. A missing dock state, one that does not
-  parse, is of another `DOCK_VERSION` or lacks either panel opens the default
-  layout (nav 240 pt on the left). The panels cannot be closed by the person
-  (the nav's dock is closed only by the header's `nav-toggle`, see "Nav
+  (a resize, a moved panel, a closed or reopened panel) and no value changed. A
+  missing dock state, one that does not parse, is of another `DOCK_VERSION` or
+  lacks the nav opens the default layout. The nav cannot be closed as a panel
+  (its dock is closed only by the header's `nav-toggle`, see "Nav
   arrangement").
+
+### Panes (task 2977)
+
+The center is the web's tiled, tabbed layout (`dockLayout.ts`, `docs/dock.md`)
+instead of one "Screen" at a time. `panes.rs` holds the seven panels the app
+has (the web's ids and tab labels), each a closable dock panel registered in
+`init`, so a saved dock rebuilds them:
+
+| Id | Tab | Registered name | Body |
+| --- | --- | --- | --- |
+| `main` | Main | `ScreenPanel` (the name older docks saved) | the routed screen (what the center showed before) |
+| `chat` | Chat | `ChatPanel` | live's controls, transcript and composer (`live::chat_view`) |
+| `board` | Whiteboard | `WhiteboardPanel` | live's board stepper and web view, "No whiteboard yet" with none (`live::board_view`) |
+| `agents` | Agents | `AgentsPanel` | a plain list of the feed's jobs and sub-agents (`watcher::agents_view`; task 2982 replaces it with live cards) |
+| `terminal` | Terminal | `TerminalPanel` | the global Terminal (see "Terminal") |
+| `watcher` | Agent watcher | `WatcherPanel` | the orbit map (`watcher::view`) |
+| `projects` | Projects | `ProjectsPanel` | the project tree with Back / Queue / Run / Done per project |
+
+- **Default layout** = the web's `talk` preset: the nav on the left (240 pt);
+  the center a row of [3: a column of [2: Main, 1: a tab group Agents +
+  Terminal, Agents active], 1.6: Whiteboard, 1.4: Chat]. Agent watcher and
+  Projects start closed. `DOCK_VERSION` is 2: a dock saved by an older build
+  (the nav and "Screen") is not loaded and is replaced by this default once.
+  A saved dock needs only the nav; every other panel, Main included, may be
+  closed, and a closed panel is simply absent from the saved dock, so it
+  stays closed across a relaunch. Tabs, closing and dragging between groups
+  come from gpui-component's `DockArea`.
+- **The `⋯` menu** (`panels-menu` in the header, left of "Go to"): lists Main,
+  Chat, Whiteboard, Agents, Terminal, Agent watcher, Projects
+  (`panels-menu-<id>`, label ` (open)` or ` (closed)`). Choosing a closed one
+  adds it to the right dock (opened if closed) as the web's root-right;
+  choosing an open one selects it. `Main::reveal_pane` is the one path (the
+  Terminal's `reveal_terminal` shares `reveal_in_dock`, so the `terminal` verb
+  now selects the Terminal tab in the Agents group, and adds the panel to the
+  right dock only when it was closed).
+- **Tabs**: the dock skin draws a tab bar on every group with an X on each
+  closable tab (the nav's and a dock's last group cannot close). The active tab
+  and the inactive ones are styled alike by `dock_tab` (it has no active flag).
+- **Tests**: `tests/panes.rs` (the default, close and reopen from the menu, a v1
+  dock replaced, Main back on a nav click, a closed pane across a relaunch).
+  Every other headless test opens through `tests/common`'s `open_main`, which
+  seeds a layout that has no dock with the one-screen dock (the nav and Main),
+  because their clicks assume a full-size screen.
+- **Main and the route**: `Main::open` (a nav click, the switcher, a tab) brings
+  Main back when it was closed. The `live` and `agent-watcher` routes still
+  draw as before inside Main, built from the same functions the panels call.
+  The whiteboard's web view is one native surface: while the Whiteboard panel
+  is in the dock it has it (the `live` route then draws no web view), and the
+  view shows whenever that panel is in the dock, even behind another tab.
+- **Agent watcher / Agents data**: the watcher's poller runs while the route is
+  open or either panel is in the dock. Projects reads `Store::project_counts`
+  (the four counts, a project's own tasks, subtasks included) on the data
+  thread at launch, on every `Changes`, on opening a route and on revealing the
+  panel; its collapse caret shares the nav's saved collapsed set. Pins,
+  recents, the filter, the archived switch, the needs-you pill and the
+  keyboard are not ported.
+- AX ids: every panel body is `dock-panel-<id>` (`dock-panel-main`,
+  `dock-panel-chat`, `dock-panel-board`, `dock-panel-agents`,
+  `dock-panel-terminal`, `dock-panel-watcher`, `dock-panel-projects`);
+  Projects rows are `projects-row-<id>` and carets `projects-collapse-<id>`.
 
 Accessibility ids (`.accessibility_id`, plus `.aria_label` = the visible text;
 GPUI builds its AX tree only after the first query, so the live script makes

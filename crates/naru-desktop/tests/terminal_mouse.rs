@@ -3,6 +3,8 @@
 //! reports in a headless GPUI window, and with the mode off the same click
 //! selects instead (the encoder's table is `input.rs`'s unit tests).
 
+mod common;
+
 use gpui::{
     AppContext as _, Entity, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, WindowHandle, point,
@@ -48,7 +50,7 @@ fn open(cx: &mut TestAppContext, dir: &Path) -> Shell {
     .unwrap();
     let (window, main) = cx.update(|cx| {
         gpui_component::init(cx);
-        naru_desktop::open_main(cx, Data::open(db), layout).expect("open the main window")
+        common::open_main(cx, Data::open(db), layout).expect("open the main window")
     });
     let shell = Shell { window, main };
     shell.wait(cx, "the prompt", |s, cx| {

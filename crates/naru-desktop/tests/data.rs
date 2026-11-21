@@ -5,6 +5,8 @@
 //! Runs the real `naru` CLI from the same target dir, so build it first
 //! (`cargo build --bin naru`; `scripts/desktop-check.sh` does).
 
+mod common;
+
 use gpui::{Entity, TestAppContext};
 use naru_desktop::Main;
 use naru_desktop::data::Data;
@@ -84,7 +86,7 @@ fn shows_the_project_count_naru_project_list_prints(cx: &mut TestAppContext) {
     // The app's own path: Store::open_default on the data thread.
     let (_, main) = cx.update(|cx| {
         gpui_component::init(cx);
-        naru_desktop::open_main(cx, Data::open_default(), tmp.path().join("layout.json"))
+        common::open_main(cx, Data::open_default(), tmp.path().join("layout.json"))
             .expect("open the main window")
     });
     wait_for_count(cx, &main, listed);

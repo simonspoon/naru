@@ -6,6 +6,8 @@
 //!
 //! Alone in its binary: the config file is process-wide (`NARU_CONFIG_FILE`).
 
+mod common;
+
 use gpui::{
     AppContext as _, Bounds, Entity, Hsla, Modifiers, Pixels, TestAppContext, VisualTestContext,
     WindowHandle,
@@ -59,8 +61,7 @@ fn open(cx: &mut TestAppContext, db: &Path, dir: &Path) -> Shell {
     .unwrap();
     let (window, main) = cx.update(|cx| {
         gpui_component::init(cx);
-        naru_desktop::open_main(cx, Data::open(db.to_path_buf()), layout)
-            .expect("open the main window")
+        common::open_main(cx, Data::open(db.to_path_buf()), layout).expect("open the main window")
     });
     Shell { window, main }
 }

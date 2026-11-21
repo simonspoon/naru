@@ -4,6 +4,8 @@
 //! Shift-PageUp scroll back, input jumps to the bottom, a double click and
 //! Cmd-C copy a word, Cmd-V pastes into the shell).
 
+mod common;
+
 use alacritty_terminal::event::VoidListener;
 use alacritty_terminal::grid::Scroll;
 use alacritty_terminal::index::Side;
@@ -206,7 +208,7 @@ fn open(cx: &mut TestAppContext, dir: &Path) -> Shell {
     .unwrap();
     let (window, main) = cx.update(|cx| {
         gpui_component::init(cx);
-        naru_desktop::open_main(cx, Data::open(db), layout).expect("open the main window")
+        common::open_main(cx, Data::open(db), layout).expect("open the main window")
     });
     let shell = Shell { window, main };
     shell.wait(cx, "the prompt", |s, cx| {

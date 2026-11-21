@@ -4,6 +4,8 @@
 //! the hits, a hit opens its file with the caret on its line; and the ported
 //! `quickOpen.ts` / `fileSearch.ts` rules.
 
+mod common;
+
 use gpui::{
     AppContext as _, Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext,
     WindowHandle,
@@ -283,7 +285,7 @@ impl Shell {
         .unwrap();
         let (window, main) = cx.update(|cx| {
             gpui_component::init(cx);
-            naru_desktop::open_main(cx, Data::open(db.to_path_buf()), layout)
+            common::open_main(cx, Data::open(db.to_path_buf()), layout)
                 .expect("open the main window")
         });
         let shell = Shell { window, main };

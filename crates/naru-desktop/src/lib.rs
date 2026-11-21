@@ -27,6 +27,7 @@ pub mod files;
 pub mod git_view;
 pub mod guard;
 pub mod hotkey;
+pub mod icons;
 pub mod inbox;
 pub mod kb;
 pub mod layout;
@@ -37,6 +38,7 @@ pub mod live;
 pub mod nav_order;
 pub mod orbit_layout;
 mod panels;
+pub mod panes;
 pub mod prefs;
 pub mod resample;
 pub mod route;
@@ -63,8 +65,8 @@ use gpui::{
     rgb, size,
 };
 use gpui_component::dock::{
-    DockArea, DockAreaState, DockEvent, DockPlacement, DockSkin, PanelState, panel_handle,
-    register_panel,
+    DockArea, DockAreaState, DockEvent, DockPlacement, DockSkin, PanelState, PanelStyle,
+    panel_handle, register_panel,
 };
 use gpui_component::input::{
     Enter, Escape, Input, InputEvent, InputState, MoveDown, MoveUp, Paste,
@@ -84,7 +86,9 @@ const MIN_WINDOW: f32 = 200.;
 
 /// Bumped when the panels or their arrangement change in a way an older
 /// saved dock cannot express; a dock saved at another version is not loaded.
-const DOCK_VERSION: usize = 1;
+/// 2 (task 2977): the web's `talk` layout of tiled, tabbed panes replaced the
+/// nav-and-screen pair.
+pub const DOCK_VERSION: usize = 2;
 
 /// Where the dock state lives in `Layout::panels`.
 pub const DOCK_KEY: &str = "dock";
@@ -128,6 +132,7 @@ fn init(cx: &mut App) {
     register_panel(cx, terminal::dock::PANEL, |_, _, cx| {
         panel_handle(cx.new(terminal::dock::TerminalPanel::new))
     });
+    panes::register(cx);
 }
 
 /// The project switcher overlay (cmd-k).
@@ -178,6 +183,16 @@ pub struct Main {
     git: git_view::GitView,
     terminal: terminal::Terminal,
     dock: Entity<DockArea>,
+    /// The names of the panels the dock held when it last changed (task 2977).
+    docked: std::collections::HashSet<String>,
+    /// The panels in a closed dock, and the ones that are their group's shown
+    /// tab (`Panel::set_active`); `pane_visible` reads both.
+    hidden_panels: std::collections::HashSet<String>,
+    active_panels: std::collections::HashSet<&'static str>,
+    /// The shell header's `⋯` menu is open.
+    panels_menu: bool,
+    /// The Projects panel's counts, as last loaded.
+    project_counts: Option<Vec<naru::core::ProjectCounts>>,
     /// The nav's focus; `Shell` hands the same handle to the nav panel.
     nav_focus: FocusHandle,
     /// Where keys go while the nav is hidden: its own handle is not drawn
@@ -262,6 +277,8 @@ impl Main {
         subs.push(cx.subscribe(&dock, |this, _, event: &DockEvent, cx| {
             if matches!(event, DockEvent::LayoutChanged) {
                 this.store_dock(cx);
+                // The `⋯` menu marks what is open.
+                cx.notify();
             }
         }));
         let mut this = Main {
@@ -290,6 +307,11 @@ impl Main {
             git: git_view::GitView::default(),
             terminal: terminal::Terminal::default(),
             dock,
+            docked: Default::default(),
+            hidden_panels: Default::default(),
+            active_panels: Default::default(),
+            panels_menu: false,
+            project_counts: None,
             nav_focus,
             shell_focus: cx.focus_handle(),
             cursor: None,
@@ -328,7 +350,9 @@ impl Main {
     /// Writes the dock's state into the layout file when it changed.
     fn store_dock(&mut self, cx: &mut Context<Self>) {
         self.sync_terminal_panel(cx);
-        let Ok(state) = serde_json::to_value(self.dock.read(cx).dump(cx)) else {
+        let dumped = self.dock.read(cx).dump(cx);
+        self.sync_docked(&dumped);
+        let Ok(state) = serde_json::to_value(dumped) else {
             return;
         };
         // The nav is hidden exactly when its dock is closed, however it got
@@ -484,6 +508,7 @@ impl Main {
         self.load_files(window, cx);
         self.load_git(window, cx);
         self.sync_terminal(window, cx);
+        self.load_project_counts(window, cx);
         let projects = self.data.call(|store| store.list_projects());
         let appearance = self
             .data
@@ -665,6 +690,13 @@ impl Main {
         self.load_files(window, cx);
         self.load_git(window, cx);
         self.sync_terminal(window, cx);
+        self.load_project_counts(window, cx);
+        // Main is the screen's pane: a closed one comes back for any route.
+        if !self.pane_shown(panes::Pane::Main) {
+            cx.defer_in(window, |this, window, cx| {
+                this.reveal_pane(panes::Pane::Main, window, cx)
+            });
+        }
         cx.notify();
     }
 
@@ -1056,7 +1088,14 @@ impl Main {
                     })
                     .child(brand),
             )
-            .child(hint)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(tokens::SPACE_0_5)
+                    .child(self.render_panels_button(cx))
+                    .child(hint),
+            )
     }
 }
 
@@ -1069,6 +1108,7 @@ impl Render for Main {
         let fg = theme.foreground;
         let bg = theme::palette(cx).bg;
         let switcher = self.render_switcher(window, cx);
+        let panels_menu = self.render_panels_menu(cx);
         let header = self.render_header(cx);
         let closed = self.nav_closed(cx);
         div()
@@ -1092,6 +1132,7 @@ impl Render for Main {
                     .child(header)
                     .child(div().flex_1().min_h(px(0.)).child(self.dock.clone())),
             )
+            .children(panels_menu)
             .children(switcher)
     }
 }
@@ -1112,7 +1153,8 @@ fn keep_loaded(
 }
 
 /// The saved dock state, if the layout has one this build can use: it parses,
-/// is of this version, and still holds both panels.
+/// is of this version, and still holds the nav. Any other panel may be closed
+/// (the web lets Main close too), so none is required.
 fn saved_dock(layout: &Layout) -> Option<DockAreaState> {
     fn holds(state: &PanelState, name: &str) -> bool {
         state.panel_name == name || state.children.iter().any(|c| holds(c, name))
@@ -1126,9 +1168,7 @@ fn saved_dock(layout: &Layout) -> Option<DockAreaState> {
                 .map(|d| d.panel()),
         )
         .collect();
-    let whole = [NAV, SCREEN]
-        .iter()
-        .all(|name| roots.iter().any(|root| holds(root, name)));
+    let whole = roots.iter().any(|root| holds(root, NAV));
     (state.version == Some(DOCK_VERSION) && whole).then_some(state)
 }
 
@@ -1141,7 +1181,10 @@ fn build_dock(
     window: &mut Window,
     cx: &mut Context<Main>,
 ) -> Entity<DockArea> {
-    let (dock, _skin) = DockSkin::dock_area("naru", Some(DOCK_VERSION), window, cx);
+    let (dock, skin) = DockSkin::dock_area("naru", Some(DOCK_VERSION), window, cx);
+    // The web's dock: every pane has its tab bar, and a tab closes with its X.
+    skin.set_panel_style(PanelStyle::TabBar, cx);
+    skin.set_close_button_visible(true, cx);
     let loaded = saved_dock(layout)
         .is_some_and(|state| dock.update(cx, |d, cx| d.load(state, window, cx)).is_ok());
     if loaded {
@@ -1161,10 +1204,16 @@ fn build_dock(
     }
     if !loaded {
         let nav = panel_handle(cx.new(NavPanel::new));
-        let screen = panel_handle(cx.new(ScreenPanel::new));
+        // The center's room: the window less the nav and the header band.
+        let view = window.viewport_size();
+        let area = size(
+            (view.width - px(NAV_WIDTH)).max(px(300.)),
+            (view.height - px(52.)).max(px(300.)),
+        );
+        let center = panes::default_center(area, cx);
         dock.update(cx, |d, cx| {
             d.add_panel_view(nav, DockPlacement::Left, Some(px(NAV_WIDTH)), window, cx);
-            d.add_panel_view(screen, DockPlacement::Center, None, window, cx);
+            d.set_center(center, window, cx);
         });
     }
     if hidden {

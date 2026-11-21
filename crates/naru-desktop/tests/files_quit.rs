@@ -2,6 +2,8 @@
 //! with an unsaved Files draft is refused and names the file, a clean app and
 //! a discarded draft quit, a second quit with the guard up goes through.
 
+mod common;
+
 use gpui::{
     AppContext as _, Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext,
     WindowHandle,
@@ -48,8 +50,7 @@ fn open(cx: &mut TestAppContext, db: &Path, dir: &Path) -> Shell {
     .unwrap();
     let (window, main) = cx.update(|cx| {
         gpui_component::init(cx);
-        naru_desktop::open_main(cx, Data::open(db.to_path_buf()), layout)
-            .expect("open the main window")
+        common::open_main(cx, Data::open(db.to_path_buf()), layout).expect("open the main window")
     });
     Shell { window, main }
 }

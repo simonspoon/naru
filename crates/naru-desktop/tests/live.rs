@@ -6,6 +6,8 @@
 //! by the ids `scripts/desktop-live-hub-live.sh` reads from the accessibility
 //! tree.
 
+mod common;
+
 use base64::Engine as _;
 use gpui::{
     AppContext as _, Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext,
@@ -377,7 +379,7 @@ fn open_on(cx: &mut TestAppContext, stub: &Stub, dir: &Path, screen: &str) -> Sh
     let (window, main) = cx.update(|cx| {
         gpui_component::init(cx);
         let (window, main) =
-            naru_desktop::open_main(cx, Data::open(db), layout).expect("open the main window");
+            common::open_main(cx, Data::open(db), layout).expect("open the main window");
         main.update(cx, |m, cx| m.attach_live(Serve::new(&base), cx));
         (window, main)
     });

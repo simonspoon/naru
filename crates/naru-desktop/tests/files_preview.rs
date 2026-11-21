@@ -12,6 +12,8 @@
 //! only. The "steps and formats" case keeps its `stepScale` and `zoomPercent`
 //! assertions.
 
+mod common;
+
 use naru_desktop::files::preview::{
     Extent, MAX_ZOOM, MIN_ZOOM, MediaKind, PREVIEW_MAX_CHARS, Point, Table, ZoomView, clamp_view,
     delimiter_for, encode_component, fit_scale, fit_view, html_page, image_mime_for_path, is_fit,
@@ -780,7 +782,7 @@ mod headless {
         .unwrap();
         let (window, main) = cx.update(|cx| {
             gpui_component::init(cx);
-            naru_desktop::open_main(cx, Data::open(db.clone()), layout)
+            crate::common::open_main(cx, Data::open(db.clone()), layout)
                 .expect("open the main window")
         });
         let shell = Shell { window, main };

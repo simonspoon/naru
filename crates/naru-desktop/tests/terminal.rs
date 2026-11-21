@@ -5,6 +5,8 @@
 //! banner and reconnect, the shell dies with the app), and the pure rules
 //! (`grid.rs`: keys into bytes, the resize frame, cells into runs).
 
+mod common;
+
 use alacritty_terminal::event::VoidListener;
 use alacritty_terminal::term::{Config, Term};
 use alacritty_terminal::vte::ansi::Processor;
@@ -303,8 +305,7 @@ fn open(cx: &mut TestAppContext, db: &Path, dir: &Path, screen: &str) -> Shell {
     .unwrap();
     let (window, main) = cx.update(|cx| {
         gpui_component::init(cx);
-        naru_desktop::open_main(cx, Data::open(db.to_path_buf()), layout)
-            .expect("open the main window")
+        common::open_main(cx, Data::open(db.to_path_buf()), layout).expect("open the main window")
     });
     Shell { window, main }
 }

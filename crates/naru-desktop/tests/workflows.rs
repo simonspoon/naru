@@ -8,6 +8,8 @@
 //! Alone in its binary: `NARU_SERVE_URL` and `NARU_HOME` are process-wide, set
 //! once to the stub and a temp dir, so the tests take turns.
 
+mod common;
+
 use gpui::{
     AppContext as _, Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext,
     WindowHandle,
@@ -207,8 +209,7 @@ fn open(cx: &mut TestAppContext, env: &Env, db: &Path, dir: &Path, screen: &str)
     .unwrap();
     let (window, main) = cx.update(|cx| {
         gpui_component::init(cx);
-        naru_desktop::open_main(cx, Data::open(db.to_path_buf()), layout)
-            .expect("open the main window")
+        common::open_main(cx, Data::open(db.to_path_buf()), layout).expect("open the main window")
     });
     Shell { window, main }
 }

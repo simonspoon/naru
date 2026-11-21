@@ -22,6 +22,7 @@ use crate::orbit_layout::{
     SUB_PX, TITLE_PX, Tool, ViewBox,
 };
 use crate::panels::tagged;
+use crate::panes::Pane;
 use crate::theme::{self, tokens};
 use crate::tool_burst::{self as burst, Chip, ToolKind};
 use crate::{Main, route};
@@ -36,7 +37,7 @@ use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent
 use gpui_component::ActiveTheme;
 use gpui_component::theme::try_parse_color;
 use naru::core::agents;
-use naru::core::{CcChatTurnKind, Store, SystemStats, cc};
+use naru::core::{AgentSession, CcChatTurnKind, Store, SystemStats, cc};
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -87,7 +88,7 @@ const FRAME: Duration = Duration::from_millis(33);
 /// it as a closure lets a `Changes` rebuild the feed without spawning `claude`
 /// again, and keeps `AgentWatchRow` (not nameable outside `core`) out of the
 /// signatures.
-type Build = Arc<dyn Fn(&mut Store) -> naru::core::Result<Feed> + Send + Sync>;
+type Build = Arc<dyn Fn(&mut Store) -> naru::core::Result<(Feed, Vec<AgentSession>)> + Send + Sync>;
 
 /// A node the pointer is over: its block (name, detail, state and newest
 /// messages), placed beside it in map-area pixels.
@@ -151,6 +152,9 @@ pub enum Target {
 
 struct Loaded {
     feed: Feed,
+    /// The Claude Code session list the feed was built from (what the web's
+    /// Agents panel lists; the Agents dock pane shows its running ones).
+    sessions: Vec<AgentSession>,
     layout: OrbitLayout,
     view: ViewBox,
 }
@@ -477,10 +481,11 @@ fn make_build() -> Build {
             }
             None => (None, Vec::new()),
         };
+        let listed = sessions.clone().unwrap_or_default();
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
-        naru::core::orbit::from_store(store, now, sessions, rows).map(|o| feed_of(&o))
+        naru::core::orbit::from_store(store, now, sessions, rows).map(|o| (feed_of(&o), listed))
     })
 }
 
@@ -570,16 +575,27 @@ fn has_node(feed: &Feed, key: &str) -> bool {
 }
 
 impl Main {
-    /// Loads the feed and the stats (and starts the poller) when the Agent
-    /// watcher is the open screen. `full` re-reads the sessions; a `Changes`
-    /// passes `false` and reuses the last read's sessions.
+    /// Whether the feed has been read at least once.
+    pub fn watcher_loaded(&self) -> bool {
+        self.watcher.data.is_some()
+    }
+
+    /// Whether anything shows the feed: the route, or the Agent watcher or
+    /// Agents dock panel (task 2977).
+    fn watcher_wanted(&self) -> bool {
+        self.screen() == ROUTE || self.pane_shown(Pane::Watcher) || self.pane_shown(Pane::Agents)
+    }
+
+    /// Loads the feed and the stats (and starts the poller) when
+    /// `watcher_wanted`. `full` re-reads the sessions; a `Changes` passes
+    /// `false` and reuses the last read's sessions.
     pub(crate) fn load_watcher(
         &mut self,
         full: bool,
         window: &Window,
         cx: &mut gpui::Context<Self>,
     ) {
-        if self.screen() != ROUTE {
+        if !self.watcher_wanted() {
             return;
         }
         if full {
@@ -603,8 +619,9 @@ impl Main {
         }
     }
 
-    /// One poller per visit: every [`TICK`] a full read and a stats read, until
-    /// the screen is left.
+    /// One poller at a time: every [`TICK`] a full read and a stats read, until
+    /// nothing shows the feed (`watcher_wanted`: the route left and neither
+    /// panel in the dock).
     fn start_watcher_poll(&mut self, window: &Window, cx: &mut gpui::Context<Self>) {
         if self.watcher.polling {
             return;
@@ -615,7 +632,7 @@ impl Main {
             loop {
                 executor.timer(TICK).await;
                 let keep = this.update_in(cx, |this, window, cx| {
-                    if this.screen() != ROUTE {
+                    if !this.watcher_wanted() {
                         this.watcher.polling = false;
                         return false;
                     }
@@ -681,14 +698,19 @@ impl Main {
                 }
                 w.applied = seq;
                 match feed {
-                    Ok(feed) => {
+                    Ok((feed, sessions)) => {
                         let layout = geo::layout_orbit(&feed.jobs, &feed.naru_agents, feed.now);
                         let view = geo::fit_view(&geo::orbit_boxes(&layout), 30.0);
                         if w.hover.as_ref().is_some_and(|h| !has_node(&feed, &h.key)) {
                             w.hover = None;
                         }
                         let started = w.note_bursts(&feed);
-                        w.data = Some(Loaded { feed, layout, view });
+                        w.data = Some(Loaded {
+                            feed,
+                            sessions,
+                            layout,
+                            view,
+                        });
                         w.error = None;
                         if started {
                             this.animate_bursts(cx);
@@ -956,9 +978,82 @@ fn paint_segments(origin: gpui::Point<gpui::Pixels>, segs: &[Seg], window: &mut 
 
 /// The Agent watcher, or `None` on any other screen.
 pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElement> {
-    if state.screen() != ROUTE {
-        return None;
+    (state.screen() == ROUTE).then(|| view(main, state, cx))
+}
+
+/// The sessions the web's Agents panel counts as live: everything but DONE
+/// (`bucketOf` in `agentRow.ts`: blocked, or not done, or done with a shell or
+/// sub-agent still in flight). Idle `task #N` jobs of the orbit are not here.
+pub fn running_sessions(sessions: &[AgentSession]) -> Vec<&AgentSession> {
+    sessions
+        .iter()
+        .filter(|s| s.state.as_deref() != Some("done") || s.live_shells + s.live_subagents > 0)
+        .collect()
+}
+
+/// One running session's line: its name, state and model.
+pub fn session_line(s: &AgentSession) -> String {
+    let name = s
+        .name
+        .as_deref()
+        .filter(|n| !n.trim().is_empty())
+        .or(s.id.as_deref())
+        .unwrap_or(&s.session_id);
+    let mut line = format!("{name} · {}", s.state.as_deref().unwrap_or("running"));
+    if let Some(model) = &s.model {
+        line.push_str(" · ");
+        line.push_str(model);
     }
+    if s.live_subagents + s.live_shells > 0 {
+        line.push_str(&format!(
+            " · {} sub-agents, {} shells",
+            s.live_subagents, s.live_shells
+        ));
+    }
+    line
+}
+
+/// The Agents dock panel: the running Claude Code sessions the feed read, as
+/// the web's Agents panel lists them (task 2982 turns it into live cards).
+pub fn agents_view(state: &Main, cx: &App) -> AnyElement {
+    let muted = cx.theme().muted_foreground;
+    let rows: Vec<AnyElement> = match &state.watcher.data {
+        None => vec![div().text_color(muted).child("Loading…").into_any_element()],
+        Some(loaded) => {
+            let mut rows: Vec<AnyElement> = running_sessions(&loaded.sessions)
+                .into_iter()
+                .map(|s| {
+                    let line = session_line(s);
+                    tagged(format!("agents-row-{}", s.session_id), line.clone())
+                        .role(Role::Label)
+                        .child(line)
+                        .into_any_element()
+                })
+                .collect();
+            if rows.is_empty() {
+                rows.push(
+                    div()
+                        .text_color(muted)
+                        .child("No agents running")
+                        .into_any_element(),
+                );
+            }
+            rows
+        }
+    };
+    div()
+        .id("agents-list")
+        .size_full()
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .children(rows)
+        .into_any_element()
+}
+
+/// The Agent watcher's body: the route's screen and the dock panel.
+pub fn view(main: &WeakEntity<Main>, state: &Main, cx: &App) -> AnyElement {
     let w = &state.watcher;
     let theme = cx.theme();
     let muted = theme.muted_foreground;
@@ -969,7 +1064,7 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
             .into_any_element(),
         Some(loaded) => map(main, state, loaded, cx),
     };
-    Some(
+    {
         tagged("watcher".to_string(), "Agent watcher")
             .role(Role::Group)
             .flex_1()
@@ -1008,8 +1103,8 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
             .when_some(w.stats.as_ref(), |d, stats| {
                 d.child(stats_strip(main, w, stats, cx))
             })
-            .into_any_element(),
-    )
+            .into_any_element()
+    }
 }
 
 /// `hh:mm:ss` (UTC) of Unix seconds.
@@ -2137,4 +2232,37 @@ fn stats_strip(main: &WeakEntity<Main>, w: &Watcher, stats: &SystemStats, cx: &A
         .children(stat_rows)
         .child(disk_row)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod agents_pane_tests {
+    use super::*;
+
+    #[test]
+    fn the_agents_pane_lists_what_the_web_lists_as_running() {
+        let session = |id: &str, state: &str, shells: u32, model: Option<&str>| -> AgentSession {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "cwd": "/tmp", "kind": "background", "startedAt": 1,
+                "sessionId": format!("{id}-sid"), "name": format!("name {id}"),
+                "state": state, "liveShells": shells, "model": model,
+            }))
+            .unwrap()
+        };
+        let all = vec![
+            session("a", "working", 0, Some("opus")),
+            session("b", "done", 0, None),
+            session("c", "done", 2, None),
+            session("d", "blocked", 0, None),
+        ];
+        let ids: Vec<_> = running_sessions(&all)
+            .iter()
+            .map(|s| s.id.clone().unwrap())
+            .collect();
+        assert_eq!(ids, ["a", "c", "d"]);
+        assert_eq!(session_line(&all[0]), "name a · working · opus");
+        assert_eq!(
+            session_line(&all[2]),
+            "name c · done · 0 sub-agents, 2 shells"
+        );
+    }
 }

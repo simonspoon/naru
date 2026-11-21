@@ -5,6 +5,8 @@
 //! ported `newFile.ts` / `treeMove.ts` / `fileUpload.ts` rules. Elements are
 //! found by the ids the live check reads from the accessibility tree.
 
+mod common;
+
 use gpui::{
     AppContext as _, Bounds, Entity, ExternalPaths, FileDropEvent, Modifiers, MouseButton, Pixels,
     TestAppContext, VisualTestContext, WindowHandle, point, px,
@@ -205,8 +207,7 @@ fn open(cx: &mut TestAppContext, db: &Path, dir: &Path) -> Shell {
     .unwrap();
     let (window, main) = cx.update(|cx| {
         gpui_component::init(cx);
-        naru_desktop::open_main(cx, Data::open(db.to_path_buf()), layout)
-            .expect("open the main window")
+        common::open_main(cx, Data::open(db.to_path_buf()), layout).expect("open the main window")
     });
     Shell { window, main }
 }

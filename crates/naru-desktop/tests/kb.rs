@@ -3,6 +3,8 @@
 //! headings as elements of their own. The only test in its binary because it
 //! sets `NARU_KB_DIR` for the process.
 
+mod common;
+
 use gpui::{
     AppContext as _, Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext,
     WindowHandle,
@@ -113,7 +115,7 @@ fn the_list_filters_by_topic_and_a_note_draws_its_headings(cx: &mut TestAppConte
     .unwrap();
     let (window, main) = cx.update(|cx| {
         gpui_component::init(cx);
-        naru_desktop::open_main(cx, Data::open(db.clone()), layout).expect("open the main window")
+        common::open_main(cx, Data::open(db.clone()), layout).expect("open the main window")
     });
     let shell = Shell { window, main };
 

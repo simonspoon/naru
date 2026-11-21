@@ -7,6 +7,8 @@
 //! session list fails and the feed is the `agentsAvailable: false` one (jobs
 //! with no sub-agents), and the test never reaches a real session.
 
+mod common;
+
 use gpui::{
     AppContext as _, Bounds, Entity, Modifiers, MouseButton, Pixels, ScrollDelta, ScrollEvent,
     TestAppContext, VisualTestContext, WindowHandle, point, px,
@@ -75,8 +77,7 @@ fn open(cx: &mut TestAppContext, db: &Path, dir: &Path) -> Shell {
     .unwrap();
     let (window, main) = cx.update(|cx| {
         gpui_component::init(cx);
-        naru_desktop::open_main(cx, Data::open(db.to_path_buf()), layout)
-            .expect("open the main window")
+        common::open_main(cx, Data::open(db.to_path_buf()), layout).expect("open the main window")
     });
     Shell { window, main }
 }

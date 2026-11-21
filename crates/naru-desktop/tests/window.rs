@@ -1,5 +1,7 @@
 //! Headless (GPUI TestPlatform) checks of the main window.
 
+mod common;
+
 use gpui::{TestAppContext, px};
 use naru_desktop::data::Data;
 use naru_desktop::layout::{FIRST_SCREEN, Layout, Rect};
@@ -29,7 +31,7 @@ fn opens_one_main_window_on_the_first_screen(cx: &mut TestAppContext) {
     let tmp = tempfile::tempdir().unwrap();
     let (_, main) = cx.update(|cx| {
         gpui_component::init(cx);
-        naru_desktop::open_main(
+        common::open_main(
             cx,
             Data::open(tmp.path().join("naru.db")),
             tmp.path().join("layout.json"),
@@ -65,7 +67,7 @@ fn reopens_where_the_saved_layout_left_the_window(cx: &mut TestAppContext) {
     saved.save(&path).unwrap();
     let (window, main) = cx.update(|cx| {
         gpui_component::init(cx);
-        naru_desktop::open_main(cx, Data::open(tmp.path().join("naru.db")), path.clone())
+        common::open_main(cx, Data::open(tmp.path().join("naru.db")), path.clone())
             .expect("open the main window")
     });
     cx.run_until_parked();
@@ -101,7 +103,7 @@ fn a_saved_window_that_is_off_every_display_or_tiny_opens_centered(cx: &mut Test
         };
         saved.save(&path).unwrap();
         let (window, _) = cx.update(|cx| {
-            naru_desktop::open_main(cx, Data::open(tmp.path().join("naru.db")), path.clone())
+            common::open_main(cx, Data::open(tmp.path().join("naru.db")), path.clone())
                 .expect("open the main window")
         });
         cx.run_until_parked();

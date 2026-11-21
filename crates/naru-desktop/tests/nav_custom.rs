@@ -3,6 +3,8 @@
 //! shown or hidden, each persisted in the layout file and restored on a
 //! relaunch.
 
+mod common;
+
 use gpui::{
     AppContext as _, Bounds, Entity, Modifiers, MouseButton, Pixels, Point, TestAppContext,
     VisualTestContext, WindowHandle, point, px,
@@ -69,7 +71,7 @@ fn open(cx: &mut TestAppContext, db: &Path, layout: &Path) -> Shell {
     cx.executor().allow_parking();
     let (window, main) = cx.update(|cx| {
         gpui_component::init(cx);
-        naru_desktop::open_main(cx, Data::open(db.to_path_buf()), layout.to_path_buf())
+        common::open_main(cx, Data::open(db.to_path_buf()), layout.to_path_buf())
             .expect("open the main window")
     });
     Shell { window, main }

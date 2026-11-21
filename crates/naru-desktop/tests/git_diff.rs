@@ -4,6 +4,8 @@
 //! binary file's note, the selection following a file to another section;
 //! and the pure rules (side, empty reasons, truncation, mode, reconcile).
 
+mod common;
+
 use gpui::{
     AppContext as _, Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext,
     WindowHandle,
@@ -83,8 +85,7 @@ fn open(cx: &mut TestAppContext, db: &Path, dir: &Path, screen: &str) -> Shell {
     .unwrap();
     let (window, main) = cx.update(|cx| {
         gpui_component::init(cx);
-        naru_desktop::open_main(cx, Data::open(db.to_path_buf()), layout)
-            .expect("open the main window")
+        common::open_main(cx, Data::open(db.to_path_buf()), layout).expect("open the main window")
     });
     Shell { window, main }
 }
@@ -292,7 +293,7 @@ fn the_stored_mode_is_read_and_a_gone_file_clears_the_pick(cx: &mut TestAppConte
     cx.executor().allow_parking();
     let (window, main) = cx.update(|cx| {
         gpui_component::init(cx);
-        naru_desktop::open_main(
+        common::open_main(
             cx,
             Data::open(db.to_path_buf()),
             tmp.path().join("layout.json"),

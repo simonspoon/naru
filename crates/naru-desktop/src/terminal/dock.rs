@@ -8,14 +8,14 @@
 
 use super::{Entry, Scope, render_scope};
 use crate::panels::{dock_tab, dock_tab_style};
+use crate::panes::Pane;
 use crate::{Main, Shell};
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Global,
-    IntoElement, ParentElement, Render, Styled, WeakEntity, Window, div, px,
+    IntoElement, ParentElement, Render, WeakEntity, Window,
 };
 use gpui_component::dock::{
-    BasePanel, DockAreaState, DockPlacement, Panel, PanelEvent, PanelId, PanelState, TitleStyle,
-    panel_handle,
+    BasePanel, DockAreaState, Panel, PanelEvent, PanelId, PanelState, TitleStyle, panel_handle,
 };
 use naru::core::config::workspace_dir;
 
@@ -33,6 +33,8 @@ impl Global for Slot {}
 pub struct TerminalPanel {
     main: WeakEntity<Main>,
     focus: FocusHandle,
+    /// Whether this is its group's shown tab (`Panel::set_active`).
+    active: bool,
 }
 
 impl TerminalPanel {
@@ -46,6 +48,7 @@ impl TerminalPanel {
         TerminalPanel {
             main,
             focus: cx.focus_handle(),
+            active: false,
         }
     }
 }
@@ -57,11 +60,15 @@ impl BasePanel for TerminalPanel {
     fn zoomable(&self, _: &App) -> bool {
         false
     }
+    fn set_active(&mut self, active: bool, _: &mut Window, cx: &mut Context<Self>) {
+        self.active = active;
+        cx.notify();
+    }
 }
 
 impl Panel for TerminalPanel {
     fn title(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        dock_tab("Terminal", cx)
+        dock_tab("Terminal", self.active, cx)
     }
     fn title_style(&self, cx: &App) -> Option<TitleStyle> {
         dock_tab_style(cx)
@@ -87,7 +94,7 @@ impl Render for TerminalPanel {
                 cx,
             )
         });
-        div().size_full().p_2().flex().flex_col().children(body)
+        crate::panes::body(Pane::Terminal).children(body)
     }
 }
 
@@ -143,37 +150,14 @@ impl Main {
         self.start_global_terminal(cx);
         let shown = self.terminal_panel_shown();
         let panel = terminal_panel(cx).filter(|_| shown);
-        let dock = self.dock.clone();
-        dock.update(cx, |d, cx| {
-            // The dock the panel sits in (the person may have moved it), else
-            // the right one it is added to.
-            let mut at = DockPlacement::Right;
-            match panel {
-                Some(panel) => {
-                    let id = PanelId::from(panel.entity_id());
-                    if let Some(found) = [DockPlacement::Left, DockPlacement::Bottom]
-                        .into_iter()
-                        .find(|p| d.layout(*p).is_some_and(|t| t.contains_panel(id)))
-                    {
-                        at = found;
-                    }
-                    d.select_panel(id, window, cx);
-                }
-                None => {
-                    let panel: Entity<TerminalPanel> = cx.new(TerminalPanel::new);
-                    d.add_panel_view(
-                        panel_handle(panel),
-                        DockPlacement::Right,
-                        Some(px(WIDTH)),
-                        window,
-                        cx,
-                    );
-                }
-            }
-            if d.has_dock(at) && !d.is_dock_open(at) {
-                d.toggle_dock(at, window, cx);
-            }
-        });
+        let existing = panel.map(|panel| PanelId::from(panel.entity_id()));
+        self.reveal_in_dock(
+            existing,
+            |cx| panel_handle(cx.new(TerminalPanel::new)),
+            WIDTH,
+            window,
+            cx,
+        );
         if let Some(view) = self.terminal_view(Scope::Global) {
             let focus = view.read(cx).focus.clone();
             cx.defer_in(window, move |_, window, cx| window.focus(&focus, cx));

@@ -18,6 +18,7 @@ use crate::audio::{AudioEvent, AudioLink, IoFactory};
 use crate::caption;
 use crate::inbox::button;
 use crate::panels::tagged;
+use crate::panes::Pane;
 use crate::serve::Serve;
 use crate::theme::{self, tokens};
 use crate::whiteboard::{self, Board, Surface, SurfaceFactory};
@@ -27,7 +28,7 @@ use futures::{FutureExt as _, select_biased};
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Context, Entity, InteractiveElement, IntoElement, ParentElement, Role,
+    AnyElement, App, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, Role,
     ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window, div,
     img, px, relative,
 };
@@ -1076,8 +1077,11 @@ impl Main {
     /// so it is hidden the moment the Live screen is left, there is no board,
     /// or an overlay (the project switcher) is open.
     pub(crate) fn sync_whiteboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let on_live = self.screen() == ROUTE;
-        let overlay = self.switcher.is_some();
+        // The live route, or a Whiteboard panel that is shown (its tab the
+        // active one, its dock open: `pane_visible`), shows the board.
+        let panel = self.pane_visible(Pane::Board);
+        let on_live = self.screen() == ROUTE || panel;
+        let overlay = self.switcher.is_some() || self.panels_menu;
         let shown = self.live.shown_board().map(|b| b.id);
         // Another board on screen: back to 100%, as the web panel does.
         if self.live.zoom_for != shown {
@@ -1527,11 +1531,127 @@ pub fn indicator(state: &Main, cx: &App) -> Option<AnyElement> {
     )
 }
 
+/// The live screen's parts, drawn together by [`render`] and one by one by
+/// the Chat and Whiteboard dock panels (task 2977).
+struct Parts {
+    controls: Div,
+    left: Div,
+    right: Div,
+    session: bool,
+}
+
 /// The live screen, or `None` on any other screen.
 pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElement> {
     if state.screen() != ROUTE {
         return None;
     }
+    let live = &state.live;
+    let theme = cx.theme();
+    // The web view is one native surface: a docked Whiteboard panel has it.
+    // The panels, when shown, hold the web view and the chat.
+    let (chat, board) = (
+        state.pane_visible(Pane::Chat),
+        state.pane_visible(Pane::Board),
+    );
+    let parts = parts(main, state, !board, cx);
+    let (controls, left, right, session) = (parts.controls, parts.left, parts.right, parts.session);
+    // Maximised, the whiteboard is all the screen shows (the web's
+    // `.live-board-section.maximized`).
+    if live.board_max && !live.boards.is_empty() {
+        return Some(
+            tagged("live".to_string(), "Live")
+                .role(Role::Group)
+                .flex_1()
+                .min_h(px(0.))
+                .flex()
+                .flex_col()
+                .child(right)
+                .into_any_element(),
+        );
+    }
+    Some(
+        tagged("live".to_string(), "Live")
+            .role(Role::Group)
+            .flex_1()
+            .min_h(px(0.))
+            .flex()
+            .flex_col()
+            .gap_3()
+            .when(!chat, |d| d.child(controls))
+            .when_some(
+                live.error().map(str::to_string).filter(|_| !chat),
+                |d, error| {
+                    d.child(
+                        tagged("live-error".to_string(), error.clone())
+                            .role(Role::Label)
+                            .text_color(theme.danger)
+                            .child(error),
+                    )
+                },
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .gap_3()
+                    .when(!chat, |d| d.child(left))
+                    // The history outlives a session, as on the web.
+                    .when(session || chat || !live.boards.is_empty(), |d| {
+                        d.child(right)
+                    }),
+            )
+            .into_any_element(),
+    )
+}
+
+/// The Chat dock panel: the live screen's controls, error, transcript and
+/// composer.
+pub fn chat_view(main: &WeakEntity<Main>, state: &Main, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let parts = parts(main, state, false, cx);
+    tagged("live-chat".to_string(), "Chat")
+        .role(Role::Group)
+        .size_full()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(parts.controls)
+        .when_some(state.live.error().map(str::to_string), |d, error| {
+            d.child(
+                tagged("live-error".to_string(), error.clone())
+                    .role(Role::Label)
+                    .text_color(theme.danger)
+                    .child(error),
+            )
+        })
+        .child(parts.left)
+        .into_any_element()
+}
+
+/// The Whiteboard dock panel: the live screen's board stepper and web view,
+/// or "No whiteboard yet".
+pub fn board_view(main: &WeakEntity<Main>, state: &Main, cx: &App) -> AnyElement {
+    let parts = parts(main, state, true, cx);
+    let none = state.live.shown_board().is_none();
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(parts.right)
+        .when(none, |d| {
+            d.child(
+                tagged("live-board-empty".to_string(), "No whiteboard yet")
+                    .role(Role::Label)
+                    .text_color(cx.theme().muted_foreground)
+                    .child("No whiteboard yet"),
+            )
+        })
+        .into_any_element()
+}
+
+fn parts(main: &WeakEntity<Main>, state: &Main, claim_board: bool, cx: &App) -> Parts {
     let live = &state.live;
     let theme = cx.theme();
     let p = theme::palette(cx);
@@ -1651,9 +1771,15 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
             .when(user, |d| d.justify_end())
             .child(bubble)
     });
-    let board_area = match live.shown_markdown() {
-        Some((id, body)) => Some(board_markdown(id, body, live.board_zoom, cx)),
-        None => live.surface.as_ref().and_then(|s| s.element()),
+    // A markdown board is drawn natively, every other kind is the web view; a
+    // shown Whiteboard panel has the board instead.
+    let board_area = if claim_board {
+        match live.shown_markdown() {
+            Some((id, body)) => Some(board_markdown(id, body, live.board_zoom, cx)),
+            None => live.surface.as_ref().and_then(|s| s.element()),
+        }
+    } else {
+        None
     };
     let left = div()
         .flex()
@@ -1720,51 +1846,12 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
                 .border_color(border)
                 .children(board_area),
         );
-    // Maximised, the whiteboard is all the screen shows (the web's
-    // `.live-board-section.maximized`).
-    if live.board_max && !live.boards.is_empty() {
-        return Some(
-            tagged("live".to_string(), "Live")
-                .role(Role::Group)
-                .flex_1()
-                .min_h(px(0.))
-                .flex()
-                .flex_col()
-                .child(right)
-                .into_any_element(),
-        );
+    Parts {
+        controls,
+        left,
+        right,
+        session: session.is_some(),
     }
-    Some(
-        tagged("live".to_string(), "Live")
-            .role(Role::Group)
-            .flex_1()
-            .min_h(px(0.))
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(controls)
-            .when_some(live.error().map(str::to_string), |d, error| {
-                d.child(
-                    tagged("live-error".to_string(), error.clone())
-                        .role(Role::Label)
-                        .text_color(theme.danger)
-                        .child(error),
-                )
-            })
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .gap_3()
-                    .child(left)
-                    // The history outlives a session, as on the web.
-                    .when(session.is_some() || !live.boards.is_empty(), |d| {
-                        d.child(right)
-                    }),
-            )
-            .into_any_element(),
-    )
 }
 
 /// The whiteboard's tools strip, a port of `.live-board-tools`: `‹ n/N ›`

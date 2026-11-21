@@ -5,6 +5,8 @@
 //! `git-commit-error`, and the ported pure rules of `gitCommit.ts`. Every
 //! temp repo runs with an empty hooks directory unless a test adds a hook.
 
+mod common;
+
 use gpui::{
     AppContext as _, Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext,
     WindowHandle,
@@ -99,7 +101,7 @@ fn open(cx: &mut TestAppContext, tmp: &Path, folder: &Path) -> Shell {
     .unwrap();
     let (window, main) = cx.update(|cx| {
         gpui_component::init(cx);
-        naru_desktop::open_main(cx, Data::open(db), layout).expect("open the main window")
+        common::open_main(cx, Data::open(db), layout).expect("open the main window")
     });
     Shell { window, main }
 }

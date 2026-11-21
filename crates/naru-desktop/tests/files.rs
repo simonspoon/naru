@@ -6,6 +6,8 @@
 //! and the ported width and limit rules. Elements are found by the ids the
 //! live check reads from the accessibility tree.
 
+mod common;
+
 use gpui::{
     AppContext as _, Bounds, Entity, Modifiers, MouseButton, Pixels, TestAppContext,
     VisualTestContext, WindowHandle, point,
@@ -66,8 +68,7 @@ fn open(cx: &mut TestAppContext, db: &Path, dir: &Path, screen: &str) -> Shell {
     .unwrap();
     let (window, main) = cx.update(|cx| {
         gpui_component::init(cx);
-        naru_desktop::open_main(cx, Data::open(db.to_path_buf()), layout)
-            .expect("open the main window")
+        common::open_main(cx, Data::open(db.to_path_buf()), layout).expect("open the main window")
     });
     Shell { window, main }
 }
@@ -491,7 +492,7 @@ fn a_stored_width_wider_than_the_screen_leaves_the_view_its_room(cx: &mut TestAp
     cx.executor().allow_parking();
     let (window, main) = cx.update(|cx| {
         gpui_component::init(cx);
-        naru_desktop::open_main(cx, Data::open(db.clone()), layout).unwrap()
+        common::open_main(cx, Data::open(db.clone()), layout).unwrap()
     });
     let shell = Shell { window, main };
     shell.on_tab(cx);

@@ -4,6 +4,8 @@
 //! on all branches, a commit's files equal `git show --name-only`, a file's
 //! diff as the commit made it, the message search, one file's log, Load more.
 
+mod common;
+
 use gpui::{
     AppContext as _, Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext,
     WindowHandle,
@@ -536,8 +538,7 @@ fn open(cx: &mut TestAppContext, db: &Path, dir: &Path, screen: &str) -> Shell {
     .unwrap();
     let (window, main) = cx.update(|cx| {
         gpui_component::init(cx);
-        naru_desktop::open_main(cx, Data::open(db.to_path_buf()), layout)
-            .expect("open the main window")
+        common::open_main(cx, Data::open(db.to_path_buf()), layout).expect("open the main window")
     });
     Shell { window, main }
 }

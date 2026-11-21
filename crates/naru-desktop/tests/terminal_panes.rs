@@ -4,6 +4,8 @@
 //! keeping its shells across navigation, closing, restoring its shape from the
 //! layout file, a divider dragged and flipped, and a pane dragged to an edge.
 
+mod common;
+
 use gpui::{
     AppContext as _, Bounds, Entity, Modifiers, MouseButton, Pixels, TestAppContext,
     VisualTestContext, WindowHandle, point, px,
@@ -534,7 +536,7 @@ fn open(cx: &mut TestAppContext, setup: &Setup) -> Shell {
     cx.executor().allow_parking();
     let (window, main) = cx.update(|cx| {
         gpui_component::init(cx);
-        naru_desktop::open_main(cx, Data::open(setup.db.clone()), setup.layout.clone())
+        common::open_main(cx, Data::open(setup.db.clone()), setup.layout.clone())
             .expect("open the main window")
     });
     Shell { window, main }
