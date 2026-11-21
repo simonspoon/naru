@@ -21,6 +21,7 @@ pub mod history;
 pub mod hunks;
 pub mod refs;
 pub mod status;
+pub mod tree;
 
 use crate::panels::tagged;
 use crate::{Main, route};
@@ -35,7 +36,7 @@ use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaSta
 use naru::core::files::safe_path;
 use naru::core::git::{
     WriteOp, apply_write, check_write, commit_info_of, discover_repos, eligible_for_all,
-    pick_entry, view_of,
+    pick_entry, view_of, worktrees_of,
 };
 use naru::core::{GitCommitInfo, GitFile, GitRepo, GitRepoView, Project};
 use status::{DiscardPlan, Section, Target};
@@ -49,6 +50,13 @@ pub const TAB: &str = "git";
 /// (`{"<project id>": "<repo path>"}`), so a relaunch keeps it like the
 /// web's `?repo=`.
 const REPO_KEY: &str = "git-repos";
+
+/// Where each project's picked worktree lives in `Layout::panels`
+/// (`{"<project id>": "<worktree path>"}`), the web's `selectedWorktree` kept
+/// across a relaunch. It is only a request: the tab reads it back through
+/// `status::worktree_dir`, so a path `worktrees_of` does not list for the
+/// picked repo falls back to the repo's own directory.
+const WORKTREE_KEY: &str = "git-worktrees";
 
 /// Where the project's folder stands.
 #[derive(Clone, Debug, PartialEq)]
@@ -116,6 +124,9 @@ struct ProjectGit {
     /// The repo read (a `discover_repos` path), `None` before the first read
     /// or when there are none.
     repo: Option<String>,
+    /// The worktree read, when a pick was honoured (a path `worktrees_of`
+    /// listed for the repo); `None` = the repo's own directory.
+    worktree: Option<String>,
     /// `None` until read.
     state: Option<Repo>,
     /// A write is running: every write control is off.
@@ -136,6 +147,8 @@ struct ProjectGit {
     diff: diff::DiffSlot,
     /// History mode (task 2932).
     history: history::HistorySlot,
+    /// The working-tree list's layout, filter and selection (task 2966).
+    list: tree::ListState,
 }
 
 impl ProjectGit {
@@ -144,6 +157,7 @@ impl ProjectGit {
             root: Root::Loading,
             repos: Vec::new(),
             repo: None,
+            worktree: None,
             state: None,
             busy: false,
             reload_after_commit: false,
@@ -155,6 +169,7 @@ impl ProjectGit {
             scroll: ScrollHandle::new(),
             diff: diff::DiffSlot::default(),
             history: history::HistorySlot::default(),
+            list: tree::ListState::default(),
         }
     }
 
@@ -207,6 +222,12 @@ impl GitView {
         self.projects.get(&project)?.repo.as_deref()
     }
 
+    /// The worktree `project`'s tab reads when a pick was honoured, else
+    /// `None` (the repo's own directory).
+    pub fn worktree(&self, project: i64) -> Option<&str> {
+        self.projects.get(&project)?.worktree.as_deref()
+    }
+
     /// The discard dialog open on `project`'s tab.
     pub fn pending(&self, project: i64) -> Option<&DiscardPlan> {
         Some(&self.projects.get(&project)?.pending.as_ref()?.plan)
@@ -253,6 +274,9 @@ struct Fetched {
     root: Root,
     repos: Vec<GitRepo>,
     repo: Option<String>,
+    worktree: Option<String>,
+    /// The picked worktree was listed but unreadable: forget the pick.
+    drop_pick: bool,
     state: Option<Repo>,
     refs: refs::RefsData,
 }
@@ -272,11 +296,17 @@ fn repo_dir(root: &str, repos: &[GitRepo], rel: Option<&str>) -> Option<String> 
 }
 
 /// Reads the folder's repos and the picked one's working tree.
-fn fetch(project: Result<Project, String>, picked: Option<String>) -> Fetched {
+fn fetch(
+    project: Result<Project, String>,
+    picked: Option<String>,
+    picked_worktree: Option<String>,
+) -> Fetched {
     let none = |root| Fetched {
         root,
         repos: Vec::new(),
         repo: None,
+        worktree: None,
+        drop_pick: false,
         state: None,
         refs: refs::RefsData::default(),
     };
@@ -295,24 +325,50 @@ fn fetch(project: Result<Project, String>, picked: Option<String>) -> Fetched {
     }
     let repos = discover_repos(&path);
     let repo = status::effective_repo(&repos, picked.as_deref());
+    // The picked worktree, only if it is one the repo lists (the web's
+    // allowlist); every view and write of the tab then acts in its directory.
+    let mut worktrees = Vec::new();
+    let mut worktree = None;
+    let mut drop_pick = false;
     let state = match repo_dir(&path, &repos, repo.as_deref()) {
-        Some(dir) => match view_of(&dir) {
-            Some(view) => {
-                let info = commit_info_of(&dir).map(Box::new);
-                Repo::Live { dir, view, info }
+        Some(repo_dir) => {
+            let listed = worktrees_of(&repo_dir).unwrap_or_default();
+            worktree = status::worktree_dir(&listed, picked_worktree.as_deref());
+            let read = |dir: String| {
+                view_of(&dir).map(|view| {
+                    let info = commit_info_of(&dir).map(Box::new);
+                    Repo::Live { dir, view, info }
+                })
+            };
+            // A pick that is listed but cannot be read (its folder or .git
+            // is broken) must not strand the tab: read the repo's own
+            // directory and have the dead pick dropped.
+            let mut state = worktree.clone().and_then(read);
+            if state.is_none() && worktree.is_some() {
+                worktree = None;
+                drop_pick = true;
             }
-            None => Repo::NotARepo(dir),
-        },
+            if state.is_none() {
+                state = read(repo_dir.clone());
+            }
+            let state = state.unwrap_or(Repo::NotARepo(repo_dir));
+            // `is_current` is the worktree at the project's folder whatever the
+            // pick (docs/git-tab.md), so the list is the repo directory's.
+            worktrees = listed;
+            state
+        }
         None => Repo::NotARepo(path.clone()),
     };
     let refs = match &state {
-        Repo::Live { dir, .. } => refs::load(dir),
+        Repo::Live { dir, .. } => refs::load_with(dir, worktrees),
         Repo::NotARepo(_) => refs::RefsData::default(),
     };
     Fetched {
         root: Root::Live(path),
         repos,
         repo,
+        worktree,
+        drop_pick,
         state: Some(state),
         refs,
     }
@@ -383,6 +439,16 @@ impl Main {
             .map(String::from)
     }
 
+    /// The worktree picked for `project`, from the layout.
+    fn picked_worktree(&self, project: i64) -> Option<String> {
+        self.layout
+            .panels
+            .get(WORKTREE_KEY)?
+            .get(project.to_string())?
+            .as_str()
+            .map(String::from)
+    }
+
     /// Points the tab at the open project and reads it again: the project's
     /// `local_path`, then its repos and the picked repo's status off the UI
     /// thread. Nothing off the tab.
@@ -395,6 +461,7 @@ impl Main {
             self.git.focus = Some(cx.focus_handle());
         }
         let picked = self.picked_repo(project);
+        let picked_worktree = self.picked_worktree(project);
         let p = self
             .git
             .projects
@@ -406,7 +473,10 @@ impl Main {
         let executor = cx.background_executor().clone();
         cx.spawn_in(window, async move |this, cx| {
             let read = read.await.map_err(|e| e.to_string());
-            let found = executor.spawn(async move { fetch(read, picked) }).await;
+            let found = executor
+                .spawn(async move { fetch(read, picked, picked_worktree) })
+                .await;
+            let drop_pick = found.drop_pick;
             this.update_in(cx, |this, window, cx| {
                 let Some(p) = this.git.projects.get_mut(&project) else {
                     return;
@@ -428,11 +498,16 @@ impl Main {
                 p.root = found.root;
                 p.repos = found.repos;
                 p.repo = found.repo;
+                p.worktree = found.worktree;
                 p.state = found.state;
                 if p.reload_after_commit {
                     p.reload_after_commit = false;
                     p.busy = false;
                 }
+                if drop_pick {
+                    this.forget_worktree_pick(project);
+                }
+                this.ensure_filter(project, window, cx);
                 this.reconcile_selection(project, cx);
                 this.history_after_read(project, cx);
                 this.sync_commit_box(project, window, cx);
@@ -456,6 +531,64 @@ impl Main {
             .layout
             .panels
             .entry(REPO_KEY.to_string())
+            .or_insert_with(|| serde_json::json!({}));
+        if !map.is_object() {
+            *map = serde_json::json!({});
+        }
+        map[project.to_string()] = serde_json::Value::String(path);
+        // A worktree belongs to its repo: another repo starts on its own.
+        if let Some(m) = self
+            .layout
+            .panels
+            .get_mut(WORKTREE_KEY)
+            .and_then(|v| v.as_object_mut())
+        {
+            m.remove(&project.to_string());
+        }
+        if let Some(p) = self.git.projects.get_mut(&project) {
+            p.alert = None;
+        }
+        self.save();
+        self.load_git(window, cx);
+    }
+
+    /// Drops `project`'s worktree pick from the layout.
+    fn forget_worktree_pick(&mut self, project: i64) {
+        if let Some(m) = self
+            .layout
+            .panels
+            .get_mut(WORKTREE_KEY)
+            .and_then(|v| v.as_object_mut())
+            && m.remove(&project.to_string()).is_some()
+        {
+            self.save();
+        }
+    }
+
+    /// Picks worktree `path` of `project` (kept in the layout) and reads it:
+    /// the header, list, diff, writes, commit box, History and branches all
+    /// act in that directory. A path the repo does not list reads the repo's
+    /// own directory (`fetch`).
+    pub fn pick_worktree(
+        &mut self,
+        project: i64,
+        path: String,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Already the active one (`GitView.tsx`): nothing to reload, and the
+        // alert stays.
+        if let Some(p) = self.git.projects.get(&project)
+            && status::active_worktree_path(&p.refs.data.worktrees, p.worktree.as_deref())
+                .as_deref()
+                == Some(path.as_str())
+        {
+            return;
+        }
+        let map = self
+            .layout
+            .panels
+            .entry(WORKTREE_KEY.to_string())
             .or_insert_with(|| serde_json::json!({}));
         if !map.is_object() {
             *map = serde_json::json!({});
@@ -1167,92 +1300,31 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
                 .ok();
         }))
     };
-    let mut body = div()
-        .id("git-files")
-        .track_scroll(&p.scroll)
+    let commit = commit_box(main, project, p, &sections, cx);
+    let (body, head) = tree::render_list(
+        tree::ListIn {
+            main,
+            project,
+            p,
+            sections: &sections,
+            tree: state.git_tree_mode(),
+            has_conflicts,
+            operation: view.operation.as_deref(),
+            commit,
+        },
+        state,
+        &act,
+        cx,
+    );
+    // The toolbar and selection bar over the scrolling list.
+    let body = div()
         .flex_1()
         .min_h(px(0.))
-        .overflow_y_scroll()
         .flex()
         .flex_col()
         .gap_2()
-        // `.git-wt-scroll`: a `--surface` card with a hairline border.
-        .bg(crate::theme::palette(cx).surface)
-        .border_1()
-        .border_color(crate::theme::palette(cx).hairline)
-        .rounded(crate::theme::tokens::RADIUS_MD);
-    if view.files.is_empty() {
-        body = body.child(
-            tagged(
-                "git-clean".to_string(),
-                "Working tree clean — no changed files.",
-            )
-            .role(Role::Label)
-            .text_color(muted)
-            .child("Working tree clean — no changed files."),
-        );
-    }
-    let mut commit = commit_box(main, project, p, &sections, cx);
-    for (section, entries) in &sections {
-        // The commit box sits under the Staged section, shown or not.
-        if *section == Section::Changes {
-            body = body.children(commit.take());
-        }
-        if entries.is_empty() {
-            continue;
-        }
-        let key = section.key();
-        let paths: Vec<String> = entries.iter().map(|e| e.file.path.clone()).collect();
-        let bulk = status::bulk_action(*section, &paths, has_conflicts).map(|(label, target)| {
-            let op = if *section == Section::Staged {
-                WriteOp::Unstage
-            } else {
-                WriteOp::Stage
-            };
-            // Bulk unstage mid-merge would drop cleanly merged files.
-            let mid = *section == Section::Staged && view.operation.is_some();
-            let on = if mid { None } else { act(op, target) };
-            button(
-                format!("git-bulk-{key}"),
-                label.clone(),
-                &label,
-                false,
-                on,
-                cx,
-            )
-        });
-        let title = format!("{} ({})", section.title(), entries.len());
-        let mut group = div().flex().flex_col().gap_1().child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    tagged(format!("git-section-{key}"), title.clone())
-                        .role(Role::Heading)
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .child(title),
-                )
-                .children(bulk),
-        );
-        if *section == Section::Conflicts {
-            group = group.child(
-                div()
-                    .text_color(muted)
-                    .child("Resolve in the terminal, then stage."),
-            );
-        }
-        for e in entries {
-            let picked = p
-                .diff
-                .sel
-                .as_ref()
-                .is_some_and(|s| s.section == e.section && s.path == e.file.path);
-            let select = diff::on_select(main, project, e.section, &e.file.path);
-            group = group.child(file_row(e, picked, select, &act, cx));
-        }
-        body = body.child(group);
-    }
+        .children(head)
+        .child(body);
 
     let dialog = p
         .pending
@@ -1651,120 +1723,6 @@ fn commit_box(
         );
     }
     Some(col.into_any_element())
-}
-
-/// One changed file in one section: badge, name, status word and its
-/// buttons. Its label is the path and the word, which loki reads.
-fn file_row(
-    e: &status::Entry,
-    picked: bool,
-    select: Handler,
-    act: &dyn Fn(WriteOp, Target) -> Option<Handler>,
-    cx: &App,
-) -> AnyElement {
-    let theme = cx.theme();
-    let key = e.section.key();
-    let path = e.file.path.clone();
-    let word = status::status_word(e);
-    let word = if e.section == Section::Conflicts {
-        format!("conflict · {word}")
-    } else {
-        word
-    };
-    let name = status::file_label(&e.file);
-    let one = || Target::Paths(vec![path.clone()]);
-    let mut buttons: Vec<AnyElement> = Vec::new();
-    let mut add = |verb: &str, glyph: &str, op: WriteOp, danger: bool| {
-        // Delete is a discard of an untracked file: one id for both.
-        let id_verb = match op {
-            WriteOp::Stage => "stage",
-            WriteOp::Unstage => "unstage",
-            WriteOp::Discard => "discard",
-        };
-        let id = format!("git-{id_verb}-{key}-{path}");
-        buttons.push(button(
-            id,
-            format!("{verb} {path}"),
-            glyph,
-            danger,
-            act(op, one()),
-            cx,
-        ));
-    };
-    match e.section {
-        Section::Staged => add("Unstage", "−", WriteOp::Unstage, false),
-        Section::Changes => {
-            add("Stage", "+", WriteOp::Stage, false);
-            add("Discard", "↶", WriteOp::Discard, true);
-        }
-        Section::Untracked => {
-            add("Stage", "+", WriteOp::Stage, false);
-            add("Delete", "✕", WriteOp::Discard, true);
-        }
-        Section::Conflicts => {}
-    }
-    let pal = crate::theme::palette(cx);
-    // `.git-wt-badge.tone-*`.
-    let tone = match status::tone_of(e) {
-        status::BadgeTone::Modified => pal.amber,
-        status::BadgeTone::Added | status::BadgeTone::Untracked => pal.green,
-        status::BadgeTone::Deleted | status::BadgeTone::Conflict => pal.red,
-        status::BadgeTone::Renamed | status::BadgeTone::Copied => pal.cyan,
-        status::BadgeTone::Typechange => pal.violet,
-        status::BadgeTone::Unknown => pal.muted,
-    };
-    let (raised, hover) = (pal.surface_raised, pal.surface_hover);
-    // `.git-wt-badge`: a 1.3rem mono box outlined in its own colour (dashed for
-    // an untracked file); `.git-wt-name` mono in `--text-h`; `.git-wt-word`
-    // .72rem muted.
-    let badge = div()
-        .w(px(20.8))
-        .flex_none()
-        .flex()
-        .justify_center()
-        .rounded(crate::theme::tokens::RADIUS_SM)
-        .border_1()
-        .border_color(tone)
-        .when(e.section == Section::Untracked, |d| d.border_dashed())
-        .font_family(crate::theme::tokens::FONT_MONO)
-        .text_size(px(12.5))
-        .font_weight(gpui::FontWeight::BOLD)
-        .text_color(tone)
-        .child(status::badge_of(e).to_string());
-    tagged(format!("git-file-{key}-{path}"), format!("{name} {word}"))
-        .role(Role::Row)
-        .flex()
-        .items_center()
-        .gap(px(7.))
-        .px(px(8.))
-        .py(px(3.5))
-        .text_size(crate::theme::tokens::TEXT_SM)
-        .when(picked, move |d| d.bg(raised))
-        .hover(move |s| s.bg(hover))
-        .cursor_pointer()
-        .on_click(move |_, window, cx| select(window, cx))
-        .child(badge)
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.))
-                .truncate()
-                .font_family(crate::theme::tokens::FONT_MONO)
-                .text_color(pal.text_h)
-                .child(name),
-        )
-        .when(e.file.submodule, |d| {
-            d.child(div().text_color(theme.muted_foreground).child("submodule"))
-        })
-        .child(
-            div()
-                .flex_none()
-                .text_size(px(11.5))
-                .text_color(theme.muted_foreground)
-                .child(word),
-        )
-        .child(div().flex_none().flex().gap_1().children(buttons))
-        .into_any_element()
 }
 
 /// The repo chips, when the folder holds more than one repo.

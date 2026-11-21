@@ -91,8 +91,16 @@ fn open(cx: &mut TestAppContext, tmp: &Path, folder: &Path) -> Shell {
         .create_project("Alpha", None, None, Some(folder.to_str().unwrap()), None)
         .unwrap();
     let layout = tmp.join("layout.json");
+    // Tall enough for the Changes rows under the toolbar and the commit box
+    // (tasks 2942, 2966): a click outside the window misses.
     Layout {
         screen: "projects/1/git".into(),
+        window: Some(naru_desktop::layout::Rect {
+            x: 0.,
+            y: 0.,
+            w: 1000.,
+            h: 900.,
+        }),
         ..Layout::default()
     }
     .save(&layout)

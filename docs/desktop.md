@@ -27,6 +27,7 @@ scripts/desktop-files-find-live.sh   # loki check: Cmd-F ZEBRA reads 1 of 3, Rep
 scripts/desktop-files-search-live.sh # loki check: Cmd-P zeb lists zebra.txt first, Cmd-Shift-F OKAPI-<pid> lists exactly the 2 fixture hits and a click opens the file at its line (see Files below)
 scripts/desktop-files-ops-live.sh    # loki check: new a.txt, rename to b.txt, drag into sub/, delete; disk and tree rows agree within 2 s after each (see Files below)
 scripts/desktop-git-status-live.sh   # loki check: 1 modified + 1 untracked make 2 git-file rows in Changes / Untracked; Stage shows in git status within 2 s; a confirmed Delete leaves the working tree clean (see Git below)
+scripts/desktop-git-worktree-live.sh # loki check: pick a linked worktree in Refs, stage there (main untouched), Tree layout, cmd-click multi-select + Stage selected, files filter (see Git below)
 scripts/desktop-git-refs-live.sh     # loki check: create a branch through the form, switch to it, stash a change and pop it back, switch to main and delete the branch; git agrees after each (see Git below)
 scripts/desktop-files-watch-live.sh  # loki check: touch new.txt shows its row in 2 s, an outside overwrite reloads a clean file in 2 s, unsaved edits raise the changed-on-disk bar (see Files below)
 scripts/desktop-terminal-live.sh     # loki check: the Terminal tab echoes a marker into terminal-grid in 2 s, pwd is the local_path, tput cols follows a window resize, exit shows the closed banner and reconnect restarts (see Terminal below)
@@ -2022,8 +2023,52 @@ the picked file (task 2929, `git_view/diff.rs`), and the commit box (task
   for more than one repo; the default is `.` when it is a repo, else the
   first; a stale pick falls back. The pick is kept per project in
   `Layout::panels["git-repos"]` (`{"<project id>": "<path>"}`), where the web
-  uses `?repo=`. The worktree selector is not ported: the tab acts in the
-  repo's own checkout.
+  uses `?repo=`.
+- **Worktree selector** (task 2966; `gitPanel.ts`'s `orderWorktrees`,
+  `worktreeSelectable`, `worktreeLabel`, `activeWorktreePath`,
+  `disabledReason`, `GitView`'s `selectedWorktree`): the Refs panel's
+  Worktrees rows are the selector. Picking `git-worktree-row-<path>` (labelled
+  `(selected)` for the active one, `(unavailable)` and with the web's reason
+  for a bare or prunable one) re-points the header, file list, diff, every
+  write (stage / unstage / discard / hunks / commit / branch / stash), the
+  commit box, History and the branches list at that worktree's directory: the
+  tab's one directory (`ProjectGit::view`) is the picked worktree's. The
+  server's allowlist rule is kept: the pick is read through
+  `status::worktree_dir`, which accepts a path only when it is byte-equal to
+  one of `worktrees_of`'s paths for the picked repo (and selectable); any
+  other (stale, forged, another repo's) reads the repo's own directory. The
+  pick is kept per project in `Layout::panels["git-worktrees"]`
+  (`{"<project id>": "<path>"}`, like `git-repos`) and dropped when another
+  repo is picked; `GitView::worktree(project)` is the pick in effect. A
+  worktree's own changed / ahead / behind numbers stay unported.
+- **Working-tree list** (task 2966; `gitWorktree.ts` ported to
+  `git_view/tree.rs`, `GitWorkingTree.tsx`): above the list a toolbar with the
+  files filter `git-files-filter` (case-insensitive substring of the path or
+  rename source, `filterEntries`) and the Flat | Tree segment
+  `git-wt-mode-flat` / `git-wt-mode-tree` (`(selected)`; flat by default,
+  kept in `Layout::panels["git-tree-mode"]`). A section's heading
+  `git-section-<key>` toggles it open or closed (`(collapsed)` in its label;
+  kept in `Layout::panels["git-wt-sections"]`, default open). Tree groups a
+  section by folder (folders first, single-child chains compacted `a/b/c`,
+  an untracked folder entry a leaf): folder rows `git-dir-<key>-<id>` toggle
+  (`(expanded)` / `(collapsed)`; not remembered) and carry the section's
+  buttons `git-dir-<verb>-<key>-<id>` acting on the folder's entries,
+  labelled `Stage folder <id> (N files)`. A section renders at most 500 file
+  rows, then `git-showall-<key>` (`Show all N`). With a filter the bulk
+  buttons read `Stage shown` / `Unstage shown` and send exactly the shown
+  paths (`bulk_action_filtered`); nothing matching reads `git-files-empty`,
+  `No changed files match.`. Multi-select (`clickSelect`): a click picks one,
+  cmd / ctrl toggles, shift ranges from the anchor over the section's
+  visible order, never across sections; `reconcile_selection` (a read) and
+  `prune_to_visible` (filter, folder collapse, layout switch, the cap) keep
+  it to existing, shown rows. With 2+ selected the selection bar `git-selbar`
+  (`N selected`, `git-selcount`) offers the section's buttons
+  `git-sel-stage` / `-unstage` / `-discard` / `-delete` on all of them and
+  `git-sel-clear`; a selected row's own buttons act on the whole selection
+  too (its label names it, `(selected)`); the diff shows the primary (the
+  last clicked). A discard still goes through the confirm dialog with every
+  path. The filter text, folder collapse, "Show all" and the selection are
+  not remembered, as the web's.
 - **Header**: `git-header` (branch, `↑ahead ↓behind` when non-zero, the
   directory) with `git-branch`; `git-banner` when a merge / rebase /
   cherry-pick / revert / bisect is in progress (the web's words).
@@ -2180,8 +2225,8 @@ the picked file (task 2929, `git_view/diff.rs`), and the commit box (task
   Stashes (`git-refs-stashes`) and Worktrees (`git-refs-worktrees`). It is
   read in the same off-thread read as the tab (`fetch`:
   `core::git::branches_of`, `stashes_of`, `worktrees_of` on the picked
-  repo's directory) and again after every write. The worktree selector is not
-  ported, so every write acts on that directory, and the web's `RefCtx`
+  repo's directory) and again after every write. Every write acts in the
+  directory the tab reads (the picked worktree's, else the repo's), and the web's `RefCtx`
   (`ref_ctx_of`: branch, detached, main checkout, linked count, operation,
   dirty) is built from its row in `worktrees_of`. The rules are ported word
   for word and are pure `pub` functions (reasons, `ref_label`, target lines,
@@ -2219,9 +2264,9 @@ the picked file (task 2929, `git_view/diff.rs`), and the commit box (task
     Writes share the tab's `busy` flag with stage / unstage / discard, one
     at a time; every control that cannot act is drawn off with the web's
     reason (its label ends `: <reason> (unavailable)`).
-  - **Worktrees** are read-only: `git-worktree-row-<path>` (branch or short
-    head, main / current / detached / locked / prunable / bare marks, the
-    path).
+  - **Worktrees** are the selector (task 2966): `git-worktree-row-<path>`
+    (branch or short head, main / current / detached / locked / prunable /
+    bare marks, the path; a click picks it).
 - A failed form write closes the form and shows in `git-alert`; the web
   keeps the form open with the failure inline.
 
@@ -2317,16 +2362,24 @@ the diff's tints.
 
 ### Not ported
 
-- **Worktrees**: the worktree selector (the tab acts in the repo's own
-  checkout) and worktree actions; the Refs panel lists worktrees read-only,
-  without the per-worktree changed / ahead / behind numbers and relative
-  times (a `worktree_details_of` per worktree is a `git status` each, too
-  slow for the tab's one read).
-- **Working tree list**: the files' filter box, collapsible sections, Flat /
-  Tree layout, multi-select and the 500-row cap.
+- **Worktrees**: the per-worktree changed / ahead / behind numbers and
+  relative times (a `worktree_details_of` per worktree is a `git status`
+  each, too slow for the tab's one read).
 - **Diff**: previous / next change, the diff's own syntax colour and
   word-level marks beyond what `Diff` draws.
 - **History**: relative times (the day is shown), go to commit by sha, the
+`tests/git_worktree.rs` ports `gitWorktree.test.ts` (tree, row cap,
+selection, prune / reconcile, bulk) and the worktree cases of
+`gitPanel.test.ts`, checks the byte-equal allowlist, then headless over a temp
+repo with a real `git worktree add`: a picked linked worktree is the directory
+the tab reads and stages in (the main checkout untouched), an unlisted path
+reads the repo's own directory, and Tree, folder and section collapse, cmd-click
+multi-select with the selection bar's Stage, and the filter drive git.
+`scripts/desktop-git-worktree-live.sh` does the same through the running dev
+app (the loki click has no modifier, so cmd-click holds Command through System
+Events), printing `ok:` lines and `desktop-git-worktree-live: PASS`;
+`NARU_LIVE_SHOT=<png>` saves a screenshot of the multi-selection.
+
   commit file filter, hunting unloaded parents, Create branch here / Copy,
   branching from a History commit, a branch scope for History (from the side
   panel), opening a new commit's sha in History, keyboard keys.

@@ -8,8 +8,9 @@
 //! `stash_entry_op`), run off the UI thread on the directory the tab already
 //! reads. They share the tab's `busy` flag with the status writes.
 //!
-//! The desktop tab has no worktree selector, so a write acts on the picked
-//! repo's own directory; its row in `worktrees_of` gives the web's `RefCtx`.
+//! A write acts in the directory the tab reads: the picked worktree's (task
+//! 2966, the Worktrees rows are the selector) else the picked repo's own;
+//! its row in `worktrees_of` gives the web's `RefCtx`.
 //!
 //! Ids: the panel `git-refs`; headings `git-refs-branches`, `git-refs-stashes`,
 //! `git-refs-worktrees`; `git-branch-new`; per branch `git-branch-row-<name>`,
@@ -17,7 +18,9 @@
 //! `git-branch-delete-<name>`, and for a remote one
 //! `git-branch-from-remote-<name>`; `git-stash-push`; per stash
 //! `git-stash-row-<index>`, `git-stash-apply-<index>`, `git-stash-pop-<index>`,
-//! `git-stash-drop-<index>`; `git-worktree-row-<path>`; the form `git-form`
+//! `git-stash-drop-<index>`; `git-worktree-row-<path>` (a button: pick that worktree, labelled
+//! `(selected)` for the active one and `(unavailable)` when bare or
+//! prunable); the form `git-form`
 //! with `git-form-input`, `git-form-switch`, `git-form-untracked`,
 //! `git-form-problem`, `git-form-cancel`, `git-form-submit`; the confirm
 //! `git-ref-confirm` with `git-ref-confirm-cancel` / `git-ref-confirm-confirm`;
@@ -711,10 +714,16 @@ pub struct RefsData {
 
 /// The branches, stashes and worktrees of `dir` (empty where git says no).
 pub fn load(dir: &str) -> RefsData {
+    load_with(dir, worktrees_of(dir).unwrap_or_default())
+}
+
+/// [`load`] with the worktree list already read (the tab reads it first to
+/// resolve the pick).
+pub fn load_with(dir: &str, worktrees: Vec<GitWorktree>) -> RefsData {
     RefsData {
         branches: branches_of(dir).unwrap_or_default(),
         stashes: stashes_of(dir).unwrap_or_default(),
-        worktrees: worktrees_of(dir).unwrap_or_default(),
+        worktrees,
     }
 }
 
@@ -1730,9 +1739,10 @@ pub(super) fn render(
         );
     }
 
-    // Worktrees: read-only.
-    let mut ordered: Vec<&GitWorktree> = data.worktrees.iter().filter(|w| w.is_main).collect();
-    ordered.extend(data.worktrees.iter().filter(|w| !w.is_main));
+    // Worktrees: the selector (`worktreeRow`). The per-worktree changed /
+    // ahead / behind details are not ported.
+    let ordered = super::status::order_worktrees(&data.worktrees);
+    let active = super::status::active_worktree_path(&data.worktrees, p.worktree.as_deref());
     panel = panel.child(heading(
         "git-refs-worktrees",
         format!("Worktrees ({})", ordered.len()),
@@ -1740,10 +1750,9 @@ pub(super) fn render(
         cx,
     ));
     for w in ordered {
-        let name = w
-            .branch
-            .clone()
-            .unwrap_or_else(|| w.head.chars().take(8).collect());
+        let name = super::status::worktree_label(w);
+        let reason = super::status::worktree_disabled_reason(w);
+        let selected = active.as_deref() == Some(w.path.as_str());
         let mut marks: Vec<&str> = Vec::new();
         if w.is_main {
             marks.push("main");
@@ -1763,12 +1772,33 @@ pub(super) fn render(
         if w.bare {
             marks.push("bare");
         }
-        let label = format!("{name} {} {}", marks.join(" "), w.path);
+        let mut label = format!("{name} {} {}", marks.join(" "), w.path);
+        if selected {
+            label.push_str(" (selected)");
+        }
+        if reason.is_some() {
+            label.push_str(" (unavailable)");
+        }
+        let pick = reason.is_none().then(|| {
+            let (main, path) = (main.clone(), w.path.clone());
+            move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+                let path = path.clone();
+                main.update(cx, |m, cx| m.pick_worktree(project, path, window, cx))
+                    .ok();
+            }
+        });
+        let pal = crate::theme::palette(cx);
+        let hover = pal.surface_hover;
         panel = panel.child(
             tagged(format!("git-worktree-row-{}", w.path), label)
                 .role(Role::Row)
                 .flex()
                 .flex_col()
+                .when(selected, |d| d.bg(pal.surface_raised))
+                .when(pick.is_none(), |d| d.opacity(0.6))
+                .when_some(pick, |d, f| {
+                    d.cursor_pointer().hover(move |s| s.bg(hover)).on_click(f)
+                })
                 .child(
                     div()
                         .flex()
@@ -1782,7 +1812,8 @@ pub(super) fn render(
                         )
                         .children(marks.iter().map(|m| badge(m, cx))),
                 )
-                .child(div().truncate().text_color(muted).child(w.path.clone())),
+                .child(div().truncate().text_color(muted).child(w.path.clone()))
+                .children(reason.map(|r| div().text_color(muted).child(r))),
         );
     }
 

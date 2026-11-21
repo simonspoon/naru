@@ -4,7 +4,7 @@
 //! bulk target (`bulkAction`) and the discard dialog's text (`discardPlan`
 //! in `gitActions.ts`). No GPUI; covered by `tests/git.rs`.
 
-use naru::core::{GitFile, GitRepo};
+use naru::core::{GitFile, GitRepo, GitWorktree};
 
 /// The folder's own repo, as `discover_repos` names it.
 pub const ROOT_REPO: &str = ".";
@@ -220,6 +220,63 @@ pub fn repo_label(r: &GitRepo) -> String {
     }
 }
 
+// ---- the worktree selector (gitPanel.ts) ----
+
+/// The main checkout first, the rest in git's order (`orderWorktrees`).
+pub fn order_worktrees(ws: &[GitWorktree]) -> Vec<&GitWorktree> {
+    let mut out: Vec<&GitWorktree> = ws.iter().filter(|w| w.is_main).collect();
+    out.extend(ws.iter().filter(|w| !w.is_main));
+    out
+}
+
+/// A bare or prunable worktree has nothing to look at.
+pub fn worktree_selectable(w: &GitWorktree) -> bool {
+    !w.bare && !w.prunable
+}
+
+/// Branch name, or the first 8 chars of HEAD when detached.
+pub fn worktree_label(w: &GitWorktree) -> String {
+    w.branch
+        .clone()
+        .unwrap_or_else(|| w.head.chars().take(8).collect())
+}
+
+/// Path of the highlighted worktree: the picked one, else `is_current`.
+pub fn active_worktree_path(ws: &[GitWorktree], picked: Option<&str>) -> Option<String> {
+    match picked {
+        Some(p) => Some(p.to_string()),
+        None => ws.iter().find(|w| w.is_current).map(|w| w.path.clone()),
+    }
+}
+
+/// Why a row is disabled, or `None` when it can be picked.
+pub fn worktree_disabled_reason(w: &GitWorktree) -> Option<String> {
+    if w.bare {
+        return Some("Bare repository: it has no working tree to show".into());
+    }
+    if w.prunable {
+        return Some(format!(
+            "Prunable: its folder is gone{}",
+            match w.prunable_reason.as_deref() {
+                Some(r) if !r.is_empty() => format!(" ({r})"),
+                _ => String::new(),
+            }
+        ));
+    }
+    None
+}
+
+/// The directory a worktree pick reads: `picked` only when it is byte-equal
+/// to one of `ws`' own paths (the server's allowlist, `resolve_git_dir`) and
+/// selectable; anything else (a stale or forged path) is `None`, so the tab
+/// reads the repo's own directory.
+pub fn worktree_dir(ws: &[GitWorktree], picked: Option<&str>) -> Option<String> {
+    let p = picked?;
+    ws.iter()
+        .find(|w| w.path == p && worktree_selectable(w))
+        .map(|w| w.path.clone())
+}
+
 // ---- writes (gitWorktree.ts bulkAction, gitActions.ts discardPlan) ----
 
 pub fn plural(n: usize, word: &str) -> String {
@@ -243,18 +300,30 @@ pub fn bulk_action(
     paths: &[String],
     has_conflicts: bool,
 ) -> Option<(String, Target)> {
-    let label = match section {
-        Section::Staged => "Unstage all",
-        Section::Changes | Section::Untracked => "Stage all",
+    bulk_action_filtered(section, paths, false, has_conflicts)
+}
+
+/// `bulkAction` with the files filter: while one is active the button says
+/// "shown" and sends exactly the shown paths.
+pub fn bulk_action_filtered(
+    section: Section,
+    paths: &[String],
+    filter_active: bool,
+    has_conflicts: bool,
+) -> Option<(String, Target)> {
+    let verb = match section {
+        Section::Staged => "Unstage",
+        Section::Changes | Section::Untracked => "Stage",
         Section::Conflicts => return None,
     };
+    let label = format!("{verb} {}", if filter_active { "shown" } else { "all" });
     let whole = matches!(section, Section::Staged | Section::Changes);
-    let target = if whole && !has_conflicts {
+    let target = if whole && !has_conflicts && !filter_active {
         Target::All
     } else {
         Target::Paths(paths.to_vec())
     };
-    Some((label.into(), target))
+    Some((label, target))
 }
 
 /// What a discard is about to do to one entry.

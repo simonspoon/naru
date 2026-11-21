@@ -11,9 +11,9 @@
 //! the selection changes and whenever the tab reads again; an answer for an
 //! earlier read is dropped.
 
+use super::ProjectGit;
 use super::hunks::{self, HunkModel};
 use super::status::{Entry, Section};
-use super::{Handler, ProjectGit};
 use crate::Main;
 use crate::panels::tagged;
 use gpui::{
@@ -364,29 +364,32 @@ impl Main {
         )
     }
 
-    /// Picks the row `section` / `path` and reads its diff.
-    pub(super) fn select_file(
+    /// Sets the list's selection (task 2966) and, when its primary row is
+    /// another one, reads that row's diff. The diff shows the primary.
+    pub(super) fn set_list_sel(
         &mut self,
         project: i64,
-        section: Section,
-        path: String,
+        sel: Option<super::tree::Sel>,
         cx: &mut Context<Self>,
     ) {
         let Some(p) = self.git.projects.get_mut(&project) else {
             return;
         };
-        let sel = Selection { section, path };
-        if p.diff.sel.as_ref() == Some(&sel) {
+        let primary = super::tree::primary_of(sel.as_ref());
+        p.list.sel = sel;
+        if primary == p.diff.sel {
+            cx.notify();
             return;
         }
-        p.diff.sel = Some(sel);
+        p.diff.sel = primary;
         p.diff.shown = None;
         self.load_diff(project, cx);
     }
 
-    /// After a read of the tree: follows or drops the selection, then reads
-    /// its diff again.
+    /// After a read of the tree: follows or drops the selection (and prunes a
+    /// multi-selection to the rows shown), then reads its diff again.
     pub(super) fn reconcile_selection(&mut self, project: i64, cx: &mut Context<Self>) {
+        let tree = self.git_tree_mode();
         let Some(p) = self.git.projects.get_mut(&project) else {
             return;
         };
@@ -394,15 +397,16 @@ impl Main {
         let Some((_, view)) = p.view() else {
             return;
         };
-        let next = p
-            .diff
-            .sel
-            .as_ref()
-            .and_then(|sel| reconcile(sel, &super::status::split_sections(&view.files)));
-        if next != p.diff.sel {
+        let sections = super::status::split_sections(&view.files);
+        let next = super::tree::reconcile_selection(p.list.sel.as_ref(), &sections);
+        let next =
+            super::tree::pruned(next.as_ref(), &super::tree::shown(&p.list, tree, &sections));
+        let primary = super::tree::primary_of(next.as_ref());
+        if primary != p.diff.sel {
             p.diff.shown = None;
         }
-        p.diff.sel = next;
+        p.diff.sel = primary;
+        p.list.sel = next;
         self.load_diff(project, cx);
     }
 
@@ -644,19 +648,4 @@ pub(super) fn mode_chips(main: &WeakEntity<Main>, mode: Mode, cx: &App) -> AnyEl
         .gap_1()
         .children(chips)
         .into_any_element()
-}
-
-/// The handler a file row's click runs.
-pub(super) fn on_select(
-    main: &WeakEntity<Main>,
-    project: i64,
-    section: Section,
-    path: &str,
-) -> Handler {
-    let (main, path) = (main.clone(), path.to_string());
-    Box::new(move |_, cx| {
-        let path = path.clone();
-        main.update(cx, |m, cx| m.select_file(project, section, path, cx))
-            .ok();
-    })
 }
