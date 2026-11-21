@@ -15,11 +15,12 @@
 //! `audio::check`, the two calls `/api/config/audio/test` makes: a probe of a
 //! URL, no serve state.
 //!
-//! **Not ported**: the voice test (sample playback), adding, exporting,
-//! importing and cloning a voice, the voice design panel, the engine status
-//! line, and the vocabulary note about which model uses it. A model is picked by
-//! clicking one of the daemon's (or typing a name); choosing another refetches
-//! that model's voices, as the web does.
+//! The voice test, adding / exporting / importing a cloned voice and the voice
+//! design panel are `voice_tools.rs` (task 2963), drawn under the Speech boxes.
+//!
+//! **Not ported**: the engine status line, and the vocabulary note about which
+//! model uses it. A model is picked by clicking one of the daemon's (or typing
+//! a name); choosing another refetches that model's voices, as the web does.
 
 use super::form::{self, FieldView, Spec, View, Which, trimmed};
 use super::{Prefs, button, error_label, label};
@@ -282,8 +283,9 @@ fn write_speech(updates: &form::Updates) -> Result<(), SaveError> {
     config::save_speech(updates)
 }
 
-/// A different model has different voices: ask for that model's list and keep
-/// the drafted voice only if the new list has it.
+/// A different model has different voices: ask for that model's list (and
+/// capabilities and cloned voices, `voice_tools.rs`) and keep the drafted voice
+/// only if the new list has it.
 fn speech_changed(main: &mut Main, key: &str, window: &mut Window, cx: &mut Context<Main>) {
     if key != config::MODEL {
         return;
@@ -295,38 +297,7 @@ fn speech_changed(main: &mut Main, key: &str, window: &mut Window, cx: &mut Cont
     if model_error(&asked).is_some() {
         return;
     }
-    main.prefs.voices_seq += 1;
-    let seq = main.prefs.voices_seq;
-    let task = {
-        let asked = asked.clone();
-        cx.background_spawn(async move {
-            crate::guard::check_config()?;
-            config::speech(Some(&asked)).map(|s| s.voices)
-        })
-    };
-    cx.spawn_in(window, async move |this, cx| {
-        let voices = task.await;
-        this.update_in(cx, |this, window, cx| {
-            if this.prefs.voices_seq != seq {
-                return;
-            }
-            // No list is "Naru could not ask": the box stays as typed.
-            let voices = voices.unwrap_or_default();
-            let form = &mut this.prefs.forms[Which::Speech as usize];
-            form.set_choices(config::VOICE, voices.clone());
-            if !voices.is_empty()
-                && let Some(typed) = form.text(config::VOICE, cx)
-            {
-                let kept = voice_for_model(&typed, &voices);
-                if kept != typed {
-                    this.form_choose(Which::Speech, config::VOICE, kept, window, cx);
-                }
-            }
-            cx.notify();
-        })
-        .ok();
-    })
-    .detach();
+    main.speech_refresh(Some(asked), true, window, cx);
 }
 
 pub static SPEECH: Spec = Spec {
@@ -677,6 +648,7 @@ impl Main {
         for which in Which::ALL {
             self.load_form(which, window, cx);
         }
+        self.load_tools(window, cx);
         self.load_wake(window, cx);
         self.load_people(window, cx);
     }
@@ -689,7 +661,13 @@ pub fn render(main: &WeakEntity<Main>, prefs: &Prefs, cx: &App) -> AnyElement {
         .flex_col()
         .gap_4()
         .child(form::render(main, Which::Live, prefs, None, cx))
-        .child(form::render(main, Which::Speech, prefs, None, cx))
+        .child(form::render(
+            main,
+            Which::Speech,
+            prefs,
+            Some(super::voice_tools::render(main, prefs, cx)),
+            cx,
+        ))
         .child(form::render(
             main,
             Which::Audio,

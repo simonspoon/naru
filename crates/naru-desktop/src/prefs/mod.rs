@@ -32,6 +32,8 @@ pub mod people;
 pub mod pricing;
 pub mod system;
 pub mod voice;
+pub mod voice_audio;
+pub mod voice_tools;
 pub mod wake;
 
 use crate::board::describe;
@@ -80,6 +82,8 @@ pub struct Prefs {
     /// Bumped by each voices-for-a-drafted-model read, so an older answer is dropped.
     pub(crate) voices_seq: u64,
     pub(crate) audio_test: voice::AudioTest,
+    /// The Speech section's voice test, cloning, export, import and design (task 2963).
+    pub(crate) tools: voice_tools::Tools,
     pub(crate) wake: wake::Wake,
     pub(crate) people: people::People,
     pub(crate) memory: memory::Memory,
@@ -102,6 +106,7 @@ impl Default for Prefs {
             ],
             voices_seq: 0,
             audio_test: Default::default(),
+            tools: Default::default(),
             wake: Default::default(),
             people: Default::default(),
             memory: Default::default(),

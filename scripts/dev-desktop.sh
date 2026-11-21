@@ -33,7 +33,7 @@ export NARU_CONFIG_FILE="$dev/config.json"
 export NARU_KB_DIR="$dev/kb"
 export NARU_HOOKS_FILE="$dev/hooks.json"
 export NARU_ATTACHMENTS_DIR="$dev/attachments"
-export NARU_AUDIO_URL="http://127.0.0.1:7871"
+export NARU_AUDIO_URL="${NARU_AUDIO_URL:-http://127.0.0.1:7871}"
 export NARU_SERVE_URL="http://127.0.0.1:$port"
 
 cd "$root"
