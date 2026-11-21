@@ -31,6 +31,8 @@ pub mod inbox;
 pub mod kb;
 pub mod layout;
 pub mod library;
+pub mod library_bundle;
+pub mod library_hooks;
 pub mod live;
 pub mod nav_order;
 pub mod orbit_layout;

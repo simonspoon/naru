@@ -4,7 +4,10 @@
 //! history restore / sync scan and apply, each checked in the db or on disk,
 //! and the Scripts tab: create, edit and delete with declared arguments, the
 //! generated run form, and a run against a loopback stub that plays `naru
-//! serve` (it starts the run, streams its output and takes the stop). Elements
+//! serve` (it starts the run, streams its output and takes the stop); task
+//! 2964: hook registration (switch, panel, a built-in's fork), adopting an
+//! orphan hook, and bundle export / import through the save and open panels.
+//! Elements
 //! are found by the ids the live check reads from the accessibility tree.
 //!
 //! Alone in its binary: `HOME` (the sync's user scope), `NARU_HOME` and
@@ -1003,4 +1006,265 @@ fn a_draft_survives_a_tab_switch(cx: &mut TestAppContext) {
         s.has(cx, "library-form")
     });
     assert!(shell.main.read_with(cx, |m, _| m.library().form_open()));
+}
+
+// --- hooks and bundles (task 2964) -------------------------------------------
+
+fn hook(store: &mut Store, name: &str, body: &str) -> i64 {
+    store
+        .create_library_item(
+            LibraryKind::Hook,
+            LibraryScope::User,
+            None,
+            name,
+            body,
+            None,
+            false,
+        )
+        .unwrap()
+        .id
+        .unwrap()
+}
+
+/// The `(event, matcher)` pairs `$HOME/.claude/settings.json` registers.
+fn registered(home: &Path) -> Vec<(String, String)> {
+    let Ok(raw) = std::fs::read_to_string(home.join(".claude/settings.json")) else {
+        return Vec::new();
+    };
+    let v: Value = serde_json::from_str(&raw).unwrap();
+    let mut out = Vec::new();
+    for (event, groups) in v["hooks"].as_object().into_iter().flatten() {
+        for g in groups.as_array().into_iter().flatten() {
+            if !g["hooks"].as_array().is_none_or(Vec::is_empty) {
+                out.push((
+                    event.clone(),
+                    g["matcher"].as_str().unwrap_or("").to_string(),
+                ));
+            }
+        }
+    }
+    out
+}
+
+fn badge(shell: &Shell, cx: &mut TestAppContext, key: &str) -> Option<String> {
+    shell.main.read_with(cx, |m, _| {
+        m.library()
+            .hooks()
+            .status(key)
+            .map(naru_desktop::library_hooks::hook_badge_label)
+    })
+}
+
+#[gpui::test]
+fn a_hook_registers_by_its_switch_and_its_panel_and_a_built_in_forks(cx: &mut TestAppContext) {
+    let (_turn, env) = setup();
+    let tmp = tempfile::tempdir().unwrap();
+    let (db, mut store) = store_at(tmp.path());
+    let id = hook(
+        &mut store,
+        "guard.sh",
+        "#!/bin/sh\n# naru-hook: Stop\necho guard\n",
+    );
+    let home = PathBuf::from(std::env::var("HOME").unwrap());
+    let shell = open(cx, env, &db, tmp.path(), "library");
+    shell.on_items(cx);
+    let key = format!("id:{id}");
+    let row = format!("library-item-{id}");
+    shell.wait(cx, "the hook's badge", |s, cx| {
+        badge(s, cx, &key).as_deref() == Some("not registered")
+            && s.has(cx, &format!("{row}-hook-badge"))
+    });
+
+    // The switch registers what the header declares, and takes it off again.
+    shell.click(cx, &format!("{row}-hook-switch"));
+    shell.wait(cx, "the switch on", |s, cx| {
+        badge(s, cx, &key).as_deref() == Some("registered: Stop")
+    });
+    assert_eq!(registered(&home), [("Stop".to_string(), "*".to_string())]);
+    shell.click(cx, &format!("{row}-hook-switch"));
+    shell.wait(cx, "the switch off", |s, cx| {
+        badge(s, cx, &key).as_deref() == Some("not registered")
+    });
+    assert!(registered(&home).is_empty());
+
+    // The panel: an event must be chosen; enable with a matcher, then disable.
+    shell.click(cx, &format!("{row}-hooks"));
+    shell.wait(cx, "the panel", |s, cx| s.has(cx, "library-hooks-panel"));
+    assert!(shell.has(cx, "library-hook-none"));
+    shell.click(cx, "library-hook-enable");
+    assert!(
+        registered(&home).is_empty(),
+        "no event chosen: nothing written"
+    );
+    shell.click(cx, "library-hook-event-PreToolUse");
+    shell.type_over(cx, "library-hook-matcher", "Bash");
+    shell.click(cx, "library-hook-enable");
+    shell.wait(cx, "the registration", |s, cx| {
+        s.has(cx, "library-hook-reg-0")
+    });
+    assert_eq!(
+        registered(&home),
+        [("PreToolUse".to_string(), "Bash".to_string())]
+    );
+    assert_eq!(
+        badge(&shell, cx, &key).as_deref(),
+        Some("registered: PreToolUse (Bash)")
+    );
+    shell.click(cx, "library-hook-reg-0-disable");
+    shell.wait(cx, "the registration removed", |s, cx| {
+        s.has(cx, "library-hook-none")
+    });
+    assert!(registered(&home).is_empty());
+    shell.click(cx, &format!("{row}-hooks"));
+    shell.wait(cx, "the panel closed", |s, cx| {
+        !s.has(cx, "library-hooks-panel")
+    });
+
+    // `hooks` on an unshadowed built-in forks it and opens on the fork.
+    shell.click(cx, "library-item-builtin-stop-notify-hooks");
+    shell.wait(cx, "the fork's panel", |s, cx| {
+        s.has(cx, "library-hooks-panel")
+            && s.main.read_with(cx, |m, _| {
+                m.library()
+                    .hooks()
+                    .panel_key()
+                    .is_some_and(|k| k.starts_with("id:"))
+            })
+    });
+    let fork = store
+        .list_library_items(None)
+        .unwrap()
+        .into_iter()
+        .find(|i| i.builtin_id.as_deref() == Some("stop-notify"))
+        .expect("the built-in was forked");
+    assert_eq!(fork.kind, LibraryKind::Hook);
+}
+
+#[gpui::test]
+fn a_hook_outside_claude_hooks_is_adopted(cx: &mut TestAppContext) {
+    let (_turn, env) = setup();
+    let tmp = tempfile::tempdir().unwrap();
+    let (db, store) = store_at(tmp.path());
+    drop(store);
+    let home = PathBuf::from(std::env::var("HOME").unwrap());
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    std::fs::create_dir_all(home.join("bin")).unwrap();
+    std::fs::write(home.join("bin/warm.sh"), "#!/bin/sh\necho warm\n").unwrap();
+    std::fs::write(
+        home.join(".claude/settings.json"),
+        r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"bash ~/bin/warm.sh --fast"}]}]}}"#,
+    )
+    .unwrap();
+    let shell = open(cx, env, &db, tmp.path(), "library");
+    shell.on_items(cx);
+    shell.wait(cx, "the orphan", |s, cx| {
+        s.has(cx, "library-orphan-0-adopt")
+    });
+    assert!(shell.has(cx, "library-orphan-0-reg-0"));
+    shell.click(cx, "library-orphan-0-adopt");
+    shell.wait(cx, "the orphan adopted", |s, cx| {
+        !s.has(cx, "library-orphans")
+            && s.main.read_with(cx, |m, _| {
+                m.library().items().iter().any(|i| i.name == "warm.sh")
+            })
+    });
+    assert!(home.join(".claude/hooks/warm.sh").exists());
+    assert!(!home.join("bin/warm.sh").exists());
+    let settings = std::fs::read_to_string(home.join(".claude/settings.json")).unwrap();
+    assert!(
+        settings.contains(".claude/hooks/warm.sh --fast"),
+        "{settings}"
+    );
+}
+
+#[gpui::test]
+fn export_writes_the_bundle_and_import_previews_then_applies_each_pick(cx: &mut TestAppContext) {
+    let (_turn, env) = setup();
+    let tmp = tempfile::tempdir().unwrap();
+    let (db, mut store) = store_at(tmp.path());
+    let keep = agent(&mut store, "keep", "local keep\n");
+    let take = agent(&mut store, "take", "local take\n");
+    let shell = open(cx, env, &db, tmp.path(), "library");
+    shell.on_items(cx);
+
+    // Export: a save panel, then the file is the bundle.
+    let out = tmp.path().join("out.json");
+    shell.click(cx, "library-bundle-export");
+    shell.wait(cx, "the save panel", |_, cx| cx.did_prompt_for_new_path());
+    let to = out.clone();
+    cx.simulate_new_path_selection(move |_| Some(to));
+    shell.wait(cx, "the export note", |s, cx| {
+        s.has(cx, "library-bundle-note")
+    });
+    let bundle: Value = serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    assert_eq!(bundle["version"], json!(1));
+    let names: Vec<&str> = bundle["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["keep", "take"]);
+
+    // A file that is not a bundle says so and opens nothing.
+    let bad = tmp.path().join("bad.json");
+    std::fs::write(&bad, "nope").unwrap();
+    shell.click(cx, "library-bundle-import");
+    shell.wait(cx, "the open panel", |_, cx| cx.did_prompt_for_paths());
+    let pick = bad.clone();
+    cx.simulate_path_prompt_response(move |_| Some(vec![pick]));
+    shell.wait(cx, "the parse error", |s, cx| {
+        s.has(cx, "library-bundle-error")
+    });
+    assert!(!shell.has(cx, "library-import-pane"));
+
+    // Two conflicts and a new item: take one, keep the other.
+    let file = tmp.path().join("in.json");
+    let mut changed = bundle.clone();
+    for item in changed["items"].as_array_mut().unwrap() {
+        item["body"] = json!("imported\n");
+    }
+    changed["items"].as_array_mut().unwrap().push(json!({
+        "name": "fresh", "kind": "agent", "scope": "user", "body": "new one\n"
+    }));
+    std::fs::write(&file, changed.to_string()).unwrap();
+    shell.click(cx, "library-bundle-import");
+    shell.wait(cx, "the open panel", |_, cx| cx.did_prompt_for_paths());
+    let pick = file.clone();
+    cx.simulate_path_prompt_response(move |_| Some(vec![pick]));
+    shell.wait(cx, "the preview", |s, cx| {
+        s.has(cx, "library-import-preview")
+    });
+    let rows = shell.main.read_with(cx, |m, _| {
+        m.library().bundle().preview_rows().unwrap().to_vec()
+    });
+    assert_eq!(
+        naru_desktop::library_bundle::summarize_preview(&rows),
+        "1 item new, 2 items conflicting."
+    );
+    let at = |name: &str| rows.iter().position(|r| r.name == name).unwrap();
+    assert!(shell.has(cx, &format!("library-import-{}-diff", at("take"))));
+    shell.click(cx, &format!("library-import-{}-replace", at("take")));
+    shell.click(cx, "library-import-apply");
+    shell.wait(cx, "the results", |s, cx| {
+        s.has(cx, "library-import-summary")
+    });
+    let body = |id| store.get_library_item(id).unwrap().body;
+    assert_eq!(
+        body(keep),
+        "local keep\n",
+        "an untouched conflict keeps local"
+    );
+    assert_eq!(body(take), "imported\n");
+    let fresh = store
+        .list_library_items(None)
+        .unwrap()
+        .into_iter()
+        .find(|i| i.name == "fresh")
+        .expect("the new item was created");
+    assert_eq!(fresh.body, "new one\n");
+    shell.click(cx, "library-import-close");
+    shell.wait(cx, "the pane closed", |s, cx| {
+        !s.has(cx, "library-import-pane")
+    });
 }

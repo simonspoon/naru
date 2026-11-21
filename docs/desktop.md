@@ -35,6 +35,7 @@ scripts/desktop-fonts-live.sh     # loki check: two bundled launches crop the na
 scripts/desktop-settings-live.sh  # loki check: the project Settings tab's writes reach `naru project show` (see Project settings below)
 scripts/desktop-prefs-live.sh     # loki check: the global Settings tabs and their writes reach the dev config and db (see Settings below)
 scripts/desktop-library-live.sh   # loki check: the Library's items and scripts reach the db and a run streams from dev serve (see Library below)
+scripts/desktop-library-hooks-live.sh # loki check (app started with a throwaway HOME): adopt an orphan hook, its switch and panel write settings.json, export through a save panel, import a bundle through an open panel with a per-item pick (see Library below)
 scripts/desktop-workflows-live.sh # loki check: the Workflows screens and canvas drive the db and a run goes through dev serve (see Workflows below)
 scripts/desktop-create-task-live.sh       # loki check: the create-task form's creates reach `naru task show` (see Create task below)
 scripts/desktop-project-dashboard-live.sh # loki check: a project's Dashboard tab equals serve's project-scoped dashboard (see Project dashboard below)
@@ -1293,6 +1294,37 @@ A tab opens through `Main::open` (saved like any screen); every route sits on
   `$HOME/.claude`, as the web page does, outside `guard.rs`'s coverage** (a debug
   build's guard covers the db, the naru home and serve's port, not `$HOME`); a dev
   session that clicks them touches the real Claude config.
+- **Hooks** (task 2964, `library_hooks.rs`, the port of `LibraryHookSwitch`,
+  `LibraryHookPanel` and `LibraryOrphanHooks` with `libraryHooks.ts` unit tested):
+  after every list load each hook row's registration is read with
+  `core::library::hook_registrations` (a row whose settings file cannot be read
+  gets no badge) and the orphans with `core::library::orphan_hooks` for the user
+  scope and each project with a `local_path` (read from the store in the same
+  call, so a project made a moment ago counts). A hook row shows the badge
+  (`not registered`, or `registered: Stop, PreToolUse (Bash)`, deduplicated in the
+  server's event order) and, when its header declares `# naru-hook:` lines, the
+  on/off switch (`register_hook` with no event registers what it declares,
+  `unregister_hook` with none removes every registration). `hooks` opens the panel
+  (on an unshadowed built-in it forks it first through `fork_builtin`, as the page
+  does): where it registers, each registration with `disable` (`unregister_hook`
+  narrowed to that event and matcher), and an event chip row plus a matcher input
+  whose `enable` is refused until an event is chosen or while the matcher breaks
+  `validate_matcher`'s rules (200 bytes, no newline). "Hooks outside
+  .claude/hooks" lists the orphans (name, scope, path, `missing on disk`, each
+  registration and command) with `adopt` (`core::library::adopt_hook`), disabled
+  with the reason when the script is missing or the move would conflict. A
+  user-scope hook writes `$HOME/.claude/settings.json`, like Sync Apply above.
+- **Export / import** (task 2964, `library_bundle.rs`, `libraryBundle.ts` and
+  `libraryImport.ts` unit tested): `export` is `core::library::export(store, None)`
+  (user-scope rows, as the page's unscoped export) saved as pretty JSON through a
+  save panel opened on `~/Downloads` with `mesa-library-<date>.json` suggested;
+  `import` is an open panel, `parseBundle`'s checks (each failure a sentence in
+  `library-bundle-error`), then `core::library::import_preview`, shown as the
+  import pane: the summary, `keep all local` / `take all imported`, and per item its
+  status, the status's sentence, for a conflict the keep local / take imported pick
+  (keep local unless picked) and its local-vs-imported diff (`-` local, `+`
+  imported); `import` is `core::library::import(store, bundle, "skip",
+  resolutions)` and shows each result, then the list reloads.
 
 ### Scripts tab
 
@@ -1334,11 +1366,11 @@ A tab opens through `Main::open` (saved like any screen); every route sits on
 
 ### Not ported
 
-The skill sibling-file editor (`files` are left untouched), the hooks switch, panel
-and orphan adoption, built-in review and merge (only the badge), diff vs built-in,
-bundle export and import, panel "open as panel" and revoke, code-editor syntax
-highlighting (plain inputs), the live-context report (`useLiveContext`), the log's
-copy / follow / wrap toggles and resizable split.
+The skill sibling-file editor (`files` are left untouched), built-in review and
+merge (only the badge), diff vs built-in, panel "open as panel" and revoke,
+code-editor syntax highlighting (plain inputs), the live-context report
+(`useLiveContext`), the log's copy / follow / wrap toggles and resizable split; in
+the import pane, the change-dates line and the both-bodies view (the diff only).
 
 | Id | Element |
 | --- | --- |
@@ -1356,6 +1388,11 @@ copy / follow / wrap toggles and resizable split.
 | `library-name`, `library-body`, `library-export` | Inputs and the slash-command switch |
 | `library-save`, `library-cancel`, `library-draft-error`, `library-form-error` | Create / Fork / Save, Cancel, the draft's first error, a failed write |
 | `library-history`, `library-version-<id>`, `library-history-tab-<diff\|full>`, `library-history-diff`, `library-history-body`, `library-history-restore`, `library-history-error` | History |
+| `library-item-<k>-hook-switch`, `-hook-state`, `-hook-badge`, `-hooks`, `-hook-error` | A hook row's switch (label `Turn on <name>: off`), its `on · Stop` text, the registration badge, the panel button, a failed fork or switch |
+| `library-hooks-panel`, `library-hook-where`, `library-hook-none`, `library-hook-reg-<n>`, `library-hook-reg-<n>-<matcher\|command\|disable>`, `library-hook-event-<Event>`, `library-hook-matcher`, `library-hook-enable`, `library-hook-invalid`, `library-hook-error` | The hooks panel (registrations numbered from 0) |
+| `library-orphans`, `library-orphan-<n>`, `library-orphan-<n>-<name\|scope\|path\|missing\|adopt\|reason\|error>`, `library-orphan-<n>-reg-<i>[-command]` | Hooks outside .claude/hooks |
+| `library-bundle-export`, `library-bundle-import`, `library-bundle-note`, `library-bundle-error` | `export`, `import`, where the export went, a failed export / read / preview |
+| `library-import-pane`, `library-import-preview`, `library-import-keep-all`, `library-import-take-all`, `library-import-<n>-<name\|status\|error\|diff\|skip\|replace>`, `library-import-apply`, `library-import-close`, `library-import-error`, `library-import-summary`, `library-import-result-<n>` | The import pane (rows in bundle order from 0) |
 | `library-sync-pane`, `library-sync-project-<none\|id>`, `library-sync-summary`, `library-sync-row-<n>`, `library-sync-<n>-<mesa\|disk\|skip>`, `library-sync-diff-<n>`, `library-sync-apply`, `library-sync-result-<n>`, `library-sync-error`, `library-sync-scan-error` | Sync (rows are the ones needing a decision, numbered from 0) |
 | `scripts-new`, `scripts-empty`, `scripts-error` | `+ new script`, no scripts, a failed load or write |
 | `scripts-item-<id>`, `-name`, `-meta`, `-description`, `-cwd`, `-running`, `-run`, `-edit`, `-delete`, `-delete-confirm`, `-delete-cancel` | A script's row |

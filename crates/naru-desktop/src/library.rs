@@ -618,6 +618,10 @@ pub struct Library {
     model_busy: Option<String>,
     history: Option<History>,
     sync: Option<SyncPane>,
+    /// Hook registrations and orphan hooks (`library_hooks.rs`).
+    pub(crate) hooks: crate::library_hooks::Hooks,
+    /// Export and import (`library_bundle.rs`).
+    pub(crate) bundle: crate::library_bundle::Bundle,
 }
 
 impl Library {
@@ -651,7 +655,17 @@ impl Library {
         }
     }
 
-    fn find(&self, key: &str) -> Option<&LibraryItem> {
+    /// Hook registrations and orphan hooks.
+    pub fn hooks(&self) -> &crate::library_hooks::Hooks {
+        &self.hooks
+    }
+
+    /// Export and import.
+    pub fn bundle(&self) -> &crate::library_bundle::Bundle {
+        &self.bundle
+    }
+
+    pub(crate) fn find(&self, key: &str) -> Option<&LibraryItem> {
         self.items().iter().find(|i| item_key(i) == key)
     }
 }
@@ -694,7 +708,7 @@ impl Main {
             window,
             cx,
             |store| core_library::effective_items(store, None),
-            |this, items, _, cx| {
+            |this, items, window, cx| {
                 let l = &mut this.library;
                 // A failed read keeps the list already loaded, and says so.
                 match (items, l.items.take()) {
@@ -729,6 +743,8 @@ impl Main {
                 {
                     l.form = None;
                 }
+                // Each hook row's registration, read against the new list.
+                this.load_library_hooks(window, cx);
                 cx.notify();
             },
         );
@@ -1241,7 +1257,8 @@ fn items_tab(main: &WeakEntity<Main>, state: &Main, cx: &App) -> AnyElement {
                 cx,
             )
             .on_click(act(main, |m, window, cx| m.toggle_sync(window, cx))),
-        );
+        )
+        .children(crate::library_bundle::buttons(main, state, cx));
     let new_form = l
         .form
         .as_ref()
@@ -1312,9 +1329,11 @@ fn items_tab(main: &WeakEntity<Main>, state: &Main, cx: &App) -> AnyElement {
         .when_some(l.error().map(String::from), |d, e| {
             d.child(error_label("library-error", e, cx))
         })
+        .children(crate::library_bundle::panes(main, state, cx))
         .children(l.sync.as_ref().map(|s| sync_pane(main, s, projects, cx)))
         .children(new_form)
         .child(list)
+        .children(crate::library_hooks::orphans(main, state, cx))
         .into_any_element()
 }
 
@@ -1336,7 +1355,7 @@ pub(crate) fn card(el: gpui::Stateful<Div>, cx: &App) -> gpui::Stateful<Div> {
 
 /// `.library-badge`'s shape: .65rem on a pill, `.05rem .35rem`, a transparent
 /// border; the caller colours it.
-fn pill<E: Styled>(el: E) -> E {
+pub(crate) fn pill<E: Styled>(el: E) -> E {
     el.px(px(5.6))
         .py(px(0.8))
         .rounded(theme::tokens::RADIUS_PILL)
@@ -1502,7 +1521,8 @@ fn row(
             )
         })
         .children(model)
-        .children(badges);
+        .children(badges)
+        .children(crate::library_hooks::head(main, state, item, cx));
     // Actions (`.library-actions`): right-aligned on the same line, never cut.
     let mut actions = div()
         .flex_none()
@@ -1528,6 +1548,7 @@ fn row(
             })),
         );
     }
+    actions = actions.children(crate::library_hooks::action(main, state, item, cx));
     if let Some(item_id) = item.id {
         let shown = l.history.as_ref().is_some_and(|h| h.key == key);
         let k = key.clone();
@@ -1617,6 +1638,7 @@ fn row(
         )
         .children(picker)
         .children(history)
+        .children(crate::library_hooks::under(main, state, item, cx))
         .children(edit_form)
         .into_any_element()
 }
@@ -1775,7 +1797,7 @@ fn form(main: &WeakEntity<Main>, state: &Main, cx: &App) -> AnyElement {
 }
 
 /// A monospaced block of plain lines.
-fn lines_block(id: &str, lines: Vec<String>, cx: &App) -> AnyElement {
+pub(crate) fn lines_block(id: &str, lines: Vec<String>, cx: &App) -> AnyElement {
     let theme = cx.theme();
     group(id, &lines.join("\n"))
         .max_h(px(260.))

@@ -101,3 +101,8 @@ pub use types::{
 };
 // What the desktop app's project search panel holds (task 2924).
 pub use types::ProjectFileSearch;
+// What the desktop app's Library hooks and bundle import read (task 2964).
+pub use types::{
+    LibraryBundleItem, LibraryHookDefault, LibraryHookRegistration, LibraryHookStatus,
+    LibraryImportRow, LibraryImportStatus, LibraryOrphanHook,
+};
