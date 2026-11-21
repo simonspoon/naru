@@ -8,6 +8,7 @@ macOS only.
 
 ```bash
 scripts/dev-desktop.sh            # build (debug) and run on the dev env: ~/.naru-dev, serve :7771
+scripts/desktop-app.sh [--install [DIR]]  # release build → target/release/Naru Desktop.app; --install puts it in /Applications (the person runs that; see Mac app below)
 cargo test -p naru-desktop        # headless; needs `cargo build --bin naru` first
 scripts/desktop-check.sh          # the gate (docs/gates.md)
 scripts/desktop-live.sh           # loki check of the running app (see Shell below)
@@ -44,6 +45,51 @@ scripts/desktop-create-task-live.sh       # loki check: the create-task form's c
 scripts/desktop-project-dashboard-live.sh # loki check: a project's Dashboard tab equals serve's project-scoped dashboard (see Project dashboard below)
 scripts/desktop-nav-custom-live.sh        # loki check: a drag reorders the nav and `naru project list`, a collapsed subtree survives a relaunch, nav-toggle hides and shows the nav (see Nav arrangement below)
 ```
+
+## Mac app (task 2976)
+
+`scripts/desktop-app.sh` builds a release `naru-desktop` and packages it as
+`target/release/Naru Desktop.app` (bundle id `com.naru.desktop`, Naru.app's
+icon, `crates/naru-desktop/bundle/Info.plist.in`); `--install [DIR]` then
+installs `DIR/Naru Desktop.app` (default `/Applications`) by copy-beside and
+rename. It installs **beside** Naru.app and never touches it or the web UI.
+
+- **It is the real app.** A release build is not guarded, so opened from
+  Finder or the Dock it reads the real install: the default db, `~/.naru`,
+  serve `http://127.0.0.1:7777`. Agents never run `--install` to
+  `/Applications` or open the bundle without the dev variables; the person
+  (or the live voice) runs the install:
+
+  ```bash
+  scripts/desktop-app.sh --install      # then open "/Applications/Naru Desktop.app" (Finder, Dock, Spotlight)
+  ```
+
+- **PATH**: an app opened from Finder gets `/usr/bin:/bin:/usr/sbin:/sbin`,
+  so `Info.plist`'s `LSEnvironment` carries the building user's login-shell
+  PATH plus `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` (as
+  `scripts/launchd.sh` does for serve), for `naru`, `claude`, `git` and the
+  Terminal tab's shell. It is fixed at build time: rebuild after a PATH
+  change. The script re-registers the bundle with LaunchServices, which caches
+  `Info.plist` per path. A Finder, Dock or Spotlight launch gets that PATH;
+  `open` run from a shell passes the shell's own environment instead (checked
+  with a probe bundle, 2026-11-21).
+- **Signing**: ad-hoc, with the designated requirement pinned to the bundle id,
+  so the microphone grant (`NSMicrophoneUsageDescription`) survives a rebuild.
+- **Beside Naru.app**: both can run. Ctrl-Opt-Cmd-M is global, so whichever
+  app registers it second goes without it (it logs and carries on).
+- **On the dev env** (how an agent checks a bundle): open it with the dev
+  variables (`open --env`); a release build does not refuse a wrong one, so
+  pass every one. `scripts/desktop-live.sh` then passed against it (10 nav
+  rows, a project click, the dashboard), 2026-11-21:
+
+  ```bash
+  D=~/.naru-dev; open -n "target/release/Naru Desktop.app" \
+    --env NARU_HOME=$D --env NARU_DB=$D/naru.db --env NARU_CONFIG_FILE=$D/config.json \
+    --env NARU_KB_DIR=$D/kb --env NARU_HOOKS_FILE=$D/hooks.json \
+    --env NARU_ATTACHMENTS_DIR=$D/attachments --env NARU_AUDIO_URL=http://127.0.0.1:7871 \
+    --env NARU_SERVE_URL=http://127.0.0.1:7771
+  NARU_DESKTOP_PID=$(pgrep -n -f 'target/release/Naru Desktop.app/Contents/MacOS/naru-desktop') scripts/desktop-live.sh
+  ```
 
 ## Rules
 
