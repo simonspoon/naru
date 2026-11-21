@@ -64,7 +64,7 @@ fn parent_of(present: &HashSet<i64>, p: &Node) -> Option<i64> {
 }
 
 /// Ids under `id` at any depth, `id` excluded. Cycle-safe.
-fn descendants_of(nodes: &[Node], id: i64) -> HashSet<i64> {
+pub(crate) fn descendants_of(nodes: &[Node], id: i64) -> HashSet<i64> {
     let present: HashSet<i64> = nodes.iter().map(|p| p.id).collect();
     let mut out = HashSet::new();
     let mut seen = HashSet::from([id]);

@@ -42,6 +42,7 @@ pub mod orbit_layout;
 mod panels;
 pub mod panes;
 pub mod prefs;
+pub mod projects_pane;
 pub mod resample;
 pub mod route;
 pub mod scripts;
@@ -127,6 +128,7 @@ fn init(cx: &mut App) {
         KeyBinding::new("escape", Escape, Some(files::editor::GOTO_CONTEXT)),
     ]);
     cx.bind_keys(files::editor::key_bindings());
+    cx.bind_keys(projects_pane::key_bindings());
     register_panel(cx, NAV, |_, _, cx| panel_handle(cx.new(NavPanel::new)));
     register_panel(cx, SCREEN, |_, _, cx| {
         panel_handle(cx.new(ScreenPanel::new))
@@ -195,6 +197,8 @@ pub struct Main {
     panels_menu: bool,
     /// The Projects panel's counts, as last loaded.
     project_counts: Option<Vec<naru::core::ProjectCounts>>,
+    /// The Projects pane's preferences, projects and filter (task 2983).
+    projects_pane: projects_pane::ProjectsPane,
     /// The nav's focus; `Shell` hands the same handle to the nav panel.
     nav_focus: FocusHandle,
     /// Where keys go while the nav is hidden: its own handle is not drawn
@@ -276,6 +280,11 @@ impl Main {
         });
         let nav_pref = NavPref::from_value(layout.panels.get(NAV_KEY));
         let dock = build_dock(&layout, nav_pref.hidden, window, cx);
+        let projects_pane = projects_pane::ProjectsPane::new(
+            projects_pane::PanePref::from_value(layout.panels.get(projects_pane::KEY)),
+            window,
+            cx,
+        );
         subs.push(cx.subscribe(&dock, |this, _, event: &DockEvent, cx| {
             if matches!(event, DockEvent::LayoutChanged) {
                 this.store_dock(cx);
@@ -314,6 +323,7 @@ impl Main {
             active_panels: Default::default(),
             panels_menu: false,
             project_counts: None,
+            projects_pane,
             nav_focus,
             shell_focus: cx.focus_handle(),
             cursor: None,
@@ -674,6 +684,7 @@ impl Main {
         }
         if let Some(id) = route::project_id(&route) {
             self.reveal_project(id);
+            self.record_recent_project(id);
         }
         self.cursor = Some(route);
         self.leave_prefs_tab(cx);

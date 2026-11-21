@@ -9,21 +9,18 @@
 //! Closed is simply absent from the dock: the saved dock (`store_dock`) lists
 //! what is open, so a closed panel stays closed across a relaunch.
 
-use crate::nav_order;
 use crate::panels::{ScreenPanel, Shell, dock_tab, dock_tab_style, tagged};
 use crate::theme::{self, tokens};
-use crate::{Main, live, route, terminal, watcher};
-use gpui::prelude::FluentBuilder as _;
+use crate::{Main, live, projects_pane, terminal, watcher};
 use gpui::{
-    AnyElement, AnyWeakEntity, App, AppContext as _, BoxShadow, Context, Div, EventEmitter,
-    FocusHandle, Focusable, Global, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Render, Role, Stateful, StatefulInteractiveElement, Styled, WeakEntity, Window, div, px,
+    AnyWeakEntity, App, AppContext as _, BoxShadow, Context, Div, EventEmitter, FocusHandle,
+    Focusable, Global, InteractiveElement, IntoElement, MouseButton, ParentElement, Render, Role,
+    Stateful, StatefulInteractiveElement, Styled, WeakEntity, Window, div, px,
 };
 use gpui_component::dock::{
     BasePanel, BasePanelView, DockArea, DockAreaState, DockLayout, DockPlacement, Panel,
     PanelEvent, PanelId, PanelState, TitleStyle, panel_handle, register_panel,
 };
-use naru::core::ProjectCounts;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -284,7 +281,7 @@ pub(crate) fn body(pane: Pane) -> Stateful<Div> {
 }
 
 impl Render for PanePanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = self.main.upgrade().map(|main| {
             let state = main.read(cx);
             match self.pane {
@@ -292,145 +289,12 @@ impl Render for PanePanel {
                 Pane::Board => live::board_view(&self.main, state, cx),
                 Pane::Agents => watcher::agents_view(&self.main, state, cx),
                 Pane::Watcher => watcher::view(&self.main, state, cx),
-                _ => projects_view(&self.main, state, cx),
+                _ => projects_pane::view(&self.main, state, window, cx),
             }
         });
         // The Whiteboard's native web view fills the panel itself.
         body(self.pane).children(content)
     }
-}
-
-/// The Projects panel: the nav's project tree with Back / Queue / Run / Done
-/// per project (`ProjectsPanel.tsx`; pins, recents, the filter, the archived
-/// switch and the keyboard are not ported).
-fn projects_view(main: &WeakEntity<Main>, state: &Main, cx: &App) -> AnyElement {
-    const CELL: f32 = 40.;
-    let p = theme::palette(cx).clone();
-    let nodes = state.nav_nodes();
-    let projects = state.project_list();
-    let current = route::project_id(&state.screen());
-    let tree = nav_order::tree_rows(&nodes);
-    let cell = |text: String, colour| {
-        div()
-            .w(px(CELL))
-            .flex_none()
-            .flex()
-            .justify_end()
-            .text_color(colour)
-            .child(text)
-    };
-    let legend = div()
-        .flex()
-        .items_center()
-        .pb(tokens::SPACE_0_25)
-        .text_size(tokens::TEXT_XS)
-        .child(div().flex_1())
-        .child(cell("Back".into(), p.muted))
-        .child(cell("Queue".into(), p.muted))
-        .child(cell("Run".into(), p.muted))
-        .child(cell("Done".into(), p.muted));
-    let rows = nav_order::visible_rows(tree, &nodes, &state.nav_pref.collapsed)
-        .into_iter()
-        .filter_map(|row| {
-            let project = projects.iter().find(|p| p.id == row.id)?;
-            let id = project.id;
-            let counts = state
-                .project_counts
-                .as_ref()
-                .and_then(|all| all.iter().find(|c| c.project_id == id));
-            let n = |pick: fn(&ProjectCounts) -> i64| match counts {
-                Some(c) => pick(c).to_string(),
-                None => String::new(),
-            };
-            let label = match counts {
-                Some(c) => format!(
-                    "{}: {} backlog, {} queued, {} running, {} done",
-                    project.name, c.backlog, c.todo, c.in_progress, c.done
-                ),
-                None => project.name.clone(),
-            };
-            let collapsed = state.nav_pref.collapsed.contains(&id);
-            let caret = if nav_order::has_children(&nodes, id) {
-                let toggle = main.clone();
-                let cyan = p.cyan;
-                tagged(
-                    format!("projects-collapse-{id}"),
-                    format!(
-                        "{} {}'s subprojects",
-                        if collapsed { "Expand" } else { "Collapse" },
-                        project.name
-                    ),
-                )
-                .w(px(14.))
-                .flex_none()
-                .text_color(p.muted)
-                .hover(move |s| s.text_color(cyan))
-                .on_click(move |_, _, cx| {
-                    toggle.update(cx, |m, cx| m.toggle_subtree(id, cx)).ok();
-                })
-                .child(if collapsed { "▸" } else { "▾" })
-                .into_any_element()
-            } else {
-                div().w(px(14.)).flex_none().into_any_element()
-            };
-            let open = main.clone();
-            let (surface, cyan) = (p.surface, p.cyan);
-            let on = current == Some(id);
-            Some(
-                div()
-                    .flex()
-                    .items_center()
-                    .pl(px(12. * row.depth as f32))
-                    .child(caret)
-                    .child(
-                        tagged(format!("projects-row-{id}"), label)
-                            .flex_1()
-                            .min_w(px(0.))
-                            .flex()
-                            .items_center()
-                            .px(tokens::SPACE_0_5)
-                            .py(tokens::SPACE_0_25)
-                            .border_l_2()
-                            .border_color(if on {
-                                p.cyan
-                            } else {
-                                gpui::Hsla::transparent_black()
-                            })
-                            .text_size(tokens::TEXT_SM)
-                            .text_color(p.text)
-                            .when(on, |d| d.bg(p.cyan.opacity(0.06)))
-                            .hover(move |s| s.bg(surface).text_color(cyan))
-                            .on_click(move |_, window, cx| {
-                                let to = route::project_route(id);
-                                open.update(cx, |m, cx| m.open(to, window, cx)).ok();
-                            })
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .truncate()
-                                    .child(project.name.clone()),
-                            )
-                            .child(cell(n(|c| c.backlog), p.muted))
-                            .child(cell(n(|c| c.todo), p.text))
-                            .child(cell(n(|c| c.in_progress), p.cyan))
-                            .child(cell(n(|c| c.done), p.muted)),
-                    )
-                    .into_any_element(),
-            )
-        });
-    div()
-        .id("projects-rows")
-        .size_full()
-        .overflow_y_scroll()
-        .flex()
-        .flex_col()
-        .child(legend)
-        .children(rows)
-        .when(projects.is_empty(), |d| {
-            d.child(div().text_color(p.muted).child("No projects"))
-        })
-        .into_any_element()
 }
 
 impl Main {
@@ -561,13 +425,18 @@ impl Main {
             return;
         }
         let counts = self.data.call(|store| store.project_counts());
+        // The pane lists archived projects too, which `list_projects` leaves out.
+        let all = self.data.call(|store| store.list_projects_all());
         cx.spawn_in(window, async move |this, cx| {
-            let counts = counts.await;
+            let (counts, all) = (counts.await, all.await);
             this.update(cx, |this, cx| {
                 if let Ok(counts) = counts {
                     this.project_counts = Some(counts);
-                    cx.notify();
                 }
+                if let Ok(all) = all {
+                    this.projects_pane.all = Some(all);
+                }
+                cx.notify();
             })
             .ok();
         })

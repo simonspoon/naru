@@ -197,7 +197,7 @@ has (the web's ids and tab labels), each a closable dock panel registered in
 | `agents` | Agents | `AgentsPanel` | the web's live agent cards (`agents_panel::view`, rules in `agent_cards.rs`; see "Agents cards") |
 | `terminal` | Terminal | `TerminalPanel` | the global Terminal (see "Terminal") |
 | `watcher` | Agent watcher | `WatcherPanel` | the orbit map (`watcher::view`) |
-| `projects` | Projects | `ProjectsPanel` | the project tree with Back / Queue / Run / Done per project |
+| `projects` | Projects | `ProjectsPanel` | the project tree with Back / Queue / Run / Done per project (`projects_pane.rs`; see "Projects pane") |
 
 - **Default layout** = the web's `talk` preset: the nav on the left (240 pt);
   the center a row of [3: a column of [2: Main, 1: a tab group Agents +
@@ -220,7 +220,9 @@ has (the web's ids and tab labels), each a closable dock panel registered in
   closable tab (the nav's and a dock's last group cannot close). The active tab
   and the inactive ones are styled alike by `dock_tab` (it has no active flag).
 - **Tests**: `tests/panes.rs` (the default, close and reopen from the menu, a v1
-  dock replaced, Main back on a nav click, a closed pane across a relaunch).
+  dock replaced, Main back on a nav click, a closed pane across a relaunch);
+  `tests/projects_pane.rs` (the Projects pane: pins, recents, filter, archived,
+  roll-up, running, needs-you, keyboard).
   Every other headless test opens through `tests/common`'s `open_main`, which
   seeds a layout that has no dock with the one-screen dock (the nav and Main),
   because their clicks assume a full-size screen.
@@ -234,9 +236,47 @@ has (the web's ids and tab labels), each a closable dock panel registered in
   open or either panel is in the dock. Projects reads `Store::project_counts`
   (the four counts, a project's own tasks, subtasks included) on the data
   thread at launch, on every `Changes`, on opening a route and on revealing the
-  panel; its collapse caret shares the nav's saved collapsed set. Pins,
-  recents, the filter, the archived switch, the needs-you pill and the
-  keyboard are not ported.
+  panel, and `Store::list_projects_all` beside it (the pane lists archived
+  projects too); its collapse caret shares the nav's saved collapsed set. The
+  rest is "Projects pane".
+- **Projects pane** (task 2983, `projects_pane.rs`, `docs/projects-panel.md`):
+  the model is `projectsPanel.ts` ported (`panel_model`, `row_counts`,
+  `parent_row_id`, over `nav_order`'s tree), unit tested case for case with
+  `projectsPanel.test.ts`. A **Pinned and recent** section sits above **All
+  projects** (pins in pin order, then up to 3 recents not pinned, the open
+  project first; no caret; hidden while filtering); the star (☆/★) pins.
+  Pins, recents (capped at 12, recorded in `Main::open` for a project route)
+  and the "Show archived" switch are saved in `layout.panels["projects"]`;
+  collapsed parents stay the nav's `layout.panels["nav"].collapsed`, so the nav
+  and the pane share them (the web keeps separate sets). The **Filter** input
+  (case-insensitive substring; matches and ancestors, all expanded, own
+  counts; "No match" / "No projects") and the footer switch with "N hidden"
+  while off (archived = itself or any ancestor archived; shown ones are muted
+  and italic) as the web. A collapsed parent shows its own plus every shown
+  descendant, in italics. A running project has a pulsing amber dot (rolled up
+  while collapsed). **Needs you** is a red pill, a red "!" when the pane is
+  under 480px wide (a `canvas` measures the pane and hands the width to
+  `Main`, so the first frame is drawn wide). Names wrap to two lines
+  (`line_clamp(2)`); indent is 14.4px a level, count columns 33.6px. The
+  tooltip with the full name shows only for a name `name_clipped` judges
+  cut: **an estimate** (0.55em per character against the room left of the
+  width), where the web measures the laid-out text. **Keyboard**: the tree is
+  one focus stop (key context `ProjectsTree`) with a roving cursor; Up / Down
+  or k / j, Left / h collapses an open parent else goes to the parent, Right /
+  l expands or goes to the first child, Enter / Space opens (as a click),
+  `p` pins, `/` goes to the filter, Home / End; Up from the first row goes to
+  the filter. In the filter Down goes to the first row, Enter opens the first
+  row (the tree's, else the top's) and Escape clears it (`clean_on_escape`);
+  the filter is a single-line `Input`, whose Down and Enter are caught on its
+  wrapper because it swallows Down and only emits Enter. Not ported: the
+  "Counts unavailable" notice (a failed read keeps the last counts) and the 5 s
+  poll (counts reload on `Changes`, as the rest of the pane).
+  Colours follow `.projects-panel*`: counts and headers text / cyan / amber /
+  green in the mono face (zeros muted at 55%), a pinned star violet, a running
+  row an amber wash and a 3px amber left bar. **Italics do not render**
+  (archived names, rolled-up counts): the app bundles no italic face and
+  GPUI does not synthesize an oblique as a browser does, so the flag is set
+  but invisible; the muted colour still marks an archived row.
 - **Agents cards** (task 2982): the web's docked Agents panel from
   `watcher.data.sessions` (the `/api/agents` list). `agent_cards.rs` is the
   pure port (unit tested) of `agentRow.ts`, `agentCard.ts`, `agentLive.ts`,
@@ -263,7 +303,12 @@ has (the web's ids and tab labels), each a closable dock panel registered in
 - AX ids: every panel body is `dock-panel-<id>` (`dock-panel-main`,
   `dock-panel-chat`, `dock-panel-board`, `dock-panel-agents`,
   `dock-panel-terminal`, `dock-panel-watcher`, `dock-panel-projects`);
-  Projects rows are `projects-row-<id>` and carets `projects-collapse-<id>`.
+  Projects rows are `projects-row-<id>` and carets `projects-collapse-<id>`;
+  the pane adds `projects-filter`, `projects-pin-<id>`,
+  `projects-running-<id>`, `projects-needs-<id>`, `projects-archived-switch`,
+  `projects-archived-hidden`, `projects-section-pinned` / `-all`, and the same
+  `projects-top-row-<id>` / `-pin-` / `-running-` / `-needs-` for the pinned
+  and recent section's rows.
 
 Accessibility ids (`.accessibility_id`, plus `.aria_label` = the visible text;
 GPUI builds its AX tree only after the first query, so the live script makes
