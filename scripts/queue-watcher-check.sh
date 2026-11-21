@@ -1245,8 +1245,8 @@ kill "$SERVER_PID" 2>/dev/null; wait "$SERVER_PID" 2>/dev/null || true; SERVER_P
 # `claude agents` lists it live and idle forever, MESA_WATCH_TODO_STALL_MS
 # shrinks the 20-minute threshold, and a stub `vox` records the phone
 # notification. A `--bg` session has no send channel, so there is no nudge:
-# exactly one notification and exactly one inbox alert, repeated on no later
-# pass, and the task is never touched. Own db, config and port.
+# exactly one notification, one inbox alert and one open ask, repeated on no
+# later pass, and the task is never touched. Own db, config and port.
 STALL_DB="$TMP/stall.db"
 STALL_CFG="$TMP/stall-config.json"
 STALL_PORT=$(free_port)
@@ -1293,6 +1293,8 @@ sleep 1.5  # ten more reaper passes: nothing may repeat
 case "$(cat "$VOX_LOG")" in *"$ST"*"a silent one"*) ;; *) fail "notification must name the task id and name: $(cat "$VOX_LOG")" ;; esac
 ALERTS=$(stall_mesa inbox list | jq '[.[] | select(.author == "queue-reaper")] | length')
 [ "$ALERTS" = "1" ] || fail "exactly one stall alert expected, got $ALERTS"
+ASKS=$(stall_mesa ask list --kind question | jq --argjson t "$ST" '[.[] | select(.task_id == $t and .status == "open")] | length')
+[ "$ASKS" = "1" ] || fail "exactly one open stall ask expected on the task, got $ASKS"
 [ "$(stall_mesa task show "$ST" | jq -r .status)" = "in_progress" ] ||
   fail "the watchdog must never move the task"
 ok "a silent dispatched agent: one notification naming the task and one inbox alert, none repeated, task untouched"

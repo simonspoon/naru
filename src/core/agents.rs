@@ -243,24 +243,27 @@ fn enrich_liveness(sessions: &mut [AgentSession], pending: &[Vec<cc::PendingBash
     let root = cc::projects_dir();
     let now = SystemTime::now();
     for (i, session) in sessions.iter_mut().enumerate() {
+        let mut shells = match session.pid {
+            Some(pid) => shell_children(pid, &table, now),
+            None => Vec::new(),
+        };
+        // The shell count and the session's start decide which subagents are
+        // still alive ([`delegate_alive`]), so shells are read first.
+        let live = SessionLiveness::of(session, shells.len() as u32);
         let mut children = match root.as_deref() {
-            Some(root) => subagent_children(root, &session.session_id, now),
+            Some(root) => subagent_children(root, &session.session_id, now, Some(&live)),
             None => Vec::new(),
         };
         session.live_subagents = children
             .iter()
             .filter(|child| child.state == AgentChildState::Running)
             .count() as u32;
-        let mut shells = match session.pid {
-            Some(pid) => shell_children(pid, &table, now),
-            None => Vec::new(),
-        };
         if !shells.is_empty() {
             // A shell may belong to the session or to a running subagent, so
             // both pools of pending calls are merged by dispatch time.
             let own = pending.get(i).cloned().unwrap_or_default();
             let subs = match root.as_deref() {
-                Some(root) => subagent_pending(root, &session.session_id, now),
+                Some(root) => subagent_pending(root, &session.session_id, now, Some(&live)),
                 None => Vec::new(),
             };
             pair_shells(&mut shells, &pool_pending(own, subs));
@@ -381,10 +384,15 @@ fn pool_pending(
 
 /// Pending `Bash` calls of the session's running subagents, in transcript
 /// path order — pooled with the session's own by [`pool_pending`].
-fn subagent_pending(root: &Path, session_id: &str, now: SystemTime) -> Vec<cc::PendingBash> {
+fn subagent_pending(
+    root: &Path,
+    session_id: &str,
+    now: SystemTime,
+    live: Option<&SessionLiveness>,
+) -> Vec<cc::PendingBash> {
     let mut paths: Vec<_> = subagent_transcripts(root, session_id, now, DELEGATE_TOOL_CALL_SECS)
         .into_iter()
-        .filter(|(path, age)| delegate_running(*age, last_record(path).as_ref()))
+        .filter(|(path, age)| delegate_alive(live, path, now, *age, last_record(path).as_ref()))
         .map(|(path, _)| path)
         .collect();
     paths.sort();
@@ -533,13 +541,28 @@ fn basename(comm: &str) -> &str {
 /// project slug is unknown
 /// here, so every slug directory is checked for the session — the same
 /// glob-by-session-id shape `cc.rs` uses.
-fn subagent_children(root: &Path, session_id: &str, now: SystemTime) -> Vec<AgentChild> {
+///
+/// With a session's `live` facts an orphaned or dead subagent
+/// ([`delegate_alive`]) is still listed while inside the window, but as
+/// `Finished`, so it counts toward neither badge nor pairing pool.
+fn subagent_children(
+    root: &Path,
+    session_id: &str,
+    now: SystemTime,
+    live: Option<&SessionLiveness>,
+) -> Vec<AgentChild> {
     subagent_transcripts(root, session_id, now, DELEGATE_TOOL_CALL_SECS)
         .into_iter()
-        .filter(|(path, age)| {
-            *age <= cc::ACTIVE_SECS || delegate_running(*age, last_record(path).as_ref())
+        .filter_map(|(path, age)| {
+            let alive = delegate_alive(live, &path, now, age, last_record(&path).as_ref());
+            (age <= cc::ACTIVE_SECS || alive).then(|| {
+                let mut child = subagent_child(&path);
+                if !alive {
+                    child.state = AgentChildState::Finished;
+                }
+                child
+            })
         })
-        .map(|(path, _)| subagent_child(&path))
         .collect()
 }
 
@@ -553,6 +576,21 @@ fn subagent_transcripts(
     now: SystemTime,
     max_age: i64,
 ) -> Vec<(std::path::PathBuf, i64)> {
+    subagent_files(root, session_id)
+        .into_iter()
+        .filter_map(|(path, mtime)| {
+            let age = match now.duration_since(mtime) {
+                Ok(age) => age.as_secs() as i64,
+                Err(_) => 0,
+            };
+            (age <= max_age).then_some((path, age))
+        })
+        .collect()
+}
+
+/// Every `subagents/*.jsonl` of `session_id`, under any project slug, with its
+/// mtime — no age filter. A file with no readable mtime is left out.
+fn subagent_files(root: &Path, session_id: &str) -> Vec<(std::path::PathBuf, SystemTime)> {
     let mut out = Vec::new();
     let Ok(slugs) = std::fs::read_dir(root) else {
         return out;
@@ -567,18 +605,8 @@ fn subagent_transcripts(
             if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
                 continue;
             }
-            let age = entry
-                .metadata()
-                .and_then(|m| m.modified())
-                .ok()
-                .map(|mtime| match now.duration_since(mtime) {
-                    Ok(age) => age.as_secs() as i64,
-                    Err(_) => 0,
-                });
-            if let Some(age) = age
-                && age <= max_age
-            {
-                out.push((path, age));
+            if let Ok(mtime) = entry.metadata().and_then(|m| m.modified()) {
+                out.push((path, mtime));
             }
         }
     }
@@ -1360,6 +1388,145 @@ fn delegate_running(age: i64, last: Option<&serde_json::Value>) -> bool {
         Some("tool_use") => age <= DELEGATE_TOOL_CALL_SECS,
         _ => age <= cc::ACTIVE_SECS,
     }
+}
+
+/// What a session's liveness probe knows that decides whether a subagent is
+/// still alive ([`delegate_alive`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SessionLiveness {
+    /// The `claude agents` row's `startedAt` in seconds — it moves to the
+    /// resume time when a session is resumed. `None` when unknown.
+    started_at_secs: Option<i64>,
+    /// Live shell children of the session's process.
+    shells: u32,
+    /// Blocked on a person (a permission prompt): a pending call is then
+    /// legitimately silent without a shell.
+    waiting: bool,
+}
+
+impl SessionLiveness {
+    fn of(session: &AgentSession, shells: u32) -> Self {
+        SessionLiveness {
+            started_at_secs: (session.started_at > 0).then_some(session.started_at / 1000),
+            shells,
+            waiting: session.waiting_for.is_some() || session.state.as_deref() == Some("blocked"),
+        }
+    }
+}
+
+/// A subagent whose transcript was last written before its session's
+/// `started_at` and whose last record is not `end_turn` died with the old
+/// process: subagents run in-process, so a resume cannot have carried it over.
+/// A last record that cannot be read (`None`) proves nothing and is not one.
+fn orphaned(
+    started_at_secs: Option<i64>,
+    mtime_secs: i64,
+    last: Option<&serde_json::Value>,
+) -> bool {
+    started_at_secs.is_some_and(|started| mtime_secs < started)
+        && last.is_some_and(|l| stop_reason(l) != Some("end_turn"))
+}
+
+/// True iff `last` is an assistant record whose tool calls are all `Bash`.
+fn pending_calls_all_bash(last: Option<&serde_json::Value>) -> bool {
+    let Some(blocks) = last.and_then(|v| v["message"]["content"].as_array()) else {
+        return false;
+    };
+    let calls: Vec<_> = blocks.iter().filter(|b| b["type"] == "tool_use").collect();
+    !calls.is_empty() && calls.iter().all(|b| b["name"] == "Bash")
+}
+
+/// [`delegate_running`] for a session we hold a row for. Not alive, whatever
+/// the age: an **orphaned** subagent ([`orphaned`]); and one stuck on a
+/// pending `Bash` call past `cc::ACTIVE_SECS` while its session has no live
+/// shell and is not waiting on a person — the shell is gone, so the call can
+/// never return. Everything else is [`delegate_running`]'s verdict.
+fn delegate_alive(
+    live: Option<&SessionLiveness>,
+    path: &Path,
+    now: SystemTime,
+    age: i64,
+    last: Option<&serde_json::Value>,
+) -> bool {
+    if let Some(live) = live {
+        let now_secs = now
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        if orphaned(live.started_at_secs, now_secs - age, last) {
+            return false;
+        }
+        if last.and_then(stop_reason) == Some("tool_use")
+            && age > cc::ACTIVE_SECS
+            && live.shells == 0
+            && !live.waiting
+            && pending_calls_all_bash(last)
+            && !cc::subagent_pulse(path).pending_bash.is_empty()
+        {
+            return false;
+        }
+    }
+    delegate_running(age, last)
+}
+
+/// How far back [`subagent_health`] looks for orphaned subagents, so a resume
+/// hours later still names them.
+const ORPHAN_LOOKBACK_SECS: i64 = 24 * 60 * 60;
+
+/// What the stall sentinel reads off a session's transcripts.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct SubagentHealth {
+    /// Names of the subagents orphaned by the session's last (re)start.
+    pub orphaned: Vec<String>,
+    /// Some subagent transcript was written at or after `started_at`: the
+    /// session re-dispatched work since it resumed.
+    pub redispatched: bool,
+    /// Newest mtime among the session's own transcript and its subagents'.
+    pub last_write: Option<SystemTime>,
+}
+
+/// [`SubagentHealth`] of one `claude agents` row. Fails open (empty/`None`) on
+/// any IO error.
+pub fn subagent_health(session: &AgentSession) -> SubagentHealth {
+    match cc::projects_dir() {
+        Some(root) => subagent_health_in(&root, session, SystemTime::now()),
+        None => SubagentHealth::default(),
+    }
+}
+
+fn subagent_health_in(root: &Path, session: &AgentSession, now: SystemTime) -> SubagentHealth {
+    let mut health = SubagentHealth::default();
+    let started = (session.started_at > 0).then_some(session.started_at / 1000);
+    let newest = |mtime: SystemTime, health: &mut SubagentHealth| {
+        if health.last_write.is_none_or(|w| mtime > w) {
+            health.last_write = Some(mtime);
+        }
+    };
+    let main = format!("{}.jsonl", session.session_id);
+    if let Ok(slugs) = std::fs::read_dir(root) {
+        for slug in slugs.flatten() {
+            if let Ok(mtime) = std::fs::metadata(slug.path().join(&main)).and_then(|m| m.modified())
+            {
+                newest(mtime, &mut health);
+            }
+        }
+    }
+    for (path, mtime) in subagent_files(root, &session.session_id) {
+        newest(mtime, &mut health);
+        let mtime_secs = mtime
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        if started.is_some_and(|s| mtime_secs >= s) {
+            health.redispatched = true;
+            continue;
+        }
+        let age = now.duration_since(mtime).map_or(0, |d| d.as_secs() as i64);
+        if age <= ORPHAN_LOOKBACK_SECS && orphaned(started, mtime_secs, last_record(&path).as_ref())
+        {
+            health.orphaned.push(subagent_name(&path));
+        }
+    }
+    health.orphaned.sort();
+    health
 }
 
 /// Pure half of [`job_running`]: bytes in, a verdict out, and unparseable
@@ -2798,7 +2965,7 @@ echo "backgrounded · cf0c3945 · proj: do the thing""#,
 
     /// What `live_subagents` counts: the **running** children only.
     fn live_subagents(root: &Path, session_id: &str, now: SystemTime) -> u32 {
-        subagent_children(root, session_id, now)
+        subagent_children(root, session_id, now, None)
             .iter()
             .filter(|child| child.state == AgentChildState::Running)
             .count() as u32
@@ -2830,7 +2997,7 @@ echo "backgrounded · cf0c3945 · proj: do the thing""#,
         assert_eq!(live_subagents(root, session, later), 0);
         // A stale one is not listed as a card either — the window is what
         // makes a finished subagent eventually drop off.
-        assert!(subagent_children(root, session, later).is_empty());
+        assert!(subagent_children(root, session, later, None).is_empty());
         // Unknown session, and a projects dir that isn't there at all.
         assert_eq!(live_subagents(root, "no-such-session", now), 0);
         assert_eq!(live_subagents(&root.join("gone"), session, now), 0);
@@ -2854,7 +3021,7 @@ echo "backgrounded · cf0c3945 · proj: do the thing""#,
         assert_eq!(live_subagents(root, session, now), 0);
         // ...but it is still a card, marked finished, until its mtime falls
         // out of the window (mesa task 1277).
-        let children = subagent_children(root, session, now);
+        let children = subagent_children(root, session, now, None);
         assert_eq!(children.len(), 1);
         assert_eq!(children[0].state, AgentChildState::Finished);
 
@@ -2862,7 +3029,7 @@ echo "backgrounded · cf0c3945 · proj: do the thing""#,
         std::fs::write(&path, format!("{user}\n{done}\n{tool}\n")).unwrap();
         assert_eq!(live_subagents(root, session, now), 1);
         assert_eq!(
-            subagent_children(root, session, now)[0].state,
+            subagent_children(root, session, now, None)[0].state,
             AgentChildState::Running
         );
     }
@@ -2895,7 +3062,7 @@ echo "backgrounded · cf0c3945 · proj: do the thing""#,
         .unwrap();
 
         let now = SystemTime::now();
-        let children = subagent_children(root, session, now);
+        let children = subagent_children(root, session, now, None);
         assert_eq!(children.len(), 1);
         let child = &children[0];
         assert_eq!(child.kind, AgentChildKind::Subagent);
@@ -2909,10 +3076,16 @@ echo "backgrounded · cf0c3945 · proj: do the thing""#,
         // A missing sidecar costs the card its label, never the card: the
         // file stem stands in.
         std::fs::remove_file(subagents.join("agent-9f3a.meta.json")).unwrap();
-        assert_eq!(subagent_children(root, session, now)[0].name, "agent-9f3a");
+        assert_eq!(
+            subagent_children(root, session, now, None)[0].name,
+            "agent-9f3a"
+        );
         // ...and so does an unparseable one.
         std::fs::write(subagents.join("agent-9f3a.meta.json"), "{ not json").unwrap();
-        assert_eq!(subagent_children(root, session, now)[0].name, "agent-9f3a");
+        assert_eq!(
+            subagent_children(root, session, now, None)[0].name,
+            "agent-9f3a"
+        );
     }
 
     #[test]
@@ -3183,14 +3356,175 @@ echo "backgrounded · cf0c3945 · proj: do the thing""#,
         .unwrap();
         let now = SystemTime::now();
         // Fresh: both cards list (a finished one lingers), only busy pools.
-        assert_eq!(subagent_children(dir.path(), "sess-1", now).len(), 2);
+        assert_eq!(subagent_children(dir.path(), "sess-1", now, None).len(), 2);
         // Ten minutes of silence: only the pending-call one remains.
         let later = now + std::time::Duration::from_secs(10 * 60);
-        let kids = subagent_children(dir.path(), "sess-1", later);
+        let kids = subagent_children(dir.path(), "sess-1", later, None);
         assert_eq!(kids.len(), 1, "{kids:?}");
         assert_eq!(kids[0].id.as_deref(), Some("agent-busy"));
-        let pending = subagent_pending(dir.path(), "sess-1", later);
+        let pending = subagent_pending(dir.path(), "sess-1", later, None);
         assert_eq!(pending.len(), 1, "{pending:?}");
         assert_eq!(pending[0].command.as_deref(), Some("sleep 600"));
+    }
+
+    const BASH_CALL: &str = r#"{"type":"assistant","message":{"stop_reason":"tool_use","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"sleep 600","description":"Waiting"}}]}}"#;
+    const READ_CALL: &str = r#"{"type":"assistant","message":{"stop_reason":"tool_use","content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"/x"}}]}}"#;
+    const TOOL_RESULT: &str =
+        r#"{"type":"user","message":{"role":"user","content":"Exit code 144"}}"#;
+    const END_TURN: &str = r#"{"type":"assistant","message":{"stop_reason":"end_turn"}}"#;
+
+    /// A subagent transcript with `body`, its mtime set to `at`.
+    fn sub_file(dir: &Path, name: &str, body: &str, at: SystemTime) -> std::path::PathBuf {
+        let sub = dir.join("-slug").join("sess-1").join("subagents");
+        std::fs::create_dir_all(&sub).unwrap();
+        let path = sub.join(format!("{name}.jsonl"));
+        std::fs::write(&path, body).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(at)
+            .unwrap();
+        path
+    }
+
+    fn secs_ago(now: SystemTime, secs: u64) -> SystemTime {
+        now - std::time::Duration::from_secs(secs)
+    }
+
+    fn live(started_at_secs: Option<i64>, shells: u32, waiting: bool) -> SessionLiveness {
+        SessionLiveness {
+            started_at_secs,
+            shells,
+            waiting,
+        }
+    }
+
+    #[test]
+    fn a_subagent_written_before_the_session_started_is_orphaned_unless_it_ended_its_turn() {
+        let rec = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap();
+        for last in [BASH_CALL, TOOL_RESULT] {
+            let last = rec(last);
+            assert!(orphaned(Some(1000), 999, Some(&last)), "{last}");
+            // Written at or after the start: it belongs to this process.
+            assert!(!orphaned(Some(1000), 1000, Some(&last)), "{last}");
+            // No known start: nothing to compare against.
+            assert!(!orphaned(None, 0, Some(&last)), "{last}");
+        }
+        assert!(!orphaned(Some(1000), 10, Some(&rec(END_TURN))));
+        // An unreadable last record proves nothing: not orphaned.
+        assert!(!orphaned(Some(1000), 10, None));
+    }
+
+    #[test]
+    fn delegate_alive_drops_orphans_and_a_pending_bash_with_no_shell() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = SystemTime::now();
+        let old = (cc::ACTIVE_SECS + 10) as u64;
+        let bash = sub_file(
+            dir.path(),
+            "agent-bash",
+            &format!("{BASH_CALL}\n"),
+            secs_ago(now, old),
+        );
+        let read = sub_file(
+            dir.path(),
+            "agent-read",
+            &format!("{READ_CALL}\n"),
+            secs_ago(now, old),
+        );
+        let age = old as i64;
+        let alive = |lv: &SessionLiveness, path: &Path, body: &str| {
+            let last = serde_json::from_str::<serde_json::Value>(body).unwrap();
+            delegate_alive(Some(lv), path, now, age, Some(&last))
+        };
+        // Pending Bash, no shell, nobody waiting on a person: dead.
+        assert!(!alive(&live(None, 0, false), &bash, BASH_CALL));
+        // One live shell, a permission prompt, or a non-Bash call: the old rule.
+        assert!(alive(&live(None, 1, false), &bash, BASH_CALL));
+        assert!(alive(&live(None, 0, true), &bash, BASH_CALL));
+        assert!(alive(&live(None, 0, false), &read, READ_CALL));
+        // Inside the freshness window it is still alive.
+        let last = serde_json::from_str::<serde_json::Value>(BASH_CALL).unwrap();
+        assert!(delegate_alive(
+            Some(&live(None, 0, false)),
+            &bash,
+            now,
+            5,
+            Some(&last)
+        ));
+        // Without a row, exactly delegate_running: 30 minutes.
+        assert!(delegate_alive(None, &bash, now, age, Some(&last)));
+        assert!(!delegate_alive(
+            None,
+            &bash,
+            now,
+            DELEGATE_TOOL_CALL_SECS + 1,
+            Some(&last)
+        ));
+        // Orphaned wins over everything, whatever the age.
+        let started = now.duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+        assert!(!alive(&live(Some(started), 1, true), &read, READ_CALL));
+    }
+
+    #[test]
+    fn an_orphaned_subagent_is_listed_finished_and_counts_as_no_live_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = SystemTime::now();
+        sub_file(
+            dir.path(),
+            "agent-old",
+            &format!("{BASH_CALL}\n"),
+            secs_ago(now, 20),
+        );
+        sub_file(dir.path(), "agent-new", &format!("{BASH_CALL}\n"), now);
+        let started = now.duration_since(UNIX_EPOCH).unwrap().as_secs() as i64 - 10;
+        let lv = live(Some(started), 0, false);
+        let mut kids = subagent_children(dir.path(), "sess-1", now, Some(&lv));
+        kids.sort_by(|a, b| a.id.cmp(&b.id));
+        assert_eq!(kids.len(), 2, "{kids:?}");
+        assert_eq!(kids[0].id.as_deref(), Some("agent-new"));
+        assert_eq!(kids[0].state, AgentChildState::Running);
+        assert_eq!(kids[1].id.as_deref(), Some("agent-old"));
+        assert_eq!(kids[1].state, AgentChildState::Finished);
+        let pending = subagent_pending(dir.path(), "sess-1", now, Some(&lv));
+        assert_eq!(pending.len(), 1, "{pending:?}");
+    }
+
+    #[test]
+    fn subagent_health_names_orphans_and_sees_a_redispatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = SystemTime::now();
+        let mut session = watch_session(Some("working"), Some(1), vec![]);
+        session.session_id = "sess-1".into();
+        session.started_at = secs_ago(now, 600)
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64
+            * 1000;
+        let sub = |name: &str, body: &str, ago: u64| {
+            let path = sub_file(dir.path(), name, body, secs_ago(now, ago));
+            std::fs::write(
+                path.with_extension("meta.json"),
+                format!(r#"{{"agentType":"{name}"}}"#),
+            )
+            .unwrap();
+        };
+        sub("crash-a", &format!("{BASH_CALL}\n"), 3600);
+        sub("crash-b", &format!("{TOOL_RESULT}\n"), 1200);
+        sub("done", &format!("{END_TURN}\n"), 3000);
+        sub("ancient", &format!("{BASH_CALL}\n"), 25 * 3600);
+        let health = subagent_health_in(dir.path(), &session, now);
+        assert_eq!(health.orphaned, vec!["crash-a", "crash-b"]);
+        assert!(!health.redispatched);
+        assert!(health.last_write.is_some());
+        // A subagent written after the resume: redispatched.
+        sub("fresh", &format!("{BASH_CALL}\n"), 30);
+        let health = subagent_health_in(dir.path(), &session, now);
+        assert!(health.redispatched);
+        assert!(health.last_write.unwrap() >= secs_ago(now, 31));
+        // Nothing on disk: empty, not an error.
+        let empty = subagent_health_in(&dir.path().join("gone"), &session, now);
+        assert_eq!(empty, SubagentHealth::default());
     }
 }

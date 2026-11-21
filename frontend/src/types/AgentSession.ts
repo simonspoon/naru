@@ -131,8 +131,9 @@ taskName: string | null,
  */
 runId: string | null, 
 /**
- * **naru-derived** (task 1953): the queue-watcher's stall watchdog has
- * seen this dispatched session silent past `watchers.stall-minutes`
- * while its task is still `in_progress`. `false` for every other row.
+ * **naru-derived** (tasks 1953, 2985): the stall sentinel has seen this
+ * session, dispatched or not, silent past `watchers.stall-minutes` (or
+ * the shorter resume clock) while the task it owns is still
+ * `in_progress`. `false` for every other row.
  */
 stalled: boolean, };

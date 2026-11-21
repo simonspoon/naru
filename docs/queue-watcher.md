@@ -349,19 +349,50 @@ because someone ran `mesa serve`.
       on a question, or with nothing running); both happen once, at the park. If the task
       moved meanwhile or the write fails, the old alert (the agent looks
       stalled, `claude attach <id>`) is filed instead and the entry kept.
-    - **Stall watchdog** (naru task 1953). The same silence clock, but at
+    - **Stall sentinel** (naru tasks 1953, 2985; `sentinel_tick` in
+      `src/api.rs`, called from the reaper pass *before* its empty-map
+      return). It covers every live session that owns an `in_progress` task:
+      each such task's `owner` (a session uuid) plus every non-superseded
+      dispatch whose task is `in_progress` (matched by job id, or `run_id`
+      for a `run:<id>` job), de-duplicated by uuid. Nothing covered means
+      nothing is listed, no `claude` shell-out. The listing is the fresh
+      `agents_cache` entry or `agents::list_panel()` (it includes `naru run`
+      rows); a session with no live row is skipped — the reaper and the
+      stale-claim sweep own dead sessions.
+      A session is **active** while it is `busy`, holds a live shell or
+      running subagent, or any watched file is newer than the last pass saw:
+      its own transcript, its subagents' transcripts, the task's worktrees
+      (`<local_path>/.claude/worktrees/t<id>-*` and each worktree's git
+      index mtime, no recursion). Activity clears the idle clock, the nudge
+      and both flags. Otherwise it is idle, and the clock runs against
       `watchers.stall-minutes` (default 20, `MESA_WATCH_TODO_STALL_MS` for
-      gates) and acting only while the task is still `in_progress`. Stage 1:
-      for a `run:<id>` job, one `naru run send` asking it to report status and
-      continue (a `--bg` session has no send channel, so no nudge). Stage 2,
-      one more window later (at once when no nudge was possible): one phone
-      notification through `core::notify::send` (best-effort, failure logged)
-      naming the task id, name and silence, plus one inbox alert authored
-      `queue-reaper`. Any busy or live-work sighting drops the nudge and both
-      flags, so a later silence starts over. It never stops or moves the task
-      or session; the Agents panel marks the row `stalled` (`AgentSession.stalled`).
-    Each alert is fire-once through flags on the dispatch's own in-memory
-    entry, set only once the filing succeeded, so a failed filing is retried
+      gates). **Orphan signal:** a resumed `claude --bg` session keeps its
+      job id and uuid but its row's `startedAt` moves to the resume time, and
+      the subagents run in-process, so a subagent transcript last written
+      before `startedAt` whose last record is not `end_turn` died with the
+      old process (`agents::subagent_health`, 24 h look-back). While such
+      orphans exist and nothing was re-dispatched since, the **short clock**
+      applies: `min(stall-minutes, 5 min)`. The same rule keeps a dead
+      subagent from reading as running (`agents::delegate_alive`): an orphan
+      is never running, nor is one stuck on a pending `Bash` call past
+      `cc::ACTIVE_SECS` while its session has no live shell and is not
+      blocked on a person; it is listed `Finished`, not counted.
+      The ladder: stage 1, for a `run:<id>` job, one `naru run send` naming
+      the cause (the orphans and the resume time, else the silence) and asking
+      it to report and continue (a `--bg` session has no direct nudge in v1).
+      Stage 2, one more window later (at once when no nudge was possible),
+      each once per episode and best-effort: one phone notification through
+      `core::notify::send`; one inbox alert authored `queue-reaper`; and, on
+      that filing, one open `question` ask on the task (skipped when one is
+      already open) and, when a live session is current, one live result. The
+      body names the task id, name, silence and job id (else the uuid's first
+      8 characters) and, with orphans, the resume time and subagent names.
+      Memory is `AppState::sentinel`, keyed by session uuid, rebuilt from the
+      store each pass, so a serve restart only restarts the clocks. It never
+      stops, kills, moves or re-dispatches anything; the Agents panel marks the
+      row `stalled` (`AgentSession.stalled`).
+    Each alert is fire-once through flags on the sentinel's in-memory entry,
+    set only once the filing succeeded, so a failed filing is retried
     on the next pass.
     - **Stall alerts expire** (naru task 2400). Every reaper pass archives
       (outcome `report`, reason "its task left in_progress") each live
@@ -369,7 +400,10 @@ because someone ran `mesa serve`.
       is a stall text — the watchdog's "has been silent for", the hour rule's
       "looks stalled", or "ended without closing task" — once its task is no
       longer `in_progress` (`Store::archive_stall_alerts`). Park, force-stop
-      and other authors' items stay.
+      and other authors' items stay. The same call expires the sentinel's
+      open stall ask (answer "expired: task N left in_progress", naru task
+      2985), and the hour park never names that ask as the task's open
+      question.
   - **Re-dispatching a task stops the session it supersedes**, at the moment
     of the spawn rather than on a reaper pass: Naru starting a second agent on
     a task says the first is finished with it, whatever the task's status

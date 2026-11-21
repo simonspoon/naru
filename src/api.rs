@@ -306,6 +306,11 @@ struct AppState {
     /// `in_progress` (closed, deleted or moved by hand) and when the task is
     /// parked. In memory like `todo_dispatched`, so a restart forgives it.
     todo_requeued: Arc<Mutex<HashMap<i64, u32>>>,
+    /// The stall sentinel's memory (naru task 2985), keyed by **session
+    /// uuid**: one entry per live session that owns an `in_progress` task,
+    /// dispatched or not. In memory and rebuilt from the store each pass, so a
+    /// restart only restarts the silence clocks.
+    sentinel: Arc<Mutex<HashMap<String, SentinelWatch>>>,
     /// Run-profile landings (naru task 2647) waiting for their commit to
     /// reach the project's HEAD, and the projects with a restart in flight.
     run_landings: Arc<Mutex<RunLandings>>,
@@ -2207,12 +2212,6 @@ struct DispatchedSession {
     idle_since: Option<Instant>,
     /// The stalled alert has been filed for this session.
     stalled_alerted: bool,
-    /// Stall watchdog (naru task 1953): when the runner nudge was sent, the
-    /// phone notification attempt was made, and the inbox alert was filed.
-    /// All three drop the moment the session is seen active again.
-    nudged_at: Option<Instant>,
-    stall_notified: bool,
-    stall_filed: bool,
     /// This landing has been handed to the run-profile queue (naru task
     /// 2647, [`RunLandings`]), so later passes do not queue it again.
     restarted: bool,
@@ -2233,9 +2232,6 @@ impl DispatchedSession {
             work_subagents: 0,
             idle_since: None,
             stalled_alerted: false,
-            nudged_at: None,
-            stall_notified: false,
-            stall_filed: false,
             restarted: false,
             attempt: 1,
         }
@@ -2278,46 +2274,139 @@ fn stall_after() -> Option<Duration> {
     }
 }
 
-/// What the stall watchdog does for one session on this pass.
+/// How long a session that was resumed with its subagents orphaned
+/// ([`agents::subagent_health`]) may sit silent before the sentinel acts: the
+/// orphans are known dead, so there is nothing to wait out.
+const SENTINEL_RESUME_AFTER: Duration = Duration::from_secs(5 * 60);
+
+/// What the stall sentinel does for one session on this pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StallStep {
     Wait,
     /// Ask the session to report (a `naru run` job only).
     Nudge,
     /// Still silent after the nudge (or nothing to nudge with): notify the
-    /// phone and file the inbox alert.
+    /// phone, file the inbox alert and the ask.
     Notify,
 }
 
-/// The watchdog's decision, pure like [`reap_verdict`] and run after it:
-/// `memory.idle_since` is the silence clock it already keeps (reset by any
-/// busy or live-work sighting), so seeing it cleared drops the nudge and the
-/// flags too. Nothing here ever stops or moves the task or session.
-fn stall_step(
-    status: Option<Status>,
-    memory: &mut DispatchedSession,
+/// The sentinel's memory for one session (naru task 2985).
+#[derive(Debug, Clone, Default)]
+struct SentinelWatch {
+    task_id: i64,
+    /// First pass that found the session idle; cleared by any activity, so the
+    /// clock measures *continuous* silence.
+    idle_since: Option<Instant>,
+    /// The session was resumed with dead subagents: the short clock applies.
+    short: bool,
+    /// Newest file activity seen (transcripts, worktree).
+    last_activity: Option<std::time::SystemTime>,
+    /// When the runner nudge was sent, the phone notification attempt was made,
+    /// and the inbox alert (with the ask and the live result) was filed. All
+    /// drop the moment the session is seen active again.
+    nudged_at: Option<Instant>,
+    stall_notified: bool,
+    stall_filed: bool,
+}
+
+/// What one pass observed of one session.
+struct SentinelObs {
+    busy: bool,
+    /// Shells plus running subagents (`live_shells + live_subagents > 0`).
+    live_work: bool,
+    /// Subagents died with a previous process and none were re-dispatched.
+    orphans: bool,
+    /// Newest of the transcripts' and the task's worktree's mtimes.
+    activity: Option<std::time::SystemTime>,
+}
+
+/// The silence threshold in force: `after`, or the shorter resume clock.
+fn sentinel_threshold(short: bool, after: Duration) -> Duration {
+    if short {
+        after.min(SENTINEL_RESUME_AFTER)
+    } else {
+        after
+    }
+}
+
+/// The sentinel's decision, pure like [`reap_verdict`]: any sign of life
+/// (`busy`, live work, or file activity newer than the remembered one) clears
+/// the idle clock, the nudge and the flags; otherwise the ladder runs against
+/// the threshold. Nothing here ever stops or moves the task or session.
+fn sentinel_step(
+    obs: &SentinelObs,
+    memory: &mut SentinelWatch,
     now: Instant,
     after: Duration,
     can_nudge: bool,
 ) -> StallStep {
-    let Some(since) = memory
-        .idle_since
-        .filter(|_| status == Some(Status::InProgress))
-    else {
+    let newer = matches!((obs.activity, memory.last_activity), (Some(a), Some(l)) if a > l);
+    if let Some(a) = obs.activity
+        && memory.last_activity.is_none_or(|l| a > l)
+    {
+        memory.last_activity = Some(a);
+    }
+    if obs.busy || obs.live_work || newer {
+        memory.idle_since = None;
         memory.nudged_at = None;
         memory.stall_notified = false;
         memory.stall_filed = false;
         return StallStep::Wait;
-    };
-    if (memory.stall_notified && memory.stall_filed) || now.duration_since(since) < after {
+    }
+    let since = *memory.idle_since.get_or_insert(now);
+    memory.short = obs.orphans;
+    let threshold = sentinel_threshold(memory.short, after);
+    if (memory.stall_notified && memory.stall_filed) || now.duration_since(since) < threshold {
         return StallStep::Wait;
     }
     match memory.nudged_at {
         None if can_nudge => StallStep::Nudge,
         None => StallStep::Notify,
-        Some(at) if now.duration_since(at) >= after => StallStep::Notify,
+        Some(at) if now.duration_since(at) >= threshold => StallStep::Notify,
         Some(_) => StallStep::Wait,
     }
+}
+
+/// The newest mtime among task `task_id`'s worktrees under `local_path`
+/// (`<local_path>/.claude/worktrees/t<id>-*`): the directory itself and its
+/// git index, which moves on every `git add`/commit/checkout. One `read_dir`
+/// and a few `stat`s, no recursion. `None` when there is nothing.
+fn worktree_activity(local_path: &std::path::Path, task_id: i64) -> Option<std::time::SystemTime> {
+    let prefix = format!("t{task_id}-");
+    let mut newest: Option<std::time::SystemTime> = None;
+    let mut note = |path: &std::path::Path| {
+        if let Ok(m) = std::fs::metadata(path).and_then(|m| m.modified())
+            && newest.is_none_or(|n| m > n)
+        {
+            newest = Some(m);
+        }
+    };
+    for entry in std::fs::read_dir(local_path.join(".claude").join("worktrees"))
+        .ok()?
+        .flatten()
+    {
+        if !entry.file_name().to_string_lossy().starts_with(&prefix) {
+            continue;
+        }
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        note(&dir);
+        // A linked worktree's `.git` is a file: `gitdir: <path>`.
+        let git = dir.join(".git");
+        let gitdir = match std::fs::read_to_string(&git) {
+            Ok(text) => text
+                .lines()
+                .find_map(|l| l.strip_prefix("gitdir:"))
+                .map(|p| dir.join(p.trim())),
+            Err(_) => Some(git),
+        };
+        if let Some(gitdir) = gitdir {
+            note(&gitdir.join("index"));
+        }
+    }
+    newest
 }
 
 /// The alert and the phone message for a silent agent.
@@ -2656,7 +2745,8 @@ fn park_stalled(state: &AppState, task_id: i64, job_id: &str) -> Option<String> 
         .list_questions(Some("open"), Some("question"), false)
         .unwrap_or_default()
         .into_iter()
-        .find(|q| q.task_id == Some(task_id));
+        // The sentinel's own stall ask is not what the agent waits on.
+        .find(|q| q.task_id == Some(task_id) && !q.body.contains("has been silent for"));
     let mut body = reaper_parked_idle_body(job_id, task_id);
     if let Some(q) = &question {
         body.push(' ');
@@ -2769,6 +2859,7 @@ fn todo_reaper_tick(state: &AppState) {
     run_landings_tick(state);
     stale_claim_sweep(state);
     archive_stall_alerts(state);
+    sentinel_tick(state);
     let dispatched: Vec<(String, DispatchedSession)> = {
         let map = match state.todo_dispatched.lock() {
             Ok(d) => d,
@@ -2831,20 +2922,6 @@ fn todo_reaper_tick(state: &AppState) {
         let mut memory = dispatch;
         let verdict = reap_verdict(status, listed, &mut memory, now);
         let DispatchTarget::Task(task_id) = target;
-        if matches!(verdict, ReapVerdict::Keep | ReapVerdict::AlertStalled)
-            && let Some(after) = stall_after()
-        {
-            stall_watchdog(
-                state,
-                &job_id,
-                task_id,
-                task_exists,
-                status,
-                &mut memory,
-                now,
-                after,
-            );
-        }
         if status == Some(Status::Done) && !dispatch.superseded && !memory.restarted {
             memory.restarted = true;
             lock_run_landings(state).pending.insert(task_id, now);
@@ -3293,32 +3370,231 @@ fn archive_stall_alerts(state: &AppState) {
     }
 }
 
-/// Runs [`stall_step`] and carries it out: the nudge to a `run:` job, then the
-/// notification and the inbox alert, each best-effort and logged on failure.
-#[allow(clippy::too_many_arguments)]
-fn stall_watchdog(
-    state: &AppState,
-    job_id: &str,
+/// One task the sentinel watches and how to find its session.
+struct SentinelCover {
     task_id: i64,
-    task_exists: bool,
-    status: Option<Status>,
-    memory: &mut DispatchedSession,
+    name: String,
+    /// The project's checkout, where the task's worktrees live.
+    local_path: Option<String>,
+    key: SentinelKey,
+}
+
+enum SentinelKey {
+    /// The task's `owner`: a session uuid.
+    Session(String),
+    /// A dispatch's job id, `run:<id>` for a `naru run` job.
+    Job(String),
+}
+
+fn lock_sentinel(state: &AppState) -> std::sync::MutexGuard<'_, HashMap<String, SentinelWatch>> {
+    match state.sentinel.lock() {
+        Ok(m) => m,
+        Err(e) => e.into_inner(),
+    }
+}
+
+/// Every `in_progress` task with an owner, and every live dispatch whose task
+/// is `in_progress`, as one cheap store read.
+fn sentinel_covered(state: &AppState) -> Vec<SentinelCover> {
+    let dispatched: Vec<(String, i64)> = {
+        let map = match state.todo_dispatched.lock() {
+            Ok(d) => d,
+            Err(e) => e.into_inner(),
+        };
+        map.iter()
+            .filter(|(_, d)| !d.superseded)
+            .map(|(j, d)| {
+                let DispatchTarget::Task(task_id) = d.target;
+                (j.clone(), task_id)
+            })
+            .collect()
+    };
+    let store = match state.store.lock() {
+        Ok(s) => s,
+        Err(e) => e.into_inner(),
+    };
+    let Ok(tasks) = store.list_tasks(None) else {
+        return Vec::new();
+    };
+    let mut paths: HashMap<i64, Option<String>> = HashMap::new();
+    let mut cover = |t: &Task, key: SentinelKey| SentinelCover {
+        task_id: t.id,
+        name: t.name.clone(),
+        local_path: paths
+            .entry(t.project_id)
+            .or_insert_with(|| {
+                store
+                    .get_project(t.project_id)
+                    .ok()
+                    .and_then(|p| p.local_path)
+            })
+            .clone(),
+        key,
+    };
+    let mut out = Vec::new();
+    for t in tasks.iter().filter(|t| t.status == Status::InProgress) {
+        if let Some(owner) = t.owner.as_deref().filter(|o| !o.is_empty()) {
+            out.push(cover(t, SentinelKey::Session(owner.to_string())));
+        }
+        for (job, _) in dispatched.iter().filter(|(_, id)| *id == t.id) {
+            out.push(cover(t, SentinelKey::Job(job.clone())));
+        }
+    }
+    out
+}
+
+/// The stall sentinel (naru task 2985): one pass over every live session that
+/// owns an `in_progress` task, dispatched or not, keyed by session uuid. It
+/// costs nothing when there is nothing to watch — no `claude` shell-out — and
+/// a session with no live row is skipped (the reaper and the stale-claim sweep
+/// own dead sessions) and its memory dropped. Best-effort throughout.
+fn sentinel_tick(state: &AppState) {
+    let Some(after) = stall_after() else {
+        return;
+    };
+    let covered = sentinel_covered(state);
+    if covered.is_empty() {
+        lock_sentinel(state).clear();
+        return;
+    }
+    let gen0 = state.agents_gen.load(Ordering::SeqCst);
+    let cached = match state.agents_cache.lock() {
+        Ok(c) => c,
+        Err(e) => e.into_inner(),
+    }
+    .get(ALL_AGENTS_CACHE_KEY)
+    .filter(|(at, _)| at.elapsed() < AGENTS_TTL)
+    .map(|(_, sessions)| sessions.clone());
+    let sessions = match cached {
+        Some(sessions) => sessions,
+        // Cached like a panel read, so the page's next poll reuses it.
+        None => match agents::list_panel() {
+            Ok(mut sessions) => {
+                attach_agent_tasks(state, &mut sessions);
+                if state.agents_gen.load(Ordering::SeqCst) == gen0 {
+                    match state.agents_cache.lock() {
+                        Ok(c) => c,
+                        Err(e) => e.into_inner(),
+                    }
+                    .insert(
+                        ALL_AGENTS_CACHE_KEY.to_string(),
+                        (Instant::now(), sessions.clone()),
+                    );
+                }
+                sessions
+            }
+            Err(e) => {
+                eprintln!(
+                    "queue-watcher: sentinel could not list sessions, retrying next pass: {e}"
+                );
+                return;
+            }
+        },
+    };
+    let now = Instant::now();
+    let mut seen: HashSet<String> = HashSet::new();
+    for c in covered {
+        let row = sessions.iter().find(|s| {
+            s.pid.is_some()
+                && match &c.key {
+                    SentinelKey::Session(uuid) => s.session_id == *uuid,
+                    SentinelKey::Job(job) => {
+                        s.id.as_deref() == Some(job.as_str())
+                            || job
+                                .strip_prefix("run:")
+                                .is_some_and(|r| s.run_id.as_deref() == Some(r))
+                    }
+                }
+        });
+        let Some(row) = row else {
+            continue;
+        };
+        if !seen.insert(row.session_id.clone()) {
+            continue;
+        }
+        let health = agents::subagent_health(row);
+        let worktree = c
+            .local_path
+            .as_deref()
+            .and_then(|p| worktree_activity(std::path::Path::new(p), c.task_id));
+        let obs = SentinelObs {
+            busy: row.status.as_deref() == Some("busy"),
+            live_work: row.live_shells + row.live_subagents > 0,
+            orphans: !health.orphaned.is_empty() && !health.redispatched,
+            activity: health.last_write.max(worktree),
+        };
+        let mut memory = lock_sentinel(state)
+            .get(&row.session_id)
+            .filter(|w| w.task_id == c.task_id)
+            .cloned()
+            .unwrap_or_else(|| SentinelWatch {
+                task_id: c.task_id,
+                ..SentinelWatch::default()
+            });
+        let can_nudge = row.kind == "runner" && row.run_id.is_some();
+        let step = sentinel_step(&obs, &mut memory, now, after, can_nudge);
+        let orphans = if obs.orphans {
+            &health.orphaned[..]
+        } else {
+            &[]
+        };
+        sentinel_act(state, row, &c, &mut memory, step, now, after, orphans);
+        lock_sentinel(state).insert(row.session_id.clone(), memory);
+    }
+    lock_sentinel(state).retain(|uuid, _| seen.contains(uuid));
+}
+
+/// `HH:MM` (UTC) of a `startedAt` in milliseconds.
+fn resumed_at(started_at_ms: i64) -> String {
+    let ts = crate::core::cc::fmt_store_ts(started_at_ms / 1000);
+    ts.get(11..16).unwrap_or("?").to_string()
+}
+
+/// Carries out one [`sentinel_step`]: the nudge to a `naru run` job, then the
+/// notification, the inbox alert, the ask and the live result, each
+/// best-effort and logged on failure. Never stops, kills or moves anything.
+#[allow(clippy::too_many_arguments)]
+fn sentinel_act(
+    state: &AppState,
+    row: &AgentSession,
+    c: &SentinelCover,
+    memory: &mut SentinelWatch,
+    mut step: StallStep,
     now: Instant,
     after: Duration,
+    orphans: &[String],
 ) {
-    let run_id = job_id.strip_prefix("run:");
-    let mut step = stall_step(status, memory, now, after, run_id.is_some());
+    let label = row
+        .id
+        .clone()
+        .unwrap_or_else(|| row.session_id.chars().take(8).collect());
+    let resumed = resumed_at(row.started_at);
     if step == StallStep::Nudge {
-        let text = format!(
-            "Naru stall watchdog: no activity for {} minutes on task {task_id}, which is \
-             still in_progress. Please report your status and continue.",
-            after.as_secs().div_ceil(60)
-        );
-        match run_id.map(|id| runner::send(id, &text, false)) {
+        let text = if orphans.is_empty() {
+            format!(
+                "Naru stall watchdog: no activity for {} minutes on task {}, which is \
+                 still in_progress. Please report your status and continue.",
+                after.as_secs().div_ceil(60),
+                c.task_id
+            )
+        } else {
+            format!(
+                "Naru stall watchdog: your session was resumed at {resumed} UTC and these \
+                 subagents died with the old process: {}. They are not running. Re-dispatch \
+                 them or report, then continue task {}.",
+                orphans.join(", "),
+                c.task_id
+            )
+        };
+        match row
+            .run_id
+            .as_deref()
+            .map(|id| runner::send(id, &text, false))
+        {
             Some(Ok(_)) => memory.nudged_at = Some(now),
             other => {
                 if let Some(Err(e)) = other {
-                    eprintln!("queue-watcher: nudging session {job_id} failed: {e}");
+                    eprintln!("queue-watcher: nudging session {label} failed: {e}");
                 }
                 step = StallStep::Notify;
             }
@@ -3327,39 +3603,71 @@ fn stall_watchdog(
     if step != StallStep::Notify {
         return;
     }
-    let (name, silent) = {
-        let store = match state.store.lock() {
-            Ok(s) => s,
-            Err(e) => e.into_inner(),
-        };
-        let name = store
-            .get_task(task_id)
-            .map(|t| t.name)
-            .unwrap_or_else(|_| String::new());
-        (
-            name,
-            memory.idle_since.map_or(after, |t| now.duration_since(t)),
-        )
-    };
-    let body = stall_message(task_id, &name, job_id, silent);
+    let silent = memory.idle_since.map_or(after, |t| now.duration_since(t));
+    let mut body = stall_message(c.task_id, &c.name, &label, silent);
+    if !orphans.is_empty() {
+        body.push_str(&format!(
+            " Its session was resumed at {resumed} UTC and subagents {} died with the old \
+             process.",
+            orphans.join(", ")
+        ));
+    }
     if !memory.stall_notified {
         // Best-effort: a missing or unconfigured vox is logged, not retried
         // every pass.
         if let Err(e) = notify::send(&body, Some("Naru: agent stalled"), None, None) {
-            eprintln!("queue-watcher: stall notification for session {job_id} failed: {e}");
+            eprintln!("queue-watcher: stall notification for session {label} failed: {e}");
         }
         memory.stall_notified = true;
     }
-    if !memory.stall_filed {
-        let alert = format!(
-            "{body} See what it is waiting on with `claude attach {job_id}`; nothing was stopped."
-        );
-        match file_reaper_alert(state, task_exists, task_id, job_id, &alert) {
-            Ok(()) => memory.stall_filed = true,
-            Err(e) => {
-                eprintln!("queue-watcher: filing the stall alert for session {job_id} failed: {e}")
-            }
+    if memory.stall_filed {
+        return;
+    }
+    let alert = if row.id.is_some() {
+        format!(
+            "{body} See what it is waiting on with `claude attach {label}`; nothing was stopped."
+        )
+    } else {
+        body
+    };
+    if let Err(e) = file_reaper_alert(state, true, c.task_id, &label, &alert) {
+        eprintln!("queue-watcher: filing the stall alert for session {label} failed: {e}");
+        return;
+    }
+    memory.stall_filed = true;
+    let mut store = match state.store.lock() {
+        Ok(s) => s,
+        Err(e) => e.into_inner(),
+    };
+    let has_open_ask = match store.list_questions(Some("open"), Some("question"), false) {
+        Ok(qs) => qs.iter().any(|q| q.task_id == Some(c.task_id)),
+        Err(e) => {
+            eprintln!(
+                "queue-watcher: reading open asks for task {} failed: {e}",
+                c.task_id
+            );
+            true
         }
+    };
+    if !has_open_ask {
+        let ask = format!(
+            "{alert} Tell it what to do next: continue, re-dispatch the dead work, or park the \
+             task."
+        );
+        if let Err(e) = store.add_question(&ask, Some(c.task_id), None, "question", &[]) {
+            eprintln!(
+                "queue-watcher: filing the stall ask for task {} failed: {e}",
+                c.task_id
+            );
+        }
+    }
+    if matches!(store.current_live_session(), Ok(Some(_)))
+        && let Err(e) = store.add_live_result(&alert)
+    {
+        eprintln!(
+            "queue-watcher: telling the live agent about task {} failed: {e}",
+            c.task_id
+        );
     }
 }
 
@@ -3379,9 +3687,6 @@ fn remember_dispatch(state: &AppState, job_id: &str, memory: DispatchedSession) 
         entry.work_subagents = memory.work_subagents;
         entry.idle_since = memory.idle_since;
         entry.stalled_alerted = memory.stalled_alerted;
-        entry.nudged_at = memory.nudged_at;
-        entry.stall_notified = memory.stall_notified;
-        entry.stall_filed = memory.stall_filed;
         entry.restarted = memory.restarted;
     }
 }
@@ -3698,6 +4003,7 @@ pub fn serve(flags: ServeFlags) -> crate::core::Result<()> {
         cost_relay_seeded: Arc::new(Mutex::new(HashMap::new())),
         todo_dispatched: Arc::new(Mutex::new(HashMap::new())),
         todo_requeued: Arc::new(Mutex::new(HashMap::new())),
+        sentinel: Arc::new(Mutex::new(HashMap::new())),
         run_landings: Arc::new(Mutex::new(RunLandings::default())),
         todo_spawn_failed: Arc::new(Mutex::new(HashMap::new())),
         script_runs: Arc::new(script_runs::Registry::new()),
@@ -16127,27 +16433,24 @@ fn attach_agent_tasks(state: &AppState, sessions: &mut [AgentSession]) {
     mark_stalled(state, sessions);
 }
 
-/// Sets `stalled` (naru task 1953) on each row whose dispatched session the
-/// reaper has seen continuously silent for the stall threshold.
+/// Sets `stalled` (naru task 1953, 2985) on each row whose session the stall
+/// sentinel has seen continuously silent past its threshold while its task is
+/// still `in_progress`.
 fn mark_stalled(state: &AppState, sessions: &mut [AgentSession]) {
     let Some(after) = stall_after() else {
         return;
     };
-    let map = match state.todo_dispatched.lock() {
+    let map = match state.sentinel.lock() {
         Ok(d) => d,
         Err(e) => e.into_inner(),
     };
     let now = Instant::now();
     for session in sessions.iter_mut() {
-        session.stalled = session
-            .id
-            .as_ref()
-            .and_then(|id| map.get(id))
-            .is_some_and(|d| {
-                !d.superseded
-                    && d.idle_since
-                        .is_some_and(|since| now.duration_since(since) >= after)
-            });
+        session.stalled = map.get(&session.session_id).is_some_and(|w| {
+            w.idle_since.is_some_and(|since| {
+                now.duration_since(since) >= sentinel_threshold(w.short, after)
+            })
+        });
     }
 }
 
@@ -17377,6 +17680,7 @@ mod tests {
             cost_relay_seeded: Arc::new(Mutex::new(HashMap::new())),
             todo_dispatched: Arc::new(Mutex::new(HashMap::new())),
             todo_requeued: Arc::new(Mutex::new(HashMap::new())),
+            sentinel: Arc::new(Mutex::new(HashMap::new())),
             run_landings: Arc::new(Mutex::new(RunLandings::default())),
             todo_spawn_failed: Arc::new(Mutex::new(HashMap::new())),
             script_runs: Arc::new(script_runs::Registry::new()),
@@ -21934,26 +22238,43 @@ exit 2
         ));
     }
 
+    fn idle_obs() -> SentinelObs {
+        SentinelObs {
+            busy: false,
+            live_work: false,
+            orphans: false,
+            activity: None,
+        }
+    }
+
     #[test]
-    fn stall_step_nudges_once_then_notifies_once_and_activity_resets() {
+    fn sentinel_step_nudges_once_then_notifies_once_and_activity_resets() {
         let now = Instant::now();
         let after = Duration::from_secs(20 * 60);
-        let mut m = fresh_memory(now);
-        m.idle_since = Some(now);
-        let ip = Some(Status::InProgress);
+        let mut m = SentinelWatch::default();
+        let obs = idle_obs();
+        // First sight starts the clock and reports nothing.
+        assert_eq!(
+            sentinel_step(&obs, &mut m, now, after, true),
+            StallStep::Wait
+        );
+        assert_eq!(m.idle_since, Some(now));
         let late = now + after;
         // Before the threshold: nothing.
         assert_eq!(
-            stall_step(ip, &mut m, late - Duration::from_secs(1), after, true),
+            sentinel_step(&obs, &mut m, late - Duration::from_secs(1), after, true),
             StallStep::Wait
         );
         // Past it: a nudge, which the caller records.
-        assert_eq!(stall_step(ip, &mut m, late, after, true), StallStep::Nudge);
+        assert_eq!(
+            sentinel_step(&obs, &mut m, late, after, true),
+            StallStep::Nudge
+        );
         m.nudged_at = Some(late);
         // Waiting out one more window, then the notification.
         assert_eq!(
-            stall_step(
-                ip,
+            sentinel_step(
+                &obs,
                 &mut m,
                 late + after - Duration::from_secs(1),
                 after,
@@ -21963,44 +22284,262 @@ exit 2
         );
         let later = late + after;
         assert_eq!(
-            stall_step(ip, &mut m, later, after, true),
+            sentinel_step(&obs, &mut m, later, after, true),
             StallStep::Notify
         );
         // Notified and filed: never again.
         m.stall_notified = true;
         assert_eq!(
-            stall_step(ip, &mut m, later, after, true),
+            sentinel_step(&obs, &mut m, later, after, true),
             StallStep::Notify
         );
         m.stall_filed = true;
         assert_eq!(
-            stall_step(ip, &mut m, later + after, after, true),
+            sentinel_step(&obs, &mut m, later + after, after, true),
             StallStep::Wait
         );
-        // Activity (the reaper cleared the idle clock) resets every stage.
-        m.idle_since = None;
-        assert_eq!(stall_step(ip, &mut m, later, after, true), StallStep::Wait);
-        assert!(m.nudged_at.is_none() && !m.stall_notified && !m.stall_filed);
+        // Activity resets every stage, and the clock restarts afterwards.
+        let busy = SentinelObs {
+            busy: true,
+            ..idle_obs()
+        };
+        assert_eq!(
+            sentinel_step(&busy, &mut m, later, after, true),
+            StallStep::Wait
+        );
+        assert!(
+            m.idle_since.is_none() && m.nudged_at.is_none() && !m.stall_notified && !m.stall_filed
+        );
+        assert_eq!(
+            sentinel_step(&obs, &mut m, later, after, true),
+            StallStep::Wait
+        );
+        assert_eq!(m.idle_since, Some(later));
     }
 
     #[test]
-    fn stall_step_notifies_at_once_without_a_nudge_channel_and_ignores_other_statuses() {
+    fn sentinel_step_notifies_at_once_without_a_nudge_channel() {
         let now = Instant::now();
         let after = Duration::from_secs(60);
-        let mut m = fresh_memory(now);
-        m.idle_since = Some(now);
+        let mut m = SentinelWatch::default();
+        let obs = idle_obs();
+        sentinel_step(&obs, &mut m, now, after, false);
         assert_eq!(
-            stall_step(Some(Status::InProgress), &mut m, now + after, after, false),
+            sentinel_step(&obs, &mut m, now + after, after, false),
             StallStep::Notify
         );
-        for status in [Some(Status::Done), Some(Status::Todo), None] {
-            let mut m = fresh_memory(now);
-            m.idle_since = Some(now);
-            assert_eq!(
-                stall_step(status, &mut m, now + after, after, true),
-                StallStep::Wait
-            );
+    }
+
+    #[test]
+    fn sentinel_step_uses_the_short_clock_for_orphaned_subagents() {
+        let now = Instant::now();
+        let orphans = SentinelObs {
+            orphans: true,
+            ..idle_obs()
+        };
+        let long = Duration::from_secs(20 * 60);
+        let mut m = SentinelWatch::default();
+        sentinel_step(&orphans, &mut m, now, long, true);
+        assert!(m.short);
+        assert_eq!(
+            sentinel_step(
+                &orphans,
+                &mut m,
+                now + SENTINEL_RESUME_AFTER - Duration::from_secs(1),
+                long,
+                true
+            ),
+            StallStep::Wait
+        );
+        assert_eq!(
+            sentinel_step(&orphans, &mut m, now + SENTINEL_RESUME_AFTER, long, true),
+            StallStep::Nudge
+        );
+        // Without orphans the same silence waits for the full window.
+        let mut m = SentinelWatch::default();
+        sentinel_step(&idle_obs(), &mut m, now, long, true);
+        assert_eq!(
+            sentinel_step(&idle_obs(), &mut m, now + SENTINEL_RESUME_AFTER, long, true),
+            StallStep::Wait
+        );
+        // A window shorter than the resume clock stays the window.
+        let short = Duration::from_secs(3 * 60);
+        let mut m = SentinelWatch::default();
+        sentinel_step(&orphans, &mut m, now, short, false);
+        assert_eq!(sentinel_threshold(true, short), short);
+        assert_eq!(
+            sentinel_step(&orphans, &mut m, now + short, short, false),
+            StallStep::Notify
+        );
+    }
+
+    #[test]
+    fn sentinel_step_resets_on_newer_file_activity_and_never_flags_live_work() {
+        let now = Instant::now();
+        let after = Duration::from_secs(60);
+        let t0 = std::time::SystemTime::now();
+        let seen = |at| SentinelObs {
+            activity: Some(at),
+            ..idle_obs()
+        };
+        let mut m = SentinelWatch::default();
+        // First sight of an mtime is not activity.
+        sentinel_step(&seen(t0), &mut m, now, after, true);
+        assert_eq!(m.idle_since, Some(now));
+        assert_eq!(
+            sentinel_step(&seen(t0), &mut m, now + after, after, true),
+            StallStep::Nudge
+        );
+        m.nudged_at = Some(now + after);
+        m.stall_notified = true;
+        // The same mtime again changes nothing; a newer one resets it all.
+        assert_eq!(
+            sentinel_step(&seen(t0), &mut m, now + after * 2, after, true),
+            StallStep::Notify
+        );
+        let t1 = t0 + Duration::from_secs(5);
+        assert_eq!(
+            sentinel_step(&seen(t1), &mut m, now + after * 2, after, true),
+            StallStep::Wait
+        );
+        assert!(m.idle_since.is_none() && m.nudged_at.is_none() && !m.stall_notified);
+        assert_eq!(m.last_activity, Some(t1));
+        // Busy or live work is never flagged, however long it lasts.
+        for obs in [
+            SentinelObs {
+                busy: true,
+                ..idle_obs()
+            },
+            SentinelObs {
+                live_work: true,
+                ..idle_obs()
+            },
+        ] {
+            let mut m = SentinelWatch::default();
+            for i in 0..5 {
+                assert_eq!(
+                    sentinel_step(&obs, &mut m, now + after * 2 * i, after, true),
+                    StallStep::Wait
+                );
+            }
         }
+    }
+
+    #[test]
+    fn worktree_activity_reads_the_task_worktrees_dir_and_git_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        assert_eq!(worktree_activity(root, 5), None);
+        let wts = root.join(".claude").join("worktrees");
+        let wt = wts.join("t5-fix");
+        let gitdir = root.join("gitdirs").join("t5-fix");
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::create_dir_all(&gitdir).unwrap();
+        std::fs::create_dir_all(wts.join("t55-other")).unwrap();
+        std::fs::write(wt.join(".git"), format!("gitdir: {}\n", gitdir.display())).unwrap();
+        let index = gitdir.join("index");
+        std::fs::write(&index, "x").unwrap();
+        let later = std::time::SystemTime::now() + Duration::from_secs(3600);
+        std::fs::File::options()
+            .write(true)
+            .open(&index)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        assert_eq!(worktree_activity(root, 5), Some(later));
+        // Another task's worktrees (a longer id sharing the digit prefix too)
+        // are not this one's.
+        assert!(worktree_activity(root, 6).is_none());
+        assert!(worktree_activity(root, 55).is_some_and(|t| t < later));
+    }
+
+    #[test]
+    fn todo_reaper_tick_sentinel_flags_an_undispatched_owner_session_once() {
+        // SAFETY: ENV_LOCK, as above.
+        let _env = attachments::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::core::library::test_home::with_home_dir(|_| {
+            let stub_dir = tempfile::tempdir().unwrap();
+            let agents_file = stub_dir.path().join("agents.json");
+            let stop_log = stub_dir.path().join("stops.log");
+            let bin = stub_claude_reaper(stub_dir.path(), &agents_file, &stop_log);
+            unsafe { std::env::set_var("MESA_CLAUDE_BIN", &bin) };
+            unsafe { std::env::set_var("MESA_WATCH_TODO_STALL_MS", "60000") };
+            // A phone nobody answers: the notification fails, logged.
+            unsafe { std::env::set_var("VOX_BIN", stub_dir.path().join("no-vox")) };
+
+            let (_dir, state) = test_state();
+            let project = new_project(&state, None);
+            let task = new_task(&state, project);
+            set_status(&state, task, Status::InProgress);
+            let uuid = "job0001-0000-0000-0000-000000000000";
+            state
+                .store
+                .lock()
+                .unwrap()
+                .claim_task(task, uuid, false)
+                .unwrap();
+            std::fs::write(
+                &agents_file,
+                agents_listing("job0001", Some(4242), Some("idle")),
+            )
+            .unwrap();
+            let mut row = session_row(Some(4242), Some("idle"));
+
+            // Not dispatched by the queue-watcher: the sentinel still watches
+            // it, and the first sighting only starts the clock.
+            todo_reaper_tick(&state);
+            assert!(state.todo_dispatched.lock().unwrap().is_empty());
+            assert!(inbox_rows(&state).is_empty());
+            mark_stalled(&state, std::slice::from_mut(&mut row));
+            assert!(!row.stalled);
+            state
+                .sentinel
+                .lock()
+                .unwrap()
+                .get_mut(uuid)
+                .expect("the owner session is remembered by uuid")
+                .idle_since = Some(Instant::now() - Duration::from_secs(120));
+            mark_stalled(&state, std::slice::from_mut(&mut row));
+            assert!(row.stalled);
+
+            // Past the window: one alert and one open ask, then never again.
+            for _ in 0..2 {
+                todo_reaper_tick(&state);
+                let expected = vec![(
+                    Some(QUEUE_REAPER_AUTHOR.to_string()),
+                    InboxKind::TaskSummary,
+                    Some(task),
+                )];
+                assert_eq!(inbox_rows(&state), expected);
+                let store = state.store.lock().unwrap();
+                let asks: Vec<_> = store
+                    .list_questions(Some("open"), Some("question"), false)
+                    .unwrap()
+                    .into_iter()
+                    .filter(|q| q.task_id == Some(task))
+                    .collect();
+                assert_eq!(asks.len(), 1, "{asks:?}");
+                assert!(
+                    asks[0].body.contains(
+                        "has been silent for 2 minutes while the task is still in_progress"
+                    ),
+                    "{}",
+                    asks[0].body
+                );
+                assert!(asks[0].body.contains("claude attach job0001"));
+            }
+            assert!(stops(&stop_log).is_empty(), "nothing is stopped");
+            assert_eq!(
+                state.store.lock().unwrap().get_task(task).unwrap().status,
+                Status::InProgress
+            );
+
+            unsafe { std::env::remove_var("VOX_BIN") };
+            unsafe { std::env::remove_var("MESA_WATCH_TODO_STALL_MS") };
+            unsafe { std::env::remove_var("MESA_CLAUDE_BIN") };
+        });
     }
 
     #[test]

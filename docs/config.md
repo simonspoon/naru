@@ -742,9 +742,9 @@ queue-watcher's per-project concurrency limit (mesa task 777,
   `queue-concurrency` is. Read on every tick and on every `retro run`/`status`,
   so an edit lands on the next tick with no restart.
 - `stale-claim-minutes` (naru task 2033, hand-edited only, default 30, clamped 1..=1440) is how long a claimed `in_progress` task may sit with no live agent before the reaper puts it back to `todo` (`docs/queue-watcher.md`).
-- `stall-minutes` (naru task 1953) is how many minutes a dispatched agent may
-  sit silent on a still-`in_progress` task before the queue-watcher's stall
-  watchdog acts (`docs/queue-watcher.md`). **Absent or `null` ⇒ 20.** Integer in
+- `stall-minutes` (naru task 1953) is how many minutes an agent session that
+  owns a still-`in_progress` task (dispatched or not) may sit silent before
+  the stall sentinel acts (`docs/queue-watcher.md`). **Absent or `null` ⇒ 20.** Integer in
   `1..=1440`, else `422 validation` writing nothing; a hand-edited
   out-of-range value is clamped on read; read every reaper pass. Body key
   `stall_minutes`, `ts(skip)`ped (no Settings UI). `MESA_WATCH_TODO_STALL_MS`

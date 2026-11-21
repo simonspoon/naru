@@ -8596,6 +8596,16 @@ impl Store {
     /// stalled, or ended without closing; its other alerts (a park, a
     /// force-stop) stay. Outcome `report`, a fixed reason. Returns how many.
     pub fn archive_stall_alerts(&mut self) -> Result<usize> {
+        // The sentinel's stall ask (naru task 2985) goes the same way; a task
+        // that closed has already expired its questions.
+        self.conn.execute(
+            "UPDATE agent_questions SET status = 'expired', answered_at = datetime('now'), \
+                    answer = 'expired: task ' || task_id || ' left in_progress' \
+             WHERE status = 'open' AND kind = 'question' \
+               AND body LIKE '%has been silent for % minutes while the task is still in_progress%' \
+               AND task_id NOT IN (SELECT id FROM tasks WHERE status = ?1)",
+            [Status::InProgress.as_str()],
+        )?;
         Ok(self.conn.execute(
             "UPDATE inbox SET archived_at = datetime('now'), \
                     archive_reason = 'its task left in_progress', archive_outcome = ?1, \
@@ -19242,8 +19252,27 @@ mod tests {
             0,
             "both still in_progress"
         );
+        // Naru task 2985: the sentinel's stall ask expires with the alerts;
+        // any other ask, and one on a still-in_progress task, stays open.
+        let mut ask = |body: &str, task| {
+            store
+                .add_question(body, Some(task), None, "question", &[])
+                .unwrap()
+                .id
+        };
+        let stall_ask = ask(silent, moved);
+        let real_ask = ask("Which port should it use?", moved);
+        let live_ask = ask(silent, running);
         set(&mut store, moved, Status::Backlog);
         assert_eq!(store.archive_stall_alerts().unwrap(), 3);
+        let open: Vec<i64> = store
+            .list_questions(Some("open"), Some("question"), false)
+            .unwrap()
+            .iter()
+            .map(|q| q.id)
+            .collect();
+        assert!(!open.contains(&stall_ask), "the stall ask expired");
+        assert!(open.contains(&real_ask) && open.contains(&live_ask));
         for id in [a, b, c] {
             let item = store.get_inbox_item(id).unwrap();
             assert!(item.archived_at.is_some(), "{id}");
