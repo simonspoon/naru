@@ -40,15 +40,21 @@ if [ "$(uname)" != Darwin ]; then echo "desktop-library-hooks-live: skipped (mac
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 . "$(dirname "$0")/desktop-live-lib.sh"
-naru_dev() { NARU_HOME="$DEV" NARU_DB="$DEV/naru.db" naru "$@"; }
 PID=$(desktop_pid) || fail "naru-desktop is not running from $ROOT (scripts/dev-desktop.sh); or set NARU_DESKTOP_PID"
 H="${NARU_LIVE_HOME:-}"
 { [ -n "$H" ] && [ -d "$H" ]; } || fail "set NARU_LIVE_HOME to the throwaway HOME the app was started with"
 H=$(cd "$H" && pwd -P)
 [ "$H" != "$(cd ~ && pwd -P)" ] || fail "NARU_LIVE_HOME is the real home"
-app_home=$(ps eww -o command= -p "$PID" | tr ' ' '\n' | sed -n 's/^HOME=//p' | head -1)
+app_env() { ps eww -o command= -p "$PID" | tr ' ' '\n' | sed -n "s/^$1=//p" | head -1; }
+app_home=$(app_env HOME)
 [ -n "$app_home" ] && [ "$(cd "$app_home" 2>/dev/null && pwd -P)" = "$H" ] \
   || fail "the app (pid $PID) runs with HOME=${app_home:-?}, not $H; refusing to touch its \$HOME/.claude"
+# The app's own store: started with HOME=$H, dev-desktop.sh's default dev dir
+# is $H/.naru-dev, not this shell's ~/.naru-dev, so $DEV would name another db.
+app_naru_home=$(app_env NARU_HOME) app_db=$(app_env NARU_DB)
+{ [ -n "$app_naru_home" ] && [ -f "$app_db" ]; } || fail "the app (pid $PID) has no NARU_HOME or no db at NARU_DB=${app_db:-?} (start it with scripts/dev-desktop.sh)"
+case "$app_db" in "$HOME/Library/Application Support/"*) fail "the app (pid $PID) uses the real db $app_db" ;; esac
+naru_dev() { HOME="$H" NARU_HOME="$app_naru_home" NARU_DB="$app_db" naru "$@"; }
 desktop_place "$PID"
 W=$(loki windows --title Naru --pid "$PID" -f json | jq -r '.[0].window_id // empty')
 [ -n "$W" ] || fail "no window titled Naru for pid $PID"
