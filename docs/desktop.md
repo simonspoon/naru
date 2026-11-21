@@ -155,7 +155,9 @@ several worktrees can live-test their own builds at once. Per run:
    port with nothing listening (`lsof -iTCP:<port> -sTCP:LISTEN` empty), e.g.
    7772-7790. Never 7777 (the real install), 7770/7870 or 7871 (audio).
 2. From the worktree, with both variables set: `scripts/dev-env.sh` (serve;
-   needs `target/release/naru`) and `scripts/dev-desktop.sh` (the app).
+   needs `target/release/naru`) and `scripts/dev-desktop.sh` (the app; it
+   keeps a preset `NARU_AUDIO_URL`, else dev naru-audio :7871, so a run with
+   its own stub daemon sets it).
 3. Run the live script from the same worktree with the same two variables.
 
 The script then works on that dir's db, config (theme), kb and attachments,
@@ -1249,27 +1251,48 @@ no tab.
   `.theme-option` card (swatch above the name, Duplicate under it).
   `tests/prefs_appearance.rs` and `scripts/desktop-theme-editor-live.sh` check
   preview before Save, Cancel and Save.
-- **Not ported**: the Gestures tab; the chord recorder (chords are typed as
-  space-separated text); pricing tier editing (a row's tiers are kept through a
-  save and dropped only when it is cleared); mark previews and skin export;
-  Test my wake word,
-  voice clip recording and playback, rename, moving "me" and copying a
-  pre-instance person; speech sample playback, voice add/export/import/clone,
-  the voice design panel, the engine status line; the header's Restart (it is in
-  System) and the live-context report (`useLiveContext`).
+- **Ported in task 2963** (each with its own live script,
+  `scripts/desktop-prefs-<chords|tiers|mark|clips|voices>-live.sh`, and a
+  headless test, `tests/prefs_<same>.rs`):
+  - *Chord recorder* (`keyboard.rs`): `change` on an action records the next
+    keystroke as its one chord (an app-wide keystroke interceptor, so ⌘K is
+    recorded, not obeyed), Escape or `cancel` stops, leaving the tab or Reset
+    all ends it; the text box stays.
+  - *Context tiers* (`pricing.rs`): each row edits its tiers (its own, else
+    the built-in's) with `add tier` / `remove tier`, the `pricingDraft.ts` tier
+    rules; `reset to default` is the way to drop a configured row's tiers.
+  - *Mark previews and export* (`mark.rs`, `appearance.rs`): the three
+    built-in skins are drawn (the web's painters, one 2 s-per-state clock,
+    repainted only while Appearance is open); a custom skin's Export writes its
+    stored document through the native save panel.
+  - *Clip recording and playback* (`people.rs`): `add clip` opens the
+    recorder (9 s minimum, 12 s auto-stop, refused under 8 s or -40 dBFS),
+    uploaded as a 16 kHz mono WAV through `audio::speaker_request`; `play`
+    plays a kept clip. A debug build opens only BlackHole 2ch.
+  - *Speech tools* (`voice_tools.rs`, `voice_audio.rs`): the voice test,
+    add / export / import of a cloned voice and the design panel, calling
+    `speech::start`, `add_voice`, `export_voice`, `design_info`, `design`;
+    file inputs are a path box plus `choose…`; an export lands in
+    `~/Downloads` (`NARU_DOWNLOADS_DIR` overrides), never overwriting; the
+    drafted speed is not applied to the test or takes.
+- **Not ported**: the Gestures tab (it needs naru-mac's camera engine); a
+  custom mark skin's live preview (the web's sandboxed iframe; a tile stands
+  in), easing between mark states; Test my wake word, rename, moving "me" and
+  copying a pre-instance person; the engine status line; the header's Restart
+  (it is in System) and the live-context report (`useLiveContext`).
 
 | Id | Element |
 | --- | --- |
 | `settings-tab-<tab>` | The tab row; ` (selected)` on the open tab |
 | `prefs-hooks`, `prefs-hook-<action>[-default\|-reset\|-error]`, `prefs-hook-prompts` | Hooks rows and the prompt placeholder list |
 | `prefs-watchers`, `prefs-watchers-queue[-error]` | Watchers (queue concurrency) |
-| `prefs-keys`, `prefs-key-<action>[-chords\|-reset\|-error]`, `prefs-keys-reset-all` | Keyboard |
-| `prefs-appearance`, `prefs-theme-system`, `prefs-theme-<id>[-copy]`, `prefs-theme-delete`, `prefs-theme-name`, `prefs-theme-slot-<key>`, `prefs-theme-pick-<key>` (headless only; the picker has no AX id), `prefs-theme-save`, `prefs-theme-cancel`, `prefs-skin-<id>[-delete]`, `prefs-skin-import`, `prefs-nav-mark` | Appearance |
-| `prefs-live`, `prefs-speech`, `prefs-audio`, `prefs-audio-test`, `prefs-listen` | Voice config forms; a field is `<form>-<field>`, a choice `<form>-<field>-choice-<value>` |
+| `prefs-keys`, `prefs-key-<action>[-chords\|-record\|-reset\|-error]`, `prefs-keys-reset-all` | Keyboard |
+| `prefs-appearance`, `prefs-theme-system`, `prefs-theme-<id>[-copy]`, `prefs-theme-delete`, `prefs-theme-name`, `prefs-theme-slot-<key>`, `prefs-theme-pick-<key>` (headless only; the picker has no AX id), `prefs-theme-save`, `prefs-theme-cancel`, `prefs-skin-<id>[-delete\|-export\|-preview]`, `prefs-skin-import`, `prefs-nav-mark` | Appearance |
+| `prefs-live`, `prefs-speech`, `prefs-speech-test[-error]`, `prefs-clone-*`, `prefs-export-<voice>`, `prefs-export-*`, `prefs-import-*`, `prefs-design-*`, `prefs-audio`, `prefs-audio-test`, `prefs-listen` | Voice config forms; a field is `<form>-<field>`, a choice `<form>-<field>-choice-<value>` |
 | `prefs-wake`, `prefs-wake-on`, `prefs-wake-<i>[-primary\|-remove]`, `prefs-wake-entry`, `prefs-wake-add` | Wake words |
-| `prefs-people`, `prefs-people-name`, `prefs-people-owner`, `prefs-people-add`, `prefs-person-<id>[-delete]`, `prefs-clip-<id>-<clip>-delete`, `prefs-guard` | People library and voice guard |
+| `prefs-people`, `prefs-people-name`, `prefs-people-owner`, `prefs-people-add`, `prefs-person-<id>[-delete]`, `prefs-clip-<id>-<clip>-delete\|-play`, `prefs-person-<id>-add-clip`, `prefs-rec-<start\|stop\|save\|redo\|cancel\|clock\|meter\|script\|take\|short\|silent\|problem>`, `prefs-guard` | People library and voice guard |
 | `prefs-memory`, `prefs-memory-add-input`, `prefs-memory-add`, `prefs-memory-<id>[-edit\|-input\|-save\|-cancel\|-delete]`, `prefs-memory-meter` | Memory |
-| `prefs-pricing`, `prefs-price-<prefix>-<field>`, `prefs-price-<prefix>-clear`, `prefs-price-add`, `prefs-price-new<n>-*`, `prefs-cc-reset`, `prefs-cc-confirm`, `prefs-cc-report` | Pricing and Reset CC index |
+| `prefs-pricing`, `prefs-price-<prefix>-<field>`, `prefs-price-<prefix>-clear`, `prefs-price-<prefix>-tiers`, `prefs-price-<prefix>-tier<i>-<above\|field\|remove>`, `prefs-price-<prefix>-tier-add`, `prefs-price-add`, `prefs-price-new<n>-*`, `prefs-cc-reset`, `prefs-cc-confirm`, `prefs-cc-report` | Pricing and Reset CC index |
 | `prefs-serve`, `prefs-serve-<id>[-pin]`, `prefs-serve-port`, `prefs-serve-hosts`, `prefs-serve-unavailable`, `prefs-sys-<id>`, `prefs-restart`, `prefs-restart-confirm` | System |
 | `<section>-save`, `<section>-state`, `<section>-error`, `<section>-load-error` | Each section's Save, saved/unsaved, write error, load error |
 
