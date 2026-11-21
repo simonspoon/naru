@@ -35,10 +35,19 @@
 //! The pure parts are `theme.ts`'s `parseSetting`, `normalizeHex`, `SLOT_ROWS`,
 //! `warningText` and `themeSwatch`, and `markSkinCustom.ts`'s `importName`.
 //!
-//! **Not ported**: the mark previews (web canvases and sandboxed iframes) and
-//! the skin export (a browser download).
+//! The mark picker draws each built-in skin as a card with a live preview
+//! (`mark.rs`, a port of the web's three painters; one clock cycles idle,
+//! hearing, speaking, thinking and paused two seconds each, ticked every
+//! [`MARK_TICK`] while the tab is open). A custom skin's card shows a plain
+//! tile, and its Export asks where to save (the native save dialog, suggesting
+//! `<name>.html`) and writes the stored document as is, what the web's download
+//! does (`markSkinCustom.ts::exportFilename`, `GET /api/mark-skins/{id}`).
+//!
+//! **Not ported**: the preview of a custom skin (the web runs its HTML in a
+//! sandboxed iframe, which GPUI cannot show), so its "failed to load · showing
+//! waveform" note has nothing to report either.
 
-use super::{button, core_err, error_label, heading, label, line_input, muted, switch};
+use super::{button, core_err, error_label, heading, label, line_input, mark, muted, switch};
 use crate::Main;
 use crate::theme::{palette, tokens};
 use gpui::prelude::FluentBuilder as _;
@@ -54,6 +63,11 @@ use gpui_component::theme::try_parse_color;
 use naru::core::config;
 use naru::core::{ContrastWarning, CustomThemeSlotsPatch, Store, Theme, ThemeSlots};
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+/// How often the mark previews repaint while the tab is open (~30fps, the
+/// web mark's cap, `MARK_FRAME_MS`).
+pub const MARK_TICK: Duration = Duration::from_millis(33);
 
 /// The built-in theme ids, after `system` (`THEME_SETTINGS`).
 pub const BUILTIN_THEMES: [&str; 4] = ["dark", "light", "contrast", "crimson"];
@@ -395,9 +409,21 @@ pub struct Appearance {
     saving: Option<Theme>,
     busy: bool,
     error: Option<(Part, String)>,
+    /// When the previews' clock started (the first tick), and whether a
+    /// ticker is running.
+    clock: Option<Instant>,
+    ticking: bool,
 }
 
 impl Appearance {
+    /// The previews' clock in seconds: 0 until the ticker starts.
+    pub fn clock(&self) -> f32 {
+        self.clock.map_or(0., |c| c.elapsed().as_secs_f32())
+    }
+    /// The mode the previews show right now.
+    pub fn preview_mode(&self) -> mark::Mode {
+        mark::preview_mode(self.clock())
+    }
     pub fn loaded(&self) -> bool {
         matches!(self.loaded, Some(Ok(_)))
     }
@@ -436,7 +462,37 @@ impl Appearance {
 }
 
 impl Main {
+    /// One ticker per visit: repaints the mark previews every [`MARK_TICK`]
+    /// until the tab is left.
+    fn start_mark_tick(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let a = &mut self.prefs.appearance;
+        if a.ticking {
+            return;
+        }
+        a.ticking = true;
+        a.clock.get_or_insert_with(Instant::now);
+        let executor = cx.background_executor().clone();
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                executor.timer(MARK_TICK).await;
+                let keep = this.update(cx, |this, cx| {
+                    if this.prefs_tab() != Some("appearance") {
+                        this.prefs.appearance.ticking = false;
+                        return false;
+                    }
+                    cx.notify();
+                    true
+                });
+                if !matches!(keep, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
     pub(crate) fn load_appearance(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.start_mark_tick(window, cx);
         self.prefs.appearance.seq += 1;
         let seq = self.prefs.appearance.seq;
         let read = self.config_call(read);
@@ -740,6 +796,45 @@ impl Main {
     fn set_nav_mark(&mut self, on: bool, window: &Window, cx: &mut Context<Self>) {
         let value = (!on).then(|| "off".to_string());
         self.save_appearance_key(Part::Nav, config::NAV_MARK, value, window, cx);
+    }
+
+    /// Saves custom skin `id`'s document where the person says (the native
+    /// save dialog), byte for byte as stored.
+    fn export_skin(&mut self, id: String, name: String, window: &Window, cx: &mut Context<Self>) {
+        let Some(n) = id
+            .strip_prefix("custom-")
+            .and_then(|n| n.parse::<i64>().ok())
+        else {
+            return;
+        };
+        self.prefs.appearance.error = None;
+        let dir = std::env::var_os("HOME")
+            .map(|h| std::path::PathBuf::from(h).join("Downloads"))
+            .filter(|d| d.is_dir())
+            .unwrap_or_else(std::env::temp_dir);
+        // Read beside the dialog: the document is ready when a path is.
+        let read =
+            self.config_call(move |store| store.get_mark_skin(n).map(|r| r.body).map_err(core_err));
+        let picked = cx.prompt_for_new_path(&dir, Some(&mark::export_filename(&name)));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(path))) = picked.await else {
+                return;
+            };
+            let done = match read.await {
+                Ok(body) => {
+                    std::fs::write(&path, body).map_err(|e| format!("{}: {e}", path.display()))
+                }
+                Err(e) => Err(e),
+            };
+            if let Err(e) = done {
+                this.update(cx, |this, cx| {
+                    this.prefs.appearance.error = Some((Part::Skin, e));
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 
     /// Imports a skin from an HTML file the person picks (the native file
@@ -1123,27 +1218,114 @@ pub fn render(main: &WeakEntity<Main>, prefs: &super::Prefs, cx: &App) -> AnyEle
         _ => None,
     };
 
-    // The mark.
+    // The mark. `.theme-option` + `.mark-skin-picker`: a centred column card
+    // (the same ring/selected look as a theme's) holding the 4rem preview
+    // (`.mark-skin-preview`, .35rem padding) and the name; the id and the
+    // " (selected)" label are the card's.
     let skin = view.skin();
+    let clock = a.clock();
+    let skin_card = |id: String, name: &str, on: bool, preview: gpui::AnyElement| {
+        let aria = if on {
+            format!("{name} (selected)")
+        } else {
+            name.to_string()
+        };
+        crate::panels::tagged(format!("prefs-skin-{id}"), aria)
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(6.4))
+            .p(px(9.6))
+            .min_w(px(88.))
+            .rounded(tokens::RADIUS_MD)
+            .border_1()
+            .map(|d| {
+                if busy {
+                    d.opacity(0.6)
+                } else {
+                    d.cursor_pointer()
+                }
+            })
+            .map(|d| {
+                if on {
+                    d.bg(p.surface_raised)
+                        .border_color(p.ring_focus)
+                        .shadow(vec![{
+                            let mut s = BoxShadow::new(px(0.), px(0.), p.ring_glow);
+                            s.blur_radius = px(18.);
+                            s
+                        }])
+                } else {
+                    d.bg(p.surface).border_color(p.ring)
+                }
+            })
+            .child(preview)
+            .child(
+                div()
+                    .max_w(px(128.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(p.text_h)
+                    .child(name.to_string()),
+            )
+    };
+    // `.mark-skin-preview`: 4rem square, .35rem padding.
+    let preview_box = |id: String, name: &str, inner: gpui::AnyElement| {
+        crate::panels::tagged(
+            format!("prefs-skin-{id}-preview"),
+            format!("{name} preview"),
+        )
+        .size(px(64.))
+        .p(px(5.6))
+        .rounded(tokens::RADIUS_SM)
+        .child(inner)
+    };
     let builtin_skins = SKINS.iter().map(|(id, name)| {
         let main = main.clone();
         let sid = id.to_string();
-        button(format!("prefs-skin-{id}"), name, *id == skin, !busy, cx).on_click(
-            move |_, window, cx| {
-                let sid = sid.clone();
-                main.update(cx, |m, cx| m.pick_skin(sid, window, cx)).ok();
-            },
+        let preview = preview_box(
+            id.to_string(),
+            name,
+            mark::mark(id.to_string(), clock).into_any_element(),
+        );
+        skin_card(
+            id.to_string(),
+            name,
+            *id == skin,
+            preview.into_any_element(),
         )
+        .on_click(move |_, window, cx| {
+            let sid = sid.clone();
+            main.update(cx, |m, cx| m.pick_skin(sid, window, cx)).ok();
+        })
     });
     let custom_skins = view.skins.iter().map(|(id, name)| {
-        let (pick, del) = (main.clone(), main.clone());
-        let (a, b) = (id.clone(), id.clone());
-        div()
+        let (pick, export, del) = (main.clone(), main.clone(), main.clone());
+        let (a, b, c) = (id.clone(), id.clone(), id.clone());
+        let nm = name.clone();
+        // A custom skin is HTML run in a sandboxed iframe on the web; here a
+        // plain tile stands for it.
+        let tile = div()
+            .size_full()
             .flex()
             .items_center()
-            .gap_1()
+            .justify_center()
+            .rounded(tokens::RADIUS_SM)
+            .border_1()
+            .border_color(p.ring)
+            .text_color(p.muted)
+            .text_xs()
+            .child("HTML");
+        let preview = preview_box(id.clone(), name, tile.into_any_element());
+        // `.theme-option-wrap`: the card, Export and Delete under it.
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.8))
             .child(
-                button(format!("prefs-skin-{id}"), name, *id == skin, !busy, cx).on_click(
+                skin_card(id.clone(), name, *id == skin, preview.into_any_element()).on_click(
                     move |_, window, cx| {
                         let a = a.clone();
                         pick.update(cx, |m, cx| m.pick_skin(a, window, cx)).ok();
@@ -1151,17 +1333,37 @@ pub fn render(main: &WeakEntity<Main>, prefs: &super::Prefs, cx: &App) -> AnyEle
                 ),
             )
             .child(
-                button(
-                    format!("prefs-skin-{id}-delete"),
-                    "Delete",
-                    false,
-                    !busy,
-                    cx,
-                )
-                .on_click(move |_, window, cx| {
-                    let b = b.clone();
-                    del.update(cx, |m, cx| m.delete_skin(b, window, cx)).ok();
-                }),
+                div()
+                    .flex()
+                    .gap_1()
+                    .child(
+                        button(
+                            format!("prefs-skin-{id}-export"),
+                            "Export",
+                            false,
+                            !busy,
+                            cx,
+                        )
+                        .on_click(move |_, window, cx| {
+                            let (b, nm) = (b.clone(), nm.clone());
+                            export
+                                .update(cx, |m, cx| m.export_skin(b, nm, window, cx))
+                                .ok();
+                        }),
+                    )
+                    .child(
+                        button(
+                            format!("prefs-skin-{id}-delete"),
+                            "Delete",
+                            false,
+                            !busy,
+                            cx,
+                        )
+                        .on_click(move |_, window, cx| {
+                            let c = c.clone();
+                            del.update(cx, |m, cx| m.delete_skin(c, window, cx)).ok();
+                        }),
+                    ),
             )
     });
     let (nav, import) = (main.clone(), main.clone());
@@ -1195,8 +1397,7 @@ pub fn render(main: &WeakEntity<Main>, prefs: &super::Prefs, cx: &App) -> AnyEle
         .children(editor)
         .child(heading("Mark"))
         .child(muted(
-            "The live mark in the nav and conversation panel. Applies immediately. (The \
-             previews are not drawn here.)",
+            "The live mark in the nav and conversation panel. Applies immediately.",
             cx,
         ))
         .child(
@@ -1214,8 +1415,16 @@ pub fn render(main: &WeakEntity<Main>, prefs: &super::Prefs, cx: &App) -> AnyEle
         .when_some(error_in(Part::Nav), |d, e| {
             d.child(error_label("prefs-nav-mark-error", e, cx))
         })
-        .child(div().flex().flex_wrap().gap_1().children(builtin_skins))
-        .child(div().flex().flex_wrap().gap_2().children(custom_skins))
+        // `.theme-picker`: the cards wrap in a row, .75rem apart.
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_start()
+                .gap(px(12.))
+                .children(builtin_skins)
+                .children(custom_skins),
+        )
         .child(
             div()
                 .flex()
