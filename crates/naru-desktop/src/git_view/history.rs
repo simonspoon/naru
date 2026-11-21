@@ -1532,9 +1532,12 @@ fn detail_pane(
     // `.git-commit-detail`: a `--surface` card, `--border`, `--r-md`, .5rem
     // .75rem padding.
     let pal = crate::theme::palette(cx);
+    // Shrinks (it scrolls) so a short window still leaves the diff below it
+    // room (naru task 2961: at 1000x712 the card took it all).
     let mut col = tagged("git-history-detail".to_string(), "Commit details")
         .role(Role::Group)
-        .flex_none()
+        .flex_shrink(1.)
+        .min_h(px(80.))
         .max_h(px(360.))
         .overflow_y_scroll()
         .flex()
@@ -1842,7 +1845,7 @@ fn render_file_diff(
     .role(Role::Group)
     .flex_1()
     .min_w(px(0.))
-    .min_h(px(0.))
+    .min_h(px(160.))
     .flex()
     .flex_col()
     .gap_1()

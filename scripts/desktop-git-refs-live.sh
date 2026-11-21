@@ -63,10 +63,37 @@ sleep 1
 # exact <ax id>: the elements whose id is exactly <ax id>.
 exact() { loki find "$W" --id "$1" -f json | jq --arg id "$1" '[.[] | select(.identifier == $id)]'; }
 has_element() { [ -n "$(exact "$1" | jq -r '.[0].identifier // empty')" ]; }
+# frame <ax id>: "y height" of the element, whole points.
+frame() { exact "$1" | jq -r '.[0].frame | "\(.y | floor) \(.height | floor)"'; }
+# reveal <ax id>: the Refs panel scrolls, and on a fresh dev dir's 712pt
+# window its Stashes rows sit below the window's bottom, where a click lands
+# outside it (naru task 2961). Wheel-scroll the panel until the element sits
+# inside both the panel and the window (a no-op for anything outside it).
+reveal() {
+  local top bottom y h dy x wb
+  case "$1" in git-branch-*|git-stash-*|git-worktree-*) ;; *) return 0 ;; esac
+  has_element git-refs || return 0
+  read -r y h <<<"$(loki windows --title Naru --pid "$PID" -f json | jq -r '.[0].frame | "\(.y | floor) \(.height | floor)"')"
+  wb=$((y + h))
+  for _ in $(seq 20); do
+    read -r top h <<<"$(frame git-refs)"
+    bottom=$((top + h))
+    [ "$bottom" -le "$wb" ] || bottom=$wb
+    read -r y h <<<"$(frame "$1")"
+    if [ "$y" -ge "$top" ] && [ $((y + h)) -le "$bottom" ]; then return 0; fi
+    # Aim the element at the panel's middle; the next pass corrects any clamp.
+    dy=$((y + h / 2 - (top + bottom) / 2))
+    x=$(exact git-refs | jq -r '.[0].frame | (.x + 40) | floor')
+    loki wheel --window "$W" "$x" $((top + 20)) "0,$dy" >/dev/null
+    sleep 0.25
+  done
+  fail "could not scroll $1 into view"
+}
 # click <ax id>: waits up to 5 s for the element, then clicks it.
 click() {
   for _ in 1 2 3 4 5 6 7 8 9 10; do
     if has_element "$1"; then
+      reveal "$1"
       loki click-element "$W" --id "$1" >/dev/null && return 0
     fi
     sleep 0.5
