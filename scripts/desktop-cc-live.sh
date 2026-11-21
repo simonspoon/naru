@@ -92,6 +92,75 @@ for w in 30d 7d all; do
   echo "ok: $w overview equals naru cc summary (sessions $(label cc-kpi-sessions), tokens $(label cc-kpi-tokens), cost $(label cc-kpi-cost))"
 done
 
+# The scorecard's since / until (exclusive) inputs (task 2969): typed on the real
+# window, the table reloads bounded, its rows being exactly those of
+# `naru cc scorecard --since --until` on the same db.
+# reveal <ax id>: wheel-scrolls the page until the element sits inside the
+# window (the scorecard is below the Skills / Agents tables).
+reveal() {
+  local wx wy ww wh y h
+  read -r wx wy ww wh <<<"$(loki windows --title Naru --pid "$APP" -f json | jq -r '.[0].frame | "\(.x | floor) \(.y | floor) \(.width | floor) \(.height | floor)"')"
+  for _ in $(seq 30); do
+    read -r y h <<<"$(loki find "$W" --id "$1" -f json | jq -r '.[0].frame | "\(.y | floor) \(.height | floor)"')"
+    if [ "$y" -ge $((wy + 150)) ] && [ $((y + h)) -le $((wy + wh - 80)) ]; then return 0; fi
+    loki wheel --window "$W" $((wx + ww / 2)) $((wy + wh / 2)) "0,400" >/dev/null
+    sleep 0.25
+  done
+  fail "could not scroll $1 into view"
+}
+click cc-tab-skills-agents
+all_rows=$(naru cc scorecard)
+since=$(jq -r '[.rows[].first_run[:10]] | sort | .[length/2|floor]' <<<"$all_rows")
+until=$(jq -r '[.rows[].last_run[:10]] | sort | .[(length*3/4)|floor]' <<<"$all_rows")
+[ -n "$since" ] && [ "$since" != null ] || fail "the dev db's scorecard has no rows to bound"
+rid() { jq -r '.rows[] | "cc-score-\(.agent)-\(.model)"' <<<"$1" | sort -u; }
+want_rows=$(rid "$(naru cc scorecard --since "$since" --until "$until")")
+all_ids=$(rid "$all_rows")
+[ "$want_rows" != "$all_ids" ] || fail "--since $since --until $until bounds nothing in the dev db; the check would be vacuous"
+# shown: the scorecard row ids on screen (one tree read, not one per row).
+shown() {
+  loki find "$W" --label cc-score- -f json |
+    jq -r '.[].identifier // empty | select(startswith("cc-score-") and . != "cc-score-since" and . != "cc-score-until")' |
+    sort -u || true
+}
+ok=""
+for _ in $(seq 1 20); do
+  [ "$(shown)" = "$all_ids" ] && ok=1 && break
+  sleep 0.5
+done
+[ -n "$ok" ] || fail "unbounded scorecard shows '$(shown | tr '\n' ' ')', naru cc scorecard has '$(echo $all_ids)'"
+reveal cc-score-since
+click cc-score-since
+loki type --window "$W" "$since" >/dev/null
+click cc-score-until
+loki type --window "$W" "$until" >/dev/null
+ok=""
+for _ in $(seq 1 60); do
+  [ "$(shown)" = "$want_rows" ] && ok=1 && break
+  sleep 0.5
+done
+if [ -z "$ok" ]; then
+  loki screenshot --window "$W" -o "${CC_SHOT:-$T/fail.png}" >/dev/null 2>&1 || true
+  fail "scorecard rows after since=$since until=$until differ from naru cc scorecard (want $(echo "$want_rows" | wc -l | tr -d ' ') rows, screen has $(shown | wc -l | tr -d ' '))"
+fi
+echo "ok: since $since / until $until bound the scorecard to $(echo "$want_rows" | wc -l | tr -d ' ') of $(echo "$all_ids" | wc -l | tr -d ' ') rows, as naru cc scorecard does"
+# CC_SHOT_FILTERS=<png>: also keep a screenshot of the bounded scorecard.
+[ -z "${CC_SHOT_FILTERS:-}" ] || loki screenshot --window "$W" -o "$CC_SHOT_FILTERS" >/dev/null
+# A bad date is core's validation error on the scorecard alone.
+click cc-score-until
+loki key --window "$W" cmd+a >/dev/null
+loki type --window "$W" "2026-13-45" >/dev/null
+for _ in $(seq 1 20); do
+  [ -n "$(loki find "$W" --id cc-scorecard-error -f json | jq -r '.[0].identifier // empty')" ] && break
+  sleep 0.5
+done
+msg=$(label cc-scorecard-error)
+case "$msg" in *"--until must be YYYY-MM-DD"*) echo "ok: a bad date reads '$msg'" ;; *) fail "bad until shows '$msg'" ;; esac
+
+# Back to the top: the rows below are clicked where they sit.
+read -r wx wy ww wh <<<"$(loki windows --title Naru --pid "$APP" -f json | jq -r '.[0].frame | "\(.x | floor) \(.y | floor) \(.width | floor) \(.height | floor)"')"
+loki wheel --window "$W" $((wx + ww / 2)) $((wy + wh / 2)) "0,-6000" >/dev/null
+sleep 0.5
 click cc-tab-sessions
 sid=$(naru cc sessions --window all --limit 1 | jq -r '.[0].session_id')
 click "cc-session-$sid"

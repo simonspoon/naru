@@ -19,7 +19,7 @@ Exempt: `#/templates` (hidden gallery), `#/projects` (phone-only page), the
 | `#/kb[/<note>]` | `kb.rs` | `scripts/desktop-inbox-live.sh` | 2895 | [x] |
 | LiveHub (header, not a route) | `live.rs`, `audio.rs`, `caption.rs` | `scripts/desktop-live-hub-live.sh`, `scripts/desktop-live-audio-live.sh` | 2896 | [x] |
 | live whiteboard | `whiteboard.rs` | `scripts/desktop-live-board-live.sh` | 2896 | [x] |
-| `#/` and `#/cc[/skills-agents\|projects\|sessions]` | `cc.rs` | `scripts/desktop-cc-live.sh` (overview + sessions tabs; skills-agents/projects tabs not driven) | 2897 | [x] |
+| `#/` and `#/cc[/skills-agents\|projects\|sessions]` | `cc.rs` | `scripts/desktop-cc-live.sh` (overview + sessions tabs, scorecard since/until bounds; projects tab not driven) | 2897 | [x] |
 | `#/cc/sessions/<id>[/timeline]` | `cc_session.rs` | `scripts/desktop-cc-live.sh` | 2897 | [x] |
 | `#/projects/<id>/dashboard` (project-scoped CC overview) | `cc.rs` | `scripts/desktop-project-dashboard-live.sh` | 2913 | [x] |
 | `#/agent-watcher` | `watcher.rs`, `orbit_layout.rs` | `scripts/desktop-agent-watcher-live.sh` (pan, zoom and Fit ported; hover message history and tool bursts not ported) | 2906 | [x] |

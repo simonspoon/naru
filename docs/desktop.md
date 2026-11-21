@@ -805,8 +805,18 @@ endpoint is shown in `cc-error`, as the CLI's `unavailable`); beside it
 - **Formatters** are ports of `sessionDetail.ts` / `ccScorecard.ts` with JS
   semantics (`to_fixed` breaks a tie upward like `toFixed`; Rust's `{:.N}`
   rounds to even), unit tested in `cc.rs`.
-- **Not ported**: the scorecard's since / until date inputs (unbounded here, as
-  `naru cc scorecard` with no flags), the `useLiveContext` report, the
+- **Scorecard date bounds** (task 2969): the Scorecard panel's `since` and
+  `until (exclusive)` text inputs (`cc-score-since`, `cc-score-until`,
+  placeholder `YYYY-MM-DD`; the web's date inputs) feed
+  `core::cc::scorecard(since, until)`, the call behind `naru cc scorecard
+  --since/--until` and `GET /api/cc/scorecard`. A blank box is no bound; a
+  complete (10+ character) value or an emptied box reloads, a half-typed one
+  waits; the bounds live in the dashboard state and every poll reuses them.
+  Core validates (`YYYY-MM-DD` or a UTC timestamp), so a bad date shows as
+  `cc-scorecard-error` while the rest of the dashboard stays. Scorecard rows
+  carry `cc-score-<agent>-<model>`. Every legend (token kinds, the Models
+  donut, model changes) is at parity.
+- **Not ported**: the `useLiveContext` report, the
   session rows as links (a click opens the detail instead). The
   project-scoped copy is below (Project dashboard).
 - **Ids**: a chip's accessibility label gets ` (selected)` appended while it is
@@ -823,6 +833,7 @@ endpoint is shown in `cc-error`, as the CLI's `unavailable`); beside it
 | `cc-live-15`, `cc-live-60`, `cc-live-session-<id>` | Live card window and its session cards |
 | `cc-usage-error` | The subscription card's error |
 | `cc-sessions-count` | "Showing N of M (most recent)." or "N sessions." |
+| `cc-score-since`, `cc-score-until` | Scorecard date inputs |
 | `cc-skill-<skill>`, `cc-agent-<agent>`, `cc-project-<path>`, `cc-session-<session id>` | Table rows (the session row's label is its start and project) |
 | `cc-sort-<skills\|agents\|scorecard\|projects\|sessions>-<key>` | A sortable header |
 

@@ -364,3 +364,61 @@ fn a_project_dashboard_is_scoped_to_the_projects_folder(cx: &mut TestAppContext)
     );
     assert!(shell.find(cx, "cc-session-sA").is_none());
 }
+
+/// The scorecard's `since` / `until (exclusive)` inputs (task 2969): a typed
+/// complete date bounds the load as `naru cc scorecard --since/--until`; a
+/// half-typed one waits; a bad one is core's validation error, shown as the
+/// scorecard's error while the rest of the dashboard stays.
+#[gpui::test]
+fn the_scorecard_date_inputs_bound_the_load(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("naru.db");
+    let shell = open(cx, &db, tmp.path());
+    shell.wait(cx, "the screen", |s, cx| {
+        s.find(cx, "cc-window-all").is_some()
+    });
+    shell.click(cx, "cc-window-all");
+    shell.wait(cx, "the all-time load", |s, cx| s.window_loaded(cx, "all"));
+    shell.click(cx, "cc-tab-skills-agents");
+    shell.wait(cx, "the date inputs", |s, cx| {
+        s.find(cx, "cc-score-since").is_some() && s.find(cx, "cc-score-until").is_some()
+    });
+    let bounds = |s: &Shell, cx: &mut TestAppContext| {
+        s.main.read_with(cx, |m, _| {
+            let (a, b) = m.dashboard().score_bounds();
+            (a.to_string(), b.to_string())
+        })
+    };
+    assert_eq!(bounds(&shell, cx), (String::new(), String::new()));
+
+    shell.click(cx, "cc-score-since");
+    cx.simulate_input(shell.window.into(), "2026-0");
+    cx.run_until_parked();
+    assert_eq!(
+        bounds(&shell, cx).0,
+        "",
+        "a half-typed date does not reload"
+    );
+    cx.simulate_input(shell.window.into(), "6-01");
+    shell.wait(cx, "the since bound", |s, cx| {
+        bounds(s, cx).0 == "2026-06-01"
+    });
+    shell.wait(cx, "the bounded load", |s, cx| {
+        s.find(cx, "cc-scorecard-error").is_none() && s.window_loaded(cx, "all")
+    });
+
+    shell.click(cx, "cc-score-until");
+    cx.simulate_input(shell.window.into(), "2026-13-45");
+    shell.wait(cx, "the until bound", |s, cx| {
+        bounds(s, cx).1 == "2026-13-45"
+    });
+    shell.wait(cx, "core's validation error", |s, cx| {
+        s.find(cx, "cc-scorecard-error").is_some()
+    });
+    // The dashboard around it stays.
+    assert!(
+        shell
+            .main
+            .read_with(cx, |m, _| m.dashboard().overview().is_some())
+    );
+}

@@ -17,15 +17,16 @@
 use crate::Main;
 use crate::inbox::button;
 use crate::panels::tagged;
-use crate::theme;
+use crate::theme::{self, tokens};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, BoxShadow, Context, Div, Hsla, InteractiveElement,
-    IntoElement, ParentElement, Role, Stateful, StatefulInteractiveElement, Styled, WeakEntity,
-    Window, div, px, relative, rgb,
+    AnyElement, App, AppContext as _, BoxShadow, Context, Div, Entity, Hsla, InteractiveElement,
+    IntoElement, ParentElement, Role, Stateful, StatefulInteractiveElement, Styled, Subscription,
+    WeakEntity, Window, div, px, relative, rgb,
 };
 use gpui_component::ActiveTheme;
 use gpui_component::chart::PieChart;
+use gpui_component::input::{Input, InputEvent, InputState};
 use naru::core::cc as core_cc;
 use naru::core::{
     CcDashboard, CcLive, CcModelChange, CcOverview, CcScorecardRow, CcUsage, CcUsageWindow, Error,
@@ -621,7 +622,7 @@ pub fn kpis(o: &CcOverview) -> [Kpi; 6] {
 // ---- state ----
 
 /// What one load brings: the dashboard (sessions capped for display) and the
-/// scorecard, which has no window and no date bounds here.
+/// scorecard, which has no window, only the typed `since` / `until` bounds.
 pub struct Loaded {
     pub dash: CcDashboard,
     pub score: Vec<CcScorecardRow>,
@@ -658,6 +659,14 @@ pub struct Dashboard {
     usage: Option<Result<CcUsage, String>>,
     sorts: HashMap<&'static str, Sort>,
     polling: bool,
+    /// The scorecard's `since` / `until (exclusive)` bounds as typed (empty:
+    /// unbounded); `naru cc scorecard --since/--until`'s values, validated by
+    /// core, so a bad one shows as the scorecard's error.
+    score_since: String,
+    score_until: String,
+    since_input: Option<Entity<InputState>>,
+    until_input: Option<Entity<InputState>>,
+    _bound_subs: Vec<Subscription>,
 }
 
 impl Default for Dashboard {
@@ -681,6 +690,11 @@ impl Default for Dashboard {
             usage: None,
             sorts: HashMap::new(),
             polling: false,
+            score_since: String::new(),
+            score_until: String::new(),
+            since_input: None,
+            until_input: None,
+            _bound_subs: Vec::new(),
         }
     }
 }
@@ -731,6 +745,11 @@ impl Dashboard {
     pub fn usage(&self) -> Option<&Result<CcUsage, String>> {
         self.usage.as_ref()
     }
+
+    /// The scorecard's `(since, until)` bounds as typed.
+    pub fn score_bounds(&self) -> (&str, &str) {
+        (&self.score_since, &self.score_until)
+    }
 }
 
 /// `naru cc summary`'s read, `naru cc scorecard`'s beside it; for a project
@@ -744,6 +763,7 @@ fn load(
     window: &str,
     since: Option<i64>,
     scope: Option<i64>,
+    bounds: (&str, &str),
 ) -> naru::core::Result<Loaded> {
     // As the API handler: the project first (an unknown id is `not_found`
     // before any sync), its sessions are those under its folder or any it
@@ -782,7 +802,11 @@ fn load(
     let (score, changes, score_error) = if scope.is_some() {
         (Vec::new(), Vec::new(), None)
     } else {
-        match core_cc::scorecard(store, None, None, None) {
+        // As the API handler: a blank input is no bound.
+        fn bound(s: &str) -> Option<&str> {
+            (!s.trim().is_empty()).then_some(s)
+        }
+        match core_cc::scorecard(store, bound(bounds.0), bound(bounds.1), None) {
             Ok(card) => (card.rows, card.model_changes, None),
             Err(e) => (Vec::new(), Vec::new(), Some(e.to_string())),
         }
@@ -811,6 +835,11 @@ impl Main {
             self.dashboard.live_seq = old.live_seq;
             self.dashboard.usage_seq = old.usage_seq;
         }
+        // Inputs need `&mut Window`; made right after this call returns.
+        cx.defer_in(window, |this, window, cx| {
+            this.ensure_bound_inputs(window, cx);
+            cx.notify();
+        });
         self.start_dashboard_poll(window, cx);
         self.refresh_dashboard(window, cx);
         // Live sessions and subscription usage are account-wide: the scoped
@@ -819,6 +848,48 @@ impl Main {
             self.refresh_live(window, cx);
             self.refresh_usage(window, cx);
         }
+    }
+
+    /// The scorecard's two date inputs, made once. A complete date (or an
+    /// emptied box) reloads the scorecard, as the web's date input does on
+    /// each pick; a half-typed one waits.
+    fn ensure_bound_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dashboard.since_input.is_some() {
+            return;
+        }
+        let mut subs = Vec::new();
+        let mut make = |until: bool, window: &mut Window, cx: &mut Context<Self>| {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder("YYYY-MM-DD"));
+            subs.push(cx.subscribe_in(
+                &input,
+                window,
+                move |this, input, event: &InputEvent, window, cx| {
+                    if !matches!(event, InputEvent::Change) {
+                        return;
+                    }
+                    let value = input.read(cx).value().trim().to_string();
+                    if !value.is_empty() && value.len() < 10 {
+                        return;
+                    }
+                    let d = &mut this.dashboard;
+                    let slot = if until {
+                        &mut d.score_until
+                    } else {
+                        &mut d.score_since
+                    };
+                    if *slot != value {
+                        *slot = value;
+                        this.refresh_dashboard(window, cx);
+                    }
+                },
+            ));
+            input
+        };
+        let since = make(false, window, cx);
+        let until = make(true, window, cx);
+        self.dashboard.since_input = Some(since);
+        self.dashboard.until_input = Some(until);
+        self.dashboard._bound_subs = subs;
     }
 
     /// The screen is open but nothing was ever loaded or started (a saved
@@ -883,6 +954,10 @@ impl Main {
         let generation = self.dashboard.generation;
         let id = self.dashboard.window;
         let scope = self.dashboard.scope;
+        let bounds = (
+            self.dashboard.score_since.clone(),
+            self.dashboard.score_until.clone(),
+        );
         let data = self.data.clone();
         let executor = cx.background_executor().clone();
         // A subscription window's start comes from the usage endpoint: fetch
@@ -926,7 +1001,8 @@ impl Main {
                             let mut store = data
                                 .open_store()
                                 .map_err(|why| crate::data::Error::Open(why).to_string())?;
-                            load(&mut store, id, since, scope).map_err(|e| e.to_string())
+                            load(&mut store, id, since, scope, (&bounds.0, &bounds.1))
+                                .map_err(|e| e.to_string())
                         })
                         .await
                 }
@@ -2348,7 +2424,13 @@ fn skills_agents(main: &WeakEntity<Main>, state: &Main, l: &Loaded, cx: &App) ->
             desc: false,
         },
         "No agent runs in this range.",
-        None,
+        Some(&|r: &CcScorecardRow| {
+            (
+                format!("cc-score-{}-{}", r.agent, r.model),
+                format!("{} {}", r.agent, r.model),
+                String::new(),
+            )
+        }),
         None,
         cx,
     );
@@ -2403,6 +2485,7 @@ fn skills_agents(main: &WeakEntity<Main>, state: &Main, l: &Loaded, cx: &App) ->
                      requeued counts moves back to queued/backlog since the run started. \
                      Model changes are not date-filtered.",
                 ))
+                .child(bound_inputs(state, cx))
                 .child(score)
                 .when(!changes.is_empty(), |d| {
                     d.child(
@@ -2421,6 +2504,35 @@ fn skills_agents(main: &WeakEntity<Main>, state: &Main, l: &Loaded, cx: &App) ->
                 }),
         )
         .into_any_element()
+}
+
+/// The scorecard's `since` / `until (exclusive)` inputs (web: two date
+/// inputs under the hint).
+fn bound_inputs(state: &Main, cx: &App) -> Div {
+    let d = &state.dashboard;
+    let p = theme::palette(cx);
+    let field = |label: &'static str, id: &'static str, input: &Option<Entity<InputState>>| {
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_xs()
+            .child(label)
+            .children(input.as_ref().map(|i| {
+                div().w(px(140.)).debug_selector(|| id.to_string()).child(
+                    Input::new(i)
+                        .accessibility_id(id)
+                        .aria_label(label)
+                        .bg(p.surface_field)
+                        .text_size(tokens::TEXT_CONTROL),
+                )
+            }))
+    };
+    div()
+        .flex()
+        .gap_4()
+        .child(field("since", "cc-score-since", &d.since_input))
+        .child(field("until (exclusive)", "cc-score-until", &d.until_input))
 }
 
 fn projects(main: &WeakEntity<Main>, state: &Main, l: &Loaded, cx: &App) -> AnyElement {
