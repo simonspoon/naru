@@ -20,7 +20,7 @@ use naru_desktop::layout::Layout;
 use naru_desktop::terminal::grid::{
     Geometry, Palette, indexed, key_bytes, next_resize_frame, paste_bytes, snapshot,
 };
-use naru_desktop::terminal::pty::{Session, Size};
+use naru_desktop::terminal::pty::{Launch, Session, Size};
 use naru_desktop::terminal::{Scope, TerminalView};
 use std::path::Path;
 use std::sync::Once;
@@ -80,7 +80,7 @@ fn last_number(text: &str) -> Option<u16> {
 fn a_session_runs_a_shell_in_its_folder_and_follows_a_resize() {
     plain_shell();
     let tmp = tempfile::tempdir().unwrap();
-    let (session, _wake) = Session::spawn(tmp.path()).unwrap();
+    let (session, _wake) = Session::spawn(tmp.path(), &Launch::Shell).unwrap();
     session.write(b"echo markzz1\n");
     until("the echo", || has_line(&text_of(&session), "markzz1"));
     session.write(b"pwd\n");
@@ -107,7 +107,7 @@ fn a_session_runs_a_shell_in_its_folder_and_follows_a_resize() {
 fn a_session_answers_the_emulators_queries_and_dropping_it_kills_the_shell() {
     plain_shell();
     let tmp = tempfile::tempdir().unwrap();
-    let (session, _wake) = Session::spawn(tmp.path()).unwrap();
+    let (session, _wake) = Session::spawn(tmp.path(), &Launch::Shell).unwrap();
     let pid = session.pid().expect("a shell pid");
     assert!(alive(pid));
     // A cursor-position request is answered by the emulator into the pty, so
@@ -128,7 +128,7 @@ fn a_session_answers_the_emulators_queries_and_dropping_it_kills_the_shell() {
 fn a_shell_that_exits_closes_the_session_and_wakes_the_screen_sparingly() {
     plain_shell();
     let tmp = tempfile::tempdir().unwrap();
-    let (session, mut wake) = Session::spawn(tmp.path()).unwrap();
+    let (session, mut wake) = Session::spawn(tmp.path(), &Launch::Shell).unwrap();
     assert!(!session.is_closed());
     let pid = session.pid().unwrap();
     session.write(b"exit\n");
@@ -426,28 +426,30 @@ fn the_global_terminal_keeps_its_shell_across_navigation(cx: &mut TestAppContext
     let (db, folder) = (tmp.path().join("naru.db"), tmp.path().join("proj"));
     std::fs::create_dir_all(&folder).unwrap();
     seed(&db, &folder);
-    let shell = open(cx, &db, tmp.path(), "terminal");
-    shell.ready(cx, Scope::Global);
+    // The global terminal is the dock panel (task 2968): revealed from a
+    // project's terminal tab, it keeps its shell while the screen changes.
+    let shell = open(cx, &db, tmp.path(), "projects/1/terminal");
+    shell.ready(cx, Scope::Project(1));
+    shell.wait(cx, "the nav row", |s, cx| {
+        s.find(cx, "nav-terminal").is_some()
+    });
+    shell.click(cx, "nav-terminal");
+    shell.wait(cx, "the global shell", |s, cx| {
+        s.view(cx, Scope::Global).is_some() && !s.text(cx, Scope::Global).is_empty()
+    });
     shell.run(cx, Scope::Global, "echo markzz2", |t| {
         has_line(t, "markzz2")
     });
     let view = shell.view(cx, Scope::Global).unwrap();
     let pid = view.read_with(cx, |v, _| v.pid()).unwrap();
 
-    // Leave for the project's tab and come back: the same shell, same screen.
-    shell.wait(cx, "the nav row", |s, cx| {
-        s.find(cx, "nav-project-1").is_some()
-    });
-    shell.click(cx, "nav-project-1");
-    shell.wait(cx, "the tab row", |s, cx| {
-        s.find(cx, "project-tab-terminal").is_some()
+    // Another tab and back: the same shell, same screen.
+    shell.click(cx, "project-tab-files");
+    shell.wait(cx, "the files tab", |s, cx| {
+        s.find(cx, "files-screen").is_some()
     });
     shell.click(cx, "project-tab-terminal");
     shell.ready(cx, Scope::Project(1));
-    shell.click(cx, "nav-terminal");
-    shell.wait(cx, "the global grid", |s, cx| {
-        s.find(cx, "terminal-grid").is_some() && s.find(cx, "project-tab-terminal").is_none()
-    });
     assert_eq!(view.read_with(cx, |v, _| v.pid()), Some(pid));
     assert!(has_line(&shell.text(cx, Scope::Global), "markzz2"));
 }
@@ -530,7 +532,7 @@ fn quitting_the_app_leaves_no_shell(cx: &mut TestAppContext) {
 fn a_blocked_pty_write_never_stalls_the_caller() {
     plain_shell();
     let tmp = tempfile::tempdir().unwrap();
-    let (session, _wake) = Session::spawn(tmp.path()).unwrap();
+    let (session, _wake) = Session::spawn(tmp.path(), &Launch::Shell).unwrap();
     let pid = session.pid().unwrap();
     // A program that is not reading: 4 MB fills the tty queue many times over.
     session.write(b"sleep 30\n");

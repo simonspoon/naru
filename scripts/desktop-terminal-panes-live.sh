@@ -56,6 +56,9 @@ loki tree "$W" --depth 1 -f json >/dev/null   # the throwaway query
 sleep 1
 
 has_element() { [ -n "$(loki find "$W" --id "$1" -f json | jq -r '.[0].identifier // empty')" ]; }
+# The docked Terminal panel's panes share these ids (loki cannot scope a
+# query), so its grid would be counted or read here: close its tab first.
+has_element terminal-panel && fail "the docked Terminal panel is open; close its tab first"
 # click <ax id>: waits up to 5 s for the element, then clicks it.
 click() {
   for _ in 1 2 3 4 5 6 7 8 9 10; do

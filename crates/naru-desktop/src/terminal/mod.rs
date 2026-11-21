@@ -13,6 +13,8 @@
 //! `selection` and `input` (task 2936) are the pure rules of mouse selection,
 //! Cmd-C / Cmd-V, the scrollback keys and the wheel.
 
+mod attach;
+pub mod dock;
 pub mod grid;
 pub mod input;
 pub mod panes;
@@ -27,16 +29,18 @@ use alacritty_terminal::term::TermMode;
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, ElementInputHandler, Entity,
     EntityInputHandler, FocusHandle, Focusable, FontStyle, FontWeight, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels,
-    Render, Role, ScrollEvent, StatefulInteractiveElement, StrikethroughStyle, Styled,
-    Subscription, Task, TextAlign, TextRun, UTF16Selection, UnderlineStyle, WeakEntity, Window,
-    canvas, div, fill, font, outline, point, px, size,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, Render, Role, ScrollEvent, StatefulInteractiveElement,
+    StrikethroughStyle, Styled, Subscription, Task, TextAlign, TextRun, UTF16Selection,
+    UnderlineStyle, WeakEntity, Window, canvas, div, fill, font, outline, point, px, size,
 };
 use gpui_component::ActiveTheme;
 use grid::{Geometry, Palette, Snapshot, key_bytes, next_resize_frame, paste_bytes, snapshot};
-use input::{Clip, Wheel, clipboard_key, scroll_key, wheel, wheel_lines};
-use naru::core::config::workspace_dir;
-use pty::{Session, Size};
+use input::{
+    BUTTON_LEFT, BUTTON_MIDDLE, BUTTON_RIGHT, Clip, MouseEvent as Report, MouseMods, Wheel,
+    clipboard_key, mouse_report, scroll_key, wheel, wheel_lines,
+};
+use pty::{Launch, Session, Size};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -54,6 +58,12 @@ const LINE_HEIGHT: f32 = 17.0;
 /// The banner's words once the shell has exited (`PtyTerminal`'s
 /// `closedMessage` on the Terminal page).
 pub const CLOSED: &str = "shell closed";
+
+/// The banner of an agent pane whose attach client has exited
+/// (`AgentTerminal.tsx`'s `closedMessage`): the background session itself
+/// keeps running.
+pub const CLOSED_ATTACH: &str =
+    "connection closed \u{2014} the background session keeps running in the folder";
 
 /// Which terminal a route opens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -82,6 +92,10 @@ pub struct Terminal {
     focused: Option<Scope>,
     /// What the panes measure and the pointer is doing.
     ui: pool::Ui,
+    /// The open list of attachable agent sessions (`attach.rs`).
+    attach: Option<attach::AttachList>,
+    /// The dock holds the docked terminal panel (`dock.rs`).
+    panel: bool,
 }
 
 /// `terminal_attach`'s refusals for a project without a usable folder.
@@ -110,6 +124,8 @@ struct Metrics {
 /// One shell and the screen that draws it.
 pub struct TerminalView {
     cwd: PathBuf,
+    /// What runs here: the shell, or `claude attach <id>`.
+    launch: Launch,
     session: Session,
     focus: FocusHandle,
     metrics: Option<Metrics>,
@@ -124,6 +140,12 @@ pub struct TerminalView {
     selecting: bool,
     /// The wheel's pixels not yet a whole line.
     wheel_carry: f32,
+    /// The button whose press went to the program as a report, until it is
+    /// released: its drag and release are reports too.
+    reported: Option<u8>,
+    /// The cell the last pointer report named, so motion inside one cell is
+    /// not sent again.
+    report_cell: Option<(usize, usize)>,
     /// Wakes this view once per frame the shell's output changed.
     _pump: Task<()>,
     _quit: Subscription,
@@ -132,6 +154,7 @@ pub struct TerminalView {
 impl TerminalView {
     fn new(
         cwd: PathBuf,
+        launch: Launch,
         session: Session,
         wake: futures::channel::mpsc::UnboundedReceiver<()>,
         cx: &mut Context<Self>,
@@ -144,6 +167,7 @@ impl TerminalView {
         });
         TerminalView {
             cwd,
+            launch,
             session,
             focus: cx.focus_handle(),
             metrics: None,
@@ -152,6 +176,8 @@ impl TerminalView {
             error: None,
             selecting: false,
             wheel_carry: 0.0,
+            reported: None,
+            report_cell: None,
             _pump: Self::pump(wake, cx),
             _quit: quit,
         }
@@ -265,10 +291,57 @@ impl TerminalView {
         ))
     }
 
-    /// A left press: takes the keyboard and starts a selection (a word on a
-    /// double click, a line on a triple).
-    fn on_press(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    /// Whether the pointer goes to the program: it asked for mouse events
+    /// and Shift is not held (xterm.js: Shift forces a selection).
+    fn reporting(&self, mods: &gpui::Modifiers) -> bool {
+        !mods.shift && self.mode().intersects(TermMode::MOUSE_MODE)
+    }
+
+    /// Sends a pointer report for the cell under `at`, if the program wants
+    /// that event. Returns the cell.
+    fn report(
+        &mut self,
+        event: Report,
+        button: u8,
+        mods: &gpui::Modifiers,
+        at: gpui::Point<Pixels>,
+    ) -> Option<(usize, usize)> {
+        let (row, col, _) = self.cell_at(at)?;
+        let mods = MouseMods {
+            shift: mods.shift,
+            alt: mods.alt,
+            ctrl: mods.control,
+        };
+        if let Some(bytes) = mouse_report(self.mode(), event, button, mods, col, row) {
+            self.session.write(&bytes);
+        }
+        Some((row, col))
+    }
+
+    /// A press: takes the keyboard, then either goes to the program as a
+    /// report or (left) starts a selection (a word on a double click, a line
+    /// on a triple).
+    fn on_press(
+        &mut self,
+        button: MouseButton,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         window.focus(&self.focus, cx);
+        if self.reporting(&event.modifiers) && !self.session.is_closed() {
+            let code = match button {
+                MouseButton::Left => BUTTON_LEFT,
+                MouseButton::Middle => BUTTON_MIDDLE,
+                _ => BUTTON_RIGHT,
+            };
+            self.reported = Some(code);
+            self.report_cell = self.report(Report::Press, code, &event.modifiers, event.position);
+            return;
+        }
+        if button != MouseButton::Left {
+            return;
+        }
         let Some((row, col, side)) = self.cell_at(event.position) else {
             return;
         };
@@ -278,7 +351,39 @@ impl TerminalView {
         cx.notify();
     }
 
+    /// A release, inside the grid or out: the report for a press that was one,
+    /// else the end of a selection drag.
+    fn on_release(&mut self, button: MouseButton, mods: &gpui::Modifiers, at: gpui::Point<Pixels>) {
+        let code = match button {
+            MouseButton::Left => BUTTON_LEFT,
+            MouseButton::Middle => BUTTON_MIDDLE,
+            _ => BUTTON_RIGHT,
+        };
+        if self.reported == Some(code) {
+            self.reported = None;
+            self.report_cell = None;
+            self.report(Report::Release, code, mods, at);
+        } else if button == MouseButton::Left {
+            self.selecting = false;
+        }
+    }
+
     fn on_drag(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.reported.is_some() || self.reporting(&event.modifiers) {
+            let Some((row, col, _)) = self.cell_at(event.position) else {
+                return;
+            };
+            // Only a change of cell is news.
+            if self.report_cell == Some((row, col)) {
+                return;
+            }
+            self.report_cell = Some((row, col));
+            match self.reported {
+                Some(button) => self.report(Report::Drag, button, &event.modifiers, event.position),
+                None => self.report(Report::Motion, 0, &event.modifiers, event.position),
+            };
+            return;
+        }
         if !self.selecting || event.pressed_button != Some(MouseButton::Left) {
             return;
         }
@@ -292,6 +397,21 @@ impl TerminalView {
     fn on_wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let dy = f32::from(event.delta.pixel_delta(px(LINE_HEIGHT)).y);
         let lines = wheel_lines(&mut self.wheel_carry, dy, LINE_HEIGHT);
+        if self.reporting(&event.modifiers) {
+            if self.session.is_closed() {
+                return cx.stop_propagation();
+            }
+            // One report per line, a press with no release.
+            let report = if lines > 0 {
+                Report::WheelUp
+            } else {
+                Report::WheelDown
+            };
+            for _ in 0..lines.unsigned_abs() {
+                self.report(report, 0, &event.modifiers, event.position);
+            }
+            return cx.stop_propagation();
+        }
         match wheel(self.mode(), lines) {
             Some(Wheel::Display(n)) => {
                 self.session.term.lock().scroll_display(Scroll::Delta(n));
@@ -303,9 +423,10 @@ impl TerminalView {
         cx.stop_propagation();
     }
 
-    /// Starts a fresh shell in the same folder, after the old one closed.
+    /// Starts a fresh shell (or attach) in the same folder, after the old one
+    /// closed.
     fn reconnect(&mut self, cx: &mut Context<Self>) {
-        match Session::spawn(&self.cwd) {
+        match Session::spawn(&self.cwd, &self.launch) {
             Ok((session, wake)) => {
                 self.session.kill();
                 self.session = session;
@@ -313,6 +434,8 @@ impl TerminalView {
                 self.last = None;
                 self.marked = None;
                 self.error = None;
+                self.reported = None;
+                self.report_cell = None;
             }
             Err(e) => self.error = Some(e),
         }
@@ -495,6 +618,10 @@ impl Render for TerminalView {
         let label = snap.text.clone();
         let view = cx.entity();
         let marked = self.marked.clone();
+        let closed_text = match self.launch {
+            Launch::Shell => CLOSED,
+            Launch::Attach(_) => CLOSED_ATTACH,
+        };
         let banner = closed.then(|| {
             div()
                 .flex()
@@ -502,10 +629,10 @@ impl Render for TerminalView {
                 .gap_2()
                 .px_2()
                 .child(
-                    tagged("terminal-closed".to_string(), CLOSED)
+                    tagged("terminal-closed".to_string(), closed_text)
                         .role(Role::Label)
                         .text_color(crate::theme::palette(cx).amber)
-                        .child(CLOSED),
+                        .child(closed_text),
                 )
                 .child(
                     crate::theme::button(
@@ -541,15 +668,54 @@ impl Render for TerminalView {
                     .key_context("Terminal")
                     .track_focus(&self.focus)
                     .on_key_down(cx.listener(Self::on_key))
-                    .on_mouse_down(MouseButton::Left, cx.listener(Self::on_press))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, e, w, cx| this.on_press(MouseButton::Left, e, w, cx)),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Middle,
+                        cx.listener(|this, e, w, cx| this.on_press(MouseButton::Middle, e, w, cx)),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, e, w, cx| this.on_press(MouseButton::Right, e, w, cx)),
+                    )
                     .on_mouse_move(cx.listener(Self::on_drag))
                     .on_mouse_up(
                         MouseButton::Left,
-                        cx.listener(|this, _, _, _| this.selecting = false),
+                        cx.listener(|this, e: &MouseUpEvent, _, _| {
+                            this.on_release(MouseButton::Left, &e.modifiers, e.position)
+                        }),
+                    )
+                    .on_mouse_up(
+                        MouseButton::Middle,
+                        cx.listener(|this, e: &MouseUpEvent, _, _| {
+                            this.on_release(MouseButton::Middle, &e.modifiers, e.position)
+                        }),
+                    )
+                    .on_mouse_up(
+                        MouseButton::Right,
+                        cx.listener(|this, e: &MouseUpEvent, _, _| {
+                            this.on_release(MouseButton::Right, &e.modifiers, e.position)
+                        }),
                     )
                     .on_mouse_up_out(
                         MouseButton::Left,
-                        cx.listener(|this, _, _, _| this.selecting = false),
+                        cx.listener(|this, e: &MouseUpEvent, _, _| {
+                            this.on_release(MouseButton::Left, &e.modifiers, e.position)
+                        }),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Middle,
+                        cx.listener(|this, e: &MouseUpEvent, _, _| {
+                            this.on_release(MouseButton::Middle, &e.modifiers, e.position)
+                        }),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Right,
+                        cx.listener(|this, e: &MouseUpEvent, _, _| {
+                            this.on_release(MouseButton::Right, &e.modifiers, e.position)
+                        }),
                     )
                     .on_scroll(cx.listener(Self::on_wheel))
                     .flex_1()
@@ -754,12 +920,10 @@ fn paint(
 }
 
 impl Main {
-    /// The terminal the open route shows, if it is one.
+    /// The terminal the open screen shows, if it is a project's tab. The
+    /// global one is the dock panel's (`dock.rs`), never the screen.
     pub(crate) fn terminal_scope(&self) -> Option<Scope> {
         let screen = self.screen();
-        if screen == ROUTE {
-            return Some(Scope::Global);
-        }
         (route::project_tab(&screen) == Some(ROUTE))
             .then(|| route::project_id(&screen).map(Scope::Project))
             .flatten()
@@ -800,6 +964,10 @@ impl Main {
     /// time: the global one in the workspace folder, a project's in its
     /// `local_path` (read off the UI thread). Nothing off a terminal route.
     pub(crate) fn sync_terminal(&mut self, window: &Window, cx: &mut Context<Self>) {
+        // A dock restored with the panel needs its shells too.
+        if self.terminal_panel_shown() {
+            self.start_global_terminal(cx);
+        }
         let Some(scope) = self.terminal_scope() else {
             self.terminal.focused = None;
             return;
@@ -809,11 +977,7 @@ impl Main {
             return self.focus_terminal(scope, window, cx);
         }
         match scope {
-            Scope::Global => {
-                let entry = self.start_terminal(scope, workspace_dir(), cx);
-                self.terminal.sessions.insert(scope, entry);
-                self.focus_terminal(scope, window, cx);
-            }
+            Scope::Global => self.start_global_terminal(cx),
             Scope::Project(id) => {
                 if !self.terminal.loading.insert(id) {
                     return;
@@ -848,17 +1012,30 @@ impl Main {
     }
 }
 
-/// The Terminal screen when its route is open.
+/// The Terminal screen when a project's tab is open.
 pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElement> {
     let scope = state.terminal_scope()?;
-    let screen = tagged("terminal-screen".to_string(), "Terminal")
+    Some(render_scope(main, state, scope, "terminal-screen", cx))
+}
+
+/// A scope's panes (or why it has none) under the root `id`: the project
+/// tab's body (`terminal-screen`), and the dock panel's for the Global scope
+/// (`terminal-panel`).
+pub(crate) fn render_scope(
+    main: &WeakEntity<Main>,
+    state: &Main,
+    scope: Scope,
+    id: &str,
+    cx: &App,
+) -> AnyElement {
+    let screen = tagged(id.to_string(), "Terminal")
         .role(Role::Group)
         .flex_1()
         .min_h(px(0.))
         .min_w(px(0.))
         .flex()
         .flex_col();
-    Some(match state.terminal.sessions.get(&scope) {
+    match state.terminal.sessions.get(&scope) {
         Some(Entry::Live(panes)) => screen
             .child(pool::render(main, state, scope, panes, cx))
             .into_any_element(),
@@ -871,5 +1048,5 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
             )
             .into_any_element(),
         None => screen.into_any_element(),
-    })
+    }
 }

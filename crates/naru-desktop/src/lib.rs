@@ -116,6 +116,9 @@ fn init(cx: &mut App) {
     register_panel(cx, SCREEN, |_, _, cx| {
         panel_handle(cx.new(ScreenPanel::new))
     });
+    register_panel(cx, terminal::dock::PANEL, |_, _, cx| {
+        panel_handle(cx.new(terminal::dock::TerminalPanel::new))
+    });
 }
 
 /// The project switcher overlay (cmd-k).
@@ -189,11 +192,17 @@ impl Main {
     fn new(
         data: Data,
         mut changes: Changes,
-        layout: Layout,
+        mut layout: Layout,
         layout_path: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        // An older build saved `terminal` as the screen: it is the dock
+        // panel now, so open the dashboard and reveal the panel.
+        let legacy_terminal = layout.screen == terminal::ROUTE;
+        if legacy_terminal {
+            layout.screen = route::GLOBALS[0].0.to_string();
+        }
         // Another process committed: load again.
         cx.spawn_in(window, async move |this, cx| {
             while changes.next().await.is_some() {
@@ -295,6 +304,9 @@ impl Main {
         this.load_library(window, cx);
         this.load_scripts(window, cx);
         this.load_workflows(window, cx);
+        if legacy_terminal {
+            cx.defer_in(window, |this, window, cx| this.reveal_terminal(window, cx));
+        }
         this
     }
 
@@ -306,6 +318,7 @@ impl Main {
 
     /// Writes the dock's state into the layout file when it changed.
     fn store_dock(&mut self, cx: &mut Context<Self>) {
+        self.sync_terminal_panel(cx);
         let Ok(state) = serde_json::to_value(self.dock.read(cx).dump(cx)) else {
             return;
         };
@@ -607,6 +620,10 @@ impl Main {
 
     /// Opens `route` in the center and remembers it for the next launch.
     pub(crate) fn open(&mut self, route: String, window: &Window, cx: &mut Context<Self>) {
+        // `terminal` is a verb: it reveals the dock panel, the screen stays.
+        if route == terminal::ROUTE {
+            return cx.defer_in(window, |this, window, cx| this.reveal_terminal(window, cx));
+        }
         let moved = self.layout.screen != route;
         if moved {
             self.layout.screen = route.clone();

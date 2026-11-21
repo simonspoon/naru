@@ -46,7 +46,7 @@ pub fn tagged(id: String, label: impl Into<SharedString>) -> Stateful<Div> {
 /// A dock panel's title as the web's `.dock-tab.active` (App.css): the grip,
 /// then the label at 0.8rem / 600 in `--text-h` over a 2px `--cyan` underline.
 /// Each group here holds one panel, so its tab is always the active one.
-fn dock_tab(label: &'static str, cx: &App) -> impl IntoElement + use<> {
+pub(crate) fn dock_tab(label: &'static str, cx: &App) -> impl IntoElement + use<> {
     let p = theme::palette(cx);
     div()
         .flex()
@@ -65,7 +65,7 @@ fn dock_tab(label: &'static str, cx: &App) -> impl IntoElement + use<> {
 }
 
 /// The title bar behind [`dock_tab`]: the web's `.dock-tabs` `--surface` strip.
-fn dock_tab_style(cx: &App) -> Option<TitleStyle> {
+pub(crate) fn dock_tab_style(cx: &App) -> Option<TitleStyle> {
     let p = theme::palette(cx);
     Some(TitleStyle {
         background: p.surface,

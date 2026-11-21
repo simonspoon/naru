@@ -99,6 +99,43 @@ impl EventListener for Listener {
     }
 }
 
+/// What a session runs: the person's shell, or `claude attach <id>` for a
+/// background agent (serve's `bridge_attach`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Launch {
+    Shell,
+    Attach(String),
+}
+
+/// The ids serve's `require_agent_job_id` accepts for `claude attach`:
+/// non-empty, at most 64, no leading `-`, only `[A-Za-z0-9_-]`.
+pub fn valid_agent_id(id: &str) -> bool {
+    !(id.is_empty()
+        || id.len() > 64
+        || id.starts_with('-')
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+}
+
+impl Launch {
+    fn command(&self) -> Result<CommandBuilder, String> {
+        Ok(match self {
+            Launch::Shell => {
+                CommandBuilder::new(std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into()))
+            }
+            Launch::Attach(id) => {
+                if !valid_agent_id(id) {
+                    return Err(format!("invalid agent id {id:?}"));
+                }
+                let mut cmd = CommandBuilder::new(naru::core::agents::claude_bin());
+                cmd.args(["attach", id.as_str()]);
+                cmd
+            }
+        })
+    }
+}
+
 /// One shell and the terminal it draws into.
 pub struct Session {
     pub term: Arc<FairMutex<Term<Listener>>>,
@@ -111,10 +148,11 @@ pub struct Session {
 }
 
 impl Session {
-    /// Spawns the shell in `cwd`, `TERM=xterm-256color` (as serve's
-    /// `terminal_attach` does). The receiver gets one `()` whenever the screen
-    /// has changed since it last drew.
-    pub fn spawn(cwd: &Path) -> Result<(Session, UnboundedReceiver<()>), String> {
+    /// Spawns `launch` in `cwd`, `TERM=xterm-256color` (as serve's
+    /// `terminal_attach` and `bridge_attach` do). The receiver gets one `()`
+    /// whenever the screen has changed since it last drew.
+    pub fn spawn(cwd: &Path, launch: &Launch) -> Result<(Session, UnboundedReceiver<()>), String> {
+        let mut cmd = launch.command()?;
         let size = Size {
             cols: START_COLS,
             rows: START_ROWS,
@@ -127,14 +165,12 @@ impl Session {
                 pixel_height: 0,
             })
             .map_err(|e| format!("openpty: {e}"))?;
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
-        let mut cmd = CommandBuilder::new(shell);
         cmd.env("TERM", "xterm-256color");
         cmd.cwd(cwd);
-        let child = pair
-            .slave
-            .spawn_command(cmd)
-            .map_err(|e| format!("spawn the shell: {e}"))?;
+        let child = pair.slave.spawn_command(cmd).map_err(|e| match launch {
+            Launch::Shell => format!("spawn the shell: {e}"),
+            Launch::Attach(_) => format!("spawn claude attach: {e}"),
+        })?;
         drop(pair.slave);
         let pid = child.process_id();
         let master = pair.master;

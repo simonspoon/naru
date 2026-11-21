@@ -503,16 +503,20 @@ fn the_project_tab_row_is_the_webs_and_each_phase_9_tab_opens_its_screen(cx: &mu
         }
     }
 
-    // The global Terminal is its own nav row and screen, with no tab row.
-    shell.click(cx, "nav-terminal");
-    shell.wait(cx, "the global terminal", |s, cx| {
-        s.find(cx, "terminal-screen").is_some() && s.find(cx, "project-tab-terminal").is_none()
+    // The global Terminal is a verb (task 2968): its nav row reveals the dock
+    // panel beside the screen, which and whose tab row stay as they were.
+    shell.click(cx, "project-tab-files");
+    shell.wait(cx, "files-screen", |s, cx| {
+        s.find(cx, "files-screen").is_some() && s.find(cx, "terminal-screen").is_none()
     });
-    assert_eq!(shell.screen(cx), "terminal");
-    assert_eq!(
-        shell.main.read_with(cx, |m, _| m.screen_title()),
-        "Terminal"
-    );
+    let before = shell.screen(cx);
+    shell.click(cx, "nav-terminal");
+    shell.wait(cx, "the terminal panel", |s, cx| {
+        s.find(cx, "terminal-panel").is_some()
+    });
+    assert_eq!(shell.screen(cx), before);
+    assert!(shell.find(cx, "files-screen").is_some());
+    assert!(shell.find(cx, "project-tab-terminal").is_some());
 }
 
 #[gpui::test]

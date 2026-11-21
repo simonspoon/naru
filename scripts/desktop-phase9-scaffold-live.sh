@@ -14,7 +14,8 @@
 #     clicked and show `git-screen` / `files-screen` / `terminal-screen`, and
 #     only that one;
 #   - the global nav's `nav-terminal` sits right after `nav-inbox` and opens
-#     `terminal-screen` with the title "Terminal".
+#     the docked terminal panel (`terminal-panel`) beside the open screen, which
+#     stays (task 2968: `terminal` is a verb, not a screen).
 # The project is deleted on exit. Every naru command carries the dev
 # NARU_HOME/NARU_DB.
 set -euo pipefail
@@ -95,9 +96,13 @@ done
 order=$(loki find "$W" --label 'nav-' -f json \
   | jq -r '[.[] | select((.identifier // "") | test("^nav-(inbox|terminal|kb)$"))] | sort_by(.frame.y) | [.[].identifier] | join(" ")')
 [ "$order" = "nav-inbox nav-terminal nav-kb" ] || fail "nav order is '$order', want 'nav-inbox nav-terminal nav-kb'"
+click project-tab-files
+wait_for 5 "files-screen to show" has_element files-screen
+title=$(label screen-title)
 click nav-terminal
-wait_for 5 "screen-title to read Terminal" label_is screen-title "Terminal"
-wait_for 5 "terminal-screen to show" has_element terminal-screen
-wait_for 5 "the project tab row to leave" lacks_element project-tab-terminal
-echo "ok: nav-terminal opens terminal-screen"
+wait_for 5 "terminal-panel to show" has_element terminal-panel
+wait_for 3 "files-screen still there (the AX tree rebuilds after the panel lands)" has_element files-screen
+label_is screen-title "$title" || fail "screen-title changed to '$(label screen-title)', was '$title'"
+has_element project-tab-terminal || fail "the project tab row left"
+echo "ok: nav-terminal reveals the panel beside the screen"
 echo "desktop-phase9-scaffold-live: PASS"

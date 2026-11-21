@@ -11,6 +11,7 @@ use super::panes::{
     leaf_ids, remove_leaf, replace_at_path, resolve_drop, split_at, split_with_new_leaf,
     toggle_divider,
 };
+use super::pty::Launch;
 use super::{Entry, Scope, TerminalView};
 use crate::Main;
 use crate::panels::tagged;
@@ -22,8 +23,9 @@ use gpui::{
     relative,
 };
 use gpui_component::ActiveTheme;
+use naru::core::config::workspace_dir;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -38,10 +40,13 @@ const DIVIDER_W: f32 = 12.;
 pub(super) struct Panes {
     tree: Split,
     shells: HashMap<String, Entity<TerminalView>>,
+    /// The leaves that run `claude attach <id>` and the agent each attaches:
+    /// transient, as the web's agent tabs are, so never saved in the layout.
+    pub(super) agents: HashMap<String, String>,
     /// The leaf that last had the keyboard.
     active: Option<String>,
     /// Where every new pane's shell starts.
-    cwd: PathBuf,
+    pub(super) cwd: PathBuf,
     /// Why the last new pane would not start.
     error: Option<String>,
 }
@@ -115,6 +120,14 @@ impl Render for PaneGhost {
     }
 }
 
+/// A pane's title: `shell`, or `agent <id>` for an attached agent session.
+fn pane_title(agent: Option<&String>) -> String {
+    match agent {
+        Some(agent) => format!("agent {agent}"),
+        None => "shell".to_string(),
+    }
+}
+
 fn scope_key(scope: Scope) -> String {
     match scope {
         Scope::Global => "global".to_string(),
@@ -122,10 +135,14 @@ fn scope_key(scope: Scope) -> String {
     }
 }
 
-fn spawn_view(cwd: &Path, cx: &mut Context<Main>) -> Result<Entity<TerminalView>, String> {
-    let (session, wake) = super::pty::Session::spawn(cwd)?;
+fn spawn_view(
+    cwd: &Path,
+    launch: Launch,
+    cx: &mut Context<Main>,
+) -> Result<Entity<TerminalView>, String> {
+    let (session, wake) = super::pty::Session::spawn(cwd, &launch)?;
     let cwd = cwd.to_path_buf();
-    Ok(cx.new(|cx| TerminalView::new(cwd, session, wake, cx)))
+    Ok(cx.new(|cx| TerminalView::new(cwd, launch, session, wake, cx)))
 }
 
 fn rect_of(b: Bounds<Pixels>) -> Rect {
@@ -153,6 +170,17 @@ impl Main {
         }
     }
 
+    /// Every pane's title, in leaf order (`shell` or `agent <id>`).
+    pub fn terminal_pane_titles(&self, scope: Scope) -> Vec<String> {
+        match self.terminal.sessions.get(&scope) {
+            Some(Entry::Live(p)) => leaf_ids(&p.tree)
+                .iter()
+                .map(|id| pane_title(p.agents.get(id)))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// A scope's split tree.
     pub fn terminal_tree(&self, scope: Scope) -> Option<Split> {
         match self.terminal.sessions.get(&scope)? {
@@ -161,7 +189,7 @@ impl Main {
         }
     }
 
-    fn panes_mut(&mut self, scope: Scope) -> Option<&mut Panes> {
+    pub(super) fn panes_mut(&mut self, scope: Scope) -> Option<&mut Panes> {
         match self.terminal.sessions.get_mut(&scope)? {
             Entry::Live(p) => Some(p),
             Entry::Unavailable(_) => None,
@@ -177,7 +205,20 @@ impl Main {
 
     /// Keeps a scope's tree in the layout file when it changed.
     fn store_terminal_tree(&mut self, scope: Scope, tree: &Split) {
-        let Ok(value) = serde_json::to_value(tree) else {
+        // Agent panes are transient: the saved tree holds shells only.
+        let agents: HashSet<&String> = match self.terminal.sessions.get(&scope) {
+            Some(Entry::Live(p)) => p.agents.keys().collect(),
+            _ => HashSet::new(),
+        };
+        let saved = if agents.is_empty() {
+            tree.clone()
+        } else {
+            let stripped = agents
+                .into_iter()
+                .fold(tree.clone(), |t, id| remove_leaf(t, id));
+            panes::sanitize(stripped)
+        };
+        let Ok(value) = serde_json::to_value(&saved) else {
             return;
         };
         let all = self
@@ -212,7 +253,7 @@ impl Main {
             .unwrap_or_else(|| append_leaf(empty_root()).0);
         let mut shells = HashMap::new();
         for id in leaf_ids(&tree) {
-            match spawn_view(&cwd, cx) {
+            match spawn_view(&cwd, Launch::Shell, cx) {
                 Ok(view) => {
                     shells.insert(id, view);
                 }
@@ -227,6 +268,7 @@ impl Main {
             active: leaf_ids(&tree).into_iter().next(),
             tree,
             shells,
+            agents: HashMap::new(),
             cwd,
             error: None,
         })
@@ -285,9 +327,10 @@ impl Main {
 
     /// Starts a shell for a new leaf `make` adds to the tree, and gives it the
     /// keyboard.
-    fn grow_terminal(
+    pub(super) fn grow_terminal(
         &mut self,
         scope: Scope,
+        launch: Launch,
         window: &Window,
         cx: &mut Context<Self>,
         make: impl FnOnce(Split) -> Option<(Split, String)>,
@@ -298,11 +341,22 @@ impl Main {
         let Some((tree, id)) = make(p.tree.clone()) else {
             return;
         };
-        let cwd = p.cwd.clone();
-        match spawn_view(&cwd, cx) {
+        // An attach client runs where serve's `bridge_attach` does.
+        let cwd = match launch {
+            Launch::Shell => p.cwd.clone(),
+            Launch::Attach(_) => workspace_dir(),
+        };
+        let agent = match &launch {
+            Launch::Attach(agent) => Some(agent.clone()),
+            Launch::Shell => None,
+        };
+        match spawn_view(&cwd, launch, cx) {
             Ok(view) => {
                 if let Some(p) = self.panes_mut(scope) {
                     p.shells.insert(id.clone(), view);
+                    if let Some(agent) = agent {
+                        p.agents.insert(id.clone(), agent);
+                    }
                     p.error = None;
                 }
                 self.commit_terminal_tree(scope, tree, cx);
@@ -320,7 +374,7 @@ impl Main {
 
     /// `+ new shell`: a pane at the end of the root.
     fn terminal_new_pane(&mut self, scope: Scope, window: &Window, cx: &mut Context<Self>) {
-        self.grow_terminal(scope, window, cx, |t| Some(append_leaf(t)));
+        self.grow_terminal(scope, Launch::Shell, window, cx, |t| Some(append_leaf(t)));
     }
 
     /// Splits a pane with a new one beside it (a row) or below it (a column).
@@ -333,7 +387,7 @@ impl Main {
         cx: &mut Context<Self>,
     ) {
         let id = id.to_string();
-        self.grow_terminal(scope, window, cx, move |t| {
+        self.grow_terminal(scope, Launch::Shell, window, cx, move |t| {
             split_with_new_leaf(t, &id, orientation)
         });
     }
@@ -357,6 +411,7 @@ impl Main {
         let tree = remove_leaf(p.tree.clone(), id);
         let was_active = p.active_id().as_deref() == Some(id);
         let removed = p.shells.remove(id);
+        p.agents.remove(id);
         let neighbour = order
             .get(at + 1)
             .or_else(|| at.checked_sub(1).and_then(|i| order.get(i)))
@@ -539,7 +594,7 @@ pub(super) fn render(
         ids.len(),
         if ids.len() == 1 { "" } else { "s" }
     );
-    let new = main.clone();
+    let (new, attach) = (main.clone(), main.clone());
     let (mv, up, out) = (main.clone(), main.clone(), main.clone());
     let body = div()
         .flex_1()
@@ -600,6 +655,22 @@ pub(super) fn render(
                     })
                     .child("+ new shell"),
                 )
+                .child(
+                    crate::theme::button(
+                        tagged("terminal-attach".to_string(), "attach agent"),
+                        state.terminal_attach_open(scope),
+                        true,
+                        cx,
+                    )
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_, window, cx| {
+                        attach
+                            .update(cx, |m, cx| m.terminal_attach_toggle(scope, window, cx))
+                            .ok();
+                    })
+                    .child("attach agent"),
+                )
                 .children(
                     panes
                         .error
@@ -607,6 +678,7 @@ pub(super) fn render(
                         .map(|e| div().text_color(theme.danger).child(e)),
                 ),
         )
+        .children(super::attach::list(main, state, scope, cx))
         .child(body)
         .into_any_element()
 }
@@ -743,7 +815,13 @@ fn pane(v: &View, id: &str, ratio: f32) -> AnyElement {
         gpui::BoxShadow::new(px(0.), px(0.), if active { pal.cyan_dim } else { pal.ring });
     ring.spread_radius = px(if active { 2. } else { 1. });
     let scope = v.scope;
-    let label = if active { "shell (focused)" } else { "shell" };
+    let kind = pane_title(v.panes.agents.get(id));
+    let label = if active {
+        format!("{kind} (focused)")
+    } else {
+        kind.clone()
+    };
+    let ghost = kind.clone();
     let rects = v.rects.clone();
     let key = id.to_string();
     let zone = v.zone.clone();
@@ -796,7 +874,7 @@ fn pane(v: &View, id: &str, ratio: f32) -> AnyElement {
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_drag(drag, move |_, _, _, cx| {
-                    cx.new(|_| PaneGhost(SharedString::from("shell")))
+                    cx.new(|_| PaneGhost(SharedString::from(ghost.clone())))
                 })
                 .child("\u{283f}")
         })
@@ -812,7 +890,7 @@ fn pane(v: &View, id: &str, ratio: f32) -> AnyElement {
                         .update(cx, |m, cx| m.terminal_activate(scope, &id, window, cx))
                         .ok();
                 })
-                .child("shell"),
+                .child(kind),
         )
         .child(
             button("terminal-pane-split-right", "|", "Split right").on_click(

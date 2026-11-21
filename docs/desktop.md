@@ -1613,8 +1613,8 @@ a placeholder tagged `files-screen`, `git-screen` or `terminal-screen`.
 other, and the global Terminal. `scripts/desktop-phase9-scaffold-live.sh`
 (macOS, loki, jq; the running dev app) checks the same on the real window:
 the tab row's order (top to bottom, then left to right: the row wraps on a narrow window), each tab reading `(selected)` with its
-screen, and `nav-terminal` between `nav-inbox` and `nav-kb` opening
-`terminal-screen`. It deletes its project on exit. Not part of
+screen, and `nav-terminal` between `nav-inbox` and `nav-kb` revealing the
+docked `terminal-panel` beside the open screen. It deletes its project on exit. Not part of
 `desktop-check.sh`.
 
 ## Files (phase 9)
@@ -2509,9 +2509,26 @@ background executor. Selection, the clipboard and scrollback are task 2936.
   composition, which is drawn at the cursor.
 - **Font size**: 13 px, the web's `--pty-font-size` default; the web has no
   zoom keys for its terminal, so neither does the app.
-- **Known gaps**: no mouse reporting (a program asking for mouse events, such
-  as `vim` with `mouse=a`, gets none: a click selects and the wheel scrolls
-  the empty alternate-screen history); no Shift-click extend or block
+- **Mouse reporting** (task 2968; xterm.js's and alacritty's rules):
+  `input::mouse_report` is the pure encoder: given `TermMode`, the event
+  (press, release, drag, plain motion, wheel up or down), the button (left 0,
+  middle 1, right 2), the modifiers (shift +4, alt/option +8, ctrl +16) and the
+  0-based cell, the bytes for the program or `None`. `MOUSE_REPORT_CLICK` is
+  press and release (and the wheel), `MOUSE_DRAG` adds motion with a button
+  held (+32), `MOUSE_MOTION` all motion (no button is 3 + 32 = 35). `SGR_MOUSE`
+  is `ESC [ < b ; x ; y M` (`m` for a release, which keeps its button),
+  `UTF8_MOUSE` `ESC [ M` then 32+b, 32+x, 32+y as code points (to column or row
+  2015), else `ESC [ M` and three bytes 32+b, 32+x, 32+y (a release is button
+  3; past column or row 223 nothing is sent). The wheel is 64 / 65, a press
+  only, one report per line. In `TerminalView`, while any mouse-mode bit is set
+  and Shift is not held, a left, middle or right press, its release (inside the
+  grid or out), pointer motion and the wheel go to the program as reports and
+  no selection starts or extends (Shift forces the selection, as in xterm.js);
+  motion is sent only when the cell changes, and the wheel then reports
+  instead of scrolling (`input::wheel` keeps its alternate-scroll rule for
+  no mouse mode). A press still takes the keyboard. The drag of a held button
+  is as reliable as a div's mouse-move listener: it runs only while hovered.
+- **Known gaps**: no Shift-click extend or block
   selection; a drag that leaves the grid stops extending the selection (a
   div's mouse-move listener runs only while it is hovered) and does not
   auto-scroll; the cursor over a wide character is one cell wide; bold does not
@@ -2529,7 +2546,8 @@ background executor. Selection, the clipboard and scrollback are task 2936.
   and `terminal-reconnect` appear above the grid; reconnect starts a fresh
   shell in the same folder (at the default size, then the next layout resizes
   it) and hands the keyboard back to the grid.
-- **Accessibility ids**: `terminal-screen` (label `Terminal`),
+- **Accessibility ids**: `terminal-screen` (label `Terminal`, a project's
+  tab), `terminal-panel` (label `Terminal`, the docked panel),
   `terminal-grid` (label = the visible text, so loki reads it from `.title`;
   every pane's grid has this id, so loki finds as many as there are panes),
   `terminal-closed`, `terminal-reconnect`, `terminal-error`, and the panes'
@@ -2554,6 +2572,54 @@ background executor. Selection, the clipboard and scrollback are task 2936.
     it the keyboard, so the border and the keys agree; a press on the chrome's
     buttons, the grip or a divider stops there and takes the keyboard from no
     one, so closing an unfocused pane leaves it where it was). A shell belongs to its leaf id,
+- **Docked panel** (task 2968; the web is `docs/dock.md`'s `terminal` panel):
+  `terminal` is a verb, not a screen. `terminal/dock.rs`'s `TerminalPanel`
+  (`panel_name` `TerminalPanel`, closable, titled `Terminal` in the shared dock
+  tab style, registered in `init` so a saved dock restores it) draws the Global
+  scope's panes (`pool::render` with `Scope::Global`, under its own root
+  `terminal-panel`; a project tab's root stays `terminal-screen`). `Main::open("terminal")` (the nav row, the switcher) does not
+  change `layout.screen`, the nav's highlight or the centre: it reveals the
+  panel, added to the right dock (520 px) when no dock holds it, the dock
+  opened if it was closed, the panel selected, the Global shells started in
+  `workspace_dir()` and the active pane given the keyboard (deferred to the
+  next effect cycle, outside the nav panel's own update). The screen's
+  `terminal_scope()` is a project's Terminal tab only. A dock saved with the
+  panel opens it again and starts its shells with no click (`sync_terminal`
+  reads `Main`'s `terminal.panel` flag, refreshed whenever the dock changes: a
+  dock dump cannot be read from inside a panel's own update). A `layout.screen`
+  of `terminal` saved by an older build opens the dashboard and the panel.
+  Closing the panel ends no shell: the Global scope's panes live in `Main`, so
+  reopening shows the same pids and text. A project's Terminal tab beside the
+  panel is two scopes with their own shells; below their roots both draw
+  `terminal-grid`, `terminal-attach` and `terminal-pane-<i>`, so a selector or
+  loki query (which cannot scope to a parent) finds the first. The project-tab
+  live scripts (`desktop-terminal-live.sh`, `-panes-`, `-select-`) therefore
+  refuse to run while `terminal-panel` is on screen (close its tab first), and
+  `desktop-terminal-dock-live.sh` refuses while a project's `terminal-screen`
+  is.
+- **Agent-session attach** (task 2968; the web is `AgentSidebar.tsx` panes over
+  `/api/agents/:id/attach`, serve's `bridge_attach`): the header's
+  `terminal-attach` ("attach agent") opens `terminal-attach-list`, read off the
+  UI thread (it runs `claude agents`): `agents::list_all()` on the Global
+  scope, `agents::list_under(<the project's folder>)` on a project's, keeping
+  the sessions of kind `background` with a short `id` that passes
+  `require_agent_job_id`'s rule (`pty::valid_agent_id`: non-empty, at most 64,
+  no leading `-`, `[A-Za-z0-9_-]`). A row is `terminal-attach-<id>`, labelled
+  `<id> <name or cwd>`; none shows `terminal-attach-empty` ("no background
+  agents"), a failure its text (`terminal-attach-error`), the read
+  `terminal-attach-loading`. Choosing a row appends a pane, as `+ new shell`
+  does, whose session is `pty::Launch::Attach(id)`: `naru::core::agents::claude_bin()`
+  `attach <id>` in `workspace_dir()` with `TERM=xterm-256color`, exactly
+  `bridge_attach`'s command (`Session::spawn` takes the `Launch`; the shell is
+  `Launch::Shell`). The pane takes the keyboard; its header and
+  `terminal-pane-<i>` label read `agent <id>` (`agent <id> (focused)`) in place
+  of `shell`. Closing the pane kills only the attach client (the background
+  session keeps running); when it exits the banner is `terminal-closed` with
+  the web's words ("connection closed — the background session keeps running
+  in the folder") and reconnect runs the attach again. Agent panes are
+  transient, as the web's agent tabs are: the tree written to
+  `layout.panels["terminal-panes"]` has the agent leaves removed (and is
+  sanitized), so a relaunch opens shells only.
     never to a place in the tree, so no re-layout (split, move, resize, toggle)
     recreates one. `terminal_view(scope)` is the active pane's shell (else the
     first leaf's); `terminal_views(scope)` every shell in leaf order and
@@ -2599,7 +2665,10 @@ background executor. Selection, the clipboard and scrollback are task 2936.
     that does not parse, or has no panes, opens one pane.
   - **Ids**: `terminal-pane-count` (`1 pane`, `2 panes`), `terminal-new`
     (`+ new shell`); per pane, `<i>` its 0-based position in leaf order:
-    `terminal-pane-<i>` (label `shell`, `shell (focused)` for the active one),
+    `terminal-pane-<i>` (label `shell`, `shell (focused)` for the active one;
+    `agent <id>` and `agent <id> (focused)` for an attached agent), `terminal-attach`,
+    `terminal-attach-list`, `terminal-attach-<id>`, `terminal-attach-empty`,
+    `terminal-attach-error`, `terminal-attach-loading`,
     `terminal-pane-grip-<i>`, `terminal-pane-split-right-<i>`,
     `terminal-pane-split-down-<i>`, `terminal-pane-close-<i>`; per divider
     `terminal-divider-<path>-<i>` and its button `terminal-divider-toggle-<path>-<i>`
@@ -2693,20 +2762,46 @@ line, a mono muted header tinted `--violet-dim` over a `--violet-edge` rule.
 
 ### Not ported
 
-- **Agent-session attach**: the web's agent panes (`AgentSidebar.tsx`, a
-  running agent's session over `/api/agents/:id/attach`) are not a native
-  Terminal pane; the app's panes are raw shells only (`terminal_attach`).
-- **The docked terminal panel**: in the web's Dock (`docs/dock.md`)
-  `#/terminal` is a panel verb that shows the terminal beside the page the
-  person was on and puts the hash back; natively the global Terminal is a
-  screen of its own route.
 - **Phone tier**: the web's phone-tier terminal sizing (phone is out of scope).
-- The Known gaps above: mouse reporting, Shift-click extend and block
+- The Known gaps above: Shift-click extend and block
   selection, drag auto-scroll, the bundled Nerd Font, bold brightening.
 
 ## Tests
 
 Headless tests use GPUI's `TestAppContext`; because the data thread is a real
+`tests/terminal_mouse.rs` (task 2968) feeds a headless window a program that
+turns on SGR all-motion reporting (`printf '\033[?1003h\033[?1006h'; cat`) and
+asserts the tty echoes `^[[<0;x;yM` then `m` for a click, `<2;` for the right
+button, two `<64;` for a two-line wheel, one `<35;` for three moves inside one
+cell, a Shift double click selecting the word with no new report, and with the
+mode off the same double click selecting; the encoder's table (each mode, each
+encoding, modifiers, the plain and UTF-8 limits) is `input.rs`'s unit tests.
+`tests/terminal_attach.rs` (alone in its binary: it sets `NARU_CLAUDE_BIN` to a
+stub that answers `agents --json` with one background row and `attach <id>` with
+`ATTACHED <id>` then `exec cat`) clicks `terminal-attach`, sees
+`terminal-attach-job123`, chooses it, and asserts the pane title `agent job123`,
+`ATTACHED job123` in its grid, typing echoed, the saved tree holding the shell's
+leaf only, Ctrl-D then the closed banner and reconnect, closing ending only the
+stub (`kill -0`), and a project with no session showing
+`terminal-attach-empty`. `tests/terminal_dock.rs` asserts `nav-terminal`
+revealing the panel with the screen and `layout.screen` unchanged and the
+panel's shell answering, close and reopen keeping the pid and text, a project's
+Terminal tab beside the panel with two shells, the dock with the panel
+round-tripping through the layout file (a relaunch restores it and starts the
+shells), and an older `terminal` screen opening the dashboard and the panel.
+`scripts/desktop-terminal-dock-live.sh` (macOS, loki, jq; the running dev app
+started with `NARU_CLAUDE_BIN` set to the stub `--stub <path>` writes, verified
+by `ps eww`) clicks `nav-terminal` (the panel beside an unchanged
+`screen-title`, a marker echoed in its grid), turns on SGR mouse mode and
+clicks the grid (a `^[[<0;x;yM` line shows), then attaches the stub's agent
+(`terminal-attach` then `terminal-attach-<id>`, `terminal-pane-1` reading
+`agent <id> (focused)`, `ATTACHED <id>`) and closes the pane. Not part of
+`desktop-check.sh`. The scaffold live script's `nav-terminal` check now
+asserts the same reveal (and waits up to 3 s for `files-screen`: the AX tree's
+first read after the panel lands can miss the centre). Task 2968: all five
+terminal live scripts (`-dock-`, `terminal`, `-panes-`, `-select-`, the
+scaffold) passed at 1440x900 against one dev app with the stub, 2026-11-21.
+
 thread, each calls `cx.executor().allow_parking()` first, and a test that
 waits for data polls `run_until_parked` against a deadline. `tests/data.rs`
 is the only test in its binary because it sets `NARU_DB` for the process.
