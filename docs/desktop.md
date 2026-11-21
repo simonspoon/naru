@@ -150,6 +150,20 @@ and, until its screen is built, "Not built yet"; a project shows its board,
   board); a saved route with an unknown tab opens the dashboard. The board loads
   and draws only on the board tab, and the Agent watcher's click-through opens
   the bare board route.
+- **Project header** (task 2978): beside the name (`screen-title`) on every
+  tab, the version of the app in the project's folder (`project-version`,
+  `core::version::version_of`, `v`-prefixed unless the manifest already is;
+  absent with no folder or no manifest) and the description, muted
+  (`project-description`). Not editable in place (the web's InlineEdit); not
+  shown for an archived project, which the nav's list does not hold.
+- **Board scope and toggles** (task 2978): a parent's board also shows its
+  non-archived descendants' tasks (`board::board_project_ids`, the web's
+  `boardProjectIds`). Above the columns, `board-toggle-board-hide-subtasks`
+  and, only while the board holds a child project's task,
+  `board-toggle-board-hide-child-projects` (label ends ` (on)` / ` (off)`);
+  both are global and kept in `layout.panels` (`board-hide-subtasks`,
+  `board-hide-child-projects`), as the web keeps them in `localStorage`. Not
+  ported: collapsing a column.
 - **Screen**: choosing a row sets `layout.screen` and saves the layout. A
   launch opens the saved screen (`dashboard` when there is no layout file); a
   saved `projects/<id>` whose project is gone opens the dashboard, and the

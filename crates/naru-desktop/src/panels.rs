@@ -464,6 +464,23 @@ impl Render for ScreenPanel {
             None => String::new(),
         };
         let ambient_head = main.as_ref().and_then(|m| ambient::head(m.read(cx), cx));
+        // A project page's `.project-heading`: the version badge beside the
+        // name and the description, muted, beside both.
+        let project_head = main.as_ref().and_then(|m| {
+            let state = m.read(cx);
+            let id = route::project_id(&state.screen())?;
+            let project = state.project_list().iter().find(|p| p.id == id)?;
+            Some((
+                state.board.version(id).map(|v| {
+                    if v.starts_with('v') {
+                        v.to_string()
+                    } else {
+                        format!("v{v}")
+                    }
+                }),
+                project.description.clone().filter(|d| !d.is_empty()),
+            ))
+        });
         let board = main.and_then(|main| {
             let state = main.read(cx);
             board::render(&self.main, state, cx)
@@ -512,10 +529,53 @@ impl Render for ScreenPanel {
                     )
                     .child(status)
                     .into_any_element(),
-                None => theme::h1(tagged("screen-title".to_string(), title.clone()), cx)
-                    .role(Role::Label)
-                    .child(title)
-                    .into_any_element(),
+                None => {
+                    let h1 = theme::h1(tagged("screen-title".to_string(), title.clone()), cx)
+                        .role(Role::Label)
+                        .child(title);
+                    match project_head {
+                        None => h1.into_any_element(),
+                        Some((version, description)) => {
+                            let p = theme::palette(cx);
+                            // `.project-heading`: wraps, .75rem apart; GPUI has no
+                            // baseline, so the bottoms line up.
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_end()
+                                .gap_x(tokens::SPACE_0_75)
+                                .child(h1.flex().items_center().when_some(version, |d, version| {
+                                    // `.badge.project-version-badge`:
+                                    // muted on `--border`, not uppercased.
+                                    d.child(
+                                        tagged("project-version".to_string(), version.clone())
+                                            .role(Role::Label)
+                                            .ml(tokens::SPACE_0_5)
+                                            .px(px(6.4))
+                                            .rounded(tokens::RADIUS_SM)
+                                            .border_1()
+                                            .border_color(p.border)
+                                            .bg(p.surface_raised)
+                                            .text_size(px(12.8))
+                                            .font_weight(gpui::FontWeight::NORMAL)
+                                            .text_color(p.muted)
+                                            .child(version),
+                                    )
+                                }))
+                                .when_some(description, |d, text| {
+                                    d.child(
+                                        tagged("project-description".to_string(), text.clone())
+                                            .role(Role::Label)
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .text_color(p.muted)
+                                            .child(text),
+                                    )
+                                })
+                                .into_any_element()
+                        }
+                    }
+                }
             })
             .children(tabs)
             .when_none(&board, |d| {

@@ -545,3 +545,91 @@ fn a_failed_upload_keeps_the_form_and_retries_only_the_failed(cx: &mut TestAppCo
     assert_eq!(store.list_tasks(Some(1)).unwrap().len(), 2);
     assert_eq!(store.list_attachments(2).unwrap().len(), 2);
 }
+
+#[gpui::test]
+fn the_header_shows_version_and_description_and_the_toggles_filter(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("naru.db");
+    let folder = tmp.path().join("app");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(
+        folder.join("Cargo.toml"),
+        "[package]\nname = \"app\"\nversion = \"1.2.3\"\n",
+    )
+    .unwrap();
+    let mut store = Store::open(&db).unwrap();
+    let project = store
+        .create_project(
+            "Alpha",
+            Some("what alpha is"),
+            None,
+            Some(folder.to_str().unwrap()),
+            None,
+        )
+        .unwrap();
+    let child = store
+        .create_project("Beta", None, None, None, Some(project.id))
+        .unwrap();
+    let mut task = |project_id, description: &str, parent| {
+        store
+            .create_task(
+                project_id,
+                description,
+                Priority::Medium,
+                &[],
+                parent,
+                None,
+                None,
+                Some(Status::Todo),
+            )
+            .unwrap()
+            .id
+    };
+    let parent = task(project.id, "a parent task", None);
+    let sub = task(project.id, "its subtask", Some(parent));
+    let other = task(child.id, "a child project's task", None);
+    let shell = open(cx, &db, tmp.path());
+    // The parent's board takes the child project's task too (task 1916).
+    shell.ready(cx, 3, other);
+    shell.wait(cx, "the version badge", |s, cx| {
+        s.find(cx, "project-version").is_some()
+    });
+    assert!(shell.find(cx, "project-description").is_some());
+    assert!(shell.find(cx, &format!("task-card-{sub}")).is_some());
+    shell.click(cx, "board-toggle-board-hide-subtasks");
+    shell.wait(cx, "the subtask hidden", |s, cx| {
+        s.find(cx, &format!("task-card-{sub}")).is_none()
+    });
+    assert!(shell.find(cx, &format!("task-card-{other}")).is_some());
+    shell.click(cx, "board-toggle-board-hide-child-projects");
+    shell.wait(cx, "the child project's task hidden", |s, cx| {
+        s.find(cx, &format!("task-card-{other}")).is_none()
+    });
+    assert!(shell.find(cx, &format!("task-card-{parent}")).is_some());
+    // Both toggles are kept with the layout.
+    let saved = Layout::load(&tmp.path().join("layout.json"));
+    assert_eq!(
+        saved.panels.get("board-hide-subtasks"),
+        Some(&serde_json::Value::Bool(true))
+    );
+    assert_eq!(
+        saved.panels.get("board-hide-child-projects"),
+        Some(&serde_json::Value::Bool(true))
+    );
+}
+
+#[gpui::test]
+fn a_board_without_child_projects_has_no_child_toggle(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("naru.db");
+    seed(&db, &[("only task", Status::Todo)]);
+    let shell = open(cx, &db, tmp.path());
+    shell.ready(cx, 1, 1);
+    assert!(shell.find(cx, "board-toggle-board-hide-subtasks").is_some());
+    assert!(
+        shell
+            .find(cx, "board-toggle-board-hide-child-projects")
+            .is_none()
+    );
+    assert!(shell.find(cx, "project-version").is_none());
+}

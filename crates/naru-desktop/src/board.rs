@@ -29,7 +29,7 @@ use gpui::{
 use gpui_component::input::{
     Escape, Input, InputEvent, InputState, Paste, Textarea, TextareaState,
 };
-use naru::core::{Priority, Status, Task, TaskPatch};
+use naru::core::{Priority, Project, Status, Task, TaskPatch};
 
 /// The columns, left to right. `cancelled` has none, as on the web board.
 pub const COLUMNS: [Status; 4] = [
@@ -85,6 +85,67 @@ pub fn columns(tasks: &[Task]) -> Vec<Column<'_>> {
         })
         .collect()
 }
+
+/// The projects whose tasks `id`'s board shows (`boardProjectIds` in
+/// `frontend/src/projectTree.ts`, naru task 1916): `id` itself, then every
+/// descendant with no archived project between it and `id` (itself included).
+/// `projects` is every project, archived or not.
+pub fn board_project_ids(projects: &[Project], id: i64) -> Vec<i64> {
+    let parent = |p: i64| projects.iter().find(|x| x.id == p);
+    let mut out = vec![id];
+    let mut stack = vec![id];
+    let mut seen = std::collections::HashSet::from([id]);
+    let mut descendants = Vec::new();
+    while let Some(at) = stack.pop() {
+        for child in projects.iter().filter(|p| p.parent_id == Some(at)) {
+            if seen.insert(child.id) {
+                descendants.push(child.id);
+                stack.push(child.id);
+            }
+        }
+    }
+    for d in descendants {
+        // Walk up from `d` to `id`; any archived project on the way hides it.
+        let mut cur = Some(d);
+        let mut walked = std::collections::HashSet::new();
+        let mut hidden = false;
+        while let Some(c) = cur.filter(|&c| c != id && walked.insert(c)) {
+            match parent(c) {
+                Some(p) if !p.archived => cur = p.parent_id,
+                _ => {
+                    hidden = true;
+                    break;
+                }
+            }
+        }
+        if !hidden {
+            out.push(d);
+        }
+    }
+    out
+}
+
+/// The tasks the board draws: no subtasks when `hide_subtasks`, none of a
+/// child project's when `hide_children` (`hideSubtasks` /
+/// `hideChildProjectTasks` in `frontend/src/boardView.ts`).
+pub fn shown_tasks(
+    tasks: &[Task],
+    project: i64,
+    hide_subtasks: bool,
+    hide_children: bool,
+) -> Vec<Task> {
+    tasks
+        .iter()
+        .filter(|t| !hide_subtasks || t.parent_id.is_none())
+        .filter(|t| !hide_children || t.project_id == project)
+        .cloned()
+        .collect()
+}
+
+/// The board toggles' keys in `layout.panels`: global and machine-local, as
+/// the web's `localStorage` flags are.
+pub const HIDE_SUBTASKS_KEY: &str = "board-hide-subtasks";
+pub const HIDE_CHILD_PROJECTS_KEY: &str = "board-hide-child-projects";
 
 /// "a, b , c" to `["a", "b", "c"]`; `""` to `[]` (`parseTags` in
 /// `frontend/src/tags.ts`).
@@ -167,6 +228,9 @@ pub struct Board {
     create: Option<CreateForm>,
     /// The last form's `seq`.
     create_seq: u64,
+    /// The open project's app version (`core::version`, the web header's
+    /// badge), for whichever of its tabs is open: `(project, version)`.
+    version: Option<(i64, Option<String>)>,
 }
 
 impl Board {
@@ -180,6 +244,7 @@ impl Board {
             pending: None,
             create: None,
             create_seq: 0,
+            version: None,
         }
     }
 
@@ -211,6 +276,14 @@ impl Board {
         self.error.as_deref()
     }
 
+    /// The app version in project `id`'s folder, once it has been read.
+    pub fn version(&self, id: i64) -> Option<&str> {
+        match &self.version {
+            Some((p, v)) if *p == id => v.as_deref(),
+            _ => None,
+        }
+    }
+
     /// The project whose create-task form is open, if it is.
     pub fn creating(&self) -> Option<i64> {
         self.create.as_ref().map(|f| f.project)
@@ -221,6 +294,7 @@ impl Main {
     /// Points the board at the open screen's project (dropping what it held
     /// when that changed) and loads its tasks.
     pub(crate) fn load_board(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.load_project_version(window, cx);
         // Only the board tab is the board: another tab of the project leaves
         // it unloaded.
         let want = route::project_id(&self.layout.screen)
@@ -239,7 +313,16 @@ impl Main {
             }
         }
         let Some(project) = want else { return };
-        let tasks = self.data.call(move |store| store.list_tasks(Some(project)));
+        // A parent's board also shows its non-archived descendants' tasks
+        // (naru task 1916); creating still targets this project.
+        let tasks = self.data.call(move |store| {
+            let ids = board_project_ids(&store.list_projects_all()?, project);
+            let mut tasks = Vec::new();
+            for id in ids {
+                tasks.extend(store.list_tasks(Some(id))?);
+            }
+            Ok(tasks)
+        });
         cx.spawn_in(window, async move |this, cx| {
             let tasks = tasks.await.map_err(|e| e.to_string());
             this.update_in(cx, |this, window, cx| {
@@ -250,6 +333,52 @@ impl Main {
             .ok();
         })
         .detach();
+    }
+
+    /// Reads the open project's app version (any of its tabs), as the web's
+    /// header does once per project page. Best-effort: no folder, no
+    /// manifest or a failed read is no badge.
+    fn load_project_version(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(project) = route::project_id(&self.layout.screen) else {
+            self.board.version = None;
+            return;
+        };
+        let read = self.data.call(move |store| {
+            let path = store.get_project(project)?.local_path;
+            Ok(path.and_then(|p| naru::core::version::version_of(&p).map(|(v, _)| v)))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            // A failed read keeps the badge already shown.
+            let Ok(version) = read.await else { return };
+            this.update(cx, |this, cx| {
+                if route::project_id(&this.layout.screen) == Some(project)
+                    && this.board.version != Some((project, version.clone()))
+                {
+                    this.board.version = Some((project, version));
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Flips one of the board's two toggles and keeps the setting.
+    fn toggle_board_flag(&mut self, key: &'static str, cx: &mut Context<Self>) {
+        let on = !self.board_flag(key);
+        if on {
+            self.layout
+                .panels
+                .insert(key.to_string(), serde_json::Value::Bool(true));
+        } else {
+            self.layout.panels.remove(key);
+        }
+        self.save();
+        cx.notify();
+    }
+
+    fn board_flag(&self, key: &str) -> bool {
+        self.layout.panels.get(key) == Some(&serde_json::Value::Bool(true))
     }
 
     fn board_loaded(
@@ -816,6 +945,41 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
     }
     let board = &state.board;
     let p = theme::palette(cx);
+    let project = board.project?;
+    let hide_subs = state.board_flag(HIDE_SUBTASKS_KEY);
+    let hide_children = state.board_flag(HIDE_CHILD_PROJECTS_KEY);
+    // The child-project toggle shows only while the board aggregates.
+    let aggregates = board.loaded().iter().any(|t| t.project_id != project);
+    let toggle = |key: &'static str, text: &'static str, on: bool| {
+        let main = main.clone();
+        let label = format!("{text} ({})", if on { "on" } else { "off" });
+        // `.kanban-toolbar`: a checkbox row, .85rem, muted, .4rem apart.
+        tagged(format!("board-toggle-{key}"), label)
+            .flex()
+            .items_center()
+            .gap(px(6.4))
+            .text_size(px(13.6))
+            .text_color(p.muted)
+            .cursor_pointer()
+            .on_click(move |_, _, cx| {
+                main.update(cx, |m, cx| m.toggle_board_flag(key, cx)).ok();
+            })
+            .child(div().text_color(p.cyan).child(if on { "☑" } else { "☐" }))
+            .child(text)
+    };
+    // `.kanban-toolbars`: the toggles in a wrapping row, 1rem apart.
+    let toolbar = div()
+        .flex()
+        .flex_wrap()
+        .gap_x(tokens::SPACE_1)
+        .child(toggle(HIDE_SUBTASKS_KEY, "Hide subtasks", hide_subs))
+        .when(aggregates, |d| {
+            d.child(toggle(
+                HIDE_CHILD_PROJECTS_KEY,
+                "Hide child-project tasks",
+                hide_children,
+            ))
+        });
     let body = match &board.tasks {
         None => div()
             .flex_1()
@@ -828,7 +992,8 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
             .child(format!("Could not load tasks: {e}"))
             .into_any_element(),
         Some(Ok(tasks)) => {
-            let columns = columns(tasks).into_iter().map(|column| {
+            let shown = shown_tasks(tasks, project, hide_subs, hide_children && aggregates);
+            let columns = columns(&shown).into_iter().map(|column| {
                 let label = format!("{} ({})", status_label(column.status), column.total);
                 let cards = nested(&column.cards).into_iter().map(|(task, sub)| {
                     card(main, task, sub, board.selected() == Some(task.id), cx)
@@ -892,7 +1057,16 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
             .min_h(px(0.))
             .flex()
             .gap(tokens::SPACE_0_75)
-            .child(body)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .flex()
+                    .flex_col()
+                    .gap(tokens::SPACE_0_5)
+                    .child(toolbar)
+                    .child(body),
+            )
             .children(panel)
             .into_any_element(),
     )
@@ -1296,6 +1470,62 @@ mod tests {
         let cards: Vec<&Task> = chain.iter().collect();
         let got: Vec<(i64, bool)> = nested(&cards).iter().map(|(t, s)| (t.id, *s)).collect();
         assert_eq!(got, [(1, false), (2, true), (3, true)]);
+    }
+
+    fn project(id: i64, parent_id: Option<i64>, archived: bool) -> Project {
+        Project {
+            id,
+            name: format!("p{id}"),
+            description: None,
+            root_commit: None,
+            local_path: None,
+            archived,
+            sort_order: id as f64,
+            parent_id,
+            shared_notebook: false,
+            previous_paths: Vec::new(),
+            run_profile: None,
+        }
+    }
+
+    #[test]
+    fn a_board_takes_its_unarchived_descendants() {
+        // 1 > 2 > 3, 1 > 4 (archived) > 5, 6 elsewhere.
+        let projects = [
+            project(1, None, false),
+            project(2, Some(1), false),
+            project(3, Some(2), false),
+            project(4, Some(1), true),
+            project(5, Some(4), false),
+            project(6, None, false),
+        ];
+        let mut got = board_project_ids(&projects, 1);
+        got[1..].sort();
+        assert_eq!(got, [1, 2, 3]);
+        assert_eq!(board_project_ids(&projects, 6), [6]);
+        // An archived board still takes its own unarchived children.
+        assert_eq!(board_project_ids(&projects, 4), [4, 5]);
+    }
+
+    #[test]
+    fn the_toggles_drop_subtasks_and_child_project_tasks() {
+        let at = "2026-01-01 00:00:00";
+        let tasks = [
+            task(1, Status::Todo, at),
+            Task {
+                parent_id: Some(1),
+                ..task(2, Status::Todo, at)
+            },
+            Task {
+                project_id: 7,
+                ..task(3, Status::Todo, at)
+            },
+        ];
+        let ids = |v: Vec<Task>| v.iter().map(|t| t.id).collect::<Vec<_>>();
+        assert_eq!(ids(shown_tasks(&tasks, 1, false, false)), [1, 2, 3]);
+        assert_eq!(ids(shown_tasks(&tasks, 1, true, false)), [1, 3]);
+        assert_eq!(ids(shown_tasks(&tasks, 1, false, true)), [1, 2]);
+        assert_eq!(ids(shown_tasks(&tasks, 1, true, true)), [1]);
     }
 
     #[test]
