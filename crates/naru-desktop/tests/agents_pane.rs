@@ -1,6 +1,6 @@
-//! The Agents dock pane (task 2977) lists the running Claude Code sessions the
-//! way the web's Agents panel does (`agents::list_panel`, the DONE bucket
-//! left out), read here through a stub `claude agents --json`.
+//! The Agents dock pane (tasks 2977, 2982) draws the Claude Code sessions as the
+//! web's Agents panel does (`agents::list_panel`, bucketed into live cards),
+//! read here through a stub `claude agents --json`.
 
 mod common;
 
@@ -67,7 +67,7 @@ fn the_agents_pane_lists_the_running_sessions_of_claude_agents(cx: &mut TestAppC
         })
         .unwrap();
         if visual
-            .debug_bounds("agents-row-11111111-0000-0000-0000-000000000001")
+            .debug_bounds("agents-card-11111111-0000-0000-0000-000000000001")
             .is_some()
         {
             break;
@@ -78,10 +78,16 @@ fn the_agents_pane_lists_the_running_sessions_of_claude_agents(cx: &mut TestAppC
         );
         std::thread::sleep(Duration::from_millis(20));
     }
+    // The web's panel lists the DONE bucket too: its own section, its own card.
+    for id in [
+        "agents-section-active",
+        "agents-section-done",
+        "agents-card-22222222-0000-0000-0000-000000000002",
+    ] {
+        assert!(visual.debug_bounds(id).is_some(), "{id} is drawn");
+    }
     assert!(
-        visual
-            .debug_bounds("agents-row-22222222-0000-0000-0000-000000000002")
-            .is_none(),
-        "a done session is not running"
+        visual.debug_bounds("agents-live-card").is_none(),
+        "no live conversation, no pinned card"
     );
 }

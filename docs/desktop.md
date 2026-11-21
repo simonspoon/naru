@@ -194,7 +194,7 @@ has (the web's ids and tab labels), each a closable dock panel registered in
 | `main` | Main | `ScreenPanel` (the name older docks saved) | the routed screen (what the center showed before) |
 | `chat` | Chat | `ChatPanel` | live's controls, transcript and composer (`live::chat_view`) |
 | `board` | Whiteboard | `WhiteboardPanel` | live's board stepper and web view, "No whiteboard yet" with none (`live::board_view`) |
-| `agents` | Agents | `AgentsPanel` | a plain list of the feed's jobs and sub-agents (`watcher::agents_view`; task 2982 replaces it with live cards) |
+| `agents` | Agents | `AgentsPanel` | the web's live agent cards (`agents_panel::view`, rules in `agent_cards.rs`; see "Agents cards") |
 | `terminal` | Terminal | `TerminalPanel` | the global Terminal (see "Terminal") |
 | `watcher` | Agent watcher | `WatcherPanel` | the orbit map (`watcher::view`) |
 | `projects` | Projects | `ProjectsPanel` | the project tree with Back / Queue / Run / Done per project |
@@ -237,6 +237,29 @@ has (the web's ids and tab labels), each a closable dock panel registered in
   panel; its collapse caret shares the nav's saved collapsed set. Pins,
   recents, the filter, the archived switch, the needs-you pill and the
   keyboard are not ported.
+- **Agents cards** (task 2982): the web's docked Agents panel from
+  `watcher.data.sessions` (the `/api/agents` list). `agent_cards.rs` is the
+  pure port (unit tested) of `agentRow.ts`, `agentCard.ts`, `agentLive.ts`,
+  `agentChild.ts`, `agentProject.ts`: `bucketOf`/`BUCKETS`, `agentLabel`,
+  `agentTint`, `agentChips` + `projectForCwd`, `agentColor` (the card's left
+  edge, `--k`), `formatContextTokens`, `elapsedSince`, `agentHeadline` +
+  `headlineSince` (the `· 4s` step age), `isStalledRow`, `waitingFor` and
+  `liveCardWait`, `modelTag`, `agentKindOf` (the `run` tag), the interactive
+  row's note, `pinLiveAgent`/`liveAgentId` (the live conversation's agent,
+  `live::Session.agent_id`, pinned above the sections in violet with no state
+  of its own and its parked `naru live listen` left out), and
+  `visibleChildren`/`orderedChildren`/`childCard`/`childElapsed` for the
+  sub-cards. Sections are BLOCKED / ACTIVE / DONE with a caret and a count,
+  folded in memory only; "Loading…" and "No agents running." as the web.
+  While only this pane shows the feed the poller reads every 3 s
+  (`AGENTS_TICK`, the web's poll), 5 s with the orbit up; the extra ticks re-read only the sessions (stats and the hover chat keep 5 s). Cards sort newest start first. AX ids:
+  `agents-card-<sessionId>`, `agents-subcard-<sessionId>-<n>`,
+  `agents-section-<blocked|active|done>`, `agents-live-card`, the list
+  `agents-list`. Not ported: opening a card as a dock tab (and the sub-card's
+  read-only pane), the stop ■ button, the recent-steps trail toggle, the
+  enter/leave animations and the lingering of a departed card, the glow and
+  hatching washes, the listening mic on the live card, and the alarm
+  attribution (`agentAlarm.ts`: a timer shell is a shell card, no countdown).
 - AX ids: every panel body is `dock-panel-<id>` (`dock-panel-main`,
   `dock-panel-chat`, `dock-panel-board`, `dock-panel-agents`,
   `dock-panel-terminal`, `dock-panel-watcher`, `dock-panel-projects`);

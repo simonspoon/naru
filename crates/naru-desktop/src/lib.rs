@@ -14,6 +14,8 @@
 //! Files, Git and Terminal routes (`files`, `git_view`, `terminal`, placeholders); every other
 //! screen is still a placeholder. See `docs/desktop.md`.
 
+pub mod agent_cards;
+pub mod agents_panel;
 pub mod ambient;
 pub mod artifacts;
 pub mod audio;

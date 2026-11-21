@@ -64,6 +64,10 @@ pub struct Session {
     pub id: i64,
     #[serde(default)]
     pub status: String,
+    /// The job id (or `run:<job>` receipt) of the agent driving the
+    /// conversation, which the Agents pane pins as its live card.
+    #[serde(default)]
+    pub agent_id: Option<String>,
     /// The client id holding the speaker claim, if any (serve nulls a stale one).
     #[serde(default)]
     pub speaker: Option<String>,
@@ -729,6 +733,13 @@ impl Live {
 }
 
 impl Main {
+    /// `liveAgentId`: the live conversation's agent, `None` when nothing is
+    /// live (or nothing has polled yet).
+    pub(crate) fn live_agent_id(&self) -> Option<String> {
+        let s = self.live.session.as_ref()?.as_ref()?;
+        crate::agent_cards::live_agent_id(&s.status, s.agent_id.as_deref())
+    }
+
     /// Starts polling `serve` for the live session (and holds the mic socket
     /// while one is live). `main.rs` calls it with `Serve::from_env()`.
     pub fn attach_live(&mut self, serve: Serve, cx: &mut Context<Self>) {

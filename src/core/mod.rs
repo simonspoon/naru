@@ -103,6 +103,8 @@ pub use types::{
 pub use types::ProjectFileSearch;
 // What the desktop app's Projects panel reads (task 2977).
 pub use types::ProjectCounts;
+// What the desktop app's Agents cards read off a session (task 2982).
+pub use types::{AgentChild, AgentChildKind, AgentChildState};
 // What the desktop app's Library hooks and bundle import read (task 2964).
 pub use types::{
     LibraryBundleItem, LibraryHookDefault, LibraryHookRegistration, LibraryHookStatus,

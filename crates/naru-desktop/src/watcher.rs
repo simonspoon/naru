@@ -17,6 +17,7 @@
 //! The geometry is `orbit_layout.rs` (pure, unit tested); this file loads and
 //! draws it.
 
+use crate::agent_cards::Bucket;
 use crate::orbit_layout::{
     self as geo, Agent, C, DOT_PX, DOT_R, Feed, Job, NARU_R, NODE_R, OrbitLayout, Pt, Queued, RING,
     SUB_PX, TITLE_PX, Tool, ViewBox,
@@ -49,6 +50,10 @@ pub const ROUTE: &str = "agent-watcher";
 /// How often the feed and the stats are read while the screen is open (the web
 /// page's `pollMs`).
 pub const TICK: Duration = Duration::from_secs(5);
+
+/// How often the feed is read while only the Agents pane shows it (the web's
+/// Agents panel polls `/api/agents` every 3 s).
+pub const AGENTS_TICK: Duration = Duration::from_secs(3);
 
 /// How far back the orbit reads sub-agent transcripts (`ORBIT_WATCH_MINUTES` in
 /// `src/api.rs`).
@@ -177,6 +182,8 @@ pub struct Watcher {
     polling: bool,
     queue_collapsed: bool,
     stats_collapsed: bool,
+    /// The Agents pane's sections folded shut (in memory only, like the web's).
+    agents_collapsed: Vec<Bucket>,
     hover: Option<Hover>,
     /// The hovered node's transcript (its key, what was read); re-read every
     /// [`TICK`] while shown.
@@ -230,6 +237,7 @@ impl Default for Watcher {
             polling: false,
             queue_collapsed: false,
             stats_collapsed: false,
+            agents_collapsed: Vec::new(),
             hover: None,
             chat: None,
             chat_seq: 0,
@@ -263,6 +271,24 @@ impl Watcher {
 
     pub fn has_stats(&self) -> bool {
         self.stats.is_some()
+    }
+
+    /// The session list the Agents pane draws; `None` until the first read.
+    pub(crate) fn sessions(&self) -> Option<&[AgentSession]> {
+        self.data.as_ref().map(|l| l.sessions.as_slice())
+    }
+
+    pub(crate) fn agents_section_collapsed(&self, bucket: Bucket) -> bool {
+        self.agents_collapsed.contains(&bucket)
+    }
+
+    pub(crate) fn toggle_agents_section(&mut self, bucket: Bucket) {
+        match self.agents_collapsed.iter().position(|b| *b == bucket) {
+            Some(i) => {
+                self.agents_collapsed.remove(i);
+            }
+            None => self.agents_collapsed.push(bucket),
+        }
     }
 
     pub fn queue_collapsed(&self) -> bool {
@@ -586,6 +612,16 @@ impl Main {
         self.screen() == ROUTE || self.pane_shown(Pane::Watcher) || self.pane_shown(Pane::Agents)
     }
 
+    /// The poller's period: the orbit's [`TICK`] while the route or the Agent
+    /// watcher panel shows, the Agents pane's faster [`AGENTS_TICK`] alone.
+    fn watcher_tick(&self) -> Duration {
+        if self.screen() == ROUTE || self.pane_shown(Pane::Watcher) {
+            TICK
+        } else {
+            AGENTS_TICK
+        }
+    }
+
     /// Loads the feed and the stats (and starts the poller) when
     /// `watcher_wanted`. `full` re-reads the sessions; a `Changes` passes
     /// `false` and reuses the last read's sessions.
@@ -629,8 +665,18 @@ impl Main {
         self.watcher.polling = true;
         let executor = cx.background_executor().clone();
         cx.spawn_in(window, async move |this, cx| {
+            // The stats and the hovered chat keep the orbit's [`TICK`] cadence;
+            // the Agents pane's extra ticks only re-read the sessions.
+            let mut last_slow = Instant::now();
             loop {
-                executor.timer(TICK).await;
+                let tick = this
+                    .update(cx, |this, _| this.watcher_tick())
+                    .unwrap_or(TICK);
+                executor.timer(tick).await;
+                let slow = tick >= TICK || last_slow.elapsed() >= TICK;
+                if slow {
+                    last_slow = Instant::now();
+                }
                 let keep = this.update_in(cx, |this, window, cx| {
                     if !this.watcher_wanted() {
                         this.watcher.polling = false;
@@ -639,8 +685,10 @@ impl Main {
                     if !this.watcher.proc_loading {
                         this.refresh_watcher(true, window, cx);
                     }
-                    this.refresh_stats(window, cx);
-                    this.refresh_chat(cx);
+                    if slow {
+                        this.refresh_stats(window, cx);
+                        this.refresh_chat(cx);
+                    }
                     true
                 });
                 if !matches!(keep, Ok(true)) {
@@ -1013,43 +1061,9 @@ pub fn session_line(s: &AgentSession) -> String {
     line
 }
 
-/// The Agents dock panel: the running Claude Code sessions the feed read, as
-/// the web's Agents panel lists them (task 2982 turns it into live cards).
-pub fn agents_view(state: &Main, cx: &App) -> AnyElement {
-    let muted = cx.theme().muted_foreground;
-    let rows: Vec<AnyElement> = match &state.watcher.data {
-        None => vec![div().text_color(muted).child("Loading…").into_any_element()],
-        Some(loaded) => {
-            let mut rows: Vec<AnyElement> = running_sessions(&loaded.sessions)
-                .into_iter()
-                .map(|s| {
-                    let line = session_line(s);
-                    tagged(format!("agents-row-{}", s.session_id), line.clone())
-                        .role(Role::Label)
-                        .child(line)
-                        .into_any_element()
-                })
-                .collect();
-            if rows.is_empty() {
-                rows.push(
-                    div()
-                        .text_color(muted)
-                        .child("No agents running")
-                        .into_any_element(),
-                );
-            }
-            rows
-        }
-    };
-    div()
-        .id("agents-list")
-        .size_full()
-        .overflow_y_scroll()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .children(rows)
-        .into_any_element()
+/// The Agents dock panel: the web's live agent cards (`agents_panel.rs`).
+pub fn agents_view(main: &WeakEntity<Main>, state: &Main, cx: &App) -> AnyElement {
+    crate::agents_panel::view(main, state, cx)
 }
 
 /// The Agent watcher's body: the route's screen and the dock panel.

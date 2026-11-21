@@ -290,7 +290,7 @@ impl Render for PanePanel {
             match self.pane {
                 Pane::Chat => live::chat_view(&self.main, state, cx),
                 Pane::Board => live::board_view(&self.main, state, cx),
-                Pane::Agents => watcher::agents_view(state, cx),
+                Pane::Agents => watcher::agents_view(&self.main, state, cx),
                 Pane::Watcher => watcher::view(&self.main, state, cx),
                 _ => projects_view(&self.main, state, cx),
             }
