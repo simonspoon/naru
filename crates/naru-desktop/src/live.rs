@@ -101,6 +101,19 @@ pub struct Snapshot {
     /// The session's boards, bodiless, oldest first.
     #[serde(default)]
     pub boards: Vec<Board>,
+    /// The driving agent's occupied context, for the header's readout.
+    #[serde(default)]
+    pub context_tokens: Option<i64>,
+    /// Why the agent's run is over while the session is still live.
+    #[serde(default)]
+    pub agent_ended: Option<String>,
+}
+
+/// A header press in flight (the web's `LivePending`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pending {
+    Start,
+    Stop,
 }
 
 // ---- pure logic ---------------------------------------------------------
@@ -544,6 +557,17 @@ pub struct Live {
     io_factory: IoFactory,
     /// The last action's failure.
     action_error: Option<String>,
+    /// The last poll's `context_tokens` and `agent_ended` (the header).
+    context_tokens: Option<i64>,
+    agent_ended: Option<String>,
+    /// Paused: nothing is spoken and the mic is shut (the header's pause).
+    paused: bool,
+    /// The mic was live when the pause shut it, so resume opens it again.
+    paused_mic: bool,
+    /// Spoken replies are muted on this client (the header's speaker).
+    speech_muted: bool,
+    /// A Start or End press is on its way to serve.
+    pending: Option<Pending>,
     /// Turn pictures by turn id: absent = not asked for yet, `None` = loading
     /// or gone (the bubble then shows no picture, as the web's broken `<img>`
     /// would show nothing useful either).
@@ -599,6 +623,12 @@ impl Live {
             last_claim: None,
             io_factory: Arc::new(crate::devices::open_default),
             action_error: None,
+            context_tokens: None,
+            agent_ended: None,
+            paused: false,
+            paused_mic: false,
+            speech_muted: false,
+            pending: None,
             images: Default::default(),
             input,
             scroll: ScrollHandle::new(),
@@ -611,6 +641,33 @@ impl Live {
     /// The session's `ambient`, while serve reports a session.
     pub fn ambient(&self) -> Option<bool> {
         self.session.as_ref()?.as_ref()?.ambient
+    }
+
+    pub fn paused(&self) -> bool {
+        self.paused
+    }
+
+    pub fn speech_muted(&self) -> bool {
+        self.speech_muted
+    }
+
+    pub fn context_tokens(&self) -> Option<i64> {
+        self.context_tokens
+    }
+
+    /// Why the live session's agent ended, when it has.
+    pub fn agent_ended(&self) -> Option<&str> {
+        self.agent_ended.as_deref()
+    }
+
+    pub fn pending(&self) -> Option<Pending> {
+        self.pending
+    }
+
+    /// Whether this client has an audio socket (joining or joined): the
+    /// web's `unlocked`.
+    pub fn attached(&self) -> bool {
+        self.audio.is_some()
     }
 
     /// The live session's id, while there is one.
@@ -824,6 +881,8 @@ impl Main {
                     whiteboard::newest_id(&live.poll_boards),
                     snapshot.session.as_ref().is_some_and(Session::is_live),
                 );
+                live.context_tokens = snapshot.context_tokens;
+                live.agent_ended = snapshot.agent_ended;
                 live.session = Some(snapshot.session);
                 self.remerge_boards();
                 if self.live.history_key != Some(key) {
@@ -832,6 +891,7 @@ impl Main {
                 }
                 self.sync_mic_link(cx);
                 self.sync_audio(cx);
+                self.refresh_voice_guard(cx);
                 if stale {
                     self.live_poll_now();
                 }
@@ -1290,6 +1350,15 @@ impl Main {
 
     /// Drops the socket (which cancels any speak and frees the devices).
     fn stop_audio(&mut self) {
+        // Stepping out ends a pause, and gives back the mic it shut.
+        if self.live.paused
+            && self.live.paused_mic
+            && let Some(link) = &self.live.link
+        {
+            link.mic.send_mode("live");
+        }
+        self.live.paused = false;
+        self.live.paused_mic = false;
         self.live.audio = None;
         self.live.joined = false;
         self.live.speaking = None;
@@ -1299,6 +1368,11 @@ impl Main {
     /// fresh and speaks what is due.
     fn sync_audio(&mut self, cx: &mut Context<Self>) {
         let current = self.live.session_id();
+        // A conversation that ends takes a muted voice with it (LiveHub's
+        // `wasLive && !live`); a detach keeps it.
+        if current.is_none() {
+            self.live.speech_muted = false;
+        }
         if self
             .live
             .audio
@@ -1314,6 +1388,10 @@ impl Main {
         if !self.live.joined {
             return;
         }
+        // A pause lets the claim go stale, which is what frees the voice.
+        if self.live.paused {
+            return;
+        }
         let client = self.client_id();
         let speaker = self.live.live_session().and_then(|s| s.speaker.clone());
         let since = self.live.last_claim.map(|t| t.elapsed());
@@ -1326,7 +1404,7 @@ impl Main {
     /// Hands the next due turn to the audio socket, one at a time.
     fn maybe_speak(&mut self) {
         let live = &mut self.live;
-        if !live.joined || live.speaking.is_some() {
+        if !live.joined || live.paused || live.speaking.is_some() {
             return;
         }
         let (Some(audio), Some(client)) = (&live.audio, live.client.clone()) else {
@@ -1337,23 +1415,30 @@ impl Main {
             .as_ref()
             .and_then(Option::as_ref)
             .and_then(|s| s.speaker.clone());
-        let Some(turn) = next_speak(
-            &live.turns,
-            speaker.as_deref(),
-            &client,
-            live.join_cut,
-            &live.handled,
-        )
-        .cloned() else {
+        loop {
+            let Some(turn) = next_speak(
+                &live.turns,
+                speaker.as_deref(),
+                &client,
+                live.join_cut,
+                &live.handled,
+            )
+            .cloned() else {
+                return;
+            };
+            live.handled.insert(turn.id);
+            // Muted, a due turn counts as heard and is not spoken.
+            if live.speech_muted {
+                continue;
+            }
+            live.speaking = Some(Speaking {
+                turn: turn.id,
+                elapsed: 0.0,
+                duration: None,
+            });
+            audio.link.speak(turn.id, &turn.text);
             return;
-        };
-        live.handled.insert(turn.id);
-        live.speaking = Some(Speaking {
-            turn: turn.id,
-            elapsed: 0.0,
-            duration: None,
-        });
-        audio.link.speak(turn.id, &turn.text);
+        }
     }
 
     fn audio_event(&mut self, session: i64, event: AudioEvent, cx: &mut Context<Self>) {
@@ -1430,18 +1515,27 @@ impl Main {
         &mut self,
         call: impl FnOnce(&Serve) -> Result<Value, String> + Send + 'static,
         clear_input: bool,
+        pending: Option<Pending>,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
         let Some(serve) = self.live.serve.clone() else {
             return;
         };
+        // Only a header press marks itself in flight, and only its own
+        // answer clears that (a send finishing mid-attach must not).
+        if pending.is_some() {
+            self.live.pending = pending;
+        }
         self.live.action_error = None;
         let answer = cx.background_executor().spawn(async move { call(&serve) });
         cx.spawn_in(window, async move |this, cx| {
             let answer = answer.await;
             this.update_in(cx, |this, window, cx| {
                 this.live.sending = false;
+                if pending.is_some() {
+                    this.live.pending = None;
+                }
                 match answer {
                     Ok(_) if clear_input => {
                         let input = this.live.input.clone();
@@ -1458,12 +1552,105 @@ impl Main {
         .detach();
     }
 
-    fn start_live(&mut self, window: &Window, cx: &mut Context<Self>) {
-        self.live_call(|s| s.post("/api/live", &json!({})), false, window, cx);
+    pub(crate) fn start_live(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.live_call(
+            |s| s.post("/api/live", &json!({})),
+            false,
+            Some(Pending::Start),
+            window,
+            cx,
+        );
     }
 
-    fn end_live(&mut self, window: &Window, cx: &mut Context<Self>) {
-        self.live_call(|s| s.delete("/api/live"), false, window, cx);
+    pub(crate) fn end_live(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.live_call(
+            |s| s.delete("/api/live"),
+            false,
+            Some(Pending::Stop),
+            window,
+            cx,
+        );
+    }
+
+    /// Restarts the agent of a live session whose agent has ended.
+    pub(crate) fn restart_live_agent(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.live_call(
+            |s| s.post("/api/live/restart", &json!({})),
+            false,
+            Some(Pending::Start),
+            window,
+            cx,
+        );
+    }
+
+    /// The header's pause and resume: while paused nothing is spoken (the
+    /// sentence in flight is cut and handed back, so resume says it again)
+    /// and the mic, if it was live, is shut; resume claims the voice again.
+    pub fn toggle_pause(&mut self, cx: &mut Context<Self>) {
+        if self.live.audio.is_none() {
+            return;
+        }
+        if self.live.paused {
+            self.live.paused = false;
+            if std::mem::take(&mut self.live.paused_mic)
+                && let Some(link) = &self.live.link
+            {
+                link.mic.send_mode("live");
+            }
+            self.claim_speaker(cx);
+            self.maybe_speak();
+        } else {
+            self.live.paused = true;
+            if let (Some(speaking), Some(audio)) = (&self.live.speaking, &self.live.audio) {
+                self.live.handled.remove(&speaking.turn);
+                audio.link.cancel();
+            }
+            self.live.paused_mic = matches!(&self.live.mic, Mic::Mode(m) if m == "live");
+            if self.live.paused_mic
+                && let Some(link) = &self.live.link
+            {
+                link.mic.send_mode("muted");
+            }
+        }
+        cx.notify();
+    }
+
+    /// The header's speaker: muted, what is sounding stops (and counts as
+    /// heard) and replies that arrive are not spoken.
+    pub fn toggle_speech_mute(&mut self, cx: &mut Context<Self>) {
+        self.live.speech_muted = !self.live.speech_muted;
+        if self.live.speech_muted
+            && let Some(speaking) = &self.live.speaking
+        {
+            let turn = speaking.turn;
+            if let Some(audio) = &self.live.audio {
+                audio.link.cancel();
+            }
+            self.live_fire(format!("/api/live/turns/{turn}/played"), json!({}), cx);
+        }
+        self.maybe_speak();
+        cx.notify();
+    }
+
+    /// The header's Ambient / Live switch: the mic's mode on naru-audio.
+    /// Entering ambient pauses this client's run (the host listens now) and
+    /// going back to live ends that pause, as the web page does.
+    pub fn toggle_ambient(&mut self, cx: &mut Context<Self>) {
+        let Mic::Mode(mode) = self.live.mic.clone() else {
+            return;
+        };
+        let entering = mode != "ambient";
+        if entering && !self.live.paused {
+            self.toggle_pause(cx);
+        }
+        if let Some(link) = &self.live.link {
+            link.mic
+                .send_mode(if entering { "ambient" } else { "live" });
+        }
+        if !entering && self.live.paused {
+            self.toggle_pause(cx);
+        }
+        cx.notify();
     }
 
     fn send_live(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -1475,6 +1662,7 @@ impl Main {
         self.live_call(
             move |s| s.post("/api/live/utterance", &json!({"text": text})),
             true,
+            None,
             window,
             cx,
         );

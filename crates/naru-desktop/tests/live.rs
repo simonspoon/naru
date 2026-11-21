@@ -72,6 +72,10 @@ struct S {
     ambient: Option<bool>,
     /// What `GET /api/live/ambient/log` answers; `None` is serve's 503.
     ambient_log: Option<Value>,
+    /// The driver's `context_tokens` and `agent_ended`, and the voice guard.
+    context_tokens: Option<i64>,
+    agent_ended: Option<String>,
+    guard: bool,
 }
 
 #[derive(Clone)]
@@ -188,8 +192,14 @@ fn serve_one(mut stream: TcpStream, s: Arc<Mutex<S>>) {
                     .map(|id| json!({"id": id, "status": "live", "speaker": s.speaker, "ambient": s.ambient}));
                 (
                     "200 OK",
-                    json!({"session": session, "turns": turns, "boards": s.boards}),
+                    json!({"session": session, "turns": turns, "boards": s.boards,
+                        "context_tokens": s.context_tokens, "agent_ended": s.agent_ended}),
                 )
+            }
+            ("GET", "/api/voice/guard") => ("200 OK", json!({"live": s.guard, "instance": "x"})),
+            ("POST", "/api/live/restart") => {
+                s.agent_ended = None;
+                ("200 OK", json!({"id": 5, "status": "live"}))
             }
             ("POST", "/api/live") => {
                 s.session = Some(5);
@@ -1504,4 +1514,163 @@ fn ambient_shows_an_unreachable_log_and_stops_polling_off_the_screen(cx: &mut Te
         cx.run_until_parked();
     }
     assert_eq!(stub.requests("GET", "/api/live/ambient/log").len(), reads);
+}
+
+// ---- the header's live controls (task 2981) ------------------------------
+
+fn frame_modes(stub: &Stub) -> Vec<String> {
+    audio_frames(stub, "mode")
+        .iter()
+        .filter_map(|f| f["mode"].as_str().map(str::to_string))
+        .collect()
+}
+
+#[gpui::test]
+fn the_header_attaches_and_shows_nothing_more_until_a_conversation_is_live(
+    cx: &mut TestAppContext,
+) {
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = Stub::start();
+    let shell = open(cx, &stub, tmp.path());
+    shell.wait(cx, "the primary", |s, cx| {
+        s.find(cx, "header-live-primary").is_some()
+    });
+    for id in [
+        "header-live-mark",
+        "header-mic",
+        "header-pause",
+        "header-speech",
+        "header-end",
+        "header-live-secondary",
+    ] {
+        assert!(shell.find(cx, id).is_none(), "{id}");
+    }
+
+    shell.click(cx, "header-live-primary");
+    shell.wait(cx, "the session", |s, cx| {
+        s.session(cx) == Some(5) && s.find(cx, "header-live-mark").is_some()
+    });
+    assert_eq!(stub.requests("POST", "/api/live"), ["{}"]);
+    // Live, not joined: the press now listens; the mic is there, Pause and
+    // the speaker and End are not.
+    shell.wait(cx, "the mic", |s, cx| s.find(cx, "header-mic").is_some());
+    assert!(shell.find(cx, "header-live-primary").is_some());
+    for id in [
+        "header-pause",
+        "header-speech",
+        "header-end",
+        "header-ambient",
+    ] {
+        assert!(shell.find(cx, id).is_none(), "{id}");
+    }
+}
+
+#[gpui::test]
+fn the_header_shows_the_context_the_voice_guard_and_a_restart_when_the_agent_ended(
+    cx: &mut TestAppContext,
+) {
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = Stub::start();
+    stub.with(|s| {
+        s.session = Some(5);
+        s.context_tokens = Some(78_200);
+        s.guard = true;
+        s.agent_ended = Some("done".into());
+    });
+    let shell = open(cx, &stub, tmp.path());
+    shell.wait(cx, "the readouts", |s, cx| {
+        s.find(cx, "header-live-ctx").is_some() && s.find(cx, "header-voice-guard").is_some()
+    });
+    shell.click(cx, "header-live-primary");
+    shell.wait(cx, "the restart", |_, _| {
+        !stub.requests("POST", "/api/live/restart").is_empty()
+    });
+}
+
+#[gpui::test]
+fn the_header_pauses_mutes_speech_switches_to_ambient_and_detaches(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = Stub::start();
+    let shell = joined(cx, &stub, tmp.path(), "");
+    shell.wait(cx, "every control", |s, cx| {
+        [
+            "header-mic",
+            "header-ambient",
+            "header-pause",
+            "header-speech",
+            "header-end",
+        ]
+        .iter()
+        .all(|id| s.find(cx, id).is_some())
+    });
+    // Joined: Detach moves into the cluster, so no primary press is left.
+    assert!(shell.find(cx, "header-live-primary").is_none());
+
+    // The mic is the very switch the chat has.
+    shell.click(cx, "header-mic");
+    shell.wait(cx, "muted", |s, cx| s.mic(cx) == "muted");
+    shell.click(cx, "header-mic");
+    shell.wait(cx, "live", |s, cx| s.mic(cx) == "live");
+
+    // Pause shuts a live mic, speaks nothing, and Resume opens it again.
+    shell.click(cx, "header-pause");
+    shell.wait(cx, "paused", |s, cx| {
+        s.main.read_with(cx, |m, _| m.live().paused()) && s.mic(cx) == "muted"
+    });
+    stub.with(|s| s.turns.push(turn(1, "naru", "while paused")));
+    cx.executor()
+        .advance_clock(POLL + Duration::from_millis(100));
+    cx.run_until_parked();
+    assert!(audio_frames(&stub, "speak").is_empty());
+    shell.click(cx, "header-pause");
+    shell.wait(cx, "resumed", |s, cx| {
+        !s.main.read_with(cx, |m, _| m.live().paused()) && s.mic(cx) == "live"
+    });
+    // The turn that came in while paused is now spoken.
+    shell.wait(cx, "the speak", |_, _| {
+        !audio_frames(&stub, "speak").is_empty()
+    });
+
+    // Muted speech: a new turn is neither spoken nor an obstacle after.
+    idle(&shell, cx);
+    let spoken = audio_frames(&stub, "speak").len();
+    shell.click(cx, "header-speech");
+    assert!(shell.main.read_with(cx, |m, _| m.live().speech_muted()));
+    stub.with(|s| s.turns.push(turn(2, "naru", "while muted")));
+    cx.executor()
+        .advance_clock(POLL + Duration::from_millis(100));
+    cx.run_until_parked();
+    assert_eq!(audio_frames(&stub, "speak").len(), spoken);
+    shell.click(cx, "header-speech");
+    assert!(!shell.main.read_with(cx, |m, _| m.live().speech_muted()));
+    stub.with(|s| s.turns.push(turn(3, "naru", "after unmuting")));
+    cx.executor()
+        .advance_clock(POLL + Duration::from_millis(100));
+    shell.wait(cx, "the next turn to be spoken", |_, _| {
+        audio_frames(&stub, "speak").len() == spoken + 1
+    });
+
+    // Ambient is the mic's mode, entered paused; Live ends both.
+    shell.click(cx, "header-ambient");
+    shell.wait(cx, "ambient", |s, cx| s.mic(cx) == "ambient");
+    assert!(shell.main.read_with(cx, |m, _| m.live().paused()));
+    assert!(frame_modes(&stub).contains(&"ambient".to_string()));
+    shell.wait(cx, "no pause button in ambient", |s, cx| {
+        s.find(cx, "header-pause").is_none()
+    });
+    shell.click(cx, "header-ambient");
+    shell.wait(cx, "live again", |s, cx| {
+        s.mic(cx) == "live" && !s.main.read_with(cx, |m, _| m.live().paused())
+    });
+
+    // Detach steps out and gives the voice back; the session stays.
+    shell.click(cx, "header-end");
+    shell.wait(cx, "detached", |s, cx| {
+        !s.main.read_with(cx, |m, _| m.live().attached())
+    });
+    assert!(!stub.requests("POST", "/api/live/leave").is_empty());
+    assert_eq!(shell.session(cx), Some(5));
+    shell.wait(cx, "the primary to listen again", |s, cx| {
+        s.find(cx, "header-live-primary").is_some() && s.find(cx, "header-pause").is_none()
+    });
 }

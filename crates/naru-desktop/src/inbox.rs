@@ -210,6 +210,8 @@ impl Default for Inbox {
 impl Main {
     /// Loads the inbox when it is the open screen.
     pub(crate) fn load_inbox(&mut self, window: &Window, cx: &mut Context<Self>) {
+        // The header's badge counts on every screen.
+        self.load_header(window, cx);
         if self.screen() != ROUTE {
             return;
         }

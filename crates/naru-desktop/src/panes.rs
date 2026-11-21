@@ -172,39 +172,76 @@ fn make(pane: Pane, cx: &mut App) -> Arc<dyn BasePanelView> {
     }
 }
 
-/// The web's `talk` preset (`dockLayout.ts`): Main over a tab group of
-/// Agents and Terminal in the first column (3), then Whiteboard (1.6) and
-/// Chat (1.4). Sized from `area`, the center's room.
-pub(crate) fn default_center(area: gpui::Size<gpui::Pixels>, cx: &mut App) -> DockLayout {
-    let main = make(Pane::Main, cx);
-    let agents = make(Pane::Agents, cx);
-    let term = make(Pane::Terminal, cx);
-    let board = make(Pane::Board, cx);
-    let chat = make(Pane::Chat, cx);
+/// The center of the web's `PRESETS` entry `id` (`talk`, `review`, `build`;
+/// anything else is `talk`): the same panels in the same ratios.
+pub(crate) fn preset_center(id: &str, area: gpui::Size<gpui::Pixels>, cx: &mut App) -> DockLayout {
     // Slot sizes start as pixels (only a measured re-layout turns them into
     // shares), so they are the ratios of the area the center will get.
     let (w, h) = (area.width, area.height);
-    DockLayout::h_split()
-        .child(
-            DockLayout::v_split()
-                .child(DockLayout::tabs().panel_view(main, cx), Some(h * (2. / 3.)))
+    // Only the panels a preset holds are built: each one registers itself.
+    let main = make(Pane::Main, cx);
+    match id {
+        // main (1.5) beside a column of Whiteboard over Chat (1).
+        "review" => {
+            let (board, chat) = (make(Pane::Board, cx), make(Pane::Chat, cx));
+            DockLayout::h_split()
                 .child(
-                    DockLayout::tabs()
-                        .panel_view(agents, cx)
-                        .panel_view(term, cx)
-                        .active_index(0),
-                    Some(h * (1. / 3.)),
-                ),
-            Some(w * (3. / 6.)),
-        )
-        .child(
-            DockLayout::tabs().panel_view(board, cx),
-            Some(w * (1.6 / 6.)),
-        )
-        .child(
-            DockLayout::tabs().panel_view(chat, cx),
-            Some(w * (1.4 / 6.)),
-        )
+                    DockLayout::tabs().panel_view(main, cx),
+                    Some(w * (1.5 / 2.5)),
+                )
+                .child(
+                    DockLayout::v_split()
+                        .child(DockLayout::tabs().panel_view(board, cx), Some(h * 0.5))
+                        .child(DockLayout::tabs().panel_view(chat, cx), Some(h * 0.5)),
+                    Some(w * (1. / 2.5)),
+                )
+        }
+        // main (2), a column of Agents over Terminal (1.2), Chat (1).
+        "build" => {
+            let (agents, term) = (make(Pane::Agents, cx), make(Pane::Terminal, cx));
+            let chat = make(Pane::Chat, cx);
+            DockLayout::h_split()
+                .child(
+                    DockLayout::tabs().panel_view(main, cx),
+                    Some(w * (2. / 4.2)),
+                )
+                .child(
+                    DockLayout::v_split()
+                        .child(DockLayout::tabs().panel_view(agents, cx), Some(h * 0.5))
+                        .child(DockLayout::tabs().panel_view(term, cx), Some(h * 0.5)),
+                    Some(w * (1.2 / 4.2)),
+                )
+                .child(
+                    DockLayout::tabs().panel_view(chat, cx),
+                    Some(w * (1. / 4.2)),
+                )
+        }
+        _ => {
+            let (agents, term) = (make(Pane::Agents, cx), make(Pane::Terminal, cx));
+            let (board, chat) = (make(Pane::Board, cx), make(Pane::Chat, cx));
+            DockLayout::h_split()
+                .child(
+                    DockLayout::v_split()
+                        .child(DockLayout::tabs().panel_view(main, cx), Some(h * (2. / 3.)))
+                        .child(
+                            DockLayout::tabs()
+                                .panel_view(agents, cx)
+                                .panel_view(term, cx)
+                                .active_index(0),
+                            Some(h * (1. / 3.)),
+                        ),
+                    Some(w * (3. / 6.)),
+                )
+                .child(
+                    DockLayout::tabs().panel_view(board, cx),
+                    Some(w * (1.6 / 6.)),
+                )
+                .child(
+                    DockLayout::tabs().panel_view(chat, cx),
+                    Some(w * (1.4 / 6.)),
+                )
+        }
+    }
 }
 
 /// The dock panel for Chat, Whiteboard, Agents, Agent watcher and Projects:

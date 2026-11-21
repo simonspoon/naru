@@ -310,6 +310,52 @@ has (the web's ids and tab labels), each a closable dock panel registered in
   `projects-top-row-<id>` / `-pin-` / `-running-` / `-needs-` for the pinned
   and recent section's rows.
 
+### Saved layouts (task 2981)
+
+The header's centre is the web's layout bar (`DockBar`, `dockLayout.ts`,
+`docs/dock.md`), in `dock_layouts.rs`: a pill group with one button per saved
+layout (the built-ins Talk / Review / Build, the active one cyan on
+`--surface-hover` with the focus ring, as `.dock-preset.on`), `+`, `↺` and
+`⋮`, then the `⋯` panels button (moved out of the right cluster, as the web
+puts it after the bar).
+
+- **Presets**: `panes::preset_center` builds the web's `PRESETS` with the same
+  panels and ratios: `talk` (above), `review` (a row of [1.5 Main, 1 a column
+  of Whiteboard over Chat]) and `build` (a row of [2 Main, 1.2 a column of
+  Agents over Terminal, 1 Chat]); only the panels a preset holds are built.
+- **Store** (`dock_layouts::Store`, pure, unit tested; the web's `parseStore`,
+  `selectLayout`, `saveAs`, `resetLayout`, `deleteLayout`, `renameLayout`,
+  `moveLayout`, `missingBuiltins`, `restoreDefaultLayouts`): names, order, the
+  active id and each layout's dumped `DockAreaState` (`null` for a built-in
+  still in its preset), under `dock_layouts` in `layout.json` beside `dock`
+  (`dock` still mirrors the active layout's arrangement). A saved dock from
+  before layouts becomes Talk's arrangement, so the person's current dock is
+  kept. A built-in is tracked by id (renameable, deletable, restorable); the
+  last layout cannot be deleted; a new name is trimmed and made unique
+  (`Mine 2`); an empty or taken rename keeps its input open, red.
+- **Behaviour**: selecting a layout loads its saved arrangement into the
+  `DockArea` (its preset when it holds none); every dock change (drag, close,
+  resize, reveal) is saved into the active layout on `LayoutChanged`, as the
+  web's `updateActive`. `+` shows an inline name input (Enter saves the live
+  arrangement as a new active layout, Escape or losing focus cancels). `↺`
+  (only while the active layout is a built-in) resets it to its preset. `⋮`
+  (or a right-click on a layout button) opens that layout's menu: Rename
+  (inline), Delete (disabled with one layout), Move left / Move right
+  (disabled at the ends), Restore default layouts (disabled when no built-in
+  is missing). The nav's hidden flag is the person's own, so a switch keeps it.
+- **Not ported**: the web's "frozen" lock (unsent ink pins the board and
+  disables the bar); the desktop has no pen.
+- AX ids: `layout-<id>` per layout (`layout-talk`, `layout-review`,
+  `layout-build`, `layout-u-<n>` for a saved one; the active one's label ends
+  ` (on)`), `layout-add`,
+  `layout-name-input` (the `+` and the rename input), `layout-reset`,
+  `layout-menu`, `layout-menu-rename`, `layout-menu-delete`,
+  `layout-menu-move-left`, `layout-menu-move-right`, `layout-menu-restore`.
+- **Tests**: `dock_layouts.rs` unit tests (the store ops) and
+  `tests/dock_layouts.rs` (the bar, switching and edits landing in the active
+  layout, reset, `+` with Escape, the menu's rename / move / delete / restore
+  across a relaunch, an old dock becoming Talk's).
+
 Accessibility ids (`.accessibility_id`, plus `.aria_label` = the visible text;
 GPUI builds its AX tree only after the first query, so the live script makes
 one throwaway `loki tree` first):
@@ -462,6 +508,48 @@ and asserts A is still collapsed, then expands it; hides the nav (no
 exit, leaves the nav shown and expanded and the app running (the relaunched
 one). Because the relaunch shares the dev layout file, do not run it beside
 another desktop app on the same dev env.
+
+### Header controls (task 2981, part B)
+
+`header.rs` holds the rest of the web header (App.tsx, `ProjectSwitcher`,
+`ProjectChips`, `LiveOrb`'s `OrbHeaderControls`); `lib.rs::render_header` only
+wires it in. Right cluster, left to right: `⋯`, Inbox, Go to, live controls,
+usage chips.
+
+- **Version.** `v<version>` under the wordmark, from `core::version` through
+  `GET /api/version` (`shell-version`); nothing until serve answers.
+- **Project switcher.** The open project's name (or "Projects") with its status
+  chips (queued / running, from the counts) and a caret. The menu has a RECENT
+  heading, up to five remembered non-archived projects (`recentProjects.ts`:
+  newest first, capped at 12, kept in `layout.panels["recent-projects"]`,
+  updated on every project open) and a last row "Search all… ⌘K" that opens the
+  cmd-k switcher. Esc or a click outside closes it.
+- **Inbox.** Opens the Inbox route; unread badge counted as the web does (not
+  read, not archived); active style on that route; fresh through `Changes`.
+- **Live controls.** Not live, or live but not joined: LiveHub's buttons
+  (Attach / Detach / Restart agent / Pause / Resume, `liveControls`, pure Rust
+  in `header::controls`). Live and joined: the Naru mark (a static seven-bar
+  mark, not the animated one), a "voice guard" chip while the guard is live, the
+  context readout (`78.2k ctx`) and 16px icon buttons with a red off state: mic
+  (slashed when muted), ambient/live, pause/resume, speech mute, end/detach.
+  Pause cuts what is being said and shuts a live mic (resume gives it back and
+  claims the voice); speech mute cancels the desktop's own playback and marks
+  due turns heard. The Chat panel keeps its own controls.
+- **Usage chips.** `5h N%` / `7d N%` from `/api/cc/usage`, polled every 60 s,
+  coloured by `cc::usage_severity`; nothing while loading or on error.
+
+| Id | Element |
+| --- | --- |
+| `shell-version` | The brand version |
+| `project-switcher`, `project-switcher-row-<id>`, `project-switcher-search` | The chip, a RECENT row, the "Search all…" row |
+| `header-inbox`, `header-inbox-badge` | The Inbox link and its unread count |
+| `header-live-primary`, `header-live-secondary` | LiveHub's buttons |
+| `header-live-mark`, `header-voice-guard`, `header-live-ctx` | The orb cluster's mark, guard chip and ctx readout |
+| `header-mic`, `header-ambient`, `header-pause`, `header-speech`, `header-end` | The cluster's icon buttons |
+| `header-usage-5h`, `header-usage-7d` | The usage chips |
+
+Tests: unit tests in `header.rs`, headless `tests/header.rs` and the header
+section of `tests/live.rs`. Not ported: the animated mark; no live loki QA.
 
 ### Styling tokens (task 2940)
 

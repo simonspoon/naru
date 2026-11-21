@@ -25,9 +25,11 @@ pub mod cc;
 pub mod cc_session;
 pub mod data;
 pub mod devices;
+pub mod dock_layouts;
 pub mod files;
 pub mod git_view;
 pub mod guard;
+pub mod header;
 pub mod hotkey;
 pub mod icons;
 pub mod inbox;
@@ -195,6 +197,9 @@ pub struct Main {
     active_panels: std::collections::HashSet<&'static str>,
     /// The shell header's `⋯` menu is open.
     panels_menu: bool,
+    /// The saved dock layouts (task 2981) and the header bar's state.
+    dock_layouts: dock_layouts::Store,
+    layout_bar: dock_layouts::Bar,
     /// The Projects panel's counts, as last loaded.
     project_counts: Option<Vec<naru::core::ProjectCounts>>,
     /// The Projects pane's preferences, projects and filter (task 2983).
@@ -215,6 +220,8 @@ pub struct Main {
     /// Why the last drop did not write; cleared by the next one that does.
     nav_error: Option<String>,
     switcher: Option<Switcher>,
+    /// The header's version, project switcher, inbox badge and usage chips.
+    header: header::State,
     _subs: Vec<Subscription>,
 }
 
@@ -279,7 +286,22 @@ impl Main {
             nav_focus: nav_focus.clone(),
         });
         let nav_pref = NavPref::from_value(layout.panels.get(NAV_KEY));
-        let dock = build_dock(&layout, nav_pref.hidden, window, cx);
+        // The dock saved before layouts existed is Talk's arrangement; the
+        // active layout's is the one to open on.
+        let dock_layouts = dock_layouts::Store::load(
+            layout.panels.get(dock_layouts::LAYOUTS_KEY),
+            layout.panels.get(DOCK_KEY),
+        );
+        match dock_layouts.active().state.clone() {
+            Some(state) => layout.panels.insert(DOCK_KEY.to_string(), state),
+            None => layout.panels.remove(DOCK_KEY),
+        };
+        let preset = if dock_layouts.active().builtin {
+            dock_layouts.active().id.clone()
+        } else {
+            dock_layouts::DEFAULT_ID.to_string()
+        };
+        let dock = build_dock(&layout, nav_pref.hidden, &preset, window, cx);
         let projects_pane = projects_pane::ProjectsPane::new(
             projects_pane::PanePref::from_value(layout.panels.get(projects_pane::KEY)),
             window,
@@ -322,6 +344,8 @@ impl Main {
             hidden_panels: Default::default(),
             active_panels: Default::default(),
             panels_menu: false,
+            dock_layouts,
+            layout_bar: Default::default(),
             project_counts: None,
             projects_pane,
             nav_focus,
@@ -332,6 +356,7 @@ impl Main {
             nav_hint: None,
             nav_error: None,
             switcher: None,
+            header: Default::default(),
             _subs: subs,
         };
         // The dock the person sees is the one saved, first launch included.
@@ -371,7 +396,15 @@ impl Main {
         // closed, so the flag the next launch reads is never stale.
         let hidden = self.nav_closed(cx);
         let mut changed = self.layout.panels.get(DOCK_KEY) != Some(&state);
-        if changed {
+        // An edit of the dock lands in the active layout, live.
+        if self.dock_layouts.update_active(state.clone()) {
+            self.layout.panels.insert(
+                dock_layouts::LAYOUTS_KEY.to_string(),
+                self.dock_layouts.to_value(),
+            );
+            changed = true;
+        }
+        if self.layout.panels.get(DOCK_KEY) != Some(&state) {
             self.layout.panels.insert(DOCK_KEY.to_string(), state);
         }
         if self.nav_pref.hidden != hidden {
@@ -1024,7 +1057,7 @@ impl Main {
             .items_center()
             .gap(tokens::SPACE_0_5)
             .child(mark)
-            .child(word);
+            .child(self.brand_text(word, cx));
         let (muted, cyan) = (p.muted, p.cyan);
         // The web's palette command "Hide sidebar" / "Show sidebar", as a
         // header control (the web has no button for it).
@@ -1091,23 +1124,34 @@ impl Main {
             .shadow(vec![glow])
             .bg(p.bg.opacity(0.85))
             .child(
+                // `.header-left`'s `min-width: 0`: it gives way (a long
+                // project name clips) before the right cluster leaves the
+                // window.
                 div()
                     .flex()
                     .items_center()
                     .gap(tokens::SPACE_1)
+                    .min_w_0()
+                    .overflow_hidden()
                     // A nav moved out of the left dock has nothing to toggle.
                     .when(self.dock.read(cx).has_dock(DockPlacement::Left), |d| {
                         d.child(toggle)
                     })
-                    .child(brand),
+                    .child(brand)
+                    .child(self.render_project_switcher(cx)),
             )
+            .child(self.render_layout_bar(cx))
             .child(
+                // `.header-right`'s `flex: none`.
                 div()
+                    .flex_none()
                     .flex()
                     .items_center()
                     .gap(tokens::SPACE_0_5)
-                    .child(self.render_panels_button(cx))
-                    .child(hint),
+                    .child(self.render_header_inbox(cx))
+                    .child(hint)
+                    .child(self.render_header_live(cx))
+                    .children(self.render_header_usage(cx)),
             )
     }
 }
@@ -1122,11 +1166,14 @@ impl Render for Main {
         let bg = theme::palette(cx).bg;
         let switcher = self.render_switcher(window, cx);
         let panels_menu = self.render_panels_menu(cx);
+        let menu_backdrop = self.render_menu_backdrop(cx);
+        let layout_menu = self.render_layout_menu(cx);
         let header = self.render_header(cx);
         let closed = self.nav_closed(cx);
         div()
             .id("shell")
             .key_context("Shell")
+            .on_key_down(cx.listener(Self::header_key))
             .when(closed, |d| d.track_focus(&self.shell_focus))
             .on_action(
                 cx.listener(|this, _: &OpenSwitcher, window, cx| this.toggle_switcher(window, cx)),
@@ -1145,7 +1192,9 @@ impl Render for Main {
                     .child(header)
                     .child(div().flex_1().min_h(px(0.)).child(self.dock.clone())),
             )
+            .children(menu_backdrop)
             .children(panels_menu)
+            .children(layout_menu)
             .children(switcher)
     }
 }
@@ -1169,10 +1218,15 @@ fn keep_loaded(
 /// is of this version, and still holds the nav. Any other panel may be closed
 /// (the web lets Main close too), so none is required.
 fn saved_dock(layout: &Layout) -> Option<DockAreaState> {
+    dock_from_value(layout.panels.get(DOCK_KEY)?)
+}
+
+/// A dumped dock a layout holds, if this build can use it (`saved_dock`).
+pub(crate) fn dock_from_value(value: &serde_json::Value) -> Option<DockAreaState> {
     fn holds(state: &PanelState, name: &str) -> bool {
         state.panel_name == name || state.children.iter().any(|c| holds(c, name))
     }
-    let state: DockAreaState = serde_json::from_value(layout.panels.get(DOCK_KEY)?.clone()).ok()?;
+    let state: DockAreaState = serde_json::from_value(value.clone()).ok()?;
     let roots: Vec<&PanelState> = std::iter::once(&state.center)
         .chain(
             [&state.left_dock, &state.right_dock, &state.bottom_dock]
@@ -1191,6 +1245,7 @@ fn saved_dock(layout: &Layout) -> Option<DockAreaState> {
 fn build_dock(
     layout: &Layout,
     hidden: bool,
+    preset: &str,
     window: &mut Window,
     cx: &mut Context<Main>,
 ) -> Entity<DockArea> {
@@ -1223,7 +1278,7 @@ fn build_dock(
             (view.width - px(NAV_WIDTH)).max(px(300.)),
             (view.height - px(52.)).max(px(300.)),
         );
-        let center = panes::default_center(area, cx);
+        let center = panes::preset_center(preset, area, cx);
         dock.update(cx, |d, cx| {
             d.add_panel_view(nav, DockPlacement::Left, Some(px(NAV_WIDTH)), window, cx);
             d.set_center(center, window, cx);
