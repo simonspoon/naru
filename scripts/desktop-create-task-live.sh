@@ -12,7 +12,14 @@
 #     `create-task-submit-todo` lands a todo task with that priority and those
 #     tags in `naru task show` within 2 s, closes the form and draws its card;
 #   - `create-task-submit` lands a backlog task within 2 s;
-#   - Escape closes the form without creating anything.
+#   - Escape closes the form without creating anything;
+#   - `create-task-attach` opens the open panel and the picked file stages as a
+#     chip; a PNG on the system clipboard pasted with cmd+v stages as a second
+#     (`pasted-<ms>.png`; the person's clipboard text is saved and restored,
+#     and the paste step is skipped if it holds an image or files);
+#     `create-task-submit` then lands both in `naru attachment list`, with
+#     the pasted one typed image/png. `NARU_CREATE_TASK_SHOT=<png>` saves a
+#     screenshot of the form with the chips.
 # Builds the debug app and CLI first. Removes everything it made on exit.
 set -euo pipefail
 
@@ -23,7 +30,11 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 root="$(cd "$(dirname "$0")/.." && pwd)"
 T=$(mktemp -d "${TMPDIR:-/tmp}/desktop-create-task-live.XXXXXX")
 APP=""
+# restore: puts the person's saved clipboard text back (step 4).
+restore() { if [ -s "$CLIP_PREV" ]; then pbcopy <"$CLIP_PREV"; else osascript -e 'set the clipboard to ""'; fi; }
+CLIP_SAVED="" CLIP_PREV=""
 cleanup() {
+  [ -z "$CLIP_SAVED" ] || restore
   [ -n "$APP" ] && kill "$APP" 2>/dev/null
   rm -rf "${T:?}"
   true
@@ -51,6 +62,7 @@ for _ in $(seq 1 40); do
   sleep 0.5
 done
 [ -n "$W" ] || fail "no window titled Naru for pid $APP (log: $(tail -3 "$T/app.log"))"
+PID=$APP
 desktop_place "$APP"
 loki tree "$W" --depth 1 -f json >/dev/null   # the throwaway query
 sleep 1
@@ -130,5 +142,75 @@ loki key --window "$W" escape >/dev/null
 wait_for 5 "escape to close the form" no_element create-task
 [ "$(count)" = "$before" ] || fail "escape created a task"
 echo "ok: escape closes the form without creating"
+
+# 4. Staged attachments: a picked file and a pasted image upload after create.
+# path_panel <path>: waits for the app's open panel, goes to <path> (Go to
+# Folder) and confirms.
+path_panel() {
+  local panel=""
+  for _ in $(seq 20); do
+    panel=$(loki windows --pid "$APP" -f json | jq -r '[.[] | select(.title != "Naru")][0].window_id // empty')
+    [ -n "$panel" ] && break
+    sleep 0.25
+  done
+  [ -n "$panel" ] || fail "no open panel opened"
+  sleep 0.5
+  loki key cmd+shift+g >/dev/null
+  sleep 1
+  loki type "$1" >/dev/null
+  sleep 0.7
+  loki key return >/dev/null
+  sleep 1
+  loki key return >/dev/null
+}
+click project-add-task
+wait_for 5 "the form to open for attachments" has_element create-task
+click create-task-description
+desc3="With attachments $$"
+loki type --window "$W" "$desc3" >/dev/null
+printf 'hello attachment\n' >"$T/notes.txt"
+click create-task-attach
+path_panel "$T/notes.txt"
+wait_for 5 "the picked file to stage" has_element create-task-staged-0
+echo "ok: the open panel staged notes.txt"
+
+# A PNG on the system clipboard; the person's clipboard text is kept and put
+# back. A clipboard holding an image or files cannot be restored: skip then.
+pasted=""
+if osascript -e 'clipboard info' | grep -Eq 'PNGf|TIFF|furl|JPEG'; then
+  echo "skip: the clipboard holds an image or files; not pasting"
+else
+  prev="$T/clip.txt"
+  pbpaste >"$prev" 2>/dev/null || true
+  base64 -D >"$T/pixel.png" <<<'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg=='
+  osascript -e "set the clipboard to (read (POSIX file \"$T/pixel.png\") as «class PNGf»)"
+  click create-task-description
+  loki key --window "$W" cmd+v >/dev/null
+  # The app reads the clipboard when it handles the key, after loki returns,
+  # so it is put back only once the chip shows (or on exit, by cleanup).
+  CLIP_PREV="$prev"; CLIP_SAVED=1
+  wait_for 5 "the pasted image to stage" has_element create-task-staged-1
+  restore; CLIP_SAVED=""
+  pasted=1
+  echo "ok: cmd+v staged the clipboard image"
+fi
+if [ -n "${NARU_CREATE_TASK_SHOT:-}" ]; then
+  loki screenshot --window "$W" -o "$NARU_CREATE_TASK_SHOT" >/dev/null
+fi
+click create-task-submit
+wait_for 5 "the task with attachments" exists "$desc3"
+id3=$(task_with "$desc3" | jq -r '.id')
+want=1
+[ -z "$pasted" ] || want=2
+has_attachments() { [ "$(naru attachment list "$id3" | jq 'length')" = "$want" ]; }
+wait_for 5 "$want attachment(s) on task $id3" has_attachments
+list=$(naru attachment list "$id3")
+[ "$(jq -r '[.[] | select(.filename == "notes.txt")] | length' <<<"$list")" = 1 ] || fail "notes.txt is not attached: $list"
+if [ -n "$pasted" ]; then
+  [ "$(jq -r '[.[] | select((.filename | test("^pasted-[0-9]+[.]png$")) and .content_type == "image/png")] | length' <<<"$list")" = 1 ] \
+    || fail "no pasted-<ms>.png typed image/png: $list"
+fi
+wait_for 5 "the form to close" no_element create-task
+echo "ok: the staged file${pasted:+ and the pasted image} landed on task $id3 (naru attachment list)"
 
 echo "desktop-create-task-live: PASS"

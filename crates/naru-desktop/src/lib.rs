@@ -65,7 +65,9 @@ use gpui_component::dock::{
     DockArea, DockAreaState, DockEvent, DockPlacement, DockSkin, PanelState, panel_handle,
     register_panel,
 };
-use gpui_component::input::{Enter, Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
+use gpui_component::input::{
+    Enter, Escape, Input, InputEvent, InputState, MoveDown, MoveUp, Paste,
+};
 use gpui_component::{ActiveTheme, Root};
 use layout::Layout;
 use naru::core::{Project, ProjectPatch};
@@ -109,6 +111,12 @@ fn init(cx: &mut App) {
         KeyBinding::new("enter", NavOpen, Some("Nav")),
         KeyBinding::new("escape", Escape, Some("TaskPanel")),
         KeyBinding::new("escape", Escape, Some("WorkflowAdd")),
+        // A pasted image stages on the create-task form even when no field
+        // has the focus (the fields bind paste themselves).
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-v", Paste, Some("CreateTask")),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-v", Paste, Some("CreateTask")),
         KeyBinding::new("escape", Escape, Some(files::editor::GOTO_CONTEXT)),
     ]);
     cx.bind_keys(files::editor::key_bindings());

@@ -419,3 +419,129 @@ fn the_route_opens_the_form_send_to_queued_is_todo_and_escape_closes(cx: &mut Te
     });
     assert_eq!(store.list_tasks(Some(1)).unwrap().len(), 2);
 }
+
+/// Points attachment storage at a throwaway directory for this test binary
+/// (`Store::create_attachment` writes bytes under `NARU_ATTACHMENTS_DIR`, else
+/// beside the default db: never the real one).
+fn attachments_sandbox() {
+    static DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = tempfile::tempdir().unwrap();
+        // SAFETY: set once, before any attachment is written, and read only
+        // by `attachments_dir()`.
+        unsafe { std::env::set_var("NARU_ATTACHMENTS_DIR", dir.path()) };
+        dir
+    });
+}
+
+fn staged_names(shell: &Shell, cx: &mut TestAppContext) -> usize {
+    (0..10)
+        .filter(|i| shell.find(cx, &format!("create-task-staged-{i}")).is_some())
+        .count()
+}
+
+/// Files staged through the (simulated) open panel show as chips, a chip's
+/// remove drops it, a pasted image stages as `pasted-<ms>.png` (text paste
+/// does not), and Create uploads what is left to the new task.
+#[gpui::test]
+fn staged_files_and_a_pasted_image_upload_after_create(cx: &mut TestAppContext) {
+    attachments_sandbox();
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("naru.db");
+    let store = seed(&db, &[("existing", Status::Todo)]);
+    let shell = open_at(cx, &db, tmp.path(), "projects/1/create-task");
+    shell.wait(cx, "the form", |s, cx| s.find(cx, "create-task").is_some());
+    assert!(shell.find(cx, "create-task-attach").is_some());
+    assert_eq!(staged_names(&shell, cx), 0);
+
+    let (a, b) = (tmp.path().join("a.txt"), tmp.path().join("b.txt"));
+    std::fs::write(&a, "alpha").unwrap();
+    std::fs::write(&b, "bravo").unwrap();
+    shell.click(cx, "create-task-attach");
+    shell.wait(cx, "the open panel", |_, cx| cx.did_prompt_for_paths());
+    let picks = vec![a.clone(), b.clone()];
+    cx.simulate_path_prompt_response(move |_| Some(picks));
+    shell.wait(cx, "two chips", |s, cx| staged_names(s, cx) == 2);
+    shell.click(cx, "create-task-unstage-0");
+    shell.wait(cx, "one chip", |s, cx| staged_names(s, cx) == 1);
+
+    // A text paste stages nothing; an image paste does.
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("just text".into()));
+    cx.simulate_keystrokes(shell.window.into(), "cmd-v");
+    cx.run_until_parked();
+    assert_eq!(staged_names(&shell, cx), 1);
+    let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![137, 80, 78, 71]);
+    cx.write_to_clipboard(gpui::ClipboardItem::new_image(&image));
+    cx.simulate_keystrokes(shell.window.into(), "cmd-v");
+    shell.wait(cx, "the pasted chip", |s, cx| staged_names(s, cx) == 2);
+
+    shell.click(cx, "create-task-description");
+    cx.simulate_input(shell.window.into(), "With files");
+    shell.click(cx, "create-task-submit");
+    shell.wait(cx, "the form to close", |s, cx| {
+        s.find(cx, "create-task").is_none()
+    });
+    let files = store.list_attachments(2).unwrap();
+    let mut names: Vec<_> = files.iter().map(|f| f.filename.as_str()).collect();
+    names.sort();
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert_eq!(names[0], "b.txt");
+    assert!(
+        names[1].starts_with("pasted-") && names[1].ends_with(".png"),
+        "{names:?}"
+    );
+    let pasted = files.iter().find(|f| f.filename != "b.txt").unwrap();
+    assert_eq!(pasted.content_type.as_deref(), Some("image/png"));
+    assert_eq!(
+        store.attachment_bytes(pasted.id).unwrap().1,
+        [137, 80, 78, 71]
+    );
+}
+
+/// A failed upload keeps the task and the form with only the failed file
+/// staged; the next submit retries it without creating a second task.
+#[gpui::test]
+fn a_failed_upload_keeps_the_form_and_retries_only_the_failed(cx: &mut TestAppContext) {
+    attachments_sandbox();
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("naru.db");
+    let store = seed(&db, &[("existing", Status::Todo)]);
+    let shell = open_at(cx, &db, tmp.path(), "projects/1/create-task");
+    shell.wait(cx, "the form", |s, cx| s.find(cx, "create-task").is_some());
+
+    let (good, gone) = (tmp.path().join("good.txt"), tmp.path().join("gone.txt"));
+    std::fs::write(&good, "ok").unwrap();
+    std::fs::write(&gone, "soon").unwrap();
+    shell.click(cx, "create-task-attach");
+    shell.wait(cx, "the open panel", |_, cx| cx.did_prompt_for_paths());
+    let picks = vec![good.clone(), gone.clone()];
+    cx.simulate_path_prompt_response(move |_| Some(picks));
+    shell.wait(cx, "two chips", |s, cx| staged_names(s, cx) == 2);
+    std::fs::remove_file(&gone).unwrap();
+
+    shell.click(cx, "create-task-description");
+    cx.simulate_input(shell.window.into(), "Half uploaded");
+    shell.click(cx, "create-task-submit");
+    shell.wait(cx, "the retry state", |s, cx| {
+        s.find(cx, "create-task-error").is_some() && staged_names(s, cx) == 1
+    });
+    assert_eq!(screen(&shell, cx), "projects/1/create-task");
+    assert_eq!(store.list_tasks(Some(1)).unwrap().len(), 2);
+    let names: Vec<_> = store
+        .list_attachments(2)
+        .unwrap()
+        .into_iter()
+        .map(|f| f.filename)
+        .collect();
+    assert_eq!(names, ["good.txt"]);
+    // Once created, the queued shortcut is gone and the fields are locked.
+    assert!(shell.find(cx, "create-task-submit-todo").is_none());
+
+    std::fs::write(&gone, "back").unwrap();
+    shell.click(cx, "create-task-submit");
+    shell.wait(cx, "the form to close", |s, cx| {
+        s.find(cx, "create-task").is_none()
+    });
+    assert_eq!(store.list_tasks(Some(1)).unwrap().len(), 2);
+    assert_eq!(store.list_attachments(2).unwrap().len(), 2);
+}

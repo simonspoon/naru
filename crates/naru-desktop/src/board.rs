@@ -14,16 +14,21 @@
 //! the call `naru task create` and `POST /api/tasks` make. Closing or creating
 //! returns to `projects/<id>`, as on the web.
 
+#[path = "board_attach.rs"]
+pub mod attach;
+
 use crate::panels::tagged;
 use crate::theme::{self, tokens};
 use crate::{Main, route};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, BoxShadow, Context, Div, Entity, FocusHandle, Hsla,
-    InteractiveElement, IntoElement, ParentElement, Role, Stateful, StatefulInteractiveElement,
-    Styled, Subscription, WeakEntity, Window, div, px, relative,
+    AnyElement, App, AppContext as _, BoxShadow, ClipboardItem, Context, Div, Entity, FocusHandle,
+    Hsla, InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Role, Stateful,
+    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div, px, relative,
 };
-use gpui_component::input::{Escape, Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_component::input::{
+    Escape, Input, InputEvent, InputState, Paste, Textarea, TextareaState,
+};
 use naru::core::{Priority, Status, Task, TaskPatch};
 
 /// The columns, left to right. `cancelled` has none, as on the web board.
@@ -126,6 +131,11 @@ struct CreateForm {
     description: Entity<TextareaState>,
     tags: Entity<InputState>,
     priority: Priority,
+    /// Files staged to upload once the task exists.
+    staged: Vec<attach::Staged>,
+    /// The task's id once it was created: a later submit only retries the
+    /// staged files that are left, never creating a duplicate.
+    created: Option<i64>,
     /// A create is on its way: the buttons do nothing.
     submitting: bool,
     /// Redraws the form as the description changes (the buttons dim on a
@@ -333,6 +343,8 @@ impl Main {
             description,
             tags,
             priority: Priority::Medium,
+            staged: Vec::new(),
+            created: None,
             submitting: false,
             _typed: typed,
         });
@@ -347,16 +359,18 @@ impl Main {
     }
 
     fn set_create_priority(&mut self, priority: Priority, cx: &mut Context<Self>) {
-        if let Some(form) = self.board.create.as_mut() {
+        if let Some(form) = self.board.create.as_mut().filter(|f| f.created.is_none()) {
             form.priority = priority;
             cx.notify();
         }
     }
 
     /// Creates the task through the chokepoint, `status` `backlog` (the
-    /// web's create, the API's default) or `todo` (create + send to queued).
-    /// A success returns to the board; a failure keeps the form and shows
-    /// its error.
+    /// web's create, the API's default) or `todo` (create + send to queued),
+    /// then uploads the staged files to it. A success returns to the board;
+    /// a failure keeps the form and shows its error. If the task exists but
+    /// some uploads failed, the form stays with only those staged, so the next
+    /// submit retries just them (`CreateTaskPanel.tsx`).
     fn create_task(&mut self, status: Status, window: &Window, cx: &mut Context<Self>) {
         let Some(form) = self.board.create.as_mut() else {
             return;
@@ -367,20 +381,29 @@ impl Main {
         }
         form.submitting = true;
         self.board.error = None;
-        let (project, priority, seq) = (form.project, form.priority, form.seq);
+        let (project, priority, seq, existing) =
+            (form.project, form.priority, form.seq, form.created);
         let tags = parse_tags(&form.tags.read(cx).value());
+        let staged = form.staged.clone();
         let created = self.data.call(move |store| {
-            naru::core::receipt::create_task(
-                store,
-                project,
-                &description,
-                priority,
-                &tags,
-                None,
-                None,
-                None,
-                Some(status),
-            )
+            let id = match existing {
+                Some(id) => id,
+                None => {
+                    naru::core::receipt::create_task(
+                        store,
+                        project,
+                        &description,
+                        priority,
+                        &tags,
+                        None,
+                        None,
+                        None,
+                        Some(status),
+                    )?
+                    .id
+                }
+            };
+            Ok((id, attach::upload(store, id, &staged)))
         });
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
@@ -389,7 +412,20 @@ impl Main {
                 let form = this.board.create.as_mut().filter(|f| f.seq == seq);
                 match (form, created) {
                     // The form this create came from is still open.
-                    (Some(_), Ok(_)) => this.open(route::project_route(project), window, cx),
+                    (Some(form), Ok((id, failed))) => {
+                        form.created = Some(id);
+                        form.submitting = false;
+                        let mut index = 0;
+                        form.staged.retain(|_| {
+                            index += 1;
+                            failed.iter().any(|(i, _)| *i == index - 1)
+                        });
+                        if failed.is_empty() {
+                            this.open(route::project_route(project), window, cx);
+                        } else {
+                            this.board.error = Some(attach::failure_line(failed.len()));
+                        }
+                    }
                     (Some(form), Err(e)) => {
                         form.submitting = false;
                         this.board.error = Some(describe(&e));
@@ -403,6 +439,81 @@ impl Main {
             .ok();
         })
         .detach();
+    }
+
+    /// Whether the form takes new files: not while a create is on its way,
+    /// nor once the task exists (only the failed ones are left to retry).
+    fn create_stages(&self) -> bool {
+        self.board
+            .create
+            .as_ref()
+            .is_some_and(|f| !f.submitting && f.created.is_none())
+    }
+
+    /// Stages `files` on the form that opened as `seq`, if it still is open.
+    fn stage_files(&mut self, seq: u64, files: Vec<attach::Staged>, cx: &mut Context<Self>) {
+        if !self.create_stages() {
+            return;
+        }
+        if let Some(form) = self.board.create.as_mut().filter(|f| f.seq == seq) {
+            form.staged.extend(files);
+            cx.notify();
+        }
+    }
+
+    /// The "attach files" button: an open panel, then the picks stage.
+    fn pick_attachments(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !self.create_stages() {
+            return;
+        }
+        let seq = self.board.create_seq;
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: None,
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = picked.await {
+                this.update_in(cx, |this, _, cx| {
+                    this.stage_files(seq, attach::staged_from_paths(paths), cx)
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// A paste anywhere in the form: an image on the clipboard stages as a
+    /// file and returns `true` (the paste is taken); anything else is left to
+    /// the focused field.
+    fn paste_into_create(&mut self, item: &ClipboardItem, cx: &mut Context<Self>) -> bool {
+        if !self.create_stages() {
+            return false;
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        let files = attach::staged_from_clipboard(item, now);
+        if files.is_empty() {
+            return false;
+        }
+        let seq = self.board.create_seq;
+        self.stage_files(seq, files, cx);
+        true
+    }
+
+    /// Drops staged chip `index`.
+    fn unstage(&mut self, index: usize, cx: &mut Context<Self>) {
+        if !self.create_stages() {
+            return;
+        }
+        if let Some(form) = self.board.create.as_mut()
+            && index < form.staged.len()
+        {
+            form.staged.remove(index);
+            cx.notify();
+        }
     }
 
     /// Opens the panel on task `id`.
@@ -806,7 +917,7 @@ fn create_panel(main: &WeakEntity<Main>, board: &Board, form: &CreateForm, cx: &
     });
     // `enabled` is only the look (the web's `button:disabled` pair): a click
     // that cannot create is still dropped in `create_task`.
-    let submit = |id: &str, label: &str, text: &'static str, status: Status, enabled: bool| {
+    let submit = |id: &str, label: &str, text: &str, status: Status, enabled: bool| {
         let main = main.clone();
         theme::button(
             tagged(id.to_string(), label.to_string()),
@@ -814,13 +925,48 @@ fn create_panel(main: &WeakEntity<Main>, board: &Board, form: &CreateForm, cx: &
             enabled,
             cx,
         )
-        .child(text)
+        .child(text.to_string())
         .on_click(move |_, window, cx| {
             main.update(cx, |m, cx| m.create_task(status, window, cx))
                 .ok();
         })
     };
-    let (close, escape) = (main.clone(), main.clone());
+    let (close, escape, pasted) = (main.clone(), main.clone(), main.clone());
+    let locked = form.created.is_some();
+    let chips = form.staged.iter().enumerate().map(|(i, file)| {
+        let main = main.clone();
+        let id = format!("create-task-staged-{i}");
+        div()
+            .id(id.clone())
+            .role(Role::ListItem)
+            .accessibility_id(id.clone())
+            .aria_label(file.name.clone())
+            .debug_selector(move || id)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(tokens::SPACE_0_5)
+            .px(tokens::SPACE_0_75)
+            .py(tokens::SPACE_0_5)
+            .rounded(tokens::RADIUS_MD)
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .bg(p.surface)
+            .child(
+                div()
+                    .min_w_0()
+                    .text_color(p.text_h)
+                    .child(file.name.clone()),
+            )
+            .child(
+                button(format!("create-task-unstage-{i}"), "remove", false, cx).on_click(
+                    move |_, _, cx| {
+                        main.update(cx, |m, cx| m.unstage(i, cx)).ok();
+                    },
+                ),
+            )
+    });
+    let picker = main.clone();
     div()
         .id("create-task-frame")
         .key_context("CreateTask")
@@ -831,6 +977,17 @@ fn create_panel(main: &WeakEntity<Main>, board: &Board, form: &CreateForm, cx: &
                 .update(cx, |m, cx| m.close_create_form(window, cx))
                 .ok();
             cx.stop_propagation();
+        })
+        // A pasted image stages as a file; a paste with none falls through to
+        // the focused field (`onPaste` on the web's `<form>`).
+        .capture_action(move |_: &Paste, _, cx| {
+            if let Some(item) = cx.read_from_clipboard()
+                && pasted
+                    .update(cx, |m, cx| m.paste_into_create(&item, cx))
+                    .unwrap_or(false)
+            {
+                cx.stop_propagation();
+            }
         })
         .child(
             panel_box(tagged("create-task".to_string(), "New task"), cx)
@@ -847,6 +1004,7 @@ fn create_panel(main: &WeakEntity<Main>, board: &Board, form: &CreateForm, cx: &
                         .debug_selector(|| "create-task-description".to_string())
                         .child(
                             Textarea::new(&form.description)
+                                .disabled(locked)
                                 .accessibility_id("create-task-description")
                                 .aria_label("Description")
                                 .bg(p.surface_field)
@@ -865,12 +1023,31 @@ fn create_panel(main: &WeakEntity<Main>, board: &Board, form: &CreateForm, cx: &
                         .debug_selector(|| "create-task-tags".to_string())
                         .child(
                             Input::new(&form.tags)
+                                .disabled(locked)
                                 .accessibility_id("create-task-tags")
                                 .aria_label("Tags")
                                 .bg(p.surface_field)
                                 .text_size(tokens::TEXT_CONTROL),
                         ),
                 )
+                .child(
+                    button("create-task-attach".to_string(), "Attach files", false, cx).on_click(
+                        move |_, window, cx| {
+                            picker
+                                .update(cx, |m, cx| m.pick_attachments(window, cx))
+                                .ok();
+                        },
+                    ),
+                )
+                .when(!form.staged.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(tokens::SPACE_0_5)
+                            .children(chips),
+                    )
+                })
                 .child(
                     div()
                         .flex()
@@ -879,17 +1056,19 @@ fn create_panel(main: &WeakEntity<Main>, board: &Board, form: &CreateForm, cx: &
                         .child(submit(
                             "create-task-submit",
                             "Create",
-                            "create",
+                            &attach::submit_label(locked, form.staged.len()),
                             Status::Backlog,
                             !form.submitting,
                         ))
-                        .child(submit(
-                            "create-task-submit-todo",
-                            "Create + send to queued",
-                            "create + send to queued",
-                            Status::Todo,
-                            ready,
-                        )),
+                        .when(!locked, |d| {
+                            d.child(submit(
+                                "create-task-submit-todo",
+                                "Create + send to queued",
+                                "create + send to queued",
+                                Status::Todo,
+                                ready,
+                            ))
+                        }),
                 )
                 .when_some(board.error.clone(), |d, error| {
                     d.child(error_line("create-task-error", error, cx))

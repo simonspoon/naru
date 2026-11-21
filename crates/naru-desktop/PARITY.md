@@ -14,7 +14,7 @@ Exempt: `#/templates` (hidden gallery), `#/projects` (phone-only page), the
 | shell (nav, switcher, theme) | `lib.rs`, `route.rs`, `panels.rs` | `scripts/desktop-live.sh` | 2893 | [x] |
 | `#/projects/<id>` (board) | `board.rs` | `scripts/desktop-board-live.sh` | 2894 | [x] |
 | `#/projects/<id>/tasks/<id>` (task panel) | `board.rs` | `scripts/desktop-board-live.sh` | 2894 | [x] |
-| `#/projects/<id>/create-task` | `board.rs`, `panels.rs` (Add task) | `scripts/desktop-create-task-live.sh` (not ported: staged attachments, clipboard image paste, the `a` shortcut, dragging the form) | 2913 | [x] |
+| `#/projects/<id>/create-task` | `board.rs`, `panels.rs` (Add task) | `scripts/desktop-create-task-live.sh` (staged attachments + clipboard image paste: task 2969; not ported: the `a` shortcut, dragging the form) | 2913, 2969 | [x] |
 | `#/inbox[/read\|archived]` | `inbox.rs` | `scripts/desktop-inbox-live.sh` (New view + archive; Read/Archived views not driven) | 2895 | [x] |
 | `#/kb[/<note>]` | `kb.rs` | `scripts/desktop-inbox-live.sh` | 2895 | [x] |
 | LiveHub (header, not a route) | `live.rs`, `audio.rs`, `caption.rs` | `scripts/desktop-live-hub-live.sh`, `scripts/desktop-live-audio-live.sh` | 2896 | [x] |

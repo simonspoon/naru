@@ -437,10 +437,28 @@ project tab row ends with **Add task** (`project-add-task`, the web's
   answers after its form was closed changes nothing but the board. The route
   is saved like any screen, so a relaunch on it reopens an empty form (as a
   web reload of the URL does).
-- **Not ported**: staged attachments and the retry-only-failed-uploads path,
-  pasting a clipboard image, the board's `a` shortcut and the command
-  palette's entry, and dragging the form by its head (it is a side panel, not
-  a modal).
+- **Attachments** (`board_attach.rs`, `CreateTaskPanel.tsx` +
+  `clipboardFiles.ts`): **Attach files** (`create-task-attach`) opens the open
+  panel (multiple files); each pick stages a chip row `create-task-staged-<i>`
+  with its `remove` (`create-task-unstage-<i>`). cmd+v (ctrl+v elsewhere) with
+  an image on the clipboard stages it as `pasted-<ms>[-<i>].<ext>` (the
+  extension types it server-side; a text paste is left to the focused field;
+  the binding on the `CreateTask` context makes it work with no field
+  focused). After the create, every staged file goes through
+  `Store::create_attachment` (the call the API upload and `naru attachment add`
+  make; a picked file is read then, so a vanished file is one failed upload).
+  If some fail the task stays: the form keeps only the failed chips, shows
+  `task created; N attachment(s) failed to upload — remove or retry`, locks the
+  fields and hides Create + send to queued, and the primary button reads
+  `retry N attachment(s)` (`done` when none are left); the next submit retries
+  just those, never a second task. Adding, pasting and removing are dropped
+  while a create is on its way or once the task exists; a pick answering after
+  its form was closed is dropped (the form's `seq`). Tests:
+  `tests/board.rs` (stage, remove, paste, upload, retry-only-failed);
+  `scripts/desktop-create-task-live.sh` step 4 (real open panel and clipboard,
+  `naru attachment list`).
+- **Not ported**: the board's `a` shortcut and the command palette's entry,
+  and dragging the form by its head (it is a side panel, not a modal).
 
 | Id | Element |
 | --- | --- |
