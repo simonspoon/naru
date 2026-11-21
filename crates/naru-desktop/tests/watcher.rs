@@ -399,3 +399,22 @@ fn dragging_the_background_pans_and_a_drag_ending_on_a_job_is_not_a_click(cx: &m
     wheel(&shell, cx, q, -300.);
     assert_eq!(view(&shell, cx), held);
 }
+
+#[gpui::test]
+fn a_trackpad_pinch_zooms_about_the_pointer(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("naru.db");
+    let _store = seed(&db);
+    let shell = open(cx, &db, tmp.path());
+    shell.ready(cx);
+    let fit = view(&shell, cx);
+    let at = background(&shell, cx);
+    shell.visual(cx).simulate_event(gpui::PinchEvent {
+        position: at,
+        delta: 0.25,
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let z = view(&shell, cx);
+    assert!((z.w - fit.w / 1.25).abs() < 0.01, "{fit:?} -> {z:?}");
+}

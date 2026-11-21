@@ -31,7 +31,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, WeakEntity, Window, canvas, div, point, px, quad,
     transparent_black,
 };
-use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollEvent};
+use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, ScrollEvent};
 use gpui_component::ActiveTheme;
 use gpui_component::theme::try_parse_color;
 use naru::core::agents;
@@ -354,7 +354,8 @@ impl Main {
         }
         if full {
             // Opening the screen: a hover from an earlier visit is stale, and
-            // the view is the auto-fit (the web page remounts per visit).
+            // the view is the auto-fit (the web's non-docked page remounts per visit; its docked
+            // view keeps pan/zoom across tabs, which a route here does not).
             self.watcher.hover = None;
             self.watcher.user_view = None;
             self.watcher.drag = None;
@@ -959,7 +960,8 @@ fn map(main: &WeakEntity<Main>, state: &Main, loaded: &Loaded, cx: &App) -> AnyE
             .child(div().text_color(muted).child(h.state.clone()))
     });
 
-    let (m_down, m_move, m_up, m_out, m_wheel) = (
+    let (m_down, m_move, m_up, m_out, m_wheel, m_pinch) = (
+        main.clone(),
         main.clone(),
         main.clone(),
         main.clone(),
@@ -971,7 +973,7 @@ fn map(main: &WeakEntity<Main>, state: &Main, loaded: &Loaded, cx: &App) -> AnyE
         let (ox, oy) = origin.get();
         (f32::from(p.x) - ox, f32::from(p.y) - oy)
     };
-    let (l_down, l_move, l_wheel) = (local.clone(), local.clone(), local);
+    let (l_down, l_move, l_wheel, l_pinch) = (local.clone(), local.clone(), local.clone(), local);
     div()
         .id("watcher-map")
         .debug_selector(|| "watcher-map".to_string())
@@ -1000,7 +1002,7 @@ fn map(main: &WeakEntity<Main>, state: &Main, loaded: &Loaded, cx: &App) -> AnyE
                     let w = &mut m.watcher;
                     let Some(d) = w.drag else { return };
                     if !pressed {
-                        w.drag = None;
+                        w.release();
                         return;
                     }
                     if !w.dragged && (at.0 - d.start.0).hypot(at.1 - d.start.1) > DRAG_SLOP {
@@ -1024,13 +1026,25 @@ fn map(main: &WeakEntity<Main>, state: &Main, loaded: &Loaded, cx: &App) -> AnyE
         .on_scroll(move |e: &ScrollEvent, _, cx| {
             // GPUI's delta moves the content; the web's `deltaY` is the other way
             // (wheel up = negative = zoom in), which `wheel_factor` takes.
-            let dy = -f64::from(f32::from(e.delta.pixel_delta(px(20.)).y));
+            let dy = -f64::from(f32::from(e.delta.pixel_delta(px(16.)).y));
             let at = l_wheel(e.position);
             let factor = geo::wheel_factor(dy, e.modifiers.control);
             cx.stop_propagation();
             m_wheel
                 .update(cx, |m, cx| {
                     m.watcher.zoom(factor, Some(at));
+                    cx.notify();
+                })
+                .ok();
+        })
+        // A trackpad pinch: zoom about the pointer (`delta` 0.1 = 10% in).
+        .on_pinch(move |e: &PinchEvent, _, cx| {
+            let at = l_pinch(e.position);
+            let factor = 1.0 + f64::from(e.delta);
+            cx.stop_propagation();
+            m_pinch
+                .update(cx, |m, cx| {
+                    m.watcher.zoom(factor.max(0.01), Some(at));
                     cx.notify();
                 })
                 .ok();
@@ -1106,7 +1120,6 @@ fn dot(
     ]
 }
 
-/// The queue, over the map's top-right corner.
 /// `.orbit-zoom`: + / - / Fit, top-left over the map.
 fn zoom_controls(main: &WeakEntity<Main>, cx: &App) -> AnyElement {
     let p = theme::palette(cx).clone();
@@ -1153,6 +1166,7 @@ fn zoom_controls(main: &WeakEntity<Main>, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+/// The queue, over the map's top-right corner.
 fn queue_panel(main: &WeakEntity<Main>, w: &Watcher, loaded: &Loaded, cx: &App) -> AnyElement {
     let p = theme::palette(cx).clone();
     let muted = p.muted;

@@ -954,7 +954,8 @@ fills it.
   the centre. The pure maths is `orbit_layout::zoom_view` (point under the cursor
   stays put, view kept within `VIEW_MIN` 200 .. `VIEW_MAX` 4000 across) and
   `pan_view`. The queue panel and the buttons swallow their own press and wheel.
-  Not ported: the two-finger touch pinch (GPUI reports none).
+  A trackpad pinch (`on_pinch`, `1 + delta`) zooms about the pointer too; a
+  touch-screen two-finger pinch is not a separate path here.
 - **Not ported**: the hover block's message
   history (and its transcript reads), tool-call bursts, the animated live mark in
   Naru's disc, the small-tab label boost (labels are scaled with the map, never
