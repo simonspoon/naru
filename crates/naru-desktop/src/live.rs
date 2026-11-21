@@ -33,6 +33,7 @@ use gpui::{
 };
 use gpui_component::ActiveTheme;
 use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::text::TextView;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -491,9 +492,30 @@ pub struct Live {
     client: Option<String>,
     /// The last poll's failure, cleared by the next good one.
     poll_error: Option<String>,
-    /// The whiteboard: the session's boards, which one shows, and the web
+    /// The whiteboard: the boards it steps through (the poll's, the loaded
+    /// history pages and the pins, merged), which one shows, and the web
     /// view (made on the first render that needs it; none in headless tests).
     boards: Vec<Board>,
+    /// The poll's boards (the session's newest twenty) and the global
+    /// history (`GET /api/live/boards`), as the web panel merges them.
+    poll_boards: Vec<Board>,
+    history: whiteboard::History,
+    /// What the history's first page was last fetched for: the poll's
+    /// newest board and whether a session is live (the web refetches on
+    /// either changing).
+    history_key: Option<(Option<i64>, bool)>,
+    /// Markdown boards' bodies by id (a body is fixed at push), drawn
+    /// natively; `markdown_loading` is the one on its way.
+    markdown: std::collections::HashMap<i64, Result<String, String>>,
+    markdown_loading: Option<i64>,
+    /// The zoom (1.0 = 100%), back to 100% whenever another board shows;
+    /// `zoom_for` is the board it belongs to, `surface_zoom` what the web
+    /// view was last told.
+    board_zoom: f32,
+    zoom_for: Option<i64>,
+    surface_zoom: f32,
+    /// The whiteboard fills the screen (the web's maximise).
+    board_max: bool,
     board_view: whiteboard::View,
     surface: Option<Box<dyn Surface>>,
     surface_factory: Option<SurfaceFactory>,
@@ -549,6 +571,15 @@ impl Live {
             mic_error: None,
             sending: false,
             boards: Vec::new(),
+            poll_boards: Vec::new(),
+            history: Default::default(),
+            history_key: None,
+            markdown: Default::default(),
+            markdown_loading: None,
+            board_zoom: 1.0,
+            zoom_for: None,
+            surface_zoom: 1.0,
+            board_max: false,
             board_view: Default::default(),
             surface: None,
             surface_factory: None,
@@ -604,6 +635,22 @@ impl Live {
     /// The board showing.
     pub fn shown_board(&self) -> Option<&Board> {
         whiteboard::shown(&self.boards, &self.board_view)
+    }
+
+    /// The whiteboard's zoom (1.0 = 100%).
+    pub fn board_zoom(&self) -> f32 {
+        self.board_zoom
+    }
+
+    /// Whether the whiteboard fills the screen.
+    pub fn board_maximized(&self) -> bool {
+        self.board_max
+    }
+
+    /// The showing markdown board's body, once read.
+    fn shown_markdown(&self) -> Option<(i64, Option<&Result<String, String>>)> {
+        let board = self.shown_board().filter(|b| whiteboard::is_markdown(b))?;
+        Some((board.id, self.markdown.get(&board.id)))
     }
 
     /// Whether the web view is up and showing.
@@ -760,9 +807,17 @@ impl Main {
                 }
                 self.fetch_turn_images(cx);
                 let live = &mut self.live;
-                live.board_view = whiteboard::view_for(&live.board_view, &snapshot.boards);
-                live.boards = snapshot.boards;
+                live.poll_boards = snapshot.boards;
+                let key = (
+                    whiteboard::newest_id(&live.poll_boards),
+                    snapshot.session.as_ref().is_some_and(Session::is_live),
+                );
                 live.session = Some(snapshot.session);
+                self.remerge_boards();
+                if self.live.history_key != Some(key) {
+                    self.live.history_key = Some(key);
+                    self.load_board_history(None, cx);
+                }
                 self.sync_mic_link(cx);
                 self.sync_audio(cx);
                 if stale {
@@ -879,6 +934,135 @@ impl Main {
         self.live.surface_factory = Some(factory);
     }
 
+    /// Re-merges the poll and the history into what the panel steps through,
+    /// keeping the board showing unless a new one arrived (`retarget`, then
+    /// `view_for`, as the web panel does).
+    fn remerge_boards(&mut self) {
+        let live = &mut self.live;
+        let merged = whiteboard::merge(&live.history, &live.poll_boards);
+        let view = whiteboard::retarget(&live.board_view, &live.boards, &merged);
+        live.board_view = whiteboard::view_for(&view, &merged);
+        live.boards = merged;
+    }
+
+    /// Fetches a page of the global board history: the first (`None`, which
+    /// replaces it) or the one below `before` ("more"). A failure keeps what
+    /// was loaded, as the web panel does.
+    fn load_board_history(&mut self, before: Option<i64>, cx: &mut Context<Self>) {
+        let Some(serve) = self.live.serve.clone() else {
+            return;
+        };
+        let path = whiteboard::history_path(before);
+        let got = cx
+            .background_executor()
+            .spawn(async move { serve.get(&path) });
+        cx.spawn(async move |this, cx| {
+            let Ok(page) = got.await.and_then(|v| {
+                serde_json::from_value::<whiteboard::Page>(v).map_err(|e| e.to_string())
+            }) else {
+                return;
+            };
+            this.update(cx, |m, cx| {
+                let history = &m.live.history;
+                m.live.history = match before {
+                    None => whiteboard::fold_first_page(history, page),
+                    Some(_) => whiteboard::fold_older_page(history, page),
+                };
+                m.remerge_boards();
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// "more": the next page of older boards.
+    pub fn more_boards(&mut self, cx: &mut Context<Self>) {
+        let live = &self.live;
+        if let Some(before) = whiteboard::older_cursor(&live.history, &live.poll_boards) {
+            self.load_board_history(Some(before), cx);
+        }
+    }
+
+    /// Pins or unpins board `id`, then refetches the first page (the pins)
+    /// and polls.
+    pub fn pin_board(&mut self, id: i64, pinned: bool, cx: &mut Context<Self>) {
+        let Some(serve) = self.live.serve.clone() else {
+            return;
+        };
+        let path = format!("/api/live/boards/{id}/pin");
+        let call = cx
+            .background_executor()
+            .spawn(async move { serve.post(&path, &json!({ "pinned": pinned })) });
+        cx.spawn(async move |this, cx| {
+            let answer = call.await;
+            this.update(cx, |m, cx| {
+                if let Err(e) = answer {
+                    m.live.action_error = Some(e);
+                }
+                m.load_board_history(None, cx);
+                m.live_poll_now();
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// A new blank board in the live conversation (`POST /api/live/boards`);
+    /// the poll that follows shows it, as a push.
+    pub fn new_board(&mut self, cx: &mut Context<Self>) {
+        self.live_fire("/api/live/boards".into(), json!({}), cx);
+    }
+
+    /// Zooms the whiteboard one step in (1) or out (-1), or back to 100% (0).
+    pub fn zoom_board(&mut self, dir: i32, cx: &mut Context<Self>) {
+        let live = &mut self.live;
+        live.board_zoom = match dir {
+            0 => 1.0,
+            d => whiteboard::step_zoom(live.board_zoom, d),
+        };
+        cx.notify();
+    }
+
+    /// Fills the screen with the whiteboard, or restores it.
+    pub fn toggle_board_max(&mut self, cx: &mut Context<Self>) {
+        self.live.board_max = !self.live.board_max;
+        cx.notify();
+    }
+
+    /// Reads the showing markdown board's body once, off the main thread.
+    fn sync_markdown(&mut self, cx: &mut Context<Self>) {
+        let live = &mut self.live;
+        let Some((id, None)) = live.shown_markdown() else {
+            return;
+        };
+        if live.markdown_loading == Some(id) {
+            return;
+        }
+        let Some(serve) = live.serve.clone() else {
+            return;
+        };
+        live.markdown_loading = Some(id);
+        let got = cx.background_executor().spawn(async move {
+            serve
+                .get_bytes(&format!("/api/live/boards/{id}/render"))
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+        });
+        cx.spawn(async move |this, cx| {
+            let body = got.await;
+            this.update(cx, |m, cx| {
+                m.live.markdown.insert(id, body);
+                if m.live.markdown_loading == Some(id) {
+                    m.live.markdown_loading = None;
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Steps the whiteboard back (-1) or forward (1).
     pub fn step_board(&mut self, delta: isize, cx: &mut Context<Self>) {
         let live = &mut self.live;
@@ -894,7 +1078,24 @@ impl Main {
     pub(crate) fn sync_whiteboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let on_live = self.screen() == ROUTE;
         let overlay = self.switcher.is_some();
-        let board = self.live.shown_board().map(|b| b.id);
+        let shown = self.live.shown_board().map(|b| b.id);
+        // Another board on screen: back to 100%, as the web panel does.
+        if self.live.zoom_for != shown {
+            self.live.zoom_for = shown;
+            self.live.board_zoom = 1.0;
+            // A markdown body that failed to load is asked for again the
+            // next time its board shows.
+            self.live.markdown.retain(|_, body| body.is_ok());
+        }
+        if on_live {
+            self.sync_markdown(cx);
+        }
+        // A markdown board is drawn natively; the web view is for the rest.
+        let board = self
+            .live
+            .shown_board()
+            .filter(|b| !whiteboard::is_markdown(b))
+            .map(|b| b.id);
         let want = whiteboard::web_visible(on_live, board.is_some(), overlay);
         if want
             && self.live.surface.is_none()
@@ -925,6 +1126,10 @@ impl Main {
                         live.board_error = Some(format!("The whiteboard could not load: {why}"))
                     }
                 }
+            }
+            if want && live.surface_zoom != live.board_zoom {
+                surface.zoom(live.board_zoom as f64, cx);
+                live.surface_zoom = live.board_zoom;
             }
             if live.surface_visible != want {
                 surface.set_visible(want, cx);
@@ -1446,9 +1651,10 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
             .when(user, |d| d.justify_end())
             .child(bubble)
     });
-    let (prev, next) = (main.clone(), main.clone());
-    let board_label = live.board_label();
-    let board_area = live.surface.as_ref().and_then(|s| s.element());
+    let board_area = match live.shown_markdown() {
+        Some((id, body)) => Some(board_markdown(id, body, live.board_zoom, cx)),
+        None => live.surface.as_ref().and_then(|s| s.element()),
+    };
     let left = div()
         .flex()
         .flex_col()
@@ -1491,41 +1697,22 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
                     )),
             )
         });
-    // The whiteboard: step buttons and a native label above the web view's
-    // area (the view itself is a native overlay positioned over that area).
+    // The whiteboard: its tools strip (`.live-board-tools`) above the board
+    // area, where a markdown board is drawn natively and every other kind is
+    // the web view (a native overlay positioned over that area).
     let right = div()
         .flex()
         .flex_col()
         .gap_2()
         .flex_1()
         .min_w(px(0.))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    button("live-board-prev".to_string(), "‹", cx).on_click(move |_, _, cx| {
-                        prev.update(cx, |m, cx| m.step_board(-1, cx)).ok();
-                    }),
-                )
-                .child(
-                    tagged("live-board".to_string(), board_label.clone())
-                        .role(Role::Label)
-                        .flex_1()
-                        .truncate()
-                        .child(board_label),
-                )
-                .child(
-                    button("live-board-next".to_string(), "›", cx).on_click(move |_, _, cx| {
-                        next.update(cx, |m, cx| m.step_board(1, cx)).ok();
-                    }),
-                ),
-        )
+        .child(board_tools(main, live, cx))
         .child(
             div()
                 .debug_selector(|| "live-board-web".to_string())
                 .relative()
+                .flex()
+                .flex_col()
                 .flex_1()
                 .min_h(px(0.))
                 .rounded(theme.radius)
@@ -1533,6 +1720,20 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
                 .border_color(border)
                 .children(board_area),
         );
+    // Maximised, the whiteboard is all the screen shows (the web's
+    // `.live-board-section.maximized`).
+    if live.board_max && !live.boards.is_empty() {
+        return Some(
+            tagged("live".to_string(), "Live")
+                .role(Role::Group)
+                .flex_1()
+                .min_h(px(0.))
+                .flex()
+                .flex_col()
+                .child(right)
+                .into_any_element(),
+        );
+    }
     Some(
         tagged("live".to_string(), "Live")
             .role(Role::Group)
@@ -1557,10 +1758,296 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
                     .min_h(px(0.))
                     .gap_3()
                     .child(left)
-                    .when(session.is_some(), |d| d.child(right)),
+                    // The history outlives a session, as on the web.
+                    .when(session.is_some() || !live.boards.is_empty(), |d| {
+                        d.child(right)
+                    }),
             )
             .into_any_element(),
     )
+}
+
+/// The whiteboard's tools strip, a port of `.live-board-tools`: `‹ n/N ›`
+/// (two boards or more), `more` (older boards remain), pin, new board (a
+/// live session), zoom out / the zoom (reset) / zoom in, and fill / restore.
+/// Right-aligned, 4px apart, each 28px square with a `--border` outline.
+fn board_tools(main: &WeakEntity<Main>, live: &Live, cx: &App) -> AnyElement {
+    let p = theme::palette(cx).clone();
+    let count = live.boards.len();
+    let at = whiteboard::clamp(live.board_view.index, count);
+    let shown = live.shown_board();
+    let zoom = live.board_zoom;
+    let on = |f: fn(&mut Main, &mut Context<Main>)| {
+        let main = main.clone();
+        move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+            main.update(cx, f).ok();
+        }
+    };
+    let label = live.board_label();
+    // The count is always in the tree (its label `2/3: Plan` names the board
+    // for loki); like the web, it shows only beside the steps.
+    let steps = count > 1;
+    let mut strip = div()
+        .flex()
+        .flex_wrap()
+        .justify_end()
+        .items_center()
+        .gap_1()
+        .text_color(p.muted)
+        .when(steps, |d| {
+            d.child(
+                board_tool("live-board-prev", "the previous board", at != Some(0), cx)
+                    .on_click(on(|m, cx| m.step_board(-1, cx)))
+                    .child("‹"),
+            )
+        })
+        .child(
+            tagged("live-board".to_string(), label)
+                .role(Role::Label)
+                .text_size(tokens::TEXT_XS)
+                .whitespace_nowrap()
+                .when(steps, |d| {
+                    d.child(whiteboard::count(&live.boards, &live.board_view))
+                }),
+        )
+        .when(steps, |d| {
+            d.child(
+                board_tool(
+                    "live-board-next",
+                    "the next board",
+                    at.is_some_and(|i| i + 1 < count),
+                    cx,
+                )
+                .on_click(on(|m, cx| m.step_board(1, cx)))
+                .child("›"),
+            )
+        })
+        .when(live.history.has_more, |d| {
+            d.child(
+                board_tool("live-board-more", "load older boards", true, cx)
+                    .w_auto()
+                    .px(px(9.6))
+                    .text_size(tokens::TEXT_XS)
+                    .on_click(on(|m, cx| m.more_boards(cx)))
+                    .child("more"),
+            )
+        });
+    if let Some(board) = shown {
+        let (id, pinned) = (board.id, board.pinned_at.is_some());
+        let pin = main.clone();
+        strip = strip.child(
+            board_tool(
+                "live-board-pin",
+                if pinned {
+                    "unpin this board"
+                } else {
+                    "pin this board"
+                },
+                true,
+                cx,
+            )
+            .when(pinned, |d| d.text_color(p.amber))
+            .on_click(move |_, _, cx| {
+                pin.update(cx, |m, cx| m.pin_board(id, !pinned, cx)).ok();
+            })
+            .child(mark(Mark::Pin, pinned)),
+        );
+    }
+    if live.live_session().is_some() {
+        strip = strip.child(
+            board_tool("live-board-new", "start a new blank board", true, cx)
+                .on_click(on(|m, cx| m.new_board(cx)))
+                .child(mark(Mark::Plus, false)),
+        );
+    }
+    if shown.is_some() {
+        strip = strip
+            .child(
+                board_tool(
+                    "live-board-zoom-out",
+                    "zoom out",
+                    zoom > whiteboard::MIN_ZOOM,
+                    cx,
+                )
+                .on_click(on(|m, cx| m.zoom_board(-1, cx)))
+                .child("−"),
+            )
+            .child(
+                board_tool("live-board-zoom-reset", "reset the view", true, cx)
+                    .w_auto()
+                    .min_w(px(52.))
+                    .px(px(5.6))
+                    .text_size(tokens::TEXT_XS)
+                    .on_click(on(|m, cx| m.zoom_board(0, cx)))
+                    .child(whiteboard::zoom_label(zoom)),
+            )
+            .child(
+                board_tool(
+                    "live-board-zoom-in",
+                    "zoom in",
+                    zoom < whiteboard::MAX_ZOOM,
+                    cx,
+                )
+                .on_click(on(|m, cx| m.zoom_board(1, cx)))
+                .child("+"),
+            );
+    }
+    let max = live.board_max;
+    strip
+        .child(
+            board_tool(
+                "live-board-maximize",
+                if max {
+                    "restore the whiteboard"
+                } else {
+                    "fill the page with the whiteboard"
+                },
+                true,
+                cx,
+            )
+            .on_click(on(|m, cx| m.toggle_board_max(cx)))
+            .child(mark(
+                if max { Mark::Restore } else { Mark::Maximize },
+                false,
+            )),
+        )
+        .into_any_element()
+}
+
+/// One of the strip's buttons (`.live-board-step` / `.live-icon`): 28px
+/// square, transparent, a 1px `--border` outline, `--muted`; disabled at 0.4
+/// opacity (its action already stops at the end it is disabled for).
+fn board_tool(id: &str, label: &str, enabled: bool, cx: &App) -> gpui::Stateful<gpui::Div> {
+    let p = theme::palette(cx);
+    let (border, hover) = (p.border, p.border_bright);
+    tagged(id.to_string(), label.to_string())
+        .size(px(28.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(tokens::RADIUS_SM)
+        .border_1()
+        .border_color(border)
+        .text_color(p.muted)
+        .when(!enabled, |d| d.opacity(0.4))
+        .when(enabled, move |d| {
+            d.cursor_pointer().hover(move |s| s.border_color(hover))
+        })
+}
+
+/// The strip's drawn glyphs, the web's `.live-icon-mark` SVGs on their 24-unit
+/// grid at 14px: stroked 2 units wide in the button's colour.
+#[derive(Clone, Copy)]
+enum Mark {
+    Pin,
+    Plus,
+    Maximize,
+    Restore,
+}
+
+impl Mark {
+    /// The polylines (24-unit grid); the pin's first one is its head.
+    fn lines(self) -> &'static [&'static [(f32, f32)]] {
+        match self {
+            Mark::Pin => &[
+                &[
+                    (9., 4.),
+                    (15., 4.),
+                    (14., 10.),
+                    (17., 13.),
+                    (7., 13.),
+                    (10., 10.),
+                    (9., 4.),
+                ],
+                &[(12., 13.), (12., 20.)],
+            ],
+            Mark::Plus => &[&[(12., 5.), (12., 19.)], &[(5., 12.), (19., 12.)]],
+            Mark::Maximize => &[
+                &[(4., 9.), (4., 4.), (9., 4.)],
+                &[(15., 4.), (20., 4.), (20., 9.)],
+                &[(20., 15.), (20., 20.), (15., 20.)],
+                &[(9., 20.), (4., 20.), (4., 15.)],
+            ],
+            Mark::Restore => &[
+                &[(4., 9.), (9., 9.), (9., 4.)],
+                &[(20., 9.), (15., 9.), (15., 4.)],
+                &[(20., 15.), (15., 15.), (15., 20.)],
+                &[(4., 15.), (9., 15.), (9., 20.)],
+            ],
+        }
+    }
+}
+
+/// A 14px glyph in the current text colour; `filled` fills the pin's head.
+fn mark(mark: Mark, filled: bool) -> impl IntoElement {
+    const SIZE: f32 = 14.;
+    let k = SIZE / 24.;
+    gpui::canvas(
+        |_, window, _| window.text_style().color,
+        move |bounds, color, window, _| {
+            let at = |(x, y): (f32, f32)| {
+                gpui::point(bounds.origin.x + px(x * k), bounds.origin.y + px(y * k))
+            };
+            for (i, line) in mark.lines().iter().enumerate() {
+                let mut builders = vec![gpui::PathBuilder::stroke(px(2. * k))];
+                if filled && i == 0 {
+                    builders.push(gpui::PathBuilder::fill());
+                }
+                for mut path in builders {
+                    for (j, &p) in line.iter().enumerate() {
+                        if j == 0 {
+                            path.move_to(at(p));
+                        } else {
+                            path.line_to(at(p));
+                        }
+                    }
+                    if let Ok(path) = path.build() {
+                        window.paint_path(path, color);
+                    }
+                }
+            }
+        },
+    )
+    .size(px(SIZE))
+}
+
+/// A markdown board drawn natively (`.live-board-markdown.markdown-doc`): a
+/// `--panel` sheet in the area's `--border` edge, scrolled
+/// inside the area, its text scaled by the zoom.
+fn board_markdown(
+    id: i64,
+    body: Option<&Result<String, String>>,
+    zoom: f32,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let p = theme::palette(cx);
+    let inner = match body {
+        None => div()
+            .text_color(p.muted)
+            .child("Loading…")
+            .into_any_element(),
+        Some(Err(e)) => div()
+            .text_color(theme.danger)
+            .child(e.clone())
+            .into_any_element(),
+        Some(Ok(text)) => TextView::markdown(("live-board-md", id as u64), text.clone())
+            .selectable(true)
+            .into_any_element(),
+    };
+    tagged("live-board-markdown".to_string(), format!("board {id}"))
+        .role(Role::Group)
+        .flex_1()
+        .min_h(px(0.))
+        .overflow_y_scroll()
+        .bg(p.panel)
+        // `.markdown-doc`'s 0.92rem (14.72px) and `1rem 1.25rem` padding.
+        .text_size(px(14.72) * zoom)
+        .px(tokens::SPACE_1 * 1.25 * zoom)
+        .py(tokens::SPACE_1 * zoom)
+        .child(inner)
+        .into_any_element()
 }
 
 /// Join / Leave: label `joined` once audio is flowing, else `not joined`.

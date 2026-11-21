@@ -24,6 +24,9 @@ pub struct Board {
     pub kind: String,
     #[serde(default)]
     pub title: Option<String>,
+    /// When the board was pinned (`null` = not pinned).
+    #[serde(default)]
+    pub pinned_at: Option<String>,
 }
 
 /// What a board is called: its title, or (blank or absent) its kind.
@@ -97,6 +100,157 @@ pub fn label(boards: &[Board], view: &View) -> String {
     }
 }
 
+/// The count the toolbar shows (`.live-board-count`): `2/3`, or empty with no
+/// board.
+pub fn count(boards: &[Board], view: &View) -> String {
+    clamp(view.index, boards.len())
+        .map(|i| format!("{}/{}", i + 1, boards.len()))
+        .unwrap_or_default()
+}
+
+/// Whether a board's body is drawn natively as markdown (`boardRender`'s
+/// `markdown`); every other kind goes to the web view.
+pub fn is_markdown(board: &Board) -> bool {
+    board.kind == "markdown"
+}
+
+// ---- the global history (a port of `liveBoard.ts`, naru task 1735) ------
+
+/// One page of `GET /api/live/boards` (`LiveBoardHistoryPage`).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct Page {
+    #[serde(default)]
+    pub boards: Vec<Board>,
+    #[serde(default)]
+    pub pinned: Vec<Board>,
+    #[serde(default)]
+    pub has_more: bool,
+}
+
+/// The history pages loaded so far, every pinned board, and whether older
+/// boards remain (`BoardHistory`). Same shape as a page.
+pub type History = Page;
+
+/// The path of a history page: the first, or the one below `before`.
+pub fn history_path(before: Option<i64>) -> String {
+    match before {
+        Some(b) => format!("/api/live/boards?limit=10&before={b}"),
+        None => "/api/live/boards?limit=10".to_string(),
+    }
+}
+
+/// Every board the panel steps through (`mergeBoards`): the loaded pages,
+/// the pinned boards and the poll's, by id, oldest first; a history or pinned
+/// row wins over the poll's, and the pinned list decides the pin state.
+pub fn merge(history: &History, poll: &[Board]) -> Vec<Board> {
+    let mut by_id = std::collections::BTreeMap::new();
+    for b in poll.iter().chain(&history.pinned).chain(&history.boards) {
+        by_id.insert(b.id, b.clone());
+    }
+    by_id
+        .into_values()
+        .map(|mut b| {
+            b.pinned_at = history
+                .pinned
+                .iter()
+                .find(|p| p.id == b.id)
+                .and_then(|p| p.pinned_at.clone());
+            b
+        })
+        .collect()
+}
+
+/// The `before` cursor for the next page (`olderCursor`): the oldest loaded
+/// or polled board, pinned-only rows left out.
+pub fn older_cursor(history: &History, poll: &[Board]) -> Option<i64> {
+    history.boards.iter().chain(poll).map(|b| b.id).min()
+}
+
+/// The history after the first page is (re)fetched (`foldFirstPage`).
+pub fn fold_first_page(prev: &History, page: Page) -> History {
+    let page_oldest = page.boards.iter().map(|b| b.id).min();
+    let kept: Vec<Board> = match page_oldest {
+        Some(oldest) if page.has_more => prev
+            .boards
+            .iter()
+            .filter(|b| b.id < oldest)
+            .cloned()
+            .collect(),
+        _ => Vec::new(),
+    };
+    let has_more = if kept.is_empty() {
+        page.has_more
+    } else {
+        prev.has_more
+    };
+    History {
+        boards: kept.into_iter().chain(page.boards).collect(),
+        pinned: page.pinned,
+        has_more,
+    }
+}
+
+/// The history after an older page arrives (`foldOlderPage`).
+pub fn fold_older_page(prev: &History, page: Page) -> History {
+    let mut boards = prev.boards.clone();
+    for b in page.boards {
+        if !boards.iter().any(|k| k.id == b.id) {
+            boards.push(b);
+        }
+    }
+    History {
+        boards,
+        pinned: page.pinned,
+        has_more: page.has_more,
+    }
+}
+
+/// Keeps the view on the same board when the list changes under it
+/// (`retargetBoardView`): an older page prepends rows.
+pub fn retarget(view: &View, prev: &[Board], next: &[Board]) -> View {
+    let Some(showing) = shown(prev, view) else {
+        return view.clone();
+    };
+    match next.iter().position(|b| b.id == showing.id) {
+        Some(i) if Some(i) != view.index => View {
+            index: Some(i),
+            seen: view.seen,
+        },
+        _ => view.clone(),
+    }
+}
+
+// ---- zoom (a port of `liveBoardZoom.ts`, naru task 2314) -----------------
+
+pub const MIN_ZOOM: f32 = 0.25;
+pub const MAX_ZOOM: f32 = 4.0;
+/// One press of + or −.
+pub const ZOOM_STEP: f32 = 1.25;
+
+pub fn clamp_zoom(zoom: f32) -> f32 {
+    if zoom.is_finite() {
+        zoom.clamp(MIN_ZOOM, MAX_ZOOM)
+    } else {
+        1.0
+    }
+}
+
+/// The zoom one press lands on (`dir` 1 or -1); a step through 100% snaps
+/// to it.
+pub fn step_zoom(zoom: f32, dir: i32) -> f32 {
+    let next = clamp_zoom(zoom * ZOOM_STEP.powi(dir));
+    if (zoom < 1.0 && next > 1.0) || (zoom > 1.0 && next < 1.0) {
+        1.0
+    } else {
+        next
+    }
+}
+
+/// The zoom as its reset button shows it.
+pub fn zoom_label(zoom: f32) -> String {
+    format!("{}%", (zoom * 100.0).round() as i64)
+}
+
 /// The URL the web view loads for board `id`.
 pub fn render_url(base: &str, id: i64) -> String {
     format!("{}/api/live/boards/{id}/render", base.trim_end_matches('/'))
@@ -138,6 +292,10 @@ pub trait Surface {
         Err("this view cannot show a page".to_string())
     }
     fn set_visible(&mut self, visible: bool, cx: &mut App);
+    /// Sets the page zoom (1.0 = 100%); the tests' surface ignores it.
+    fn zoom(&mut self, scale: f64, cx: &mut App) {
+        let _ = (scale, cx);
+    }
     /// What the screen draws in the board area; `None` for a surface with no
     /// drawing of its own (the tests').
     fn element(&self) -> Option<AnyElement>;
@@ -164,6 +322,12 @@ impl Surface for Web {
     fn set_visible(&mut self, visible: bool, cx: &mut App) {
         self.0.update(cx, |w, _| {
             let _ = w.set_visible(visible);
+        });
+    }
+
+    fn zoom(&mut self, scale: f64, cx: &mut App) {
+        self.0.update(cx, |w, _| {
+            let _ = w.raw().zoom(scale);
         });
     }
 
@@ -206,6 +370,7 @@ mod tests {
             id,
             kind: kind.into(),
             title: title.map(str::to_string),
+            pinned_at: None,
         }
     }
 
@@ -336,5 +501,119 @@ mod tests {
         assert!(!web_visible(false, true, false));
         assert!(!web_visible(true, false, false));
         assert!(!web_visible(true, true, true));
+    }
+
+    fn pinned(id: i64) -> Board {
+        Board {
+            pinned_at: Some("t".into()),
+            ..board(id, "markdown", None)
+        }
+    }
+
+    fn ids(boards: &[Board]) -> Vec<i64> {
+        boards.iter().map(|b| b.id).collect()
+    }
+
+    #[test]
+    fn the_count_and_the_markdown_kind() {
+        let all = boards(&[1, 2, 3]);
+        assert_eq!(count(&all, &View::default()), "3/3");
+        assert_eq!(
+            count(
+                &all,
+                &View {
+                    index: Some(0),
+                    seen: None
+                }
+            ),
+            "1/3"
+        );
+        assert_eq!(count(&[], &View::default()), "");
+        assert!(is_markdown(&board(1, "markdown", None)));
+        assert!(!is_markdown(&board(1, "html", None)));
+        assert!(!is_markdown(&board(1, "image", None)));
+    }
+
+    #[test]
+    fn history_poll_and_pins_merge_by_id_oldest_first() {
+        let history = History {
+            boards: boards(&[9, 8]),
+            pinned: vec![pinned(2)],
+            has_more: true,
+        };
+        let mut poll = boards(&[8, 10]);
+        // The poll's copy says pinned; the pinned list (authoritative) does not.
+        poll[0].pinned_at = Some("stale".into());
+        let merged = merge(&history, &poll);
+        assert_eq!(ids(&merged), [2, 8, 9, 10]);
+        assert_eq!(merged[0].pinned_at.as_deref(), Some("t"));
+        assert_eq!(merged[1].pinned_at, None);
+        // The cursor skips pinned-only rows.
+        assert_eq!(older_cursor(&history, &poll), Some(8));
+        assert_eq!(older_cursor(&History::default(), &[]), None);
+        assert_eq!(history_path(None), "/api/live/boards?limit=10");
+        assert_eq!(history_path(Some(8)), "/api/live/boards?limit=10&before=8");
+    }
+
+    #[test]
+    fn pages_fold_like_the_web() {
+        let loaded = History {
+            boards: boards(&[20, 19, 5, 4]),
+            pinned: vec![],
+            has_more: false,
+        };
+        // A first page with more below keeps the older pages loaded before.
+        let first = Page {
+            boards: boards(&[21, 20]),
+            pinned: vec![pinned(1)],
+            has_more: true,
+        };
+        let h = fold_first_page(&loaded, first);
+        assert_eq!(ids(&h.boards), [19, 5, 4, 21, 20]);
+        assert_eq!(ids(&h.pinned), [1]);
+        assert!(!h.has_more, "older pages loaded: their has_more stands");
+        // One that says nothing older exists is the whole history.
+        let whole = Page {
+            boards: boards(&[21]),
+            pinned: vec![],
+            has_more: false,
+        };
+        assert_eq!(ids(&fold_first_page(&loaded, whole).boards), [21]);
+        // An older page appends what is new.
+        let older = Page {
+            boards: boards(&[4, 3]),
+            pinned: vec![],
+            has_more: true,
+        };
+        let h = fold_older_page(&loaded, older);
+        assert_eq!(ids(&h.boards), [20, 19, 5, 4, 3]);
+        assert!(h.has_more);
+    }
+
+    #[test]
+    fn a_page_prepending_rows_keeps_the_same_board_showing() {
+        let prev = boards(&[5, 6, 7]);
+        let next = boards(&[2, 3, 5, 6, 7]);
+        let v = View {
+            index: Some(1),
+            seen: Some(7),
+        };
+        assert_eq!(retarget(&v, &prev, &next).index, Some(3));
+        // Gone from the list: the view is left for view_for to clamp.
+        assert_eq!(retarget(&v, &prev, &boards(&[1])), v);
+    }
+
+    #[test]
+    fn zoom_steps_snap_through_100_and_stop_at_the_ends() {
+        assert_eq!(step_zoom(1.0, 1), 1.25);
+        assert_eq!(step_zoom(1.0, -1), 0.8);
+        assert_eq!(step_zoom(0.9, 1), 1.0);
+        assert_eq!(step_zoom(1.1, -1), 1.0);
+        assert_eq!(step_zoom(MAX_ZOOM, 1), MAX_ZOOM);
+        assert_eq!(step_zoom(MIN_ZOOM, -1), MIN_ZOOM);
+        assert_eq!(clamp_zoom(f32::NAN), 1.0);
+        assert_eq!(zoom_label(1.0), "100%");
+        assert_eq!(zoom_label(1.25), "125%");
+        assert_eq!(zoom_label(0.8), "80%");
     }
 }

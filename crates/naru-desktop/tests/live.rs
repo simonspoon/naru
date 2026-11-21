@@ -56,6 +56,8 @@ struct S {
     error: Option<(String, String)>,
     /// The session's boards, bodiless.
     boards: Vec<Value>,
+    /// What `GET /api/live/boards` answers (`None` = 404, as before the route).
+    history: Option<Value>,
     /// Every binary frame a socket sent.
     binary: Vec<Vec<u8>>,
     /// The `speaker` the session reports.
@@ -202,6 +204,25 @@ fn serve_one(mut stream: TcpStream, s: Arc<Mutex<S>>) {
                     json!({"error": {"code": "unavailable", "message": "naru-audio is not running"}}),
                 ),
             },
+            ("GET", "/api/live/boards") => match &s.history {
+                Some(page) => ("200 OK", page.clone()),
+                None => (
+                    "404 Not Found",
+                    json!({"error": {"code": "not_found", "message": "no"}}),
+                ),
+            },
+            ("POST", "/api/live/boards") => ("201 Created", json!({"id": 99})),
+            ("POST", p) if p.starts_with("/api/live/boards/") && p.ends_with("/pin") => {
+                ("200 OK", json!({}))
+            }
+            // A markdown board's body: plain text, as serve's render route.
+            ("GET", p) if p.starts_with("/api/live/boards/") && p.ends_with("/render") => {
+                let id = p.split('/').nth(4).unwrap_or_default();
+                (
+                    "200 OK",
+                    json!(format!("# Heading {id}\n\n1. **bold** item")),
+                )
+            }
             ("POST", "/api/live/speaker" | "/api/live/leave") => ("200 OK", json!({})),
             ("POST", p) if p.starts_with("/api/live/turns/") => ("200 OK", json!({})),
             ("POST", "/api/live/utterance") => {
@@ -216,7 +237,10 @@ fn serve_one(mut stream: TcpStream, s: Arc<Mutex<S>>) {
             ),
         }
     };
-    let body = answer.to_string();
+    let body = match answer {
+        Value::String(text) => text,
+        answer => answer.to_string(),
+    };
     let _ = stream.write_all(
         format!(
             "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -1129,15 +1153,16 @@ fn the_whiteboard_follows_pushes_steps_and_loads_the_render_route(cx: &mut TestA
     assert_eq!(rec.borrow().visible.last(), Some(&true));
 
     // Step back, then to the end (which does not wrap).
+    // A markdown board is drawn natively from the render route's text: the
+    // web view is hidden, not pointed at it.
     shell.click(cx, "live-board-prev");
     shell.wait(cx, "board 1", |s, cx| board_label(s, cx) == "1/2: Notes");
-    shell.wait(cx, "its load", |_, _| {
-        rec.borrow()
-            .loads
-            .last()
-            .unwrap()
-            .ends_with("/api/live/boards/3/render")
+    shell.wait(cx, "the markdown", |s, cx| {
+        s.find(cx, "live-board-markdown").is_some()
     });
+    assert_eq!(stub.requests("GET", "/api/live/boards/3/render").len(), 1);
+    assert_eq!(rec.borrow().visible.last(), Some(&false));
+    assert_eq!(rec.borrow().loads.len(), 1, "no load for a markdown board");
     shell.click(cx, "live-board-prev");
     shell.wait(cx, "no wrap", |s, cx| board_label(s, cx) == "1/2: Notes");
     shell.click(cx, "live-board-next");
@@ -1148,7 +1173,7 @@ fn the_whiteboard_follows_pushes_steps_and_loads_the_render_route(cx: &mut TestA
     });
 
     // A push replaces what is showing, even from a step back.
-    stub.with(|s| s.boards.push(board(12, "markdown", "Fresh")));
+    stub.with(|s| s.boards.push(board(12, "html", "Fresh")));
     cx.executor()
         .advance_clock(POLL + Duration::from_millis(100));
     shell.wait(cx, "the new board", |s, cx| {
@@ -1173,6 +1198,10 @@ fn the_whiteboard_follows_pushes_steps_and_loads_the_render_route(cx: &mut TestA
     shell.wait(cx, "hidden", |_, _| {
         rec.borrow().visible.last() == Some(&false)
     });
+    // Back to the html board after the markdown one: no second web view, and
+    // the markdown body was read once however often it showed.
+    assert_eq!(rec.borrow().made, 1);
+    assert_eq!(stub.requests("GET", "/api/live/boards/3/render").len(), 1);
 }
 
 #[gpui::test]
@@ -1181,7 +1210,7 @@ fn the_web_view_is_hidden_off_the_live_screen(cx: &mut TestAppContext) {
     let stub = Stub::start();
     stub.with(|s| {
         s.session = Some(5);
-        s.boards = vec![board(3, "markdown", "Notes")];
+        s.boards = vec![board(3, "html", "Notes")];
     });
     let shell = open(cx, &stub, tmp.path());
     let rec = recorder(cx, &shell);
@@ -1221,7 +1250,7 @@ fn a_load_the_web_view_refuses_is_reported_and_retried(cx: &mut TestAppContext) 
     let stub = Stub::start();
     stub.with(|s| {
         s.session = Some(5);
-        s.boards = vec![board(3, "markdown", "Notes")];
+        s.boards = vec![board(3, "html", "Notes")];
     });
     let shell = open(cx, &stub, tmp.path());
     let rec = recorder(cx, &shell);
@@ -1242,6 +1271,128 @@ fn a_load_the_web_view_refuses_is_reported_and_retried(cx: &mut TestAppContext) 
     shell.wait(cx, "the load", |_, _| rec.borrow().loads.len() == 1);
     shell.wait(cx, "the error to clear", |s, cx| error(s, cx).is_none());
     assert!(rec.borrow().attempts >= 2);
+}
+
+fn pinned_board(id: i64, kind: &str, title: &str) -> Value {
+    json!({"id": id, "session_id": 1, "kind": kind, "title": title, "created_at": "then", "pinned_at": "then"})
+}
+
+#[gpui::test]
+fn the_whiteboard_steps_through_the_history_and_pins_like_the_web(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = Stub::start();
+    stub.with(|s| {
+        s.session = Some(5);
+        s.boards = vec![board(8, "html", "Plan")];
+        // Another session's board, a pinned old one, and more below.
+        s.history = Some(json!({
+            "boards": [board(8, "html", "Plan"), board(6, "html", "Earlier")],
+            "pinned": [pinned_board(2, "html", "Kept")],
+            "has_more": true,
+        }));
+    });
+    let shell = open(cx, &stub, tmp.path());
+    shell.wait(cx, "the merged history", |s, cx| {
+        board_label(s, cx) == "3/3: Plan"
+    });
+    // The poll's newest is what shows; the steps, more, pin, new, zoom and
+    // fill are all there.
+    for id in [
+        "live-board-prev",
+        "live-board-next",
+        "live-board-more",
+        "live-board-pin",
+        "live-board-new",
+        "live-board-zoom-out",
+        "live-board-zoom-reset",
+        "live-board-zoom-in",
+        "live-board-maximize",
+    ] {
+        assert!(shell.find(cx, id).is_some(), "{id}");
+    }
+    // "more" asks below the oldest loaded board (not the pinned one).
+    stub.with(|s| {
+        s.history = Some(json!({
+            "boards": [board(4, "html", "Oldest")],
+            "pinned": [pinned_board(2, "html", "Kept")],
+            "has_more": false,
+        }))
+    });
+    shell.click(cx, "live-board-more");
+    shell.wait(cx, "the older page", |s, cx| {
+        board_label(s, cx) == "4/4: Plan"
+    });
+    assert!(stub.with(|s| {
+        s.requests
+            .iter()
+            .any(|(m, t, _)| m == "GET" && t == "/api/live/boards?limit=10&before=6")
+    }));
+    shell.wait(cx, "more to go", |s, cx| {
+        s.find(cx, "live-board-more").is_none()
+    });
+    // Pinning posts the flip for the board showing.
+    shell.click(cx, "live-board-pin");
+    shell.wait(cx, "the pin", |_, _| {
+        stub.requests("POST", "/api/live/boards/8/pin") == [r#"{"pinned":true}"#]
+    });
+    // New board posts to the conversation.
+    shell.click(cx, "live-board-new");
+    shell.wait(cx, "the new board", |_, _| {
+        stub.requests("POST", "/api/live/boards").len() == 1
+    });
+    // The session ends: the history still shows (as on the web), with no
+    // new-board button.
+    stub.with(|s| {
+        s.session = None;
+        s.boards.clear();
+    });
+    cx.executor()
+        .advance_clock(POLL + Duration::from_millis(100));
+    shell.wait(cx, "no new-board button", |s, cx| {
+        s.find(cx, "live-board-new").is_none()
+    });
+    assert!(shell.find(cx, "live-board-markdown").is_none());
+    assert_ne!(board_label(&shell, cx), "No board");
+}
+
+#[gpui::test]
+fn the_whiteboard_zooms_resets_per_board_and_fills_the_screen(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = Stub::start();
+    stub.with(|s| {
+        s.session = Some(5);
+        s.boards = vec![board(3, "markdown", "Notes"), board(8, "html", "Plan")];
+    });
+    let shell = open(cx, &stub, tmp.path());
+    let rec = recorder(cx, &shell);
+    let zoom =
+        |s: &Shell, cx: &mut TestAppContext| s.main.read_with(cx, |m, _| m.live().board_zoom());
+    shell.wait(cx, "the label", |s, cx| board_label(s, cx) == "2/2: Plan");
+    shell.click(cx, "live-board-zoom-in");
+    shell.wait(cx, "125%", |s, cx| zoom(s, cx) == 1.25);
+    shell.click(cx, "live-board-zoom-in");
+    shell.wait(cx, "156%", |s, cx| zoom(s, cx) == 1.5625);
+    shell.click(cx, "live-board-zoom-out");
+    shell.click(cx, "live-board-zoom-out");
+    shell.click(cx, "live-board-zoom-out");
+    shell.wait(cx, "80%", |s, cx| zoom(s, cx) == 0.8);
+    shell.click(cx, "live-board-zoom-reset");
+    shell.wait(cx, "100%", |s, cx| zoom(s, cx) == 1.0);
+    // Another board on screen starts at 100%.
+    shell.click(cx, "live-board-zoom-in");
+    shell.wait(cx, "125% again", |s, cx| zoom(s, cx) == 1.25);
+    shell.click(cx, "live-board-prev");
+    shell.wait(cx, "reset by the step", |s, cx| {
+        board_label(s, cx) == "1/2: Notes" && zoom(s, cx) == 1.0
+    });
+    // Fill: the conversation leaves, the board stays; again restores.
+    assert!(shell.find(cx, "live-input").is_some());
+    shell.click(cx, "live-board-maximize");
+    shell.wait(cx, "filled", |s, cx| s.find(cx, "live-input").is_none());
+    assert!(shell.find(cx, "live-board-markdown").is_some());
+    shell.click(cx, "live-board-maximize");
+    shell.wait(cx, "restored", |s, cx| s.find(cx, "live-input").is_some());
+    let _ = rec;
 }
 
 fn heard(id: i64, text: &str) -> Value {

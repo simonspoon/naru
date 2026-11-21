@@ -771,10 +771,21 @@ microphone (the echo reference and `agent_speaking` exist for that). Not part of
 ### Whiteboard (part C)
 
 Boards are what an agent pushes with `naru live board push` (markdown, html, an
-image, a template, ...). The Live screen shows them beside the conversation:
-`GET /api/live`'s bodiless `boards` (oldest first, up to the newest twenty) and
-the one showing loaded from `GET <serve>/api/live/boards/<id>/render`, a document
-under the render CSP, in a web view.
+image, a template, ...). The Live screen shows them beside the conversation (and
+after it ends, while any board exists): what it steps through is, as in the web
+panel (`LiveHub.tsx` `mergeBoards`), `GET /api/live`'s bodiless `boards` (the
+session's newest twenty) merged by id with the global history `GET
+/api/live/boards` (ten newest of every session plus every pinned board; task
+2979: without it the app read one board behind the web, `20/20` vs `21/21`).
+The first history page is refetched when the poll's newest board changes or a
+session starts or ends, and after a pin; "more" adds the page below the oldest
+loaded or polled board (`whiteboard::fold_first_page` / `fold_older_page` /
+`older_cursor`, ports of `liveBoard.ts`); a failed history fetch keeps what was
+loaded. A **markdown** board is drawn natively (task 2979): its text is read
+once from `GET <serve>/api/live/boards/<id>/render` (`text/markdown`, which a
+web view showed raw, asterisks and `#` included) into gpui-component's
+markdown view on a `--panel` sheet at `.markdown-doc`'s 0.92rem; every other
+kind is that route loaded in a web view (a document under the render CSP).
 
 - **Which board shows** (`whiteboard.rs`, a port of `frontend/src/liveBoard.ts`,
   unit tested): each push replaces what is showing. A board id the view has not
@@ -782,9 +793,21 @@ under the render CSP, in a web view.
   the step (clamped, as the window slides); an empty list (the session ended,
   boards cleared) resets the view. Prev / next step one board and stop at the
   ends (no wrap).
-- **Native parts**: `live-board-prev`, `live-board-next` and the label
-  `live-board`, `<n>/<total>: <title, else kind>` (`2/3: Plan`) or `No board`.
-  They are drawn by the app and stay observable through the accessibility tree.
+- **The tools strip** (task 2979, a port of `.live-board-tools`, right-aligned
+  28px buttons with a `--border` outline): `‹ n/N ›` (two boards or more),
+  `more` (older boards remain), pin (amber when pinned; `POST
+  /api/live/boards/<id>/pin`), new blank board (a live session only; `POST
+  /api/live/boards`), zoom out / the zoom (`100%`, pressed: back to 100%) /
+  zoom in (`liveBoardZoom.ts`'s 25%-400% in ×1.25 steps snapping through
+  100%, back to 100% when another board shows; the markdown's text scales, a
+  web view gets WKWebView's page zoom), and fill / restore (the whiteboard
+  alone takes the screen). The pin, plus and corner glyphs are the web's
+  24-unit SVG marks painted as paths. The label `live-board` (accessibility
+  only beyond the visible `n/N`) reads `<n>/<total>: <title, else kind>`
+  (`2/3: Plan`) or `No board`. **Not ported**: the pen (draw, undo, clear,
+  pasted pictures: ink over a native web view needs its own overlay; a
+  follow-up task), Escape to restore from fill, wheel / pinch zoom and
+  drag-to-pan.
 - **The web view** is `gpui-webview` 0.10.0 (wry's WKWebView), a native view
   attached to the GPUI window and positioned over the `live-board-web` area
   (it follows the area's bounds on every layout). It is made on the first render
@@ -816,11 +839,18 @@ under the render CSP, in a web view.
 | --- | --- |
 | `live-board-prev`, `live-board-next` | Step back / forward |
 | `live-board` | The label `2/3: Plan` or `No board` |
+| `live-board-more` | Load older boards |
+| `live-board-pin` | Pin / unpin the board showing (label `pin this board` / `unpin this board`) |
+| `live-board-new` | Start a new blank board |
+| `live-board-zoom-out`, `live-board-zoom-reset`, `live-board-zoom-in` | Zoom out, back to 100%, zoom in |
+| `live-board-maximize` | Fill the screen / restore (label says which) |
+| `live-board-markdown` | A markdown board's native view (group) |
 
 `scripts/desktop-live-board-live.sh` (macOS, loki, sips, the running dev app and
 dev serve) starts a throwaway session, pushes a markdown and an html board, and
-asserts the label follows (`2/2: Page`, stepping to `1/2: Notes`, no wrap, a third
-push jumping to `3/3: Third` from a step back), that the board area of a window
+asserts the label follows (`N/N: Page`, N counting the history too, stepping to
+`N-1/N: Notes` drawn natively as `live-board-markdown`, no wrap past the last, a
+third push jumping to `N+1/N+1: Third` from a step back), that the board area of a window
 screenshot holds real content for each board and a different picture per board,
 and that the area no longer holds the picture on the Inbox and holds it again on
 return. Not part of `desktop-check.sh`.

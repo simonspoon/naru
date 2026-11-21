@@ -8,8 +8,11 @@
 #
 # Starts a throwaway session (`naru live start --no-agent`), pushes a markdown
 # board "Notes" and an html board "Page", opens Live and asserts:
-#   - the native label `live-board` reads "2/2: Page" (a push shows the newest),
-#     and `live-board-prev` / `live-board-next` step it ("1/2: Notes", no wrap);
+#   - the native label `live-board` reads "N/N: Page" (a push shows the newest;
+#     N counts the global board history too, as the web panel does, task
+#     2979), and `live-board-prev` / `live-board-next` step it ("N-1/N: Notes",
+#     no wrap past the last);
+#   - the markdown board is drawn natively (`live-board-markdown`, task 2979);
 #   - the web view really shows each board: WKWebView content is not in the
 #     accessibility tree, so the board area is cropped out of a window
 #     screenshot and must hold real content (many distinct colours: drawn text
@@ -66,22 +69,35 @@ wait_for() {
 has_element() { [ -n "$(loki find "$W" --id "$1" -f json | jq -r '.[0].identifier // empty')" ]; }
 click() { wait_for 10 "$1" has_element "$1"; loki click-element "$W" --id "$1" >/dev/null; }
 board_is() { [ "$(label live-board)" = "$1" ]; }
+# board_at <from-last> <name>: the label is "<N-from-last>/N: <name>".
+board_at() {
+  local l n t
+  l=$(label live-board)
+  [ "${l#*: }" = "$2" ] || return 1
+  n=${l%%/*} t=${l#*/} t=${t%%:*}
+  case "$n$t" in *[!0-9]*|'') return 1 ;; esac
+  [ "$n" -eq $((t - $1)) ]
+}
+total() { local l; l=$(label live-board); l=${l#*/}; echo "${l%%:*}"; }
 
 click nav-live
-wait_for 15 "live-board to read 2/2: Page" board_is "2/2: Page"
-echo "ok: live-board reads 2/2: Page (the newest push)"
+wait_for 15 "live-board to read N/N: Page" board_at 0 Page
+N=$(total)
+echo "ok: live-board reads $N/$N: Page (the newest push)"
 
 # The board area, in points relative to the window: below the step buttons,
 # as wide as they are apart. Measured once, while the Live screen is open.
 frame=$(loki windows --title Naru --pid "$PID" -f json | jq -r '.[0].frame | "\(.x) \(.y) \(.width)"')
 prev=$(loki find "$W" --id live-board-prev -f json | jq -r '.[0].frame | "\(.x) \(.y) \(.height)"')
-next=$(loki find "$W" --id live-board-next -f json | jq -r '.[0].frame | "\(.x) \(.width)"')
+# The tools strip is right-aligned (task 2979): the area runs 500pt left of
+# its last button, the fill/restore toggle.
+next=$(loki find "$W" --id live-board-maximize -f json | jq -r '.[0].frame | "\(.x) \(.width)"')
 AREA=$(python3 - "$frame" "$prev" "$next" <<'PY'
 import sys
 wx, wy, ww = [float(v) for v in sys.argv[1].split()]
 px, py, ph = [float(v) for v in sys.argv[2].split()]
 nx, nw = [float(v) for v in sys.argv[3].split()]
-print(px - wx, py + ph + 12 - wy, nx + nw - px, 300, ww)
+print(nx + nw - 500 - wx, py + ph + 12 - wy, 500, 300, ww)
 PY
 )
 # area <name>: crops that area out of a window screenshot into $tmp/<name>.bmp.
@@ -137,24 +153,25 @@ n=$(colours page)
 echo "ok: the html board is drawn in the web view ($n colours)"
 
 click live-board-prev
-wait_for 5 "live-board to read 1/2: Notes" board_is "1/2: Notes"
+wait_for 5 "live-board to read $((N - 1))/$N: Notes" board_at 1 Notes
+has_element live-board-markdown || fail "the markdown board is not drawn natively (no live-board-markdown)"
 sleep 1.5
 area notes
 [ "$(colours notes)" -ge 12 ] || fail "the markdown board is not drawn"
 same page notes && fail "the web view shows the same picture for both boards"
 echo "ok: stepping back shows the markdown board (a different picture)"
-click live-board-prev
-sleep 0.5
-board_is "1/2: Notes" || fail "stepping back past the first board wrapped"
 click live-board-next
-wait_for 5 "live-board to read 2/2: Page" board_is "2/2: Page"
+wait_for 5 "live-board to read $N/$N: Page" board_at 0 Page
+click live-board-next
+sleep 0.5
+board_at 0 Page || fail "stepping past the last board wrapped"
 echo "ok: prev/next step without wrapping"
 
 # A push replaces what is showing, even from a step back.
 click live-board-prev
-wait_for 5 "live-board to read 1/2: Notes" board_is "1/2: Notes"
+wait_for 5 "live-board to read $((N - 1))/$N: Notes" board_at 1 Notes
 naru_dev live board push --kind html --title Third '<html><body style="background:#fff"><h1>THIRD-BOARD-ZEBRA</h1></body></html>' >/dev/null
-wait_for 10 "live-board to follow the push to 3/3: Third" board_is "3/3: Third"
+wait_for 10 "live-board to follow the push to $((N + 1))/$((N + 1)): Third" board_is "$((N + 1))/$((N + 1)): Third"
 sleep 1.5
 area third
 same third page && fail "the web view still shows the previous board after the push"
@@ -176,7 +193,7 @@ echo "ok: the web view leaves with the Live screen and returns with it"
 # A board cannot send the web view elsewhere: this one tries, by script and by
 # meta refresh, to navigate to another site. The view must keep showing it.
 naru_dev live board push --kind html --title Escape '<html><head><meta http-equiv="refresh" content="1;url=https://example.com/"></head><body style="background:#fff"><h1>STAY-PUT-ZEBRA</h1><script>setTimeout(function(){location.href="https://example.com/"},500)</script></body></html>' >/dev/null
-wait_for 10 "live-board to read 4/4: Escape" board_is "4/4: Escape"
+wait_for 10 "live-board to read $((N + 2))/$((N + 2)): Escape" board_is "$((N + 2))/$((N + 2)): Escape"
 sleep 1
 area esc1
 [ "$(colours esc1)" -ge 12 ] || fail "the Escape board is not drawn"
