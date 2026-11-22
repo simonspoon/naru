@@ -9,7 +9,8 @@
 //! project folder, nothing here joins paths onto the root.
 //!
 //! Ids: the tree's header buttons `files-tree-new-file`,
-//! `files-tree-new-folder`, `files-tree-upload`; the row menu `files-tree-menu`
+//! `files-tree-new-folder`, `files-tree-upload`, `files-tree-search`,
+//! `files-tree-quick-open`; the row menu `files-tree-menu`
 //! with `files-tree-menu-{new-file,new-folder,rename,move,delete}`; the inline
 //! inputs `files-tree-new-input`, `files-tree-rename-input`,
 //! `files-tree-move-input`; the delete prompt `files-tree-confirm` with
@@ -21,7 +22,7 @@
 
 use super::{ProjectFiles, ROW_H, Root, panes, tabs, tree::Row};
 use crate::Main;
-use crate::panels::tagged;
+use crate::panels::{tagged, tip};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, InteractiveElement, IntoElement, MouseButton,
@@ -1119,8 +1120,8 @@ pub(super) fn line(
     }
 }
 
-/// The tree's header: New file, New folder and Upload into the root, and an
-/// upload's summary line.
+/// The tree's header: New file, New folder and Upload into the root, Search
+/// in project files and Go to file, and an upload's summary line.
 pub(super) fn header(
     main: &WeakEntity<Main>,
     project: i64,
@@ -1139,6 +1140,8 @@ pub(super) fn header(
             .child(glyph.to_string())
     };
     let (file, folder, upload) = (main.clone(), main.clone(), main.clone());
+    let (search, quick) = (main.clone(), main.clone());
+    let searching = p.search.as_ref().is_some_and(|s| s.open);
     div()
         .flex()
         .flex_col()
@@ -1178,7 +1181,37 @@ pub(super) fn header(
                             .update(cx, |m, cx| m.pick_uploads(project, window, cx))
                             .ok();
                     },
-                )),
+                ))
+                // The web's mouse routes to Cmd-Shift-F (a toggle) and Cmd-P.
+                .child(
+                    tip(
+                        button("files-tree-search", "⌕", "Search in project files"),
+                        "Search in project files (Cmd/Ctrl+Shift+F)",
+                    )
+                    .when(searching, |d| d.bg(hot))
+                    .on_click(move |_, window, cx| {
+                        search
+                            .update(cx, |m, cx| {
+                                if searching {
+                                    m.close_search(project, window, cx)
+                                } else {
+                                    m.open_search(project, window, cx)
+                                }
+                            })
+                            .ok();
+                    }),
+                )
+                .child(
+                    tip(
+                        button("files-tree-quick-open", "⇢", "Go to file"),
+                        "Go to file (Cmd/Ctrl+P)",
+                    )
+                    .on_click(move |_, window, cx| {
+                        quick
+                            .update(cx, |m, cx| m.open_quick_open(project, window, cx))
+                            .ok();
+                    }),
+                ),
         )
         .when_some(p.ops.note.clone(), |d, note| {
             d.child(

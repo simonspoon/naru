@@ -15,7 +15,8 @@
 #     `2 results in 2 files` and exactly the two fixture hits are listed;
 #   - clicking the sub/b.md hit opens that file (its markdown preview) and,
 #     with Source on, the caret is at 3:1;
-#   - Escape closes the panel and the tree is back.
+#   - Escape closes the panel and the tree is back;
+#   - the tree head's ⇢ opens the box, ⌕ opens the panel and closes it again.
 # The project and the temp dir are deleted on exit. Every naru command carries
 # the dev NARU_HOME/NARU_DB.
 set -euo pipefail
@@ -131,4 +132,16 @@ key escape
 wait_for 5 "the panel to close" no_element files-search
 wait_for 5 "the tree to come back" has_element file-row-zebra.txt
 echo "ok: Escape closed the panel"
+
+# The tree head's mouse routes to the same two (task 2996).
+click files-tree-quick-open
+wait_for 5 "the quick open box from ⇢" has_element files-quick-open
+key escape
+wait_for 5 "the box to close" no_element files-quick-open
+click files-tree-search
+wait_for 5 "the search panel from ⌕" has_element files-search
+click files-tree-search
+wait_for 5 "⌕ again to close the panel" no_element files-search
+wait_for 5 "the tree to come back" has_element file-row-zebra.txt
+echo "ok: the head's ⇢ opens Go to file, ⌕ opens and closes the search"
 echo "desktop-files-search-live: PASS"

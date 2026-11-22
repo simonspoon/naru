@@ -466,3 +466,30 @@ fn cmd_shift_f_finds_the_hits_and_a_hit_opens_at_its_line(cx: &mut TestAppContex
     });
     assert!(!shell.main.read_with(cx, |m, _| m.search_open(1)));
 }
+
+#[gpui::test]
+fn the_tree_head_buttons_open_go_to_file_and_toggle_the_search(cx: &mut TestAppContext) {
+    let (_tmp, shell) = Shell::start(cx);
+    // ⇢ opens the Cmd-P box, with nothing opened first.
+    shell.click(cx, "files-tree-quick-open");
+    shell.wait(cx, "the box", |s, cx| {
+        s.main.read_with(cx, |m, _| m.quick_open_listed())
+            && s.find(cx, "files-quick-open").is_some()
+    });
+    shell.keys(cx, "escape");
+    shell.wait(cx, "the box to close", |s, cx| {
+        s.find(cx, "files-quick-open").is_none()
+    });
+
+    // ⌕ opens the panel in the tree's place, and a second press closes it.
+    shell.click(cx, "files-tree-search");
+    shell.wait(cx, "the panel", |s, cx| {
+        s.find(cx, "files-search").is_some() && s.find(cx, "file-row-zebra.txt").is_none()
+    });
+    assert!(shell.main.read_with(cx, |m, _| m.search_open(1)));
+    shell.click(cx, "files-tree-search");
+    shell.wait(cx, "the panel to close", |s, cx| {
+        s.find(cx, "files-search").is_none() && s.find(cx, "file-row-zebra.txt").is_some()
+    });
+    assert!(!shell.main.read_with(cx, |m, _| m.search_open(1)));
+}

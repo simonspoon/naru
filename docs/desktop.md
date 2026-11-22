@@ -2564,7 +2564,8 @@ quick open (`files/quick_open.rs`) and a Cmd-Shift-F project search
   `Layout::panels["files-recent-files"]` (project id to paths) and moves on
   every change of the focused pane's active file. Up / Down, Enter (Cmd-Enter
   or Cmd-click opens beside), Escape; Cmd-P again selects the query. A pick
-  whose file is gone is a note in the box and drops out of the list.
+  whose file is gone is a note in the box and drops out of the list. The tree
+  head's `⇢` (*Go to file*, task 2996) opens the same box.
 - **Project search** (Cmd-Shift-F, task 2924): the panel takes the tree's
   column (the tree is back on close; closing keeps the query and the
   results). `core::files::search_files` with the web's two toggles (match
@@ -2575,7 +2576,10 @@ quick open (`files/quick_open.rs`) and a Cmd-Shift-F project search
   scan for the highlight. A file heading or a hit opens the file as a tree row
   does and puts the caret on the hit's line (a read-only file scrolls there).
   Like Cmd-W, both keys dispatch from the Files screen's focus (a file open
-  or the screen focused), not from anywhere on the page as on the web.
+  or the screen focused), not from anywhere on the page as on the web. The
+  tree head's `⌕` (*Search in project files*, task 2996) opens the panel and,
+  pressed again (it is highlighted while the panel is up), closes it, as the
+  web's toggle; both head buttons carry the web's titles as tooltips.
 - **Tree operations** (task 2923; `files/tree_ops.rs` ports `newFile.ts`,
   `treeMove.ts` and `fileUpload.ts`' rules, unit tested). The writes are the
   core functions the web's routes call, on the background executor, with
@@ -2608,7 +2612,10 @@ quick open (`files/quick_open.rs`) and a Cmd-Shift-F project search
   re-keys the draft; an upload onto a taken name does not offer Replace.
 - **Not ported** (tree): dragging a file out to Finder (`fileDragOut.ts`; GPUI
   has no drag source for the OS), the per-row Download, and the upload
-  Replace question.
+  Replace question. The web has no row `…` menu: its rows carry hover buttons
+  (`+` / `⊞` on a folder, `↓` on a file, `✎` `↪` `⨯`), and the desktop keeps
+  the same actions (all but Download) in the right-click row menu instead
+  (task 2996).
 - **Following the disk** (`files/watch.rs`, task 2925; the web's
   `filesWatch.ts` and "Changed on disk"). While a project's Files tab is open
   its folder is watched through `core::files_watch::WatchRegistry` directly (no
@@ -2695,6 +2702,7 @@ quick open (`files/quick_open.rs`) and a Cmd-Shift-F project search
 | `files-split`, `files-unsplit`, `files-split-resize`, `files-split-drop` | The split button (`files-unsplit` while split), the divider, the right-edge drop zone (only during a tab drag) |
 | `file-tab-menu` | The tab menu: `file-tab-menu-close`, `-others`, `-right`, `-all`; `file-tab-menu-backdrop` dismisses it |
 | `files-tree-new-file`, `files-tree-new-folder`, `files-tree-upload` | The tree header's New file, New folder (root) and Upload; `files-tree-upload-note` the upload summary |
+| `files-tree-search`, `files-tree-quick-open` | The tree header's `⌕` Search in project files (toggles the panel) and `⇢` Go to file (the Cmd-P box) |
 | `files-tree-menu` | The row menu: `files-tree-menu-new-file`, `-new-folder` (folders and the empty area), `-rename`, `-move`, `-delete`; `files-tree-menu-backdrop` dismisses it |
 | `files-tree-new-input`, `files-tree-rename-input`, `files-tree-move-input` | The open inline row's field |
 | `files-tree-confirm` | The delete prompt (label = its question): `files-tree-confirm-delete`, `files-tree-confirm-cancel` |
@@ -2750,8 +2758,9 @@ query, summary and snippet cases, then headless: Cmd-P lists the recent file
 first, `zeb` ranks `zebra.txt` first, Down + Enter opens the pick and Escape
 closes; Cmd-Shift-F finds the two fixture hits, a hit opens `sub/b.md` with the
 caret at `3:1`, match case narrows to `No results`, and Escape brings the tree
-back. `scripts/desktop-files-search-live.sh` (macOS, loki, jq; the running dev
-app) does the same on the real window: Cmd-P `zeb` puts `zebra.txt` in row 0,
+back; the head's `⇢` opens the box and `⌕` opens then closes the panel.
+`scripts/desktop-files-search-live.sh` (macOS, loki, jq; the running dev
+app) does the same on the real window (the head buttons included): Cmd-P `zeb` puts `zebra.txt` in row 0,
 Cmd-Shift-F `OKAPI-<pid>` reads `2 results in 2 files` with exactly the two
 `file-search-hit-*` rows, and clicking one opens that file at its line (the `.md` hit with Source
 on, since it opens as its preview).
