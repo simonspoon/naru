@@ -1462,6 +1462,7 @@ endpoint is shown in `cc-error`, as the CLI's `unavailable`); beside it
 | `cc-usage-error` | The subscription card's error |
 | `cc-usage-<5h\|7d\|7d-opus\|7d-sonnet>` | A subscription bar's percentage; label = the shown `N%` |
 | `cc-sessions-count` | "Showing N of M (most recent)." or "N sessions." |
+| `cc-body` | The scrolling body under the tabs (an AX group; `reveal_in cc-body <id>` scrolls a row into its visible part) |
 | `cc-score-since`, `cc-score-until` | Scorecard date inputs |
 | `cc-skill-<skill>`, `cc-agent-<agent>`, `cc-project-<path>`, `cc-session-<session id>` | Table rows (the session row's label is its start and project) |
 | `cc-sort-<skills\|agents\|scorecard\|projects\|sessions>-<key>` | A sortable header |

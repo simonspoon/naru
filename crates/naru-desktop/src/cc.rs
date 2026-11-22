@@ -1417,8 +1417,10 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
             )
         })
         .child(
-            div()
-                .id("cc-body")
+            // An AX group so a live check can scroll a row into the pane's
+            // visible part (`reveal_in cc-body`); a dock below hides the rest.
+            tagged("cc-body".to_string(), "Dashboard body")
+                .role(Role::Group)
                 .flex_1()
                 .min_h(px(0.))
                 .overflow_y_scroll()

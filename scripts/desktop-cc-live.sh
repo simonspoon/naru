@@ -114,19 +114,9 @@ done
 # The scorecard's since / until (exclusive) inputs (task 2969): typed on the real
 # window, the table reloads bounded, its rows being exactly those of
 # `naru cc scorecard --since --until` on the same db.
-# reveal <ax id>: wheel-scrolls the page until the element sits inside the
-# window (the scorecard is below the Skills / Agents tables).
-reveal() {
-  local wx wy ww wh y h
-  read -r wx wy ww wh <<<"$(loki windows --title Naru --pid "$APP" -f json | jq -r '.[0].frame | "\(.x | floor) \(.y | floor) \(.width | floor) \(.height | floor)"')"
-  for _ in $(seq 30); do
-    read -r y h <<<"$(loki find "$W" --id "$1" -f json | jq -r '.[0].frame | "\(.y | floor) \(.height | floor)"')"
-    if [ "$y" -ge $((wy + 150)) ] && [ $((y + h)) -le $((wy + wh - 80)) ]; then return 0; fi
-    loki wheel --window "$W" $((wx + ww / 2)) $((wy + wh / 2)) "0,400" >/dev/null
-    sleep 0.25
-  done
-  fail "could not scroll $1 into view"
-}
+# The inputs sit below the Skills / Agents tables, and a dock in the copied
+# layout can cover the window's lower part: reveal_in scrolls cc-body until
+# the input is inside the pane's own frame, not merely the window's.
 click cc-tab-skills-agents
 all_rows=$(naru cc scorecard)
 since=$(jq -r '[.rows[].first_run[:10]] | sort | .[length/2|floor]' <<<"$all_rows")
@@ -148,7 +138,7 @@ for _ in $(seq 1 20); do
   sleep 0.5
 done
 [ -n "$ok" ] || fail "unbounded scorecard shows '$(shown | tr '\n' ' ')', naru cc scorecard has '$(echo $all_ids)'"
-reveal cc-score-since
+reveal_in cc-body cc-score-since
 click cc-score-since
 loki type --window "$W" "$since" >/dev/null
 click cc-score-until
