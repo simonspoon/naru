@@ -13,6 +13,8 @@
 //! ignored. The shell's global shortcut ([`crate::hotkey`]) toggles the same
 //! intent. Nothing here touches a microphone or a speaker.
 
+mod pen;
+
 use crate::Main;
 use crate::audio::{AudioEvent, AudioLink, IoFactory};
 use crate::caption;
@@ -540,6 +542,8 @@ pub struct Live {
     surface_url: Option<String>,
     surface_visible: bool,
     board_error: Option<String>,
+    /// The whiteboard's pen (task 2984): ink per board, the stills, saves.
+    pen: pen::Pen,
     /// naru-audio's last `error` event, cleared by its next `state`.
     mic_error: Option<String>,
     /// A typed line is on its way to serve; a second send waits for it.
@@ -615,6 +619,7 @@ impl Live {
             surface_url: None,
             surface_visible: false,
             board_error: None,
+            pen: pen::Pen::new(cx),
             audio: None,
             joined: false,
             join_cut: 0,
@@ -707,6 +712,12 @@ impl Live {
     /// Whether the whiteboard fills the screen.
     pub fn board_maximized(&self) -> bool {
         self.board_max
+    }
+
+    /// The ink overlay's label for the board showing (`ink: 1 strokes, 0
+    /// pictures, unsent`), `None` with no board.
+    pub fn ink_label(&self) -> Option<String> {
+        self.shown_board().map(|b| self.pen.ink_label(b.id))
     }
 
     /// The showing markdown board's body, once read.
@@ -1013,7 +1024,14 @@ impl Main {
         let live = &mut self.live;
         let merged = whiteboard::merge(&live.history, &live.poll_boards);
         let view = whiteboard::retarget(&live.board_view, &live.boards, &merged);
-        live.board_view = whiteboard::view_for(&view, &merged);
+        // A board frozen for unsent ink keeps the view (the web's
+        // `heldBoardView`); ink goes with a board that left the history, once
+        // the poll has answered.
+        live.board_view = crate::ink::held_view(&view, &merged, live.pen.frozen());
+        if live.session.is_some() {
+            let ids: Vec<i64> = merged.iter().map(|b| b.id).collect();
+            crate::ink::prune(&mut live.pen.book, &ids);
+        }
         live.boards = merged;
     }
 
@@ -1084,11 +1102,50 @@ impl Main {
     /// A new blank board in the live conversation (`POST /api/live/boards`);
     /// the poll that follows shows it, as a push.
     pub fn new_board(&mut self, cx: &mut Context<Self>) {
-        self.live_fire("/api/live/boards".into(), json!({}), cx);
+        if self.live.pen.frozen().is_some() {
+            return;
+        }
+        let Some(serve) = self.live.serve.clone() else {
+            return;
+        };
+        let call = cx
+            .background_executor()
+            .spawn(async move { serve.post("/api/live/boards", &json!({})) });
+        cx.spawn(async move |this, cx| {
+            let answer = call.await;
+            this.update(cx, |m, cx| {
+                match answer {
+                    // The pen opens on it once it shows (the web's openPenFor).
+                    Ok(board) => {
+                        if let Some(id) = board["id"].as_i64() {
+                            m.open_pen_for(id);
+                        }
+                    }
+                    Err(e) => m.live.action_error = Some(e),
+                }
+                m.live_poll_now();
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Whether the zoom may change: not while unsent ink freezes the board,
+    /// nor while the board showing is a still (it would not follow).
+    fn board_zoomable(&self) -> bool {
+        self.live.pen.frozen().is_none()
+            && !self
+                .live
+                .shown_board()
+                .is_some_and(|b| self.live.pen.still_showing(b.id))
     }
 
     /// Zooms the whiteboard one step in (1) or out (-1), or back to 100% (0).
     pub fn zoom_board(&mut self, dir: i32, cx: &mut Context<Self>) {
+        if !self.board_zoomable() {
+            return;
+        }
         let live = &mut self.live;
         live.board_zoom = match dir {
             0 => 1.0,
@@ -1099,6 +1156,9 @@ impl Main {
 
     /// Fills the screen with the whiteboard, or restores it.
     pub fn toggle_board_max(&mut self, cx: &mut Context<Self>) {
+        if self.live.pen.frozen().is_some() {
+            return;
+        }
         self.live.board_max = !self.live.board_max;
         cx.notify();
     }
@@ -1137,6 +1197,9 @@ impl Main {
 
     /// Steps the whiteboard back (-1) or forward (1).
     pub fn step_board(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.live.pen.frozen().is_some() {
+            return;
+        }
         let live = &mut self.live;
         live.board_view.index = whiteboard::step(live.board_view.index, delta, live.boards.len());
         cx.notify();
@@ -1165,13 +1228,17 @@ impl Main {
         if on_live {
             self.sync_markdown(cx);
         }
+        self.sync_pen(on_live, window, cx);
+        pen::decode_pictures(&mut self.live);
         // A markdown board is drawn natively; the web view is for the rest.
         let board = self
             .live
             .shown_board()
             .filter(|b| !whiteboard::is_markdown(b))
             .map(|b| b.id);
-        let want = whiteboard::web_visible(on_live, board.is_some(), overlay);
+        // A board showing its still (the pen) hides the live view.
+        let still = board.is_some_and(|id| self.live.pen.still_showing(id));
+        let want = whiteboard::web_visible(on_live, board.is_some(), overlay) && !still;
         if want
             && self.live.surface.is_none()
             && let Some(factory) = self.live.surface_factory.clone()
@@ -1462,7 +1529,7 @@ impl Main {
                 self.maybe_speak();
             }
             AudioEvent::Utterance(text) => {
-                if !text.trim().is_empty() {
+                if !text.trim().is_empty() && !self.send_with_ink(&text, false, None, cx) {
                     self.live_fire("/api/live/utterance".into(), json!({"text": text}), cx);
                 }
             }
@@ -1653,12 +1720,16 @@ impl Main {
         cx.notify();
     }
 
-    fn send_live(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn send_live(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.live.input.read(cx).value().trim().to_string();
         if text.is_empty() || self.live.live_session().is_none() || self.live.sending {
             return;
         }
         self.live.sending = true;
+        // New ink on a board rides on this turn (task 2984).
+        if self.send_with_ink(&text, true, Some(window), cx) {
+            return;
+        }
         self.live_call(
             move |s| s.post("/api/live/utterance", &json!({"text": text})),
             true,
@@ -1972,10 +2043,12 @@ fn parts(main: &WeakEntity<Main>, state: &Main, claim_board: bool, cx: &App) -> 
     });
     // A markdown board is drawn natively, every other kind is the web view; a
     // shown Whiteboard panel has the board instead.
+    // A web board with a still (the pen) shows the still and its ink instead.
     let board_area = if claim_board {
         match live.shown_markdown() {
-            Some((id, body)) => Some(board_markdown(id, body, live.board_zoom, cx)),
-            None => live.surface.as_ref().and_then(|s| s.element()),
+            Some((id, body)) => Some(board_markdown(main, live, id, body, cx)),
+            None => pen::still_view(main, live, cx)
+                .or_else(|| live.surface.as_ref().and_then(|s| s.element())),
         }
     } else {
         None
@@ -2032,8 +2105,9 @@ fn parts(main: &WeakEntity<Main>, state: &Main, claim_board: bool, cx: &App) -> 
         .flex_1()
         .min_w(px(0.))
         .child(board_tools(main, live, cx))
-        .child(
-            div()
+        .child({
+            let area = div()
+                .id("live-board-web")
                 .debug_selector(|| "live-board-web".to_string())
                 .relative()
                 .flex()
@@ -2043,8 +2117,13 @@ fn parts(main: &WeakEntity<Main>, state: &Main, claim_board: bool, cx: &App) -> 
                 .rounded(theme.radius)
                 .border_1()
                 .border_color(border)
-                .children(board_area),
-        );
+                .children(board_area);
+            if claim_board {
+                pen::area(area, main, live).into_any_element()
+            } else {
+                area.into_any_element()
+            }
+        });
     Parts {
         controls,
         left,
@@ -2070,6 +2149,10 @@ fn board_tools(main: &WeakEntity<Main>, live: &Live, cx: &App) -> AnyElement {
         }
     };
     let label = live.board_label();
+    // Unsent ink freezes the board: no stepping, new board, zoom or fill
+    // (the web's `frozen`); a still does not follow the zoom either.
+    let frozen = live.pen.frozen().is_some();
+    let zoomable = !frozen && !shown.is_some_and(|b| live.pen.still_showing(b.id));
     // The count is always in the tree (its label `2/3: Plan` names the board
     // for loki); like the web, it shows only beside the steps.
     let steps = count > 1;
@@ -2082,9 +2165,14 @@ fn board_tools(main: &WeakEntity<Main>, live: &Live, cx: &App) -> AnyElement {
         .text_color(p.muted)
         .when(steps, |d| {
             d.child(
-                board_tool("live-board-prev", "the previous board", at != Some(0), cx)
-                    .on_click(on(|m, cx| m.step_board(-1, cx)))
-                    .child("‹"),
+                board_tool(
+                    "live-board-prev",
+                    "the previous board",
+                    !frozen && at != Some(0),
+                    cx,
+                )
+                .on_click(on(|m, cx| m.step_board(-1, cx)))
+                .child("‹"),
             )
         })
         .child(
@@ -2101,7 +2189,7 @@ fn board_tools(main: &WeakEntity<Main>, live: &Live, cx: &App) -> AnyElement {
                 board_tool(
                     "live-board-next",
                     "the next board",
-                    at.is_some_and(|i| i + 1 < count),
+                    !frozen && at.is_some_and(|i| i + 1 < count),
                     cx,
                 )
                 .on_click(on(|m, cx| m.step_board(1, cx)))
@@ -2141,25 +2229,26 @@ fn board_tools(main: &WeakEntity<Main>, live: &Live, cx: &App) -> AnyElement {
     }
     if live.live_session().is_some() {
         strip = strip.child(
-            board_tool("live-board-new", "start a new blank board", true, cx)
+            board_tool("live-board-new", "start a new blank board", !frozen, cx)
                 .on_click(on(|m, cx| m.new_board(cx)))
                 .child(mark(Mark::Plus, false)),
         );
     }
+    strip = strip.children(pen::pen_tools(main, live, cx));
     if shown.is_some() {
         strip = strip
             .child(
                 board_tool(
                     "live-board-zoom-out",
                     "zoom out",
-                    zoom > whiteboard::MIN_ZOOM,
+                    zoomable && zoom > whiteboard::MIN_ZOOM,
                     cx,
                 )
                 .on_click(on(|m, cx| m.zoom_board(-1, cx)))
                 .child("−"),
             )
             .child(
-                board_tool("live-board-zoom-reset", "reset the view", true, cx)
+                board_tool("live-board-zoom-reset", "reset the view", zoomable, cx)
                     .w_auto()
                     .min_w(px(52.))
                     .px(px(5.6))
@@ -2171,7 +2260,7 @@ fn board_tools(main: &WeakEntity<Main>, live: &Live, cx: &App) -> AnyElement {
                 board_tool(
                     "live-board-zoom-in",
                     "zoom in",
-                    zoom < whiteboard::MAX_ZOOM,
+                    zoomable && zoom < whiteboard::MAX_ZOOM,
                     cx,
                 )
                 .on_click(on(|m, cx| m.zoom_board(1, cx)))
@@ -2188,7 +2277,7 @@ fn board_tools(main: &WeakEntity<Main>, live: &Live, cx: &App) -> AnyElement {
                 } else {
                     "fill the page with the whiteboard"
                 },
-                true,
+                !frozen,
                 cx,
             )
             .on_click(on(|m, cx| m.toggle_board_max(cx)))
@@ -2230,6 +2319,9 @@ enum Mark {
     Plus,
     Maximize,
     Restore,
+    Pen,
+    Undo,
+    Clear,
 }
 
 impl Mark {
@@ -2260,6 +2352,38 @@ impl Mark {
                 &[(20., 9.), (15., 9.), (15., 4.)],
                 &[(20., 15.), (15., 15.), (15., 20.)],
                 &[(4., 15.), (9., 15.), (9., 20.)],
+            ],
+            // The web's PenMark, UndoMark (its arc as a polyline) and
+            // ClearMark.
+            Mark::Pen => &[
+                &[
+                    (4., 20.),
+                    (5., 15.),
+                    (16., 4.),
+                    (20., 8.),
+                    (9., 19.),
+                    (4., 20.),
+                ],
+                &[(14., 6.), (18., 10.)],
+            ],
+            Mark::Undo => &[
+                &[(9., 14.), (4., 9.), (9., 4.)],
+                &[
+                    (4., 9.),
+                    (14., 9.),
+                    (17., 9.8),
+                    (19.2, 12.),
+                    (20., 15.),
+                    (19.2, 18.),
+                    (17., 20.2),
+                    (14., 21.),
+                    (11., 21.),
+                ],
+            ],
+            Mark::Clear => &[
+                &[(4., 7.), (20., 7.)],
+                &[(9., 7.), (9., 4.), (15., 4.), (15., 7.)],
+                &[(6., 7.), (7., 20.), (17., 20.), (18., 7.)],
             ],
         }
     }
@@ -2302,11 +2426,13 @@ fn mark(mark: Mark, filled: bool) -> impl IntoElement {
 /// `--panel` sheet in the area's `--border` edge, scrolled
 /// inside the area, its text scaled by the zoom.
 fn board_markdown(
+    main: &WeakEntity<Main>,
+    live: &Live,
     id: i64,
     body: Option<&Result<String, String>>,
-    zoom: f32,
     cx: &App,
 ) -> AnyElement {
+    let zoom = live.board_zoom;
     let theme = cx.theme();
     let p = theme::palette(cx);
     let inner = match body {
@@ -2322,17 +2448,35 @@ fn board_markdown(
             .selectable(true)
             .into_any_element(),
     };
+    // The pen's ink sits inside the scrolled content (task 2984), so it
+    // scrolls with what it was drawn over; its points are content
+    // coordinates, unzoomed.
+    let (width, height) = live.pen.area_size();
+    let frame = crate::ink::Frame {
+        width,
+        height,
+        scroll_left: 0.0,
+        scroll_top: 0.0,
+        zoom,
+    };
     tagged("live-board-markdown".to_string(), format!("board {id}"))
         .role(Role::Group)
         .flex_1()
         .min_h(px(0.))
         .overflow_y_scroll()
+        .track_scroll(&live.pen.md_scroll)
         .bg(p.panel)
         // `.markdown-doc`'s 0.92rem (14.72px) and `1rem 1.25rem` padding.
         .text_size(px(14.72) * zoom)
-        .px(tokens::SPACE_1 * 1.25 * zoom)
-        .py(tokens::SPACE_1 * zoom)
-        .child(inner)
+        .child(
+            div()
+                .relative()
+                .min_h_full()
+                .px(tokens::SPACE_1 * 1.25 * zoom)
+                .py(tokens::SPACE_1 * zoom)
+                .child(inner)
+                .child(pen::overlay(main, live, id, frame, cx)),
+        )
         .into_any_element()
 }
 

@@ -17,6 +17,7 @@ scripts/desktop-inbox-live.sh     # loki check of the inbox and the kb (see Inbo
 scripts/desktop-live-hub-live.sh  # loki check of the live hub and the mic shortcut (see Live hub below)
 scripts/desktop-live-audio-live.sh  # loki check of native live audio, BlackHole 2ch only (see Live audio below)
 scripts/desktop-live-board-live.sh  # loki check of the live whiteboard (see Whiteboard below)
+scripts/desktop-live-pen-live.sh    # loki check of the whiteboard pen (see "The pen" below)
 scripts/desktop-cc-live.sh        # loki check: dashboard totals equal `naru cc summary` (see CC Dashboard below)
 scripts/desktop-agent-watcher-live.sh  # loki check: the watcher's jobs and queue equal dev serve's feed (see Agent watcher below)
 scripts/desktop-agent-watcher-hover-live.sh  # loki check: hover messages and tool-call chips from a real session (see Agent watcher below)
@@ -344,7 +345,8 @@ puts it after the bar).
   (disabled at the ends), Restore default layouts (disabled when no built-in
   is missing). The nav's hidden flag is the person's own, so a switch keeps it.
 - **Not ported**: the web's "frozen" lock (unsent ink pins the board and
-  disables the bar); the desktop has no pen.
+  disables the bar): the pen freezes only the whiteboard's own controls (see
+  "The pen").
 - AX ids: `layout-<id>` per layout (`layout-talk`, `layout-review`,
   `layout-build`, `layout-u-<n>` for a saved one; the active one's label ends
   ` (on)`), `layout-add`,
@@ -1022,10 +1024,9 @@ kind is that route loaded in a web view (a document under the render CSP).
   alone takes the screen). The pin, plus and corner glyphs are the web's
   24-unit SVG marks painted as paths. The label `live-board` (accessibility
   only beyond the visible `n/N`) reads `<n>/<total>: <title, else kind>`
-  (`2/3: Plan`) or `No board`. **Not ported**: the pen (draw, undo, clear,
-  pasted pictures: ink over a native web view needs its own overlay; a
-  follow-up task), Escape to restore from fill, wheel / pinch zoom and
-  drag-to-pan.
+  (`2/3: Plan`) or `No board`. The pen sits after new board and before the
+  zoom (see "The pen" below). **Not ported**: Escape to restore from fill,
+  wheel / pinch zoom and drag-to-pan.
 - **The web view** is `gpui-webview` 0.10.0 (wry's WKWebView), a native view
   attached to the GPUI window and positioned over the `live-board-web` area
   (it follows the area's bounds on every layout). It is made on the first render
@@ -1063,6 +1064,78 @@ kind is that route loaded in a web view (a document under the render CSP).
 | `live-board-zoom-out`, `live-board-zoom-reset`, `live-board-zoom-in` | Zoom out, back to 100%, zoom in |
 | `live-board-maximize` | Fill the screen / restore (label says which) |
 | `live-board-markdown` | A markdown board's native view (group) |
+| `live-board-pen` | The pen (label `draw on the whiteboard` / `put the pen down`) |
+| `live-board-undo`, `live-board-clear` | Undo the last stroke / clear the ink (only while the pen is on) |
+| `live-board-ink` | The ink over the board; label `ink: <n> strokes, <m> pictures` (`, unsent` while new) |
+| `live-board-still` | A web board's still, shown instead of the web view while the pen is on or it has ink |
+| `live-board-ink-image-<id>`, `-remove-<id>`, `-handle-<id>` | A pasted picture, its × and its resize handle |
+
+#### The pen (task 2984)
+
+The web whiteboard's pen (`LiveBoardPanel.tsx`, `liveInk.ts`,
+`liveBoardImages.ts`), in `live/pen.rs` over the pure port `ink.rs` (unit
+tested case for case with `liveInk.test.ts` / `liveBoardImages.test.ts`).
+
+- **Draw, undo, clear**: the pen button (magenta while on) turns a left drag on
+  the board into a stroke (`#ff2bd6`, 3px, round; a click is a dot); undo and
+  clear show while it is on. A board this client makes with new board opens
+  with the pen on. Ink is per board id; points are the board's content
+  coordinates, unzoomed, in the web's saved shape.
+- **Over a web board**: the WKWebView covers GPUI content in its bounds, so a
+  non-markdown board shows a **still** while the pen is on or the board holds
+  ink: WebKit's `takeSnapshotWithConfiguration:` of the view (with the page's
+  scroll and the zoom as its frame, `capture::web_snapshot`), drawn at its own
+  size with the ink over it, the web view hidden. The still is taken once the
+  page has finished loading (`with_on_page_load_handler`) and dropped when the
+  board has no ink and the pen is off (the live view returns). A still does not
+  follow the zoom, so the zoom is disabled while one shows, nor a resize (fill,
+  restore, a dock or window change leave it at its size, top left); a snapshot that
+  fails shows in `live-error` and is not retried until the page or the pen
+  changes. A markdown board is GPUI's own: the ink sits inside its scrolled
+  content and scrolls with it.
+- **Pictures**: ⌘V with the board focused (a click focuses it; key context
+  `LiveBoard`) or a dropped image file places each picture as the web does
+  (`placeImage`: at most 60% of the visible box, centred, cascaded), then the
+  pen goes up; with the pen up a picture is dragged to move, its magenta corner
+  resizes, × removes. On a web board pictures need its still (the pen on).
+- **Saved**: a board's ink is read from `GET /api/live/boards/<id>/ink-state`
+  the first time it shows (merged under anything drawn meanwhile,
+  `hydrateInk`) and written with `PUT` 500 ms after an edit, one at a time per
+  board, retried after 5 s, never before its read settled; the shape is the
+  web's (`{v:1, strokes, images, dirty}`), so the web page and the app share
+  it. Restored unsent ink takes the frame the board shows at.
+- **Sent**: the next turn this client sends (a typed line, or naru-audio's
+  utterance) carries new ink as `ink: {board_id, png_base64}`, then the ink is
+  marked sent and stays on the board. The PNG is, for a web board, the still
+  with the pictures and strokes composed over it (`ink::flatten_png`: an SVG
+  rendered by resvg at 2x, 1x past 8 MiB); for a markdown board on screen, the
+  window's own pixels under the board, ink included, read on the next render
+  (`capture::window_area_png`, `CGWindowListCreateImage` of this process's
+  window looked up at run time: the SDK marks it obsolete) when every stroke
+  and picture is scrolled into view; otherwise the web's caption sheet (the
+  board's name and kind) under the ink, sized to hold all of it. One turn
+  carries the ink at a time: a turn sent while another carrying it is on its
+  way goes without. A flatten that
+  fails sends the words alone and says the drawing stays for the next turn.
+- **Frozen**: while a board holds unsent ink, stepping, new board, zoom and
+  fill do nothing (disabled) and a newly pushed board does not take the view
+  (`heldBoardView`).
+- **Differences from the web**: an html board's PNG is its real pixels (the
+  web cannot read a sandboxed frame and sends the caption); a markdown board's
+  is the window's pixels rather than its DOM re-rendered; a web board with ink
+  is a still until cleared (the web keeps the live frame under the ink); the
+  layout bar is not locked by unsent ink (the web's `frozen` dock lock), so a
+  dock change can reflow a markdown board under its ink.
+- **Tests**: `ink.rs` and `capture.rs` unit tests; `tests/live.rs` (draw,
+  undo, clear, save, restore, send with ink, freeze, paste and ×, a web
+  board's pen). `scripts/desktop-live-pen-live.sh` (macOS, loki, sips, curl,
+  the running dev app and dev serve) drives it with real mouse drags: a stroke
+  on a markdown board saved to serve dirty, undo and clear, a cmd+v picture
+  (skipped when the person's clipboard holds an image or files, which cannot
+  be put back), a typed turn whose ink PNG holds the pen's magenta over the
+  board and leaves the ink sent, then an html board's still drawn on and sent
+  with its own pixels under the ink (`NARU_PEN_SHOT=<path>` keeps a window
+  screenshot). Not part of `desktop-check.sh`.
 
 `scripts/desktop-live-board-live.sh` (macOS, loki, sips, the running dev app and
 dev serve) starts a throwaway session, pushes a markdown and an html board, and

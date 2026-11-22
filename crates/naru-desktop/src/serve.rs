@@ -148,6 +148,19 @@ impl Serve {
         )
     }
 
+    /// `PUT <base><path>` with a JSON body, parsed as JSON (a board's ink
+    /// state, task 2984).
+    pub fn put(&self, path: &str, body: &Value) -> Result<Value, String> {
+        let url = format!("{}{path}", self.base);
+        answer(
+            &url,
+            self.agent
+                .put(&url)
+                .header("Content-Type", "application/json")
+                .send(body.to_string()),
+        )
+    }
+
     /// `GET <base><path>` read line by line as it arrives (an NDJSON body that
     /// may stay open): `on_line` gets each non-blank line and answers whether
     /// to go on. Returns when the body ends, `on_line` says stop, or

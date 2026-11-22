@@ -76,6 +76,8 @@ struct S {
     context_tokens: Option<i64>,
     agent_ended: Option<String>,
     guard: bool,
+    /// What `GET /api/live/boards/{id}/ink-state` answers, by board id.
+    ink_state: std::collections::HashMap<i64, Value>,
 }
 
 #[derive(Clone)]
@@ -224,6 +226,16 @@ fn serve_one(mut stream: TcpStream, s: Arc<Mutex<S>>) {
                 ),
             },
             ("POST", "/api/live/boards") => ("201 Created", json!({"id": 99})),
+            ("GET", p) if p.starts_with("/api/live/boards/") && p.ends_with("/ink-state") => {
+                let id: i64 = p.split('/').nth(4).unwrap().parse().unwrap();
+                (
+                    "200 OK",
+                    json!({"state": s.ink_state.get(&id), "updated_at": null}),
+                )
+            }
+            ("PUT", p) if p.starts_with("/api/live/boards/") && p.ends_with("/ink-state") => {
+                ("200 OK", json!({"updated_at": "now"}))
+            }
             ("POST", p) if p.starts_with("/api/live/boards/") && p.ends_with("/pin") => {
                 ("200 OK", json!({}))
             }
@@ -1407,6 +1419,319 @@ fn the_whiteboard_zooms_resets_per_board_and_fills_the_screen(cx: &mut TestAppCo
     let _ = rec;
 }
 
+// ---- the pen (task 2984) ----
+
+fn press(at: gpui::Point<Pixels>) -> gpui::MouseDownEvent {
+    gpui::MouseDownEvent {
+        button: gpui::MouseButton::Left,
+        position: at,
+        modifiers: Modifiers::none(),
+        click_count: 1,
+        first_mouse: false,
+    }
+}
+
+/// One left-drag across the board's ink overlay, at `row` (0..1) of its height.
+fn draw(shell: &Shell, cx: &mut TestAppContext, row: f32) {
+    let b = shell.find(cx, "live-board-ink").expect("the ink overlay");
+    let y = b.origin.y + b.size.height * row;
+    let x0 = b.origin.x + b.size.width * 0.2;
+    let mut visual = shell.visual(cx);
+    visual.simulate_event(press(gpui::point(x0, y)));
+    for i in 1..=4 {
+        visual.simulate_event(gpui::MouseMoveEvent {
+            position: gpui::point(x0 + gpui::px(20. * i as f32), y + gpui::px(5. * i as f32)),
+            pressed_button: Some(gpui::MouseButton::Left),
+            modifiers: Modifiers::none(),
+        });
+    }
+    visual.simulate_event(gpui::MouseUpEvent {
+        button: gpui::MouseButton::Left,
+        position: gpui::point(x0 + gpui::px(80.), y + gpui::px(20.)),
+        modifiers: Modifiers::none(),
+        click_count: 1,
+    });
+}
+
+fn md_board_open(cx: &mut TestAppContext, stub: &Stub, dir: &Path) -> Shell {
+    stub.with(|s| {
+        s.session = Some(5);
+        s.boards = vec![board(3, "markdown", "Notes")];
+    });
+    let shell = open(cx, stub, dir);
+    shell.wait(cx, "the board", |s, cx| board_label(s, cx) == "1/1: Notes");
+    shell.wait(cx, "the pen", |s, cx| {
+        s.find(cx, "live-board-pen").is_some()
+    });
+    settled(&shell, cx, stub, 3);
+    shell
+}
+
+/// The board's saved ink was asked for and answered (a save before that is
+/// dropped, as the app does).
+fn settled(shell: &Shell, cx: &mut TestAppContext, stub: &Stub, id: i64) {
+    let path = format!("/api/live/boards/{id}/ink-state");
+    shell.wait(cx, "the ink restore", |_, _| {
+        !stub.requests("GET", &path).is_empty()
+    });
+    for _ in 0..5 {
+        shell.wait(cx, "settle", |_, _| true);
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
+/// The last ink saved for board `id`, once the 500 ms debounce has passed
+/// and `done` holds of it.
+fn saved(
+    shell: &Shell,
+    cx: &mut TestAppContext,
+    stub: &Stub,
+    id: i64,
+    what: &str,
+    done: impl Fn(&Value) -> bool,
+) -> Value {
+    let path = format!("/api/live/boards/{id}/ink-state");
+    let last = |stub: &Stub| {
+        stub.requests("PUT", &path)
+            .last()
+            .map(|b| serde_json::from_str::<Value>(b).unwrap())
+    };
+    shell.wait(cx, what, |_, cx| {
+        cx.executor().advance_clock(Duration::from_millis(600));
+        last(stub).is_some_and(|v| done(&v))
+    });
+    last(stub).unwrap()
+}
+
+fn pen_on(shell: &Shell, cx: &mut TestAppContext) {
+    shell.click(cx, "live-board-pen");
+    shell.wait(cx, "the overlay", |s, cx| {
+        s.find(cx, "live-board-ink").is_some() && s.find(cx, "live-board-undo").is_some()
+    });
+}
+
+#[gpui::test]
+fn a_drag_with_the_pen_draws_undo_and_clear_take_it_back(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = Stub::start();
+    let shell = md_board_open(cx, &stub, tmp.path());
+    // Pen up: no undo or clear, and the overlay is there (it holds no ink).
+    assert!(shell.find(cx, "live-board-undo").is_none());
+    assert!(shell.find(cx, "live-board-clear").is_none());
+    pen_on(&shell, cx);
+    assert!(shell.find(cx, "live-board-clear").is_some());
+
+    draw(&shell, cx, 0.2);
+    let v = saved(&shell, cx, &stub, 3, "one stroke", |v| {
+        v["strokes"].as_array().is_some_and(|s| s.len() == 1)
+    });
+    assert_eq!(v["v"], 1);
+    assert_eq!(v["dirty"], true, "new ink is unsent");
+    assert_eq!(v["images"], json!([]));
+    shell.click(cx, "live-board-undo");
+    saved(&shell, cx, &stub, 3, "undone", |v| {
+        v["strokes"].as_array().is_some_and(|s| s.is_empty())
+    });
+
+    draw(&shell, cx, 0.2);
+    draw(&shell, cx, 0.5);
+    saved(&shell, cx, &stub, 3, "two strokes", |v| {
+        v["strokes"].as_array().is_some_and(|s| s.len() == 2)
+    });
+    shell.click(cx, "live-board-clear");
+    saved(&shell, cx, &stub, 3, "cleared", |v| {
+        v["strokes"].as_array().is_some_and(|s| s.is_empty())
+    });
+
+    // Pen down again: the tools go, the ink overlay stays.
+    shell.click(cx, "live-board-pen");
+    shell.wait(cx, "no tools", |s, cx| {
+        s.find(cx, "live-board-undo").is_none() && s.find(cx, "live-board-clear").is_none()
+    });
+    assert!(shell.find(cx, "live-board-ink").is_some());
+    // A drag with the pen up draws nothing.
+    let before = stub.requests("PUT", "/api/live/boards/3/ink-state").len();
+    draw(&shell, cx, 0.3);
+    cx.executor().advance_clock(Duration::from_millis(700));
+    shell.wait(cx, "settle", |_, _| true);
+    assert_eq!(
+        stub.requests("PUT", "/api/live/boards/3/ink-state").len(),
+        before
+    );
+}
+
+#[gpui::test]
+fn a_saved_ink_state_is_restored_and_drawing_adds_to_it(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = Stub::start();
+    stub.with(|s| {
+        s.ink_state.insert(
+            3,
+            json!({"v": 1, "strokes": [[{"x": 10.0, "y": 10.0}, {"x": 50.0, "y": 40.0}]],
+                   "images": [], "dirty": false}),
+        );
+    });
+    let shell = md_board_open(cx, &stub, tmp.path());
+    pen_on(&shell, cx);
+    draw(&shell, cx, 0.4);
+    // Two strokes: the saved one and the new one, so the saved one was read.
+    let v = saved(&shell, cx, &stub, 3, "two strokes", |v| {
+        v["strokes"].as_array().is_some_and(|s| s.len() == 2)
+    });
+    assert_eq!(v["strokes"][0][0], json!({"x": 10.0, "y": 10.0}));
+    assert_eq!(v["dirty"], true);
+    // Undo twice walks back through the new then the saved stroke.
+    shell.click(cx, "live-board-undo");
+    shell.click(cx, "live-board-undo");
+    saved(&shell, cx, &stub, 3, "none left", |v| {
+        v["strokes"].as_array().is_some_and(|s| s.is_empty())
+    });
+}
+
+#[gpui::test]
+fn a_typed_turn_carries_new_ink_and_marks_it_sent(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = Stub::start();
+    let shell = md_board_open(cx, &stub, tmp.path());
+    pen_on(&shell, cx);
+    draw(&shell, cx, 0.3);
+    saved(&shell, cx, &stub, 3, "unsent save", |v| {
+        v["dirty"] == true && v["strokes"].as_array().is_some_and(|s| s.len() == 1)
+    });
+    let puts = stub.requests("PUT", "/api/live/boards/3/ink-state").len();
+
+    shell.click(cx, "live-input");
+    cx.simulate_input(shell.window.into(), "look at this");
+    shell.click(cx, "live-send");
+    shell.wait(cx, "the utterance", |_, _| {
+        !stub.requests("POST", "/api/live/utterance").is_empty()
+    });
+    let body: Value =
+        serde_json::from_str(&stub.requests("POST", "/api/live/utterance")[0]).unwrap();
+    assert_eq!(body["text"], "look at this");
+    assert_eq!(body["ink"]["board_id"], 3, "{body}");
+    let png = base64::engine::general_purpose::STANDARD
+        .decode(body["ink"]["png_base64"].as_str().expect("a png"))
+        .unwrap();
+    assert!(png.starts_with(b"\x89PNG"), "a PNG");
+
+    // Marked sent: a save with dirty false follows.
+    let v = saved(&shell, cx, &stub, 3, "marked sent", |v| v["dirty"] == false);
+    assert_eq!(v["strokes"].as_array().unwrap().len(), 1);
+    assert!(stub.requests("PUT", "/api/live/boards/3/ink-state").len() > puts);
+
+    // The next turn goes plain: no ink.
+    shell.click(cx, "live-input");
+    cx.simulate_input(shell.window.into(), "again");
+    shell.click(cx, "live-send");
+    shell.wait(cx, "the second utterance", |_, _| {
+        stub.requests("POST", "/api/live/utterance").len() == 2
+    });
+    let body: Value =
+        serde_json::from_str(&stub.requests("POST", "/api/live/utterance")[1]).unwrap();
+    assert_eq!(body, json!({"text": "again"}));
+}
+
+#[gpui::test]
+fn unsent_ink_freezes_the_board_until_it_is_sent(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = Stub::start();
+    stub.with(|s| {
+        s.session = Some(5);
+        s.boards = vec![board(2, "html", "Plan"), board(3, "markdown", "Notes")];
+    });
+    let shell = open(cx, &stub, tmp.path());
+    let _rec = recorder(cx, &shell);
+    shell.wait(cx, "the label", |s, cx| board_label(s, cx) == "2/2: Notes");
+    shell.wait(cx, "the markdown", |s, cx| {
+        s.find(cx, "live-board-markdown").is_some()
+    });
+    settled(&shell, cx, &stub, 3);
+    pen_on(&shell, cx);
+    draw(&shell, cx, 0.3);
+    saved(&shell, cx, &stub, 3, "unsent", |v| v["dirty"] == true);
+
+    // Stepping, zoom and fill do nothing.
+    let zoom =
+        |s: &Shell, cx: &mut TestAppContext| s.main.read_with(cx, |m, _| m.live().board_zoom());
+    shell.click(cx, "live-board-prev");
+    shell.click(cx, "live-board-zoom-in");
+    shell.click(cx, "live-board-maximize");
+    shell.wait(cx, "settle", |_, _| true);
+    assert_eq!(board_label(&shell, cx), "2/2: Notes");
+    assert_eq!(zoom(&shell, cx), 1.0);
+    assert!(!shell.main.read_with(cx, |m, _| m.live().board_maximized()));
+    assert!(shell.find(cx, "live-input").is_some());
+
+    // A pushed board does not take the view away.
+    stub.with(|s| s.boards.push(board(12, "markdown", "Fresh")));
+    cx.executor()
+        .advance_clock(POLL + Duration::from_millis(100));
+    // Three boards, still on the one being drawn on.
+    shell.wait(cx, "the push, held", |s, cx| {
+        board_label(s, cx) == "2/3: Notes"
+    });
+    cx.executor()
+        .advance_clock(POLL + Duration::from_millis(100));
+    shell.wait(cx, "settle", |_, _| true);
+    assert_eq!(board_label(&shell, cx), "2/3: Notes", "the view is held");
+
+    // Send: the freeze lifts and stepping works again.
+    shell.click(cx, "live-input");
+    cx.simulate_input(shell.window.into(), "sent");
+    shell.click(cx, "live-send");
+    saved(&shell, cx, &stub, 3, "marked sent", |v| v["dirty"] == false);
+    // The held view lets go: the ordinary rule jumps to the board pushed
+    // meanwhile (the web's `heldBoardView` leaves `seen` alone), and stepping
+    // works again.
+    shell.wait(cx, "the jump to the pushed board", |s, cx| {
+        board_label(s, cx) == "3/3: Fresh"
+    });
+    shell.click(cx, "live-board-prev");
+    shell.wait(cx, "stepped", |s, cx| board_label(s, cx) == "2/3: Notes");
+    shell.click(cx, "live-board-zoom-in");
+    shell.wait(cx, "zoomed", |s, cx| zoom(s, cx) > 1.0);
+
+    // And a later push moves the view as usual.
+    stub.with(|s| s.boards.push(board(13, "markdown", "Later")));
+    cx.executor()
+        .advance_clock(POLL + Duration::from_millis(100));
+    shell.wait(cx, "the later board", |s, cx| {
+        board_label(s, cx) == "4/4: Later"
+    });
+}
+
+#[gpui::test]
+fn the_pen_on_a_web_board_breaks_nothing_without_a_snapshot(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = Stub::start();
+    stub.with(|s| {
+        s.session = Some(5);
+        s.boards = vec![board(8, "html", "Plan")];
+    });
+    let shell = open(cx, &stub, tmp.path());
+    let rec = recorder(cx, &shell);
+    shell.wait(cx, "the board", |s, cx| board_label(s, cx) == "1/1: Plan");
+    shell.wait(cx, "the pen", |s, cx| {
+        s.find(cx, "live-board-pen").is_some()
+    });
+    shell.wait(cx, "the web view", |_, _| rec.borrow().made == 1);
+    shell.click(cx, "live-board-pen");
+    shell.wait(cx, "undo", |s, cx| s.find(cx, "live-board-undo").is_some());
+    // The snapshot fails in a headless run: no still, the board still stands.
+    for _ in 0..5 {
+        shell.wait(cx, "settle", |_, _| true);
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    assert!(shell.find(cx, "live-board-still").is_none());
+    assert!(shell.find(cx, "live-board-pen").is_some());
+    assert_eq!(board_label(&shell, cx), "1/1: Plan");
+    shell.click(cx, "live-board-pen");
+    shell.wait(cx, "no undo", |s, cx| {
+        s.find(cx, "live-board-undo").is_none()
+    });
+}
+
 fn heard(id: i64, text: &str) -> Value {
     json!({"type": "utterance", "id": id, "text": text, "speaker": {"reason": "scored", "is_him": true}})
 }
@@ -1672,5 +1997,48 @@ fn the_header_pauses_mutes_speech_switches_to_ambient_and_detaches(cx: &mut Test
     assert_eq!(shell.session(cx), Some(5));
     shell.wait(cx, "the primary to listen again", |s, cx| {
         s.find(cx, "header-live-primary").is_some() && s.find(cx, "header-pause").is_none()
+    });
+}
+
+#[gpui::test]
+fn a_pasted_picture_lands_on_the_board_and_x_removes_it(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = Stub::start();
+    let shell = md_board_open(cx, &stub, tmp.path());
+    let label = |s: &Shell, cx: &mut TestAppContext| {
+        s.main
+            .read_with(cx, |m, _| m.live().ink_label().unwrap_or_default())
+    };
+    // A text paste places nothing; a picture paste on the focused board does,
+    // and puts the pen up so it can be moved.
+    shell.click(cx, "live-board-ink");
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("just text".into()));
+    cx.simulate_keystrokes(shell.window.into(), "cmd-v");
+    cx.run_until_parked();
+    assert_eq!(label(&shell, cx), "ink: 0 strokes, 0 pictures");
+    // A 60x60 PNG (big enough that its x and resize handle do not overlap).
+    let mut png = Vec::new();
+    image::RgbaImage::from_pixel(60, 60, image::Rgba([0, 160, 90, 255]))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, png);
+    cx.write_to_clipboard(gpui::ClipboardItem::new_image(&image));
+    cx.simulate_keystrokes(shell.window.into(), "cmd-v");
+    shell.wait(cx, "the pasted picture", |s, cx| {
+        label(s, cx) == "ink: 0 strokes, 1 pictures, unsent"
+            && s.find(cx, "live-board-ink-image-1").is_some()
+    });
+    let body = saved(&shell, cx, &stub, 3, "the picture saved", |v| {
+        v["images"].as_array().is_some_and(|a| a.len() == 1)
+    });
+    assert!(
+        body["images"][0]["src"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/png;base64,")
+    );
+    shell.click(cx, "live-board-ink-image-remove-1");
+    shell.wait(cx, "the picture removed", |s, cx| {
+        label(s, cx) == "ink: 0 strokes, 0 pictures"
     });
 }

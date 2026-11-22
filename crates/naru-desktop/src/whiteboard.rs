@@ -299,13 +299,39 @@ pub trait Surface {
     /// What the screen draws in the board area; `None` for a surface with no
     /// drawing of its own (the tests').
     fn element(&self) -> Option<AnyElement>;
+    /// A still of what the view shows (the pen draws over it, task 2984);
+    /// `done` runs on the main thread. The tests' surface has none.
+    fn snapshot(&mut self, cx: &mut App, done: Box<dyn FnOnce(Result<Snap, String>)>) {
+        let _ = cx;
+        done(Err("this view has no snapshot".to_string()));
+    }
+    /// The page's scroll (`scrollX`, `scrollY`, CSS px), `None` when it
+    /// cannot be read; `done` may run on any thread.
+    fn scroll(&mut self, cx: &mut App, done: ScrollDone) {
+        let _ = cx;
+        done(None);
+    }
+    /// Takes the page-load notices: the URL each time a page finishes
+    /// loading. `None` once taken, and for a surface that sends none.
+    fn loads(&mut self) -> Option<futures::channel::mpsc::UnboundedReceiver<String>> {
+        None
+    }
 }
+
+pub use crate::capture::Snap;
+
+/// Where [`Surface::scroll`] answers.
+pub type ScrollDone = Box<dyn FnOnce(Option<(f32, f32)>) + Send>;
 
 /// Makes the surface, on the main thread with the window to attach to.
 pub type SurfaceFactory = Rc<dyn Fn(&mut Window, &mut App) -> Result<Box<dyn Surface>, String>>;
 
-/// A `gpui-webview` web view attached to the window.
-struct Web(gpui::Entity<gpui_webview::WebView>);
+/// A `gpui-webview` web view attached to the window, and its page-load
+/// notices until taken.
+struct Web(
+    gpui::Entity<gpui_webview::WebView>,
+    Option<futures::channel::mpsc::UnboundedReceiver<String>>,
+);
 
 impl Surface for Web {
     fn load(&mut self, url: &str, cx: &mut App) -> Result<(), String> {
@@ -334,6 +360,29 @@ impl Surface for Web {
     fn element(&self) -> Option<AnyElement> {
         Some(gpui::IntoElement::into_any_element(self.0.clone()))
     }
+
+    fn snapshot(&mut self, cx: &mut App, done: Box<dyn FnOnce(Result<Snap, String>)>) {
+        crate::capture::web_snapshot(self.0.read(cx).raw(), done);
+    }
+
+    fn scroll(&mut self, cx: &mut App, done: ScrollDone) {
+        let done = std::sync::Mutex::new(Some(done));
+        // A refused call drops `done` unanswered; the caller reads that as
+        // no scroll.
+        let _ = self.0.read(cx).raw().evaluate_script_with_callback(
+            "[window.scrollX, window.scrollY]",
+            move |answer| {
+                let at = serde_json::from_str::<(f32, f32)>(&answer).ok();
+                if let Some(done) = done.lock().ok().and_then(|mut d| d.take()) {
+                    done(at);
+                }
+            },
+        );
+    }
+
+    fn loads(&mut self) -> Option<futures::channel::mpsc::UnboundedReceiver<String>> {
+        self.1.take()
+    }
 }
 
 /// The real thing, for the app (`main.rs`), confined to serve's board routes
@@ -353,11 +402,17 @@ pub(crate) fn confined_factory(base: &str, allowed: fn(&str, &str) -> bool) -> S
     let base = base.trim_end_matches('/').to_string();
     Rc::new(move |window, cx| {
         let base = base.clone();
+        let (loaded, loads) = futures::channel::mpsc::unbounded();
         let builder = wry::WebViewBuilder::new()
             .with_url("about:blank")
-            .with_navigation_handler(move |url| allowed(&base, &url));
+            .with_navigation_handler(move |url| allowed(&base, &url))
+            .with_on_page_load_handler(move |event, url| {
+                if matches!(event, wry::PageLoadEvent::Finished) {
+                    let _ = loaded.unbounded_send(url);
+                }
+            });
         let web = gpui_webview::WebView::build(builder, window, cx).map_err(|e| e.to_string())?;
-        Ok(Box::new(Web(cx.new(|_| web))) as Box<dyn Surface>)
+        Ok(Box::new(Web(cx.new(|_| web), Some(loads))) as Box<dyn Surface>)
     })
 }
 

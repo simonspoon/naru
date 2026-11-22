@@ -77,6 +77,22 @@ portable-pty = "0.9.0"
 # tokio runtime. naru's own tokio, a subset of its features, so naru's tree
 # does not move.
 tokio = { version = "1.52.3", default-features = false, features = ["rt-multi-thread", "sync", "time"] }
+# The whiteboard pen's flatten (task 2984): the board, pictures and strokes
+# composed as an SVG and rasterized to the PNG a turn carries. GPUI's own
+# resvg (same features) and image, so the lockfile gains no crate.
+resvg = { version = "0.46.0", default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "tiff"] }
+
+# The whiteboard pen (task 2984): the web view's snapshot (WKWebView
+# takeSnapshot, decoded from the NSImage's TIFF) and the window's own pixels
+# under a markdown board. wry's own objc2 crates at its versions.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+block2 = "0.6.2"
+objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKWebView", "WKSnapshotConfiguration"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSImage", "NSResponder", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSData", "NSError"] }
+raw-window-handle = "0.6.2"
 
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] }

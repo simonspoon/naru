@@ -21,6 +21,7 @@ pub mod artifacts;
 pub mod audio;
 pub mod board;
 pub mod caption;
+pub mod capture;
 pub mod cc;
 pub mod cc_session;
 pub mod data;
@@ -33,6 +34,7 @@ pub mod header;
 pub mod hotkey;
 pub mod icons;
 pub mod inbox;
+pub mod ink;
 pub mod kb;
 pub mod layout;
 pub mod library;
@@ -127,6 +129,11 @@ fn init(cx: &mut App) {
         KeyBinding::new("cmd-v", Paste, Some("CreateTask")),
         #[cfg(not(target_os = "macos"))]
         KeyBinding::new("ctrl-v", Paste, Some("CreateTask")),
+        // A picture pasted on the focused whiteboard (task 2984).
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-v", Paste, Some("LiveBoard")),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-v", Paste, Some("LiveBoard")),
         KeyBinding::new("escape", Escape, Some(files::editor::GOTO_CONTEXT)),
     ]);
     cx.bind_keys(files::editor::key_bindings());
