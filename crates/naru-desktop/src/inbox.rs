@@ -8,10 +8,18 @@
 //! `archive`, `assign` and `delete` call, none of which has a side effect
 //! outside it. As on the board, a write reloads the list itself and another
 //! process's commit arrives as a `Changes`.
+//!
+//! Each row reads its item aloud (task 2994, [`crate::inbox_speech`]): play,
+//! pending while it synthesises, stop, and once sounding rewind and pause;
+//! the New view reads every unread item, oldest first. Hearing an item marks
+//! it read, as the web's player does.
 
 use crate::Main;
 use crate::board::describe;
+use crate::icons::Glyph;
+use crate::inbox_speech::{self, DeckFactory, SourceFactory, Tape};
 use crate::panels::tagged;
+use crate::prefs::voice_audio::Event;
 use crate::theme;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -21,6 +29,8 @@ use gpui::{
 use gpui_component::ActiveTheme;
 use gpui_component::text::TextView;
 use naru::core::{InboxItem, InboxKind};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub const ROUTE: &str = "inbox";
@@ -71,12 +81,18 @@ pub fn view_of(item: &InboxItem) -> View {
 }
 
 /// The items `view` shows, in the store's order (newest first), plus the
-/// open one wherever it now sits: the item the person is reading stays on the
-/// view it was opened from until they close it (the web Inbox's exemption).
-pub fn visible(items: &[InboxItem], view: View, open: Option<i64>) -> Vec<&InboxItem> {
+/// open one and the one being read aloud wherever they now sit: the item the
+/// person is reading or hearing stays on the view it was opened from until
+/// they are done with it (the web Inbox's `held` exemption).
+pub fn visible(
+    items: &[InboxItem],
+    view: View,
+    open: Option<i64>,
+    speaking: Option<i64>,
+) -> Vec<&InboxItem> {
     items
         .iter()
-        .filter(|i| view_of(i) == view || Some(i.id) == open)
+        .filter(|i| view_of(i) == view || Some(i.id) == open || Some(i.id) == speaking)
         .collect()
 }
 
@@ -139,6 +155,24 @@ fn empty(view: View) -> &'static str {
     }
 }
 
+/// The item being read aloud.
+struct Speaking {
+    id: i64,
+    /// Which press this is, so a stopped item's late events are dropped.
+    seq: u64,
+    stop: Arc<AtomicBool>,
+    tape: Arc<Mutex<Tape>>,
+    /// Its audio has started (the web's `speaking`): until then the button
+    /// shows pending and there is no transport.
+    sounding: bool,
+}
+
+/// Ends `s`: its deck goes quiet at once (paused) and its thread stops.
+fn silence(s: &Speaking) {
+    s.tape.lock().unwrap().set_paused(true);
+    s.stop.store(true, Ordering::SeqCst);
+}
+
 /// What `Main` holds for the inbox screen.
 pub struct Inbox {
     /// `None` until the first load answers.
@@ -153,6 +187,15 @@ pub struct Inbox {
     /// Bumped on every open, close and view change, so a dwell timer started
     /// for an earlier opening never marks anything.
     opening: u64,
+    speaking: Option<Speaking>,
+    /// The failure of the last press, with its item.
+    speak_error: Option<(i64, String)>,
+    /// The ids a "read all" run still has to speak (a snapshot at the
+    /// press); empty when no run is going.
+    queue: Vec<i64>,
+    speak_seq: u64,
+    deck: DeckFactory,
+    source: SourceFactory,
 }
 
 impl Inbox {
@@ -164,7 +207,44 @@ impl Inbox {
             assigning: false,
             error: None,
             opening: 0,
+            speaking: None,
+            speak_error: None,
+            queue: Vec::new(),
+            speak_seq: 0,
+            deck: Arc::new(inbox_speech::open_deck),
+            source: inbox_speech::serve_source(crate::serve::base_url()),
         }
+    }
+
+    /// Silences what is sounding and ends any run (the web's `stopSpeaking`).
+    pub(crate) fn stop_speaking(&mut self) {
+        if let Some(s) = self.speaking.take() {
+            silence(&s);
+        }
+        self.speak_error = None;
+        self.queue.clear();
+    }
+
+    /// The item being read aloud and whether it is sounding yet.
+    pub fn speaking(&self) -> Option<(i64, bool)> {
+        self.speaking.as_ref().map(|s| (s.id, s.sounding))
+    }
+
+    /// Whether the item being read is paused.
+    pub fn speech_paused(&self) -> bool {
+        self.speaking
+            .as_ref()
+            .is_some_and(|s| s.tape.lock().unwrap().paused())
+    }
+
+    /// What a "read all" run still has to speak.
+    pub fn speak_queue(&self) -> &[i64] {
+        &self.queue
+    }
+
+    /// The last press's failure, with its item.
+    pub fn speak_error(&self) -> Option<(i64, &str)> {
+        self.speak_error.as_ref().map(|(id, e)| (*id, e.as_str()))
     }
 
     /// Closes the open item (leaving the screen or the view).
@@ -218,7 +298,7 @@ impl Main {
         let items = self.data.call(|store| store.list_inbox_items(None));
         cx.spawn_in(window, async move |this, cx| {
             let items = items.await.map_err(|e| e.to_string());
-            this.update(cx, |this, cx| {
+            this.update_in(cx, |this, window, cx| {
                 // A failed read keeps the list already loaded (and logs it).
                 this.inbox.items = Some(match (items, this.inbox.items.take()) {
                     (Err(e), Some(Ok(good))) => {
@@ -233,6 +313,15 @@ impl Main {
                 {
                     this.inbox.close();
                 }
+                // The item being read is gone (assigned away or deleted): its
+                // audio must not outlive its row, and a run moves on.
+                if let (Some(id), Some(Ok(items))) = (
+                    this.inbox.speaking.as_ref().map(|s| s.id),
+                    &this.inbox.items,
+                ) && !items.iter().any(|i| i.id == id)
+                {
+                    this.inbox_item_ended(id, window, cx);
+                }
                 cx.notify();
             })
             .ok();
@@ -243,7 +332,163 @@ impl Main {
     fn inbox_view(&mut self, view: View, cx: &mut Context<Self>) {
         self.inbox.view = view;
         self.inbox.close();
+        // A run belongs to the New view; one item played alone stays.
+        if view != View::New && !self.inbox.queue.is_empty() {
+            self.inbox.stop_speaking();
+        }
         cx.notify();
+    }
+
+    /// Starts reading item `id`, whatever was sounding before.
+    fn start_speaking(&mut self, id: i64, window: &Window, cx: &mut Context<Self>) {
+        use futures::StreamExt as _;
+        if let Some(s) = self.inbox.speaking.take() {
+            silence(&s);
+        }
+        self.inbox.speak_error = None;
+        self.inbox.speak_seq += 1;
+        let seq = self.inbox.speak_seq;
+        let (stop, tape) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(Mutex::new(Tape::default())),
+        );
+        self.inbox.speaking = Some(Speaking {
+            id,
+            seq,
+            stop: stop.clone(),
+            tape: tape.clone(),
+            sounding: false,
+        });
+        let (tx, mut rx) = futures::channel::mpsc::unbounded();
+        inbox_speech::spawn(
+            self.inbox.deck.clone(),
+            (self.inbox.source)(id),
+            tape,
+            stop,
+            move |e| {
+                let _ = tx.unbounded_send(e);
+            },
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            while let Some(event) = rx.next().await {
+                let last = event != Event::Playing;
+                if this
+                    .update_in(cx, |this, window, cx| {
+                        this.speech_event(seq, id, event, window, cx)
+                    })
+                    .is_err()
+                    || last
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn speech_event(
+        &mut self,
+        seq: u64,
+        id: i64,
+        event: Event,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.inbox.speaking.as_ref().map(|s| s.seq) != Some(seq) {
+            return;
+        }
+        match event {
+            Event::Playing => {
+                if let Some(s) = &mut self.inbox.speaking {
+                    s.sounding = true;
+                }
+                // Hearing an item is the other way to read it.
+                let unread = self
+                    .inbox
+                    .loaded()
+                    .iter()
+                    .any(|i| i.id == id && i.read_at.is_none());
+                if unread {
+                    self.inbox_write(
+                        move |store| store.mark_inbox_item_read(id).map(drop),
+                        false,
+                        window,
+                        cx,
+                    );
+                }
+            }
+            Event::Ended => self.inbox_item_ended(id, window, cx),
+            Event::Failed(why) => {
+                // A run cannot carry on past a synthesiser that just refused.
+                self.inbox.stop_speaking();
+                self.inbox.speak_error = Some((id, why));
+            }
+        }
+        cx.notify();
+    }
+
+    /// The end of item `id`: the next one in the run, or silence.
+    fn inbox_item_ended(&mut self, id: i64, window: &Window, cx: &mut Context<Self>) {
+        if self.inbox.speaking.as_ref().map(|s| s.id) != Some(id) {
+            return;
+        }
+        match inbox_speech::next_in_queue(&self.inbox.queue, id) {
+            Some(next) => self.start_speaking(next, window, cx),
+            None => self.inbox.stop_speaking(),
+        }
+        cx.notify();
+    }
+
+    /// A row's button: stops its item if it is the one being read, starts
+    /// it otherwise; either way the press ends a run.
+    fn toggle_speak(&mut self, id: i64, window: &Window, cx: &mut Context<Self>) {
+        if self.inbox.speaking.as_ref().map(|s| s.id) == Some(id) {
+            self.inbox.stop_speaking();
+            cx.notify();
+            return;
+        }
+        self.inbox.queue.clear();
+        self.start_speaking(id, window, cx);
+    }
+
+    /// The New view's button: reads every unread item, oldest first, or
+    /// stops the run going.
+    fn toggle_read_all(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !self.inbox.queue.is_empty() {
+            self.inbox.stop_speaking();
+            cx.notify();
+            return;
+        }
+        let run = inbox_speech::read_all_queue(self.inbox.loaded());
+        let Some(&first) = run.first() else {
+            return;
+        };
+        self.inbox.queue = run;
+        self.start_speaking(first, window, cx);
+    }
+
+    fn toggle_speech_pause(&mut self, cx: &mut Context<Self>) {
+        if let Some(s) = &self.inbox.speaking {
+            let mut tape = s.tape.lock().unwrap();
+            let paused = tape.paused();
+            tape.set_paused(!paused);
+        }
+        cx.notify();
+    }
+
+    fn rewind_speech(&mut self, cx: &mut Context<Self>) {
+        if let Some(s) = &self.inbox.speaking {
+            s.tape.lock().unwrap().rewind();
+        }
+        cx.notify();
+    }
+
+    /// Plays inbox speech through `deck` and asks for it with `source`
+    /// instead of the output device and serve (the headless tests).
+    pub fn set_inbox_speech(&mut self, deck: DeckFactory, source: SourceFactory) {
+        self.inbox.deck = deck;
+        self.inbox.source = source;
     }
 
     /// Opens item `id` (or closes it, when it is the open one). An unread
@@ -434,7 +679,8 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
             .child(format!("Could not load the inbox: {e}"))
             .into_any_element(),
         Some(Ok(_)) => {
-            let shown = visible(items, inbox.view, inbox.open);
+            let speaking = inbox.speaking.as_ref().map(|s| s.id);
+            let shown = visible(items, inbox.view, inbox.open, speaking);
             if shown.is_empty() {
                 div()
                     .text_color(p.muted)
@@ -468,6 +714,7 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
             .gap(theme::tokens::SPACE_1)
             .child(div().flex().flex_wrap().gap_1().children(tabs))
             .child(div().text_color(p.muted).child(intro(inbox.view)))
+            .when_some(read_all(main, inbox, cx), |d, b| d.child(b))
             .when_some(inbox.error.clone(), |d, error| {
                 d.child(
                     tagged("inbox-error".to_string(), error.clone())
@@ -575,7 +822,23 @@ fn row(main: &WeakEntity<Main>, state: &Main, item: &InboxItem, cx: &App) -> Any
                 .child(meta)
                 .when_some(archived_line, |d, line| {
                     d.child(div().text_color(p.muted).child(line))
-                }),
+                })
+                .when_some(
+                    state
+                        .inbox
+                        .speak_error
+                        .as_ref()
+                        .filter(|(at, _)| *at == id)
+                        .map(|(_, e)| e.clone()),
+                    |d, error| {
+                        d.child(
+                            tagged("inbox-speak-error".to_string(), error.clone())
+                                .role(Role::Label)
+                                .text_color(p.red)
+                                .child(error),
+                        )
+                    },
+                ),
         );
     // `.card-list li` + `.inbox-item`: the tinted card, `--r-md`, no outline
     // until hover (`--border-bright` and a 10px cyan .1 glow); unread carries
@@ -600,9 +863,123 @@ fn row(main: &WeakEntity<Main>, state: &Main, item: &InboxItem, cx: &App) -> Any
         .bg(p.panel.blend(tint))
         .shadow(rest)
         .hover(move |s| s.border_color(border_bright).shadow(hovered))
-        .child(header)
+        // `.inbox-item-row`: the header, then the playback, which rides on
+        // the row open or not (hearing an item is how you triage it).
+        .child(
+            div()
+                .flex()
+                .items_start()
+                .gap(theme::tokens::SPACE_0_5)
+                .child(header.flex_1().min_w(px(0.)))
+                .child(playback(main, &state.inbox, id, cx)),
+        )
         .when(open, |d| d.child(opened(main, state, item, cx)))
         .into_any_element()
+}
+
+/// A row's `.inbox-playback`: play / pending / stop, then rewind and pause
+/// once the item is sounding (`InboxView.tsx`'s labels and titles).
+fn playback(main: &WeakEntity<Main>, inbox: &Inbox, id: i64, cx: &App) -> AnyElement {
+    let speaking = inbox.speaking.as_ref().filter(|s| s.id == id);
+    let (label, glyph) = match speaking {
+        None => ("read this item aloud", Glyph::WfPlay),
+        Some(s) if s.sounding => ("stop reading this item", Glyph::TransportStop),
+        Some(_) => ("stop reading this item", Glyph::TransportPending),
+    };
+    let toggle = main.clone();
+    let mut row = div().flex_none().flex().items_center().gap(px(4.)).child(
+        icon_button(&format!("inbox-speak-{id}"), label, label, glyph, cx).on_click(
+            move |_, window, cx| {
+                toggle
+                    .update(cx, |m, cx| m.toggle_speak(id, window, cx))
+                    .ok();
+            },
+        ),
+    );
+    if speaking.is_some_and(|s| s.sounding) {
+        let (rewind, pause) = (main.clone(), main.clone());
+        let back = format!("go back {} seconds", inbox_speech::REWIND_STEP_SECS);
+        let paused = inbox.speech_paused();
+        let hold = if paused {
+            "resume reading"
+        } else {
+            "pause reading"
+        };
+        row = row
+            .child(
+                icon_button("inbox-rewind", &back, &back, Glyph::TransportRewind, cx).on_click(
+                    move |_, _, cx| {
+                        rewind.update(cx, |m, cx| m.rewind_speech(cx)).ok();
+                    },
+                ),
+            )
+            .child(
+                icon_button(
+                    "inbox-pause",
+                    hold,
+                    hold,
+                    if paused {
+                        Glyph::WfPlay
+                    } else {
+                        Glyph::TransportPause
+                    },
+                    cx,
+                )
+                .on_click(move |_, _, cx| {
+                    pause.update(cx, |m, cx| m.toggle_speech_pause(cx)).ok();
+                }),
+            );
+    }
+    row.into_any_element()
+}
+
+/// The New view's `.inbox-readall` button, while there is a run going or
+/// something unread to read.
+fn read_all(main: &WeakEntity<Main>, inbox: &Inbox, cx: &App) -> Option<AnyElement> {
+    let running = !inbox.queue.is_empty();
+    if inbox.view != View::New
+        || !(running || !inbox_speech::read_all_queue(inbox.loaded()).is_empty())
+    {
+        return None;
+    }
+    let (label, word, glyph) = if running {
+        (
+            "stop reading the inbox",
+            "stop reading",
+            Glyph::TransportStop,
+        )
+    } else {
+        (
+            "read every new item aloud, oldest first",
+            "read all aloud",
+            Glyph::WfPlay,
+        )
+    };
+    let main = main.clone();
+    Some(
+        div()
+            .flex()
+            .child(
+                theme::button(
+                    crate::panels::tip(
+                        tagged("inbox-readall".to_string(), label.to_string()),
+                        label.to_string(),
+                    ),
+                    false,
+                    true,
+                    cx,
+                )
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .on_click(move |_, window, cx| {
+                    main.update(cx, |m, cx| m.toggle_read_all(window, cx)).ok();
+                })
+                .child(glyph.icon(14.))
+                .child(word),
+            )
+            .into_any_element(),
+    )
 }
 
 /// The open item's body and its actions.
@@ -707,17 +1084,19 @@ mod tests {
             item(2, false, true),
             item(1, true, true),
         ];
-        assert_eq!(ids(visible(&items, View::New, None)), [4]);
-        assert_eq!(ids(visible(&items, View::Read, None)), [3]);
-        assert_eq!(ids(visible(&items, View::Archived, None)), [2, 1]);
+        assert_eq!(ids(visible(&items, View::New, None, None)), [4]);
+        assert_eq!(ids(visible(&items, View::Read, None, None)), [3]);
+        assert_eq!(ids(visible(&items, View::Archived, None, None)), [2, 1]);
     }
 
     #[test]
     fn the_open_item_stays_on_the_view_it_was_opened_from() {
         // Item 2 was opened from New and has since been read.
         let items = vec![item(3, false, false), item(2, true, false)];
-        assert_eq!(ids(visible(&items, View::New, Some(2))), [3, 2]);
-        assert_eq!(ids(visible(&items, View::New, None)), [3]);
+        assert_eq!(ids(visible(&items, View::New, Some(2), None)), [3, 2]);
+        assert_eq!(ids(visible(&items, View::New, None, None)), [3]);
+        // …and so does the one being heard (it is read once it sounds).
+        assert_eq!(ids(visible(&items, View::New, None, Some(2))), [3, 2]);
     }
 
     #[test]

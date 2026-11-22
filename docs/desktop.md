@@ -15,6 +15,7 @@ scripts/desktop-live.sh           # loki check of the running app (see Shell bel
 scripts/desktop-board-live.sh     # loki check of the board and task panel (see Board below)
 scripts/desktop-task-panel-live.sh # loki check of the task panel's sections, column collapse and header description (see Board below)
 scripts/desktop-inbox-live.sh     # loki check of the inbox and the kb (see Inbox and Knowledge base below)
+scripts/desktop-inbox-speech-live.sh  # loki check of the inbox read-aloud (needs scripts/dev-audio.sh)
 scripts/desktop-live-hub-live.sh  # loki check of the live hub and the mic shortcut (see Live hub below)
 scripts/desktop-live-audio-live.sh  # loki check of native live audio, BlackHole 2ch only (see Live audio below)
 scripts/desktop-live-board-live.sh  # loki check of the live whiteboard (see Whiteboard below)
@@ -876,8 +877,24 @@ closes it.
   outside the store. A success closes the item; a failure shows `<code>:
   <message>` in `inbox-error`. Either way the list reloads; another
   process's commit reloads it within the 500 ms poll.
-- Not ported: read aloud (`/api/inbox/{id}/speak`, audio over serve) and the
-  unread badge on the nav row.
+- **Read aloud** (task 2994, `inbox_speech.rs`), the web's transport: each
+  row's button plays (`inbox-speak-<id>`, "read this item aloud"), shows
+  pending while serve synthesises and stops ("stop reading this item");
+  once it sounds, `inbox-rewind` ("go back 10 seconds") and `inbox-pause`
+  ("pause reading" / "resume reading") appear. New's `inbox-readall` reads
+  every unread item oldest first ("read every new item aloud, oldest
+  first" / "stop reading the inbox"). The audio is serve's
+  `GET /api/inbox/{id}/speak` (the configured voice), decoded with
+  `voice_audio::WavDecoder` into a tape the output stream plays from (pause
+  holds the head, rewind moves it back over kept samples), on
+  `voice_audio::output_device` (a debug build: `BlackHole 2ch` only). Hearing
+  an item marks it read; the item being heard stays on its view until it
+  stops; a vanished item ends (the run moves on); leaving the screen stops
+  it, and leaving New stops a run. A refusal is serve's message in
+  `inbox-speak-error`. The speech speed is not applied (no stretcher, as
+  `voice_audio.rs`). Live: `scripts/desktop-inbox-speech-live.sh` (needs the
+  dev audio daemon, `scripts/dev-audio.sh`).
+- Not ported: the unread badge on the nav row.
 
 | Id | Element |
 | --- | --- |
@@ -888,6 +905,9 @@ closes it.
 | `inbox-archive`, `inbox-assign`, `inbox-delete` | The open item's actions (archive's label is "Put back" when archived) |
 | `inbox-assign-<project id>` | A project in the assign picker |
 | `inbox-error` | The last write's error |
+| `inbox-speak-<id>`, `inbox-rewind`, `inbox-pause` | A row's read-aloud button and, while it sounds, its transport |
+| `inbox-readall` | New's read-all button |
+| `inbox-speak-error` | Why a press did not sound, on its row |
 
 ## Knowledge base (phase 5, task 2895)
 

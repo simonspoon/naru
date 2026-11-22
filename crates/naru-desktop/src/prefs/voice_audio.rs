@@ -247,9 +247,9 @@ where
     .map_err(|e| e.to_string())
 }
 
-/// Opens the output device under the device rule: `BlackHole 2ch` and nothing
-/// else in a debug build, the system default in a release build.
-pub fn open_output() -> Result<Box<dyn Out>, String> {
+/// The output device under the device rule: `BlackHole 2ch` and nothing else
+/// in a debug build, the system default in a release build.
+pub fn output_device() -> Result<cpal::Device, String> {
     let host = cpal::default_host();
     let names: Vec<String> = host
         .output_devices()
@@ -268,6 +268,12 @@ pub fn open_output() -> Result<Box<dyn Out>, String> {
             .find(|d| d.name().ok().as_deref() == Some(name.as_str()))
             .ok_or_else(|| format!("device \"{name}\" went away"))?,
     };
+    Ok(dev)
+}
+
+/// Opens [`output_device`] as an [`Out`].
+pub fn open_output() -> Result<Box<dyn Out>, String> {
+    let dev = output_device()?;
     let cfg = dev.default_output_config().map_err(|e| e.to_string())?;
     let queue = Arc::new(Mutex::new(VecDeque::new()));
     let stream = match cfg.sample_format() {

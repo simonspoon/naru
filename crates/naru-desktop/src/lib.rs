@@ -34,6 +34,7 @@ pub mod header;
 pub mod hotkey;
 pub mod icons;
 pub mod inbox;
+pub mod inbox_speech;
 pub mod ink;
 pub mod kb;
 pub mod layout;
@@ -718,6 +719,8 @@ impl Main {
         }
         if route != inbox::ROUTE {
             self.inbox.close();
+            // Leaving the page silences it (the web unmounting its player).
+            self.inbox.stop_speaking();
         }
         // A session stays open over its own dashboard, global or a project's.
         if moved || cc::scope_of(&route).is_none() {

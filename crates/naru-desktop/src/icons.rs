@@ -96,6 +96,10 @@ icons!(
     "naru/wf-variable.svg",
     "naru/wf-output.svg",
     "naru/wf-play.svg",
+    "naru/transport-stop.svg",
+    "naru/transport-pause.svg",
+    "naru/transport-rewind.svg",
+    "naru/transport-pending.svg",
 );
 
 /// The web app's drawn icons (task 2988): each the same SVG as the web's
@@ -166,6 +170,12 @@ pub enum Glyph {
     WfVariable,
     WfOutput,
     WfPlay,
+    // The inbox read-aloud transport (task 2994, `InboxView.tsx`'s
+    // `TransportIcon`s); its play is the same polygon as [`Glyph::WfPlay`].
+    TransportStop,
+    TransportPause,
+    TransportRewind,
+    TransportPending,
 }
 
 impl Glyph {
@@ -228,6 +238,10 @@ impl Glyph {
         Glyph::WfVariable,
         Glyph::WfOutput,
         Glyph::WfPlay,
+        Glyph::TransportStop,
+        Glyph::TransportPause,
+        Glyph::TransportRewind,
+        Glyph::TransportPending,
     ];
 
     /// Its path in [`ICONS`].
@@ -290,6 +304,10 @@ impl Glyph {
             Glyph::WfVariable => "icons/naru/wf-variable.svg",
             Glyph::WfOutput => "icons/naru/wf-output.svg",
             Glyph::WfPlay => "icons/naru/wf-play.svg",
+            Glyph::TransportStop => "icons/naru/transport-stop.svg",
+            Glyph::TransportPause => "icons/naru/transport-pause.svg",
+            Glyph::TransportRewind => "icons/naru/transport-rewind.svg",
+            Glyph::TransportPending => "icons/naru/transport-pending.svg",
         }
     }
 

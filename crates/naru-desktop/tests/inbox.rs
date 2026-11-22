@@ -295,3 +295,219 @@ fn reopening_restarts_the_dwell(cx: &mut TestAppContext) {
         store.get_inbox_item(1).unwrap().read_at.is_some()
     });
 }
+
+// --- read aloud (task 2994) ---------------------------------------------------
+
+use naru_desktop::inbox_speech::{Deck, DeckFactory, SourceFactory, Tape};
+use naru_desktop::prefs::voice_audio::{self, Next};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// A mono 16 kHz WAV of `samples` samples.
+fn wav(samples: u32) -> Vec<u8> {
+    let data = samples * 2;
+    let mut h = Vec::new();
+    h.extend_from_slice(b"RIFF");
+    h.extend_from_slice(&(36 + data).to_le_bytes());
+    h.extend_from_slice(b"WAVEfmt ");
+    h.extend_from_slice(&16u32.to_le_bytes());
+    h.extend_from_slice(&1u16.to_le_bytes());
+    h.extend_from_slice(&1u16.to_le_bytes());
+    h.extend_from_slice(&16_000u32.to_le_bytes());
+    h.extend_from_slice(&32_000u32.to_le_bytes());
+    h.extend_from_slice(&2u16.to_le_bytes());
+    h.extend_from_slice(&16u16.to_le_bytes());
+    h.extend_from_slice(b"data");
+    h.extend_from_slice(&data.to_le_bytes());
+    h.extend(std::iter::repeat_n(0x10u8, data as usize));
+    h
+}
+
+/// The speech the tests inject: a source that holds its audio until `send`
+/// (so "pending" can be seen), a deck that plays only while `run`, and the
+/// ids asked for.
+#[derive(Clone)]
+struct Speech {
+    send: Arc<AtomicBool>,
+    run: Arc<AtomicBool>,
+    asked: Arc<Mutex<Vec<i64>>>,
+    refuse: Option<String>,
+}
+
+impl Speech {
+    fn new() -> Speech {
+        Speech {
+            send: Arc::new(AtomicBool::new(false)),
+            run: Arc::new(AtomicBool::new(false)),
+            asked: Arc::default(),
+            refuse: None,
+        }
+    }
+
+    fn deck(&self) -> DeckFactory {
+        let run = self.run.clone();
+        Arc::new(move |tape: Arc<Mutex<Tape>>| {
+            let (weak, run) = (Arc::downgrade(&tape), run.clone());
+            drop(tape);
+            std::thread::spawn(move || {
+                while let Some(t) = weak.upgrade() {
+                    if run.load(Ordering::SeqCst) {
+                        let mut out = [0.0; 512];
+                        t.lock().unwrap().fill(&mut out);
+                    }
+                    drop(t);
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            });
+            struct D;
+            impl Deck for D {
+                fn rate(&self) -> u32 {
+                    16_000
+                }
+            }
+            Ok(Box::new(D) as Box<dyn Deck>)
+        })
+    }
+
+    fn source(&self) -> SourceFactory {
+        let this = self.clone();
+        Arc::new(move |id| {
+            this.asked.lock().unwrap().push(id);
+            let (send, refuse) = (this.send.clone(), this.refuse.clone());
+            Box::new(move || {
+                if let Some(why) = refuse {
+                    return Err(why);
+                }
+                let mut body = Some(wav(16_000));
+                Ok(Box::new(move || {
+                    if !send.load(Ordering::SeqCst) {
+                        return Next::Pending;
+                    }
+                    match body.take() {
+                        Some(b) => Next::Chunk(b),
+                        None => Next::End,
+                    }
+                }) as voice_audio::Source)
+            })
+        })
+    }
+
+    fn install(&self, shell: &Shell, cx: &mut TestAppContext) {
+        let (deck, source) = (self.deck(), self.source());
+        shell
+            .main
+            .update(cx, |m, _| m.set_inbox_speech(deck, source));
+    }
+}
+
+impl Shell {
+    fn speaking(&self, cx: &mut TestAppContext) -> Option<(i64, bool)> {
+        self.main.read_with(cx, |m, _| m.inbox().speaking())
+    }
+}
+
+#[gpui::test]
+fn an_item_reads_aloud_with_pending_transport_pause_and_stop(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("naru.db");
+    let store = seed(&db, &["hear me"]);
+    let shell = open(cx, &db, tmp.path());
+    let speech = Speech::new();
+    speech.install(&shell, cx);
+    shell.ready(cx, 1);
+
+    shell.click(cx, "inbox-speak-1");
+    shell.wait(cx, "pending", |s, cx| s.speaking(cx) == Some((1, false)));
+    // The row's button is not the row: the item did not open.
+    assert_eq!(shell.open_item(cx), None);
+    assert!(shell.find(cx, "inbox-rewind").is_none(), "no transport yet");
+    assert!(store.get_inbox_item(1).unwrap().read_at.is_none());
+
+    speech.send.store(true, Ordering::SeqCst);
+    shell.wait(cx, "sounding", |s, cx| {
+        s.speaking(cx) == Some((1, true)) && s.find(cx, "inbox-pause").is_some()
+    });
+    assert!(shell.find(cx, "inbox-rewind").is_some());
+    // Hearing it is reading it, and it stays on New while it is heard.
+    shell.wait(cx, "the read mark", |_, _| {
+        store.get_inbox_item(1).unwrap().read_at.is_some()
+    });
+    shell.wait(cx, "the reload", |s, cx| {
+        s.main
+            .read_with(cx, |m, _| m.inbox().item_count() == Some(1))
+    });
+    assert!(shell.find(cx, "inbox-item-1").is_some());
+
+    shell.click(cx, "inbox-pause");
+    shell.wait(cx, "paused", |s, cx| {
+        s.main.read_with(cx, |m, _| m.inbox().speech_paused())
+    });
+    shell.click(cx, "inbox-rewind");
+    shell.click(cx, "inbox-pause");
+    shell.wait(cx, "resumed", |s, cx| {
+        !s.main.read_with(cx, |m, _| m.inbox().speech_paused())
+    });
+
+    shell.click(cx, "inbox-speak-1");
+    shell.wait(cx, "stopped", |s, cx| {
+        s.speaking(cx).is_none() && s.find(cx, "inbox-pause").is_none()
+    });
+    // Read now and no longer held: it leaves New.
+    shell.wait(cx, "it to leave New", |s, cx| {
+        s.find(cx, "inbox-item-1").is_none()
+    });
+}
+
+#[gpui::test]
+fn read_all_speaks_the_new_items_oldest_first_then_stops(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("naru.db");
+    let mut store = seed(&db, &["one", "two", "three"]);
+    store.mark_inbox_item_read(2).unwrap();
+    let shell = open(cx, &db, tmp.path());
+    let speech = Speech::new();
+    speech.send.store(true, Ordering::SeqCst);
+    speech.run.store(true, Ordering::SeqCst);
+    speech.install(&shell, cx);
+    shell.ready(cx, 3);
+
+    shell.click(cx, "inbox-readall");
+    shell.wait(cx, "the run to finish", |s, cx| {
+        s.speaking(cx).is_none() && speech.asked.lock().unwrap().len() == 2
+    });
+    assert_eq!(
+        *speech.asked.lock().unwrap(),
+        [1, 3],
+        "unread, oldest first"
+    );
+    assert!(store.get_inbox_item(3).unwrap().read_at.is_some());
+    // Nothing unread is left, so the button goes.
+    shell.wait(cx, "the button to go", |s, cx| {
+        s.find(cx, "inbox-readall").is_none()
+    });
+}
+
+#[gpui::test]
+fn a_refused_read_says_why_on_its_row(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("naru.db");
+    let _store = seed(&db, &["say it"]);
+    let shell = open(cx, &db, tmp.path());
+    let mut speech = Speech::new();
+    speech.refuse = Some("speech synthesis is not installed".into());
+    speech.install(&shell, cx);
+    shell.ready(cx, 1);
+
+    shell.click(cx, "inbox-speak-1");
+    shell.wait(cx, "the error", |s, cx| {
+        s.find(cx, "inbox-speak-error").is_some()
+    });
+    assert_eq!(shell.speaking(cx), None);
+    assert_eq!(
+        shell.main.read_with(cx, |m, _| m
+            .inbox()
+            .speak_error()
+            .map(|(id, e)| (id, e.to_string()))),
+        Some((1, "speech synthesis is not installed".to_string()))
+    );
+}
