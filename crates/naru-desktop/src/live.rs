@@ -579,6 +579,10 @@ pub struct Live {
     speech_muted: bool,
     /// A Start or End press is on its way to serve.
     pending: Option<Pending>,
+    /// The press that started this session also joins it, as the web's does
+    /// (`startLive` then `claimVoice`): joining waits for the session and the
+    /// control socket's mode, then happens once.
+    join_on_ready: bool,
     /// Turn pictures by turn id: absent = not asked for yet, `None` = loading
     /// or gone (the bubble then shows no picture, as the web's broken `<img>`
     /// would show nothing useful either).
@@ -662,6 +666,7 @@ impl Live {
             paused_mic: false,
             speech_muted: false,
             pending: None,
+            join_on_ready: false,
             images: Default::default(),
             input,
             scroll: ScrollHandle::new(),
@@ -1039,6 +1044,7 @@ impl Main {
                 if live && self.live.joined {
                     self.claim_speaker(cx);
                 }
+                self.join_if_started(cx);
             }
             MicEvent::Error(why) => self.live.mic_error = Some(why),
         }
@@ -1426,6 +1432,17 @@ impl Main {
         cx.notify();
     }
 
+    /// Joins the session this client just started, once its mode is known.
+    fn join_if_started(&mut self, cx: &mut Context<Self>) {
+        if self.live.join_on_ready
+            && self.live.session_id().is_some()
+            && matches!(self.live.mic, Mic::Mode(_))
+        {
+            self.live.join_on_ready = false;
+            self.join_live(cx);
+        }
+    }
+
     /// Stops the audio and gives the voice back (`POST /api/live/leave`).
     pub fn leave_live(&mut self, cx: &mut Context<Self>) {
         if self.live.audio.is_none() {
@@ -1471,6 +1488,7 @@ impl Main {
     /// fresh and speaks what is due.
     fn sync_audio(&mut self, cx: &mut Context<Self>) {
         let current = self.live.session_id();
+        self.join_if_started(cx);
         // A conversation that ends takes a muted voice with it (LiveHub's
         // `wasLive && !live`); a detach keeps it.
         if current.is_none() {
@@ -1649,7 +1667,10 @@ impl Main {
                         input.update(cx, |s, cx| s.set_value("", window, cx));
                     }
                     Ok(_) => {}
-                    Err(e) => this.live.action_error = Some(e),
+                    Err(e) => {
+                        this.live.join_on_ready = false;
+                        this.live.action_error = Some(e);
+                    }
                 }
                 this.live_poll_now();
                 cx.notify();
@@ -1660,6 +1681,7 @@ impl Main {
     }
 
     pub(crate) fn start_live(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.live.join_on_ready = true;
         self.live_call(
             |s| s.post("/api/live", &json!({})),
             false,
@@ -1670,6 +1692,7 @@ impl Main {
     }
 
     pub(crate) fn end_live(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.live.join_on_ready = false;
         self.live_call(
             |s| s.delete("/api/live"),
             false,

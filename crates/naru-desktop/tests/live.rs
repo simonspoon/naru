@@ -575,7 +575,7 @@ fn the_session_and_its_turns_show_oldest_first_and_a_typed_line_goes_to_serve(
 fn start_and_end_go_to_serve(cx: &mut TestAppContext) {
     let tmp = tempfile::tempdir().unwrap();
     let stub = Stub::start();
-    let shell = open(cx, &stub, tmp.path());
+    let shell = open_audio(cx, &stub, tmp.path(), mem_io());
     shell.wait(cx, "no conversation", |s, cx| {
         s.find(cx, "live-start").is_some()
     });
@@ -588,6 +588,9 @@ fn start_and_end_go_to_serve(cx: &mut TestAppContext) {
     });
     assert!(shell.find(cx, "live-start").is_none());
     assert_eq!(stub.requests("POST", "/api/live"), ["{}"]);
+    shell.wait(cx, "joined", |s, cx| {
+        s.main.read_with(cx, |m, _| m.live().joined())
+    });
 
     shell.click(cx, "live-end");
     shell.wait(cx, "the end", |s, cx| {
@@ -1093,6 +1096,22 @@ fn a_speak_with_no_audio_finishes_and_is_marked_played(cx: &mut TestAppContext) 
     say(cx, &shell, &stub, 2);
     shell.wait(cx, "turn 2 marked played", |_, _| played(&stub, 2));
     idle(&shell, cx);
+}
+
+#[gpui::test]
+fn the_press_that_starts_a_session_also_joins_it(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = Stub::start();
+    let shell = open_audio(cx, &stub, tmp.path(), mem_io());
+    shell.wait(cx, "no conversation", |s, cx| {
+        s.find(cx, "live-start").is_some()
+    });
+    shell.click(cx, "live-start");
+    shell.wait(cx, "joined by the one press", |s, cx| {
+        s.session(cx) == Some(5) && s.main.read_with(cx, |m, _| m.live().joined())
+    });
+    assert_eq!(stub.requests("POST", "/api/live"), ["{}"]);
+    assert!(!audio_frames(&stub, "start").is_empty());
 }
 
 #[gpui::test]
@@ -1860,12 +1879,10 @@ fn frame_modes(stub: &Stub) -> Vec<String> {
 }
 
 #[gpui::test]
-fn the_header_attaches_and_shows_nothing_more_until_a_conversation_is_live(
-    cx: &mut TestAppContext,
-) {
+fn the_header_attaches_and_one_press_starts_and_joins_a_conversation(cx: &mut TestAppContext) {
     let tmp = tempfile::tempdir().unwrap();
     let stub = Stub::start();
-    let shell = open(cx, &stub, tmp.path());
+    let shell = open_audio(cx, &stub, tmp.path(), mem_io());
     shell.wait(cx, "the primary", |s, cx| {
         s.find(cx, "header-live-primary").is_some()
     });
@@ -1885,17 +1902,19 @@ fn the_header_attaches_and_shows_nothing_more_until_a_conversation_is_live(
         s.session(cx) == Some(5) && s.find(cx, "header-live-mark").is_some()
     });
     assert_eq!(stub.requests("POST", "/api/live"), ["{}"]);
-    // Live, not joined: the press now listens; the mic is there, Pause and
-    // the speaker and End are not.
-    shell.wait(cx, "the mic", |s, cx| s.find(cx, "header-mic").is_some());
-    assert!(shell.find(cx, "header-live-primary").is_some());
+    // The one press joined too (the web's start then claimVoice): the
+    // primary is Detach, and Pause, the speaker and End are there.
+    shell.wait(cx, "joined", |s, cx| {
+        s.main.read_with(cx, |m, _| m.live().joined())
+    });
     for id in [
+        "header-live-primary",
+        "header-mic",
         "header-pause",
         "header-speech",
         "header-end",
-        "header-ambient",
     ] {
-        assert!(shell.find(cx, id).is_none(), "{id}");
+        assert!(shell.find(cx, id).is_some(), "{id}");
     }
 }
 
