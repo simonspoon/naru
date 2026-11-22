@@ -121,8 +121,45 @@ impl BasePanel for NavPanel {
 }
 
 impl Panel for NavPanel {
+    /// The tab, and the web's `.nav-dock-close` / `.dock-tab-close` ×
+    /// ("Close Navigate"): it hides the nav as the header's `nav-toggle`
+    /// does, so only while the nav's dock is the left one (task 2993).
     fn title(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        dock_tab("Navigate", true, cx)
+        let in_left = self.main.upgrade().is_some_and(|main| {
+            main.read(cx)
+                .dock
+                .read(cx)
+                .has_dock(gpui_component::dock::DockPlacement::Left)
+        });
+        let p = theme::palette(cx);
+        let (muted, text_h, raised) = (p.muted, p.text_h, p.surface_raised);
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.4))
+            .child(dock_tab("Navigate", true, cx))
+            .when(in_left, |d| {
+                d.child(tip(
+                    tagged("nav-close".to_string(), "Close Navigate")
+                        // `.nav-dock-close`: 0 .3rem, a 1px clear border,
+                        // `--text-h` on `--surface-raised` under the pointer.
+                        .px(px(4.8))
+                        .border_1()
+                        .border_color(Hsla::transparent_black())
+                        .text_size(px(12.8))
+                        .line_height(gpui::relative(1.2))
+                        .text_color(muted)
+                        .hover(move |s| s.text_color(text_h).bg(raised))
+                        // Not the tab's own press (select, drag).
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.main.update(cx, |m, cx| m.toggle_nav(window, cx)).ok();
+                        }))
+                        .child("×"),
+                    "Close Navigate",
+                ))
+            })
     }
     fn title_style(&self, cx: &App) -> Option<TitleStyle> {
         dock_tab_style(cx)

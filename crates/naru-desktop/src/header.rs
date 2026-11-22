@@ -23,7 +23,7 @@ use gpui::{
     MouseButton, ParentElement, Role, Stateful, StatefulInteractiveElement, Styled, Task, Window,
     deferred, div, px,
 };
-use naru::core::{CcUsage, InboxItem, Project, ProjectCounts};
+use naru::core::{CcUsage, InboxItem, Project, ProjectCounts, ProjectGitStatus};
 use std::time::{Duration, Instant};
 
 /// How many recents the switcher shows (the list itself is the Projects
@@ -33,6 +33,9 @@ const SHOWN_RECENT: usize = 5;
 
 /// The plan-limit chips poll on the server's 60s cache TTL.
 const USAGE_POLL: Duration = Duration::from_secs(60);
+
+/// The switcher's branch and dirty marks poll as the web's `status-app-git`.
+const GIT_POLL: Duration = Duration::from_secs(10);
 
 /// The voice guard switch is read again this often while a session is live.
 const GUARD_POLL: Duration = Duration::from_secs(15);
@@ -91,12 +94,23 @@ pub fn context_label(tokens: Option<i64>) -> Option<String> {
 }
 
 /// A project's queued (`todo`) and running (`in_progress`) counts, the two
-/// chips `buildStatuses` makes from tasks. The branch and the dirty dot need
-/// a git read per project, which the desktop does not make for the header.
+/// chips `buildStatuses` makes from tasks.
 pub fn queued_running(counts: Option<&[ProjectCounts]>, id: i64) -> (i64, i64) {
     counts
         .and_then(|all| all.iter().find(|c| c.project_id == id))
         .map_or((0, 0), |c| (c.todo, c.in_progress))
+}
+
+/// A project's branch (only when it is not `main`/`master`) and whether its
+/// tree is dirty or ahead of its upstream: `buildStatuses`' git half, read
+/// from serve's `GET /api/git-status` as the web reads it.
+pub fn git_marks(git: Option<&[ProjectGitStatus]>, id: i64) -> (Option<String>, bool) {
+    git.and_then(|all| all.iter().find(|g| g.project_id == id))
+        .map_or((None, false), |g| {
+            let branch = (!["main", "master"].contains(&g.git.branch.as_str()))
+                .then(|| g.git.branch.clone());
+            (branch, g.git.dirty > 0 || g.git.ahead > 0)
+        })
 }
 
 /// The chips the header shows: label, title, percent, for each window the
@@ -203,6 +217,8 @@ pub struct State {
     unread: usize,
     /// Every project's counts (the chips' queued and running).
     counts: Option<Vec<ProjectCounts>>,
+    /// Every project's git status (the chips' branch and dirty dot).
+    git: Option<Vec<ProjectGitStatus>>,
     /// `GET /api/cc/usage`'s read; `None` while loading or when it failed.
     usage: Option<CcUsage>,
     /// Naru's own version (`GET /api/version`), under the wordmark.
@@ -213,6 +229,7 @@ pub struct State {
     voice_guard: bool,
     guard_asked: Option<Instant>,
     _poll: Option<Task<()>>,
+    _git_poll: Option<Task<()>>,
 }
 
 impl Main {
@@ -227,6 +244,12 @@ impl Main {
     /// Replaces the plan-limit read (the tests': no real network).
     pub fn set_header_usage(&mut self, usage: Option<CcUsage>, cx: &mut Context<Self>) {
         self.header.usage = usage;
+        cx.notify();
+    }
+
+    /// Replaces the git read (the tests': no serve).
+    pub fn set_header_git(&mut self, git: Option<Vec<ProjectGitStatus>>, cx: &mut Context<Self>) {
+        self.header.git = git;
         cx.notify();
     }
 
@@ -249,13 +272,15 @@ impl Main {
         .detach();
     }
 
-    /// Naru's version, and the plan-limit read polled every minute;
+    /// Naru's version, the plan-limit read polled every minute and the git
+    /// read every 10 seconds;
     /// `main.rs` calls it once (the headless tests do not: there is no
     /// serve). The read is serve's cached `GET /api/cc/usage` like the web's,
     /// never `usage::fetch()` here: a second caller on the same token is
     /// answered 429.
     pub fn attach_header(&mut self, serve: Serve, cx: &mut Context<Self>) {
         self.load_version(serve.clone(), cx);
+        let git_serve = serve.clone();
         self.header._poll = Some(cx.spawn(async move |this, cx| {
             loop {
                 let serve = serve.clone();
@@ -273,6 +298,31 @@ impl Main {
                     break;
                 }
                 cx.background_executor().timer(USAGE_POLL).await;
+            }
+        }));
+        self.header._git_poll = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let serve = git_serve.clone();
+                let git = cx
+                    .background_executor()
+                    .spawn(async move {
+                        serde_json::from_value::<Vec<ProjectGitStatus>>(
+                            serve.get("/api/git-status").ok()?,
+                        )
+                        .ok()
+                    })
+                    .await;
+                // A failed read keeps the last one, as the web's `useFetch`.
+                let shown = this.update(cx, |m, cx| {
+                    if git.is_some() && m.header.git != git {
+                        m.header.git = git;
+                        cx.notify();
+                    }
+                });
+                if shown.is_err() {
+                    break;
+                }
+                cx.background_executor().timer(GIT_POLL).await;
             }
         }));
     }
@@ -374,11 +424,14 @@ impl Main {
             })
     }
 
-    /// The queued and running chips of project `id` (`ProjectChips`).
-    fn status_chips(&self, id: i64, cx: &Context<Self>) -> Option<Div> {
+    /// The status chips of project `id` (`ProjectChips`): the dirty dot,
+    /// the branch, queued and running. `owner` is the AX id of the row they
+    /// sit in, so the chip's and a menu row's marks have their own ids.
+    fn status_chips(&self, id: i64, owner: &str, cx: &Context<Self>) -> Option<Div> {
         let p = theme::palette(cx);
         let (queued, running) = queued_running(self.header.counts.as_deref(), id);
-        if queued == 0 && running == 0 {
+        let (branch, dirty) = git_marks(self.header.git.as_deref(), id);
+        if queued == 0 && running == 0 && branch.is_none() && !dirty {
             return None;
         }
         let pill = |n: i64| {
@@ -399,6 +452,39 @@ impl Main {
                 .items_center()
                 .gap(px(6.4))
                 .flex_none()
+                // `.pstat-dot`: a 0.6rem `--amber` disc.
+                .when(dirty, |d| {
+                    d.child(tip(
+                        tagged(format!("{owner}-dirty"), "uncommitted or unpushed changes")
+                            .role(Role::Label)
+                            .flex_none()
+                            .size(px(9.6))
+                            .rounded_full()
+                            .bg(p.amber),
+                        "uncommitted or unpushed changes",
+                    ))
+                })
+                // `.pstat-br`: the mono branch name in an `--amber` outline.
+                .when_some(branch, |d, branch| {
+                    let title = format!("branch {branch}");
+                    d.child(tip(
+                        tagged(format!("{owner}-branch"), title.clone())
+                            .role(Role::Label)
+                            .max_w(px(144.))
+                            .truncate()
+                            .px(px(5.6))
+                            .border(px(1.5))
+                            .border_color(p.amber)
+                            .rounded(px(6.))
+                            .text_color(p.amber)
+                            .font_family(tokens::FONT_MONO)
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::NORMAL)
+                            .line_height(px(19.2))
+                            .child(branch),
+                        title,
+                    ))
+                })
                 .when(queued > 0, |d| {
                     d.child(
                         pill(queued)
@@ -451,7 +537,7 @@ impl Main {
             }))
             .child(div().min_w(px(0.)).truncate().child(name))
             .when_some(
-                current.and_then(|c| self.status_chips(c.id, cx)),
+                current.and_then(|c| self.status_chips(c.id, "project-switcher", cx)),
                 |d, chips| d.child(chips),
             )
             .child(
@@ -506,7 +592,10 @@ impl Main {
                 this.open(route::project_route(id), window, cx);
             }))
             .child(div().min_w(px(0.)).truncate().child(project.name.clone()))
-            .when_some(self.status_chips(id, cx), |d, chips| d.child(chips))
+            .when_some(
+                self.status_chips(id, &format!("project-switcher-row-{id}"), cx),
+                |d, chips| d.child(chips),
+            )
         });
         let search = row(
             "project-switcher-search".to_string(),
@@ -1046,6 +1135,34 @@ mod tests {
         assert_eq!(queued_running(Some(&counts), 4), (2, 3));
         assert_eq!(queued_running(Some(&counts), 5), (0, 0));
         assert_eq!(queued_running(None, 4), (0, 0));
+    }
+
+    #[test]
+    fn git_gives_branch_and_dirty_as_build_statuses() {
+        let g = |project_id, branch: &str, dirty, ahead| ProjectGitStatus {
+            project_id,
+            git: naru::core::GitStatus {
+                branch: branch.to_string(),
+                dirty,
+                ahead,
+                behind: 3,
+            },
+        };
+        let git = vec![
+            g(1, "main", 0, 0),
+            g(2, "master", 2, 0),
+            g(3, "feature", 0, 1),
+            g(4, "dev", 0, 0),
+        ];
+        assert_eq!(git_marks(Some(&git), 1), (None, false));
+        assert_eq!(git_marks(Some(&git), 2), (None, true));
+        assert_eq!(
+            git_marks(Some(&git), 3),
+            (Some("feature".to_string()), true)
+        );
+        assert_eq!(git_marks(Some(&git), 4), (Some("dev".to_string()), false));
+        assert_eq!(git_marks(Some(&git), 9), (None, false));
+        assert_eq!(git_marks(None, 1), (None, false));
     }
 
     #[test]

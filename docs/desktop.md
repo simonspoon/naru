@@ -195,9 +195,9 @@ and, until its screen is built, "Not built yet"; a project shows its board,
   `layout.panels["dock"]` and written whenever the dock reports `LayoutChanged`
   (a resize, a moved panel, a closed or reopened panel) and no value changed. A
   missing dock state, one that does not parse, is of another `DOCK_VERSION` or
-  lacks the nav opens the default layout. The nav cannot be closed as a panel
-  (its dock is closed only by the header's `nav-toggle`, see "Nav
-  arrangement").
+  lacks the nav opens the default layout. The nav cannot be closed as a panel:
+  its tab's × (`nav-close`, "Close Navigate", task 2993) and the header's
+  `nav-toggle` close its dock instead, see "Nav arrangement".
 
 ### Panes (task 2977)
 
@@ -526,6 +526,7 @@ Accessibility ids:
 | `nav-collapse-<id>` | A project's collapse / expand caret (only with children) |
 | `nav-projects-toggle` | The Projects section header |
 | `nav-toggle` | The shell header's show / hide nav button |
+| `nav-close` | The Navigate tab's ×: hides the nav as `nav-toggle` does (only while the nav is in the left dock) |
 | `nav-error` | The message of a refused drop |
 | `nav-drop-before-<id>`, `nav-drop-after-<id>` | The drop line, only while a drag hovers that edge |
 
@@ -550,7 +551,10 @@ usage chips.
 - **Version.** `v<version>` under the wordmark, from `core::version` through
   `GET /api/version` (`shell-version`); nothing until serve answers.
 - **Project switcher.** The open project's name (or "Projects") with its status
-  chips (queued / running, from the counts) and a caret. The menu has a RECENT
+  chips (`ProjectChips`: an amber dot for a dirty or unpushed tree, the
+  branch when it is not `main`/`master`, then queued / running from the
+  counts; task 2993) and a caret. The git half is serve's `/api/git-status`,
+  polled every 10 s like the web's; a failed read keeps the last one. The menu has a RECENT
   heading, up to five remembered non-archived projects (`recentProjects.ts`:
   newest first, capped at 12, kept in `layout.panels["recent-projects"]`,
   updated on every project open) and a last row "Search all… ⌘K" that opens the
@@ -573,6 +577,7 @@ usage chips.
 | --- | --- |
 | `shell-version` | The brand version |
 | `project-switcher`, `project-switcher-row-<id>`, `project-switcher-search` | The chip, a RECENT row, the "Search all…" row |
+| `<chip or row id>-dirty`, `<chip or row id>-branch` | Its dirty dot and branch tag |
 | `header-inbox`, `header-inbox-badge` | The Inbox link and its unread count |
 | `header-live-primary`, `header-live-secondary` | LiveHub's buttons |
 | `header-live-mark`, `header-voice-guard`, `header-live-ctx` | The orb cluster's mark, guard chip and ctx readout |

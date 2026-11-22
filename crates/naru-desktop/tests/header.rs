@@ -11,7 +11,7 @@ use gpui::{
     WindowHandle,
 };
 use gpui_component::Root;
-use naru::core::{CcUsage, InboxKind, Priority, Status, Store};
+use naru::core::{CcUsage, InboxKind, Priority, ProjectGitStatus, Status, Store};
 use naru_desktop::Main;
 use naru_desktop::data::Data;
 use naru_desktop::layout::Layout;
@@ -119,6 +119,47 @@ impl Shell {
     fn screen(&self, cx: &mut TestAppContext) -> String {
         self.main.read_with(cx, |m, _| m.screen())
     }
+}
+
+#[gpui::test]
+fn the_switcher_chips_show_the_branch_and_the_dirty_dot(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("naru.db");
+    seed(&db);
+    let shell = open(cx, &db, tmp.path(), "projects/1");
+    shell.wait(cx, "the chip", |s, cx| {
+        s.find(cx, "project-switcher").is_some()
+    });
+    assert!(shell.find(cx, "project-switcher-dirty").is_none());
+    let git = |project_id: i64, branch: &str, dirty: i64| {
+        serde_json::from_value::<ProjectGitStatus>(serde_json::json!({
+            "project_id": project_id,
+            "git": {"branch": branch, "dirty": dirty, "ahead": 0, "behind": 0},
+        }))
+        .unwrap()
+    };
+    shell.main.update(cx, |m, cx| {
+        m.set_header_git(Some(vec![git(1, "main", 2), git(2, "feature", 0)]), cx)
+    });
+    // Project 1: dirty on the default branch, so a dot and no branch tag.
+    shell.wait(cx, "the dot", |s, cx| {
+        s.find(cx, "project-switcher-dirty").is_some()
+    });
+    assert!(shell.find(cx, "project-switcher-branch").is_none());
+    // In the menu: project 2 is clean on `feature`, so a tag and no dot.
+    shell.click(cx, "project-switcher");
+    shell.wait(cx, "the menu", |s, cx| {
+        s.find(cx, "project-switcher-row-2-branch").is_some()
+    });
+    assert!(shell.find(cx, "project-switcher-row-1-dirty").is_some());
+    assert!(shell.find(cx, "project-switcher-row-1-branch").is_none());
+    assert!(shell.find(cx, "project-switcher-row-2-dirty").is_none());
+    // No read: no marks.
+    shell.main.update(cx, |m, cx| m.set_header_git(None, cx));
+    shell.wait(cx, "the marks to go", |s, cx| {
+        s.find(cx, "project-switcher-row-2-branch").is_none()
+            && s.find(cx, "project-switcher-dirty").is_none()
+    });
 }
 
 fn usage(five: Option<f64>, seven: Option<f64>) -> CcUsage {

@@ -413,6 +413,29 @@ fn the_header_toggle_hides_and_shows_the_nav_and_it_is_saved(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn the_navigate_tab_close_hides_the_nav_as_the_toggle_does(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let (db, path) = (tmp.path().join("naru.db"), tmp.path().join("layout.json"));
+    seed(&db, &["Alpha"]);
+    let shell = open(cx, &db, &path);
+    shell.ready(cx, 1);
+    assert!(shell.find(cx, "nav-close").is_some());
+
+    shell.click(cx, "nav-close");
+    shell.wait(cx, "the nav to go", |s, cx| {
+        s.find(cx, "nav-dashboard").is_none()
+    });
+    // Gone with its tab; the header toggle brings both back.
+    assert!(shell.find(cx, "nav-close").is_none());
+    assert_eq!(saved_nav(&path)["hidden"], serde_json::json!(true));
+    shell.click(cx, "nav-toggle");
+    shell.wait(cx, "the nav back", |s, cx| {
+        s.find(cx, "nav-dashboard").is_some() && s.find(cx, "nav-close").is_some()
+    });
+    assert_eq!(saved_nav(&path)["hidden"], serde_json::json!(false));
+}
+
+#[gpui::test]
 fn a_resized_nav_keeps_its_width_through_hide_show_and_a_relaunch(cx: &mut TestAppContext) {
     let tmp = tempfile::tempdir().unwrap();
     let (db, path) = (tmp.path().join("naru.db"), tmp.path().join("layout.json"));
