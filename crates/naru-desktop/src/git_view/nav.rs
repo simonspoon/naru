@@ -235,6 +235,10 @@ impl Main {
         if let Some(p) = self.git.projects.get_mut(&project) {
             p.nav.cursor = cur;
             p.nav.reveal.set(reveal);
+            // A pending "hand focus to the diff / first file" belongs to the
+            // Enter that set it, not to whatever moves the cursor next.
+            p.nav.focus_diff.set(false);
+            p.nav.want_files = false;
         }
     }
 
