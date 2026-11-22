@@ -1393,15 +1393,19 @@ connection's), so a sync that ingests reloads the other screens (`Main::reload`,
 not the dashboard): every poll tick during a cold sync, and a dashboard refresh
 that found a grown transcript. The syncs of overlapping loads (a Refresh or
 window change during a cold one) take turns on one lock in `load`. The reads: `cc::sync(&mut store, false)`, then
-`cc::collect(store, window)`, or for `cc-5h` / `cc-7d` `usage::fetch()` +
+`cc::collect(store, window)`, or for `cc-5h` / `cc-7d` serve's cached `GET /api/cc/usage` +
 `cc::usage_window_start` + `cc::collect_since` (no open window or no usage
 endpoint is shown in `cc-error`, as the CLI's `unavailable`); beside it
 `cc::scorecard(store, None, None, None)` (unbounded). Totals come from
 `overview`; only the displayed `sessions` rows are cut to
-`cc::MAX_SESSION_ROWS` ("Showing N of M"). No HTTP, no core change.
+`cc::MAX_SESSION_ROWS` ("Showing N of M"). The one HTTP read is usage
+(task 2998): serve's cache, as the web's and the header chips', never
+`usage::fetch()` (a second caller on the same token is answered 429).
 
 - **Window** (screen state, not saved; default `30d`): 7 days, 30 days, 90
-  days, All time, Current 5H / 7D CC session. **Tabs**: Overview, Skills &
+  days, All time, Current 5H / 7D CC session; a row of chips plus Refresh
+  where the web has a Timeframe select (kept: one click, and every window
+  has its own id). **Tabs**: Overview, Skills &
   Agents, Projects, Sessions.
 - **Reloads**: on opening the screen, on a window change, on Refresh, and every
   20 s while the screen is open (and no session detail is open). Not on a
@@ -1414,7 +1418,7 @@ endpoint is shown in `cc-error`, as the CLI's `unavailable`); beside it
 - **Overview**: the six KPI cards (the web's value and sub text), Live Sessions
   (`cc::live(15|60)` off the main thread, via `background_spawn`; counts,
   tokens/min, cost, a card per session with branch, models, ago, per-minute
-  spark bars and subagents), Subscription Limits (`usage::fetch()` off the main
+  spark bars and subagents), Subscription Limits (serve's `/api/cc/usage` off the main
   thread: bars with the 70 % / 90 % bands, reset text, extra credits; an error
   reads "Usage unavailable — ..."), the Models donut (top 6 by tokens plus
   `other`, gpui-component's `PieChart`) and the Daily token usage diverging
@@ -1456,6 +1460,7 @@ endpoint is shown in `cc-error`, as the CLI's `unavailable`); beside it
 | `cc-kpi-<sessions\|messages\|tokens\|cost\|cache-hit\|avg-session>` | KPI card; the **label is the raw overview value**: integer for sessions / messages / `total_tokens`, `est_cost_usd` `{:.2}`, `cache_hit_ratio` `{:.4}`, `avg_session_minutes` `{:.2}`; the visible text is the web's formatted value |
 | `cc-live-15`, `cc-live-60`, `cc-live-session-<id>` | Live card window and its session cards |
 | `cc-usage-error` | The subscription card's error |
+| `cc-usage-<5h\|7d\|7d-opus\|7d-sonnet>` | A subscription bar's percentage; label = the shown `N%` |
 | `cc-sessions-count` | "Showing N of M (most recent)." or "N sessions." |
 | `cc-score-since`, `cc-score-until` | Scorecard date inputs |
 | `cc-skill-<skill>`, `cc-agent-<agent>`, `cc-project-<path>`, `cc-session-<session id>` | Table rows (the session row's label is its start and project) |
@@ -1463,8 +1468,8 @@ endpoint is shown in `cc-error`, as the CLI's `unavailable`); beside it
 
 Headless tests (`tests/cc.rs`) point `NARU_CC_PROJECTS_DIR` and `NARU_CC_LEDGER`
 at a synthetic tree (the real ledger holds thousands of headless rows) and
-`NARU_CC_TOKEN` + `NARU_CC_USAGE_URL` at nothing, so the usage card never
-reaches the network or the keychain.
+`NARU_SERVE_URL` at nothing, so the usage card never reaches a serve, the
+network or the keychain.
 
 ### Session detail and timeline (task 2897)
 
@@ -3056,14 +3061,58 @@ the picked file (task 2929, `git_view/diff.rs`), and the commit box (task
   `(expanded)` while open; the web's title `Keyboard shortcuts (?)` as its
   tooltip) opens and closes the sheet `git-keys-pop` (`Git tab keys`) under
   it. The Git screen tracks its own focus handle (a click inside it focuses
-  it): with focus on the screen itself, never in a text box, `?` toggles the
-  sheet and Escape closes it. The sheet lists only the rows of the web's
-  `GIT_KEYS` the desktop honours (`status::GIT_KEYS`: click / cmd-click /
-  shift-click selection, Cmd-Enter in the commit box, and `?`); the web's
-  list keys are not ported (Not
-  ported, History), so their rows are not shown. `tests/git.rs`
+  it): with focus on the screen itself or on a diff, never in a text box, `?`
+  toggles the sheet and Escape closes it first. The sheet lists the rows of
+  the web's `GIT_KEYS` the desktop honours (`status::GIT_KEYS`, ten rows: the
+  list keys of task 3000 below, click / cmd-click / shift-click selection,
+  Esc clearing a diff's selected lines, Cmd-Enter in the commit box, `?`); the
+  two Refs panel rows are the web's cut to what exists here (`Refs panel:
+  Esc`; no `/`, no branch or stash pick). `tests/git.rs`
   (`the_keys_button_and_the_question_mark_key_show_the_keys_sheet`) and
   `scripts/desktop-git-keys-live.sh`.
+- **List keys** (task 3000; `git_view/nav.rs`, the web's `gitSearch.ts`
+  `gitKeyAction` / `stepIndex` and `GitView.tsx`'s `onKeyDown`). The web
+  moves DOM focus between row buttons; the desktop's rows are not
+  focusable, so a per-project **cursor** (`nav::Cur`: a section header, a
+  folder, a file, a commit, a commit's file or a Refs row) names the row the
+  keys act on, drawn as a 1px `--cyan` ring, while keyboard focus stays on
+  the Git screen (or on the diff, below). A click on any of those rows puts
+  the cursor there; opening the Refs panel puts it on the worktree in effect,
+  closing the panel clears it; switching Working tree / History clears it.
+  The cursor is not in the accessibility tree (live checks assert through what
+  Enter and Escape then open). Keys never act while typing in a box, and
+  cmd / ctrl / alt chords are ignored.
+  - **`↑ ↓` / `k j`**: one step in the cursor's list with `step_index`'s
+    clamping (from nothing, down lands on the open row, else the first; up
+    on the last). Lists: the working tree (section and folder headers, then
+    rows, a closed section only its header), the commit list, the open
+    commit's file list, the Refs rows (local branches, remote ones, stashes,
+    worktrees). The cursor row is scrolled into view (a one-shot paint hook,
+    `nav::reveal`). In a focused diff the keys scroll it: its own `↑ ↓`
+    scroll by a row, `j` / `k` send them (the web scrolls 48px).
+  - **`Enter`** opens the cursor row through its own click: a file opens its
+    diff and hands focus to it (`nav::focus_probe`, once the diff is
+    painted); a section or folder toggles; a commit opens and moves the
+    cursor to its first file; a commit file opens its diff and takes focus;
+    a Refs worktree row picks the worktree.
+  - **`Esc` / `←`**: back a level. Working tree: from a diff, Esc clears
+    its selected lines first, then closes the diff (selection cleared) with
+    the cursor on its file. History: from a diff, the file closes (cursor on
+    its row); from the commit's detail, the commit closes (cursor on its
+    row). `←` is not taken in a diff (its own horizontal scroll) nor on the
+    commit list. In the Refs panel Esc clears the cursor (back to the
+    content).
+  - **`/`** focuses the working tree's filter, or History's message search;
+    Esc or `↓` in either box hands focus back to its list (the cursor on the
+    open row, else the first), caught before the box sees them.
+  - **`[` `]`**: the previous / next changed file of the open list (headers
+    skipped; History: the open commit's files), opening it; with nothing open
+    `]` opens the first. The cursor follows only when it is in that list. Not
+    taken in the Refs panel.
+  `tests/git_keys.rs` (pure rules, then headless over temp repos) and
+  `scripts/desktop-git-list-keys-live.sh` (loki: j j j Enter, Escape, `]` `]`
+  `[`, `/` and the filter, History's Enter and Escape; holds the input lock
+  across each key sequence).
 - **Refs panel** (task 2933; `git_view/refs.rs`, the web's `GitSidePanel.tsx`
   with `gitRefs.ts` and `createGitRefActions` ported): `git-refs`, a column
   right of the files, shown and hidden by the header's `git-refs-toggle`
@@ -3230,9 +3279,13 @@ Events), printing `ok:` lines and `desktop-git-worktree-live: PASS`;
 
   commit file filter, hunting unloaded parents, Create branch here / Copy,
   branching from a History commit, a branch scope for History (from the side
-  panel), opening a new commit's sha in History, keyboard keys (↑ ↓ / k j,
-  Enter, Esc / ←, `/`, `[` `]`, the Refs panel's keys; Cmd-Enter in the
-  commit box, `?` and the sheet's Escape are ported).
+  panel), opening a new commit's sha in History.
+- **List keys**: the Refs panel's `/` (there is no branch filter box to
+  focus) and Enter on a branch (no History branch scope) or a stash (a
+  stash has no detail to open); a diff scrolled by 48px per key
+  (it scrolls by the diff's row); focus on the Refs panel by Tab or a
+  drawer (the panel is a column, entered by a click on a row or by opening
+  it); the cursor row is not in the accessibility tree.
 - **Refs panel**: the branch filter box and remote grouping, the `Create
   branch here` note under a detached HEAD (New branch already starts there),
   a failed form write kept inline in the form (it shows in `git-alert`).

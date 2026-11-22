@@ -31,8 +31,7 @@ fn isolate() {
             let none = std::env::temp_dir().join("naru-desktop-test-no-transcripts");
             std::env::set_var("NARU_CC_PROJECTS_DIR", &none);
             std::env::set_var("NARU_CC_LEDGER", none.join("headless.jsonl"));
-            std::env::set_var("NARU_CC_TOKEN", "test");
-            std::env::set_var("NARU_CC_USAGE_URL", "http://127.0.0.1:9/");
+            std::env::set_var("NARU_SERVE_URL", "http://127.0.0.1:9");
         }
     });
 }

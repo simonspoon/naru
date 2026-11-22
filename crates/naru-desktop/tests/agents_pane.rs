@@ -35,8 +35,7 @@ fn the_agents_pane_lists_the_running_sessions_of_claude_agents(cx: &mut TestAppC
         let none = std::env::temp_dir().join("naru-desktop-test-no-transcripts");
         std::env::set_var("NARU_CC_PROJECTS_DIR", &none);
         std::env::set_var("NARU_CC_LEDGER", none.join("headless.jsonl"));
-        std::env::set_var("NARU_CC_TOKEN", "test");
-        std::env::set_var("NARU_CC_USAGE_URL", "http://127.0.0.1:9/");
+        std::env::set_var("NARU_SERVE_URL", "http://127.0.0.1:9");
     }
     let (db, path) = (dir.path().join("naru.db"), dir.path().join("layout.json"));
     Store::open(&db).unwrap();

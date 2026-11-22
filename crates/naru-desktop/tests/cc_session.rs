@@ -122,6 +122,8 @@ fn a_session_opens_to_its_detail_timeline_text_and_assignment(cx: &mut TestAppCo
     unsafe {
         std::env::set_var("NARU_CC_PROJECTS_DIR", &root);
         std::env::set_var("NARU_CC_LEDGER", "/nonexistent/headless.jsonl");
+        // The dashboard's usage card reads serve: not the real one.
+        std::env::set_var("NARU_SERVE_URL", "http://127.0.0.1:9");
     }
     let db = tmp.path().join("naru.db");
     let mut store = Store::open(&db).unwrap();

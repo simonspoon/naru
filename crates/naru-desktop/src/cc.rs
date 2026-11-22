@@ -2,9 +2,11 @@
 //! screen. A port of `frontend/src/pages/CCDashboardView.tsx` over the
 //! calls `naru cc summary` / `naru cc scorecard` / the live and usage
 //! endpoints make: `cc::sync` then `cc::collect` (or `collect_since` for the
-//! two subscription windows, whose cutoff `usage::fetch` supplies) on a store
-//! of its own off the data thread (`Data::open_store`), as are `cc::live` and
-//! `usage::fetch`. Nothing here is HTTP.
+//! two subscription windows, whose cutoff the usage read supplies) on a store
+//! of its own off the data thread (`Data::open_store`), as is `cc::live`. The
+//! one HTTP read is subscription usage: serve's cached `GET /api/cc/usage`,
+//! as the web's and the header chips' (task 2998), never `usage::fetch()`
+//! here: a second caller on the same token is answered 429.
 //!
 //! Reload rules (`docs/desktop.md`): on opening the screen, a window change,
 //! Refresh, and every 20 s while the screen is open; live sessions every 5 s
@@ -17,6 +19,7 @@
 use crate::Main;
 use crate::inbox::button;
 use crate::panels::tagged;
+use crate::serve::Serve;
 use crate::theme::{self, tokens};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -757,7 +760,7 @@ impl Dashboard {
 /// scoped page shows none).
 ///
 /// `since` is the open subscription window's start for `cc-5h` / `cc-7d`,
-/// found beforehand (off the data thread: the usage fetch is a `curl`).
+/// found beforehand (off the data thread: the usage read is HTTP).
 fn load(
     store: &mut naru::core::Store,
     window: &str,
@@ -817,6 +820,13 @@ fn load(
         changes,
         score_error,
     })
+}
+
+/// Subscription usage as serve caches it (`GET /api/cc/usage`, the web
+/// card's read); blocking, so off the main thread.
+fn read_usage() -> Result<CcUsage, String> {
+    let value = Serve::from_env().get("/api/cc/usage")?;
+    serde_json::from_value(value).map_err(|e| format!("/api/cc/usage: {e}"))
 }
 
 impl Main {
@@ -973,7 +983,7 @@ impl Main {
             cx.background_spawn(async move {
                 match fresh {
                     Some(u) => Ok(u),
-                    None => naru::core::usage::fetch(),
+                    None => read_usage(),
                 }
             })
         });
@@ -1064,7 +1074,7 @@ impl Main {
     fn refresh_usage(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.dashboard.usage_seq += 1;
         let seq = self.dashboard.usage_seq;
-        let task = cx.background_spawn(async move { naru::core::usage::fetch() });
+        let task = cx.background_spawn(async move { read_usage() });
         cx.spawn_in(window, async move |this, cx| {
             let usage = task.await;
             this.update(cx, |this, cx| {
@@ -1864,7 +1874,8 @@ fn live_card(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Div {
     }
 }
 
-fn usage_bar(label: &str, w: &CcUsageWindow, now: i64, cx: &App) -> Div {
+/// `key` names the percentage `cc-usage-<key>`, its label the shown text.
+fn usage_bar(key: &str, label: &str, w: &CcUsageWindow, now: i64, cx: &App) -> Div {
     let theme = cx.theme();
     let pct = usage_pct(w);
     let fill = match usage_severity(pct) {
@@ -1886,7 +1897,12 @@ fn usage_bar(label: &str, w: &CcUsageWindow, now: i64, cx: &App) -> Div {
                 .flex()
                 .justify_between()
                 .child(label.to_string())
-                .child(format!("{}%", to_fixed(pct, 0))),
+                .child({
+                    let shown = format!("{}%", to_fixed(pct, 0));
+                    tagged(format!("cc-usage-{key}"), shown.clone())
+                        .role(Role::Label)
+                        .child(shown)
+                }),
         )
         .child(
             div()
@@ -1926,18 +1942,17 @@ fn usage_card(state: &Main, cx: &App) -> Div {
         Some(Ok(u)) => {
             let now = now_unix();
             let rows = [
-                ("5-hour session", &u.five_hour),
-                ("Weekly · all models", &u.seven_day),
-                ("Weekly · Opus", &u.seven_day_opus),
-                ("Weekly · Sonnet", &u.seven_day_sonnet),
+                ("5h", "5-hour session", &u.five_hour),
+                ("7d", "Weekly · all models", &u.seven_day),
+                ("7d-opus", "Weekly · Opus", &u.seven_day_opus),
+                ("7d-sonnet", "Weekly · Sonnet", &u.seven_day_sonnet),
             ];
             card.when_some(u.plan_tier.clone(), |d, t| {
                 d.child(div().text_xs().child(t))
             })
-            .children(
-                rows.into_iter()
-                    .filter_map(|(label, w)| w.as_ref().map(|w| usage_bar(label, w, now, cx))),
-            )
+            .children(rows.into_iter().filter_map(|(key, label, w)| {
+                w.as_ref().map(|w| usage_bar(key, label, w, now, cx))
+            }))
             .when_some(u.extra_usage.as_ref().filter(|x| x.is_enabled), |d, x| {
                 d.child(div().text_xs().text_color(muted).child(format!(
                     "Extra-usage credits on · {} used",

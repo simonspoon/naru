@@ -59,8 +59,7 @@ fn transcripts() -> &'static Path {
             // Not the real headless ledger either (it holds thousands of rows).
             std::env::set_var("NARU_CC_LEDGER", tmp.path().join("usage").join("headless.jsonl"));
             // The subscription card must not reach the network or the keychain.
-            std::env::set_var("NARU_CC_TOKEN", "test");
-            std::env::set_var("NARU_CC_USAGE_URL", "http://127.0.0.1:9/");
+            std::env::set_var("NARU_SERVE_URL", "http://127.0.0.1:9");
         }
         tmp
     })

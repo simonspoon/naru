@@ -11,7 +11,8 @@
 # app and the CLI both run first then ingests nothing, and both read the same
 # rows. For each window it clicks `cc-window-<w>`, waits for `cc-generated` to
 # name it, and compares every `cc-kpi-*` label with the CLI's overview. Then it
-# opens the Sessions tab, a session, its Timeline, and goes Back.
+# opens the Sessions tab, a session, its Timeline, and goes Back. The usage
+# card's weekly bar must equal serve's /api/cc/usage.
 # Builds the debug app first (cargo build -p naru-desktop). Removes everything
 # it made on exit.
 set -euo pipefail
@@ -68,6 +69,24 @@ label() { loki find "$W" --id "$1" -f json | jq -r '.[0].title // empty'; }
 # A first launch ever opens the dashboard.
 [ "$(label screen-title)" = "Dashboard" ] || fail "first launch opened '$(label screen-title)', not the dashboard"
 echo "ok: first launch opens the dashboard"
+
+# The Subscription Limits card is serve's cached /api/cc/usage, as the web's
+# (task 2998; a direct read of its own was answered 429): no error, and the
+# weekly bar's percentage is serve's (rounded like the web's toFixed(0)).
+week=$(curl -fsS "http://127.0.0.1:$PORT/api/cc/usage" | jq -r '.seven_day.utilization // empty | if . > 100 then 100 elif . < 0 then 0 else . end' || true)
+if [ -n "$week" ]; then
+  want="$(printf '%.0f' "$week")%"
+  have=""
+  for _ in $(seq 1 20); do
+    have=$(label cc-usage-7d)
+    [ "$have" = "$want" ] && break
+    sleep 0.5
+  done
+  [ "$have" = "$want" ] || fail "cc-usage-7d reads '$have', serve's /api/cc/usage says '$want' (error: '$(label cc-usage-error)')"
+  echo "ok: usage card weekly $want, as serve's read"
+else
+  echo "skip: serve has no 7-day usage window to compare"
+fi
 
 for w in 30d 7d all; do
   click "cc-window-$w"
