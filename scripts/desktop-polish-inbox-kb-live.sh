@@ -102,6 +102,7 @@ no_element() { ! has_element "$1"; }
 click() {
   for _ in $(seq 20); do
     if has_element "$1"; then
+      case "$1" in kb-*) reveal_in kb "$1" ;; esac
       loki click-element "$W" --id "$1" >/dev/null && return 0
     fi
     sleep 0.25
@@ -166,10 +167,11 @@ wait_for "item $summary in Read after the dwell" has_element "inbox-item-$summar
 echo "ok: both items in Read (the opened one read by the dwell)"
 
 kb_list
-has_element kb-topic-all || fail "no kb-topic-all chip"
+no_element kb-topic-all || fail "the web has no All chip"
 click "kb-topic-$topic"
-wait_for "note $note under its topic" has_element "kb-note-$note"
-click kb-topic-all
+wait_for "note $note under its topic" has_element "kb-drill-note-$note"
+click kb-drill-close
+wait_for "the drill-down to close" no_element "kb-drill-note-$note"
 echo "ok: topic chips and the note row"
 web /kb
 snap inbox--kb

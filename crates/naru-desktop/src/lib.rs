@@ -37,6 +37,7 @@ pub mod inbox;
 pub mod inbox_speech;
 pub mod ink;
 pub mod kb;
+pub mod kb_front;
 pub mod layout;
 pub mod library;
 pub mod library_bundle;
@@ -375,6 +376,7 @@ impl Main {
         this.focus_nav(window, cx);
         this.reload(window, cx);
         // The kb is files, not the db: `reload` leaves it alone.
+        this.make_ask_input(window, cx);
         this.load_kb(window, cx);
         this.load_dashboard(window, cx);
         this.load_prefs(prefs::Source::Open, window, cx);

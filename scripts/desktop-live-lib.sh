@@ -221,3 +221,22 @@ loki() {
   [ -n "$held" ] || { ui_lease; UI_LOCK_HELD=""; }
   return "$rc"
 }
+
+# reveal_in <pane ax id> <ax id>: wheel-scrolls the pane (window $W) until the
+# element's centre sits inside the pane's frame; loki's click-element does not
+# scroll, so an element below the fold "clicks" without effect. A missing
+# element or pane returns at once.
+reveal_in() {
+  local pane=$1 id=$2 y top bottom x dy
+  for _ in $(seq 40); do
+    y=$(command loki find "$W" --id "$id" -f json | jq -r '.[0].frame // empty | (.y + .height / 2) | floor')
+    read -r x top bottom < <(command loki find "$W" --id "$pane" -f json | jq -r '.[0].frame // empty | "\((.x + .width / 2) | floor) \(.y | floor) \((.y + .height) | floor)"') || true
+    [ -n "$y" ] && [ -n "$bottom" ] || return 0
+    if [ "$y" -lt $((top + 40)) ]; then dy=-250
+    elif [ "$y" -gt $((bottom - 40)) ]; then dy=250
+    else return 0; fi
+    loki wheel --window "$W" "$x" $(((top + bottom) / 2)) "0,$dy" >/dev/null
+    sleep 0.15
+  done
+  return 0
+}

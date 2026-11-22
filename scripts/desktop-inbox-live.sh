@@ -71,6 +71,7 @@ sleep 1
 click() {
   for _ in 1 2 3 4 5 6 7 8 9 10; do
     if [ -n "$(loki find "$W" --id "$1" -f json | jq -r '.[0].identifier // empty')" ]; then
+      case "$1" in kb-*) reveal_in kb "$1" ;; esac
       loki click-element "$W" --id "$1" >/dev/null && return 0
     fi
     sleep 0.5

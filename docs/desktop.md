@@ -909,16 +909,47 @@ closes it.
 | `inbox-readall` | New's read-all button |
 | `inbox-speak-error` | Why a press did not sound, on its row |
 
-## Knowledge base (phase 5, task 2895)
+## Knowledge base (phase 5, task 2895; front page task 2995)
 
-`kb` lists every note (`core::kb::list` over `core::kb::kb_dir()`, the call
-`naru kb list` makes; read off the main thread), newest `updated` first,
-ties by path, with a chip per topic (and All) that filters it. Clicking a
-note opens its page (`core::kb::show`, as `naru kb show`): title, topic,
-updated, tags, path, sessions and the body; Back returns to the list. The kb
-is files, so a `Changes` does not reload it: opening the screen or Refresh
-does (and re-reads an open note). Read only: ask, merge, dupes and the front
-page's stats and bubble map stay on the CLI and the web page.
+`kb` is the web's front page (`KbView.tsx`, `kbFront.ts`) in its order, plus a
+note's page. Reads are `core::kb::list` over `core::kb::kb_dir()` (the call
+`naru kb list` makes), `core::kb_lookup::usage` (28 days) and `core::kb::dupes`
+(`kb::DUPES_THRESHOLD`), all off the main thread. The kb is files, so a
+`Changes` does not reload it: opening the screen or Refresh does (notes, usage
+and dupes, and it re-reads an open note). The pure logic (`topicStats`,
+`freshness`, `bubbleRadius`, `packBubbles`, `bubbleBounds`, `labelSize`,
+`recentNotes`, `hitRate`) is `kb_front.rs`, unit-tested with the web's vectors.
+
+1. **Stats row**: notes, added or updated this week, and the lookup hit-rate
+   card (`NN%`, `—` with no lookups, `…` while loading; label `lookup hit rate:
+   {hits} of {lookups} lookups found notes, {useful} used ({days} days)`).
+2. **Ask**: a text box and an Ask button (Enter submits; disabled when empty or
+   asking, label "Asking…"). The call is exactly `naru kb ask`'s and `POST
+   /api/kb/ask`'s: `library::prompts(store)` off the data thread, then
+   `kb::ask_with(.., llm::complete_structured(config::KB, .., kb::MODEL, .., 120
+   s))` off the main thread, so the `kb` spawn template, the `NARU_CLAUDE_BIN`
+   seam and the prompts apply. The answer is markdown in an info callout (a
+   neutral "The notes do not answer that." when empty), the sources are chips
+   (`{title} · {path}`) that open the note, Raw JSON is a toggle closed for each
+   answer, an error is a red callout.
+3. **Topics**: the freshness legend, the bubble map and a chip per topic (no
+   All chip; biggest topic first). Picking (a bubble or a chip; the picked one
+   again unpicks) shows `{topic} · {n} notes`, Close and that topic's notes,
+   newest first. The map is circles placed as fractions of one aspect-ratio box
+   (the web scales its SVG viewBox to the panel's width), at most 880 x 560 px;
+   label sizes scale with that cap, so a panel narrower than it clips labels
+   a little earlier than the web would. Bubble hit boxes are squares (later,
+   smaller bubbles paint over a bigger one's corner). A merge that empties the
+   picked topic reads as no pick.
+4. **Recent notes** (10, with their topic) beside **Duplicates to merge**
+   (wrapping when narrow): a cluster is `{n} notes, similarity {score}`, a radio
+   per note (the first kept by default), the title opening its page, and Merge
+   armed in place (`Keep “{title}” and delete {n} note(s)?`, confirm / cancel)
+   before `kb::merge` runs off the main thread and notes and dupes reload; an
+   error shows on its cluster. The web has no add, so there is none here.
+
+A note's page (`core::kb::show`, as `naru kb show`): title, topic, updated,
+tags, path, sessions and the body; Back returns to the list.
 
 The body is cut at its ATX headings (`kb.rs::blocks`; a `#` line inside a
 CommonMark code fence is not one, setext headings are left to the markdown
@@ -928,11 +959,23 @@ can read it; the text between them is gpui-component's markdown view.
 
 | Id | Element |
 | --- | --- |
-| `kb` | The list screen |
-| `kb-topic-all`, `kb-topic-<topic>`, `kb-refresh` | The chips; label "gpui (4)" |
-| `kb-note-<path>` | A note row (`kb-note-topics/t/s.md`); label = its title |
+| `kb` | The front page |
+| `kb-stat-notes`, `kb-stat-week`, `kb-stat-hit` | The stat cards; label = value then label |
+| `kb-ask-input`, `kb-ask` | The question box and the Ask button (label "Asking…" while asking) |
+| `kb-asking`, `kb-answer`, `kb-ask-error` | The in-flight line, the answer callout, the error callout |
+| `kb-source-<path>`, `kb-raw`, `kb-raw-json` | A source chip (opens the note), the Raw JSON toggle and its body |
+| `kb-map`, `kb-bubble-<topic>` | The bubble map; a bubble (label `gpui: 4 notes, updated this week`) |
+| `kb-topic-<topic>`, `kb-refresh` | The chips; label "gpui (4)" |
+| `kb-drill-head`, `kb-drill-close`, `kb-drill-note-<path>` | The picked topic's heading, Close and its note rows |
+| `kb-note-<path>` | A Recent notes row (`kb-note-topics/t/s.md`); label = its title |
+| `kb-dupe-<first path>` | A duplicate cluster (`<first path>` is its first note) |
+| `kb-keep-<path>`, `kb-dupe-note-<path>` | A cluster's keep radio (label "Keep {title}"), its title link |
+| `kb-merge-<first>`, `kb-merge-message-<first>`, `kb-merge-confirm-<first>`, `kb-merge-cancel-<first>`, `kb-merge-error-<first>` | The cluster's Merge and its armed state |
 | `kb-note`, `kb-note-title`, `kb-back` | The note page, its title, Back |
 | `kb-heading-<n>` | The note's n-th heading (from 1); label = its text |
+
+`tests/kb.rs` runs Ask over a stub `claude` (`NARU_CLAUDE_BIN`,
+`NARU_CONFIG_FILE` at a missing file) headlessly.
 
 `scripts/desktop-inbox-live.sh` (macOS, loki, the running dev app) files a
 throwaway item, opens Inbox and the item, clicks `inbox-archive` and asserts
