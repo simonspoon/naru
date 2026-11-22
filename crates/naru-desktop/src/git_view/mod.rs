@@ -19,6 +19,7 @@ pub mod commit;
 pub mod diff;
 pub mod history;
 pub mod hunks;
+pub mod nav;
 pub mod refs;
 pub mod status;
 pub mod tree;
@@ -149,6 +150,10 @@ struct ProjectGit {
     history: history::HistorySlot,
     /// The working-tree list's layout, filter and selection (task 2966).
     list: tree::ListState,
+    /// The list keys' cursor (task 3000).
+    nav: nav::Nav,
+    /// The Refs panel's scroller (the list keys reveal rows in it).
+    refs_scroll: ScrollHandle,
 }
 
 impl ProjectGit {
@@ -170,6 +175,8 @@ impl ProjectGit {
             diff: diff::DiffSlot::default(),
             history: history::HistorySlot::default(),
             list: tree::ListState::default(),
+            nav: nav::Nav::default(),
+            refs_scroll: ScrollHandle::new(),
         }
     }
 
@@ -1023,6 +1030,7 @@ impl Main {
         if let Some(p) = self.git.projects.get_mut(&project) {
             p.refs.open = !p.refs.open;
             p.refs.reset();
+            self.nav_refs_toggled(project);
             cx.notify();
         }
     }
@@ -1240,9 +1248,10 @@ fn keys_control(main: &WeakEntity<Main>, open: bool, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// The Git screen's keys (`GitView.tsx`'s `onKeyDown`, the ported part): `?`
-/// shows or hides the keys sheet and Escape closes it, only while focus is
-/// on the screen itself, so never while typing in one of its boxes.
+/// The Git screen's keys (`GitView.tsx`'s `onKeyDown`, [`nav`]): only while
+/// focus is on the screen itself or its diff, so never while typing in one of
+/// its boxes; the one exception is Escape or Down in a filter box, which
+/// hands focus to its list (caught first, so the box does not take them).
 fn screen_keys(
     el: gpui::Stateful<gpui::Div>,
     main: &WeakEntity<Main>,
@@ -1251,24 +1260,37 @@ fn screen_keys(
     let Some(focus) = focus.cloned() else {
         return el;
     };
-    let main = main.clone();
+    let (leave, keys) = (main.clone(), main.clone());
     el.track_focus(&focus)
-        .on_key_down(move |e: &KeyDownEvent, window, cx| {
+        .capture_key_down(move |e: &KeyDownEvent, window, cx| {
             let m = &e.keystroke.modifiers;
-            if !focus.is_focused(window) || m.platform || m.control || m.alt {
+            if m.platform || m.control || m.alt {
                 return;
             }
             let key = crate::prefs::keyboard::web_key(&e.keystroke);
-            main.update(cx, |m, cx| match key.as_deref() {
-                Some("?") => {
-                    m.toggle_git_keys(cx);
+            if !matches!(key.as_deref(), Some("Escape" | "ArrowDown")) {
+                return;
+            }
+            leave
+                .update(cx, |m, cx| {
+                    if m.git_leave_filter(window, cx) {
+                        cx.stop_propagation();
+                    }
+                })
+                .ok();
+        })
+        .on_key_down(move |e: &KeyDownEvent, window, cx| {
+            let m = &e.keystroke.modifiers;
+            if m.platform || m.control || m.alt {
+                return;
+            }
+            let Some(key) = crate::prefs::keyboard::web_key(&e.keystroke) else {
+                return;
+            };
+            keys.update(cx, |m, cx| {
+                if m.git_key(&key, window, cx) {
                     cx.stop_propagation();
                 }
-                Some("Escape") if m.git.keys => {
-                    m.toggle_git_keys(cx);
-                    cx.stop_propagation();
-                }
-                _ => {}
             })
             .ok();
         })

@@ -15,6 +15,7 @@
 //! `commit_files_of` (the picked commit) and `commit_file_diff_of` (one of
 //! its files). An answer for an earlier read is dropped.
 
+use super::nav::{self, Cur, Nav};
 use super::{Handler, ProjectGit, diff};
 use crate::Main;
 use crate::panels::tagged;
@@ -519,6 +520,8 @@ pub(super) struct HistorySlot {
     diff_state: Option<Entity<DiffState>>,
     diff_generation: u64,
     scroll: ScrollHandle,
+    /// The open commit's detail card (the list keys scroll its file rows).
+    detail_scroll: ScrollHandle,
     _subs: Vec<Subscription>,
 }
 
@@ -648,6 +651,68 @@ impl Main {
         Some(f.shown.as_ref()?.text.as_str())
     }
 
+    /// The picked commit file's path.
+    pub fn git_history_file(&self, project: i64) -> Option<&str> {
+        Some(
+            self.git
+                .projects
+                .get(&project)?
+                .history
+                .file_diff
+                .as_ref()?
+                .path
+                .as_str(),
+        )
+    }
+
+    /// The filter field `key` (`FIELDS`), once made.
+    pub(super) fn history_input(&self, project: i64, key: &str) -> Option<Entity<InputState>> {
+        let h = &self.git.projects.get(&project)?.history;
+        h.inputs
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, i)| i.clone())
+    }
+
+    /// Every filter field.
+    pub(super) fn history_inputs(&self, project: i64) -> Vec<Entity<InputState>> {
+        self.git
+            .projects
+            .get(&project)
+            .map(|p| p.history.inputs.iter().map(|(_, i)| i.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    /// Picks the loaded commit `hash` (Enter on its row).
+    pub(super) fn open_commit_hash(
+        &mut self,
+        project: i64,
+        hash: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let commit = self
+            .git
+            .projects
+            .get(&project)
+            .and_then(|p| p.history.log.as_ref())
+            .and_then(|l| l.commits.iter().find(|c| c.hash == hash))
+            .cloned();
+        let Some(commit) = commit else {
+            return false;
+        };
+        self.select_commit(project, commit, cx);
+        true
+    }
+
+    /// Closes the picked commit file's diff, keeping the commit open.
+    pub(super) fn close_commit_file(&mut self, project: i64, cx: &mut Context<Self>) {
+        if let Some(h) = self.history(project) {
+            h.file_diff = None;
+            h.diff_generation += 1;
+            cx.notify();
+        }
+    }
+
     /// Working tree (`false`) or History (`true`).
     pub(super) fn set_history_mode(
         &mut self,
@@ -663,6 +728,9 @@ impl Main {
             return;
         }
         h.on = on;
+        if let Some(p) = self.git.projects.get_mut(&project) {
+            p.nav.cursor = None;
+        }
         if on {
             self.make_history_inputs(project, window, cx);
             self.load_history(project, cx);
@@ -909,7 +977,12 @@ impl Main {
     }
 
     /// Picks a commit: its detail and files are read.
-    fn select_commit(&mut self, project: i64, commit: GitCommit, cx: &mut Context<Self>) {
+    pub(super) fn select_commit(
+        &mut self,
+        project: i64,
+        commit: GitCommit,
+        cx: &mut Context<Self>,
+    ) {
         let Some(p) = self.git.projects.get_mut(&project) else {
             return;
         };
@@ -920,6 +993,8 @@ impl Main {
         if h.selected.as_ref().is_some_and(|c| c.hash == commit.hash) {
             return;
         }
+        p.nav.want_files = false;
+        let h = &mut p.history;
         let hash = commit.hash.clone();
         h.selected = Some(commit);
         h.file_diff = None;
@@ -948,6 +1023,15 @@ impl Main {
                     d.detail = Some(detail);
                     d.files = Some(files);
                 }
+                // Enter on the commit: focus moves to its first file.
+                if let Some(p) = this.git.projects.get_mut(&project)
+                    && std::mem::take(&mut p.nav.want_files)
+                {
+                    let first = this
+                        .git_history_files(project)
+                        .and_then(|f| f.into_iter().next());
+                    this.set_git_cursor(project, first.map(super::nav::Cur::CommitFile), true);
+                }
                 cx.notify();
             })
             .ok();
@@ -957,7 +1041,7 @@ impl Main {
     }
 
     /// Back to the list.
-    fn close_commit(&mut self, project: i64, cx: &mut Context<Self>) {
+    pub(super) fn close_commit(&mut self, project: i64, cx: &mut Context<Self>) {
         if let Some(h) = self.history(project) {
             h.selected = None;
             h.detail = None;
@@ -968,7 +1052,12 @@ impl Main {
     }
 
     /// Picks one of the commit's files: its diff as the commit made it.
-    fn select_commit_file(&mut self, project: i64, path: String, cx: &mut Context<Self>) {
+    pub(super) fn select_commit_file(
+        &mut self,
+        project: i64,
+        path: String,
+        cx: &mut Context<Self>,
+    ) {
         let mode = self.diff_mode();
         let Some(p) = self.git.projects.get_mut(&project) else {
             return;
@@ -1315,14 +1404,14 @@ pub(super) fn render(
             words("git-history-none", text).into_any_element()
         }
         Some(l) => {
-            let list = commit_list(main, project, h, l, cx);
+            let list = commit_list(main, project, h, l, &p.nav, cx);
             let right = match &h.selected {
                 None => words(
                     "git-history-empty",
                     "Select a commit to see its details.".into(),
                 )
                 .into_any_element(),
-                Some(c) => detail_pane(main, project, h, c, l, mode, cx),
+                Some(c) => detail_pane(main, project, h, c, l, mode, &p.nav, cx),
             };
             div()
                 .flex_1()
@@ -1363,6 +1452,7 @@ fn commit_list(
     project: i64,
     h: &HistorySlot,
     l: &Log,
+    nav: &Nav,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
@@ -1420,9 +1510,11 @@ fn commit_list(
         });
         let commit = c.clone();
         let pick = handler(main, move |m, _, cx| {
+            m.set_git_cursor(project, Some(Cur::Commit(commit.hash.clone())), false);
             m.select_commit(project, commit.clone(), cx)
         });
         let picked = selected == Some(c.hash.as_str());
+        let at = nav.is(&Cur::Commit(c.hash.clone()));
         let el = tagged(format!("git-commit-{}", c.hash), row_label(c, &when))
             .role(Role::Row)
             .flex_none()
@@ -1433,12 +1525,22 @@ fn commit_list(
             .pr_2()
             // `button.git-commit-row`: hover `--surface-hover`, selected
             // `--surface-raised` with a 1px `--cyan` ring and a 10px glow.
+            .relative()
             .when(picked, |d| {
                 d.bg(raised).shadow(vec![ring.clone(), glow.clone()])
+            })
+            // The list keys' cursor: a cyan ring, glowing too when picked.
+            .when(at, |d| {
+                d.shadow(if picked {
+                    vec![ring.clone(), glow.clone()]
+                } else {
+                    vec![ring.clone()]
+                })
             })
             .hover(move |s| s.bg(pal.surface_hover))
             .cursor_pointer()
             .on_click(move |_, window, cx| pick(window, cx))
+            .children(at.then(|| nav::reveal(nav, &h.scroll)))
             .child(graph_cell(row, cx))
             .children(badges)
             .when(hidden > 0, |d| {
@@ -1517,6 +1619,7 @@ fn detail_pane(
     c: &GitCommit,
     l: &Log,
     mode: diff::Mode,
+    nav: &Nav,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
@@ -1539,6 +1642,7 @@ fn detail_pane(
         .flex_shrink(1.)
         .min_h(px(80.))
         .max_h(px(360.))
+        .track_scroll(&h.detail_scroll)
         .overflow_y_scroll()
         .flex()
         .flex_col()
@@ -1665,11 +1769,13 @@ fn detail_pane(
                 line("git-history-total", totals_label(stat_totals(files))).text_color(muted),
             );
             for f in files {
+                let at = nav.is(&Cur::CommitFile(f.path.clone()));
                 col = col.child(file_row(
                     main,
                     project,
                     f,
                     picked_file == Some(f.path.as_str()),
+                    at.then(|| nav::reveal(nav, &h.detail_scroll).into_any_element()),
                     cx,
                 ));
             }
@@ -1679,7 +1785,7 @@ fn detail_pane(
     let diff = h
         .file_diff
         .as_ref()
-        .map(|f| render_file_diff(main, f, &h.diff_state, mode, cx));
+        .map(|f| render_file_diff(main, f, &h.diff_state, mode, nav, cx));
     div()
         .flex_1()
         .min_h(px(0.))
@@ -1697,6 +1803,7 @@ fn file_row(
     project: i64,
     f: &GitCommitFile,
     picked: bool,
+    cursor: Option<AnyElement>,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
@@ -1718,7 +1825,10 @@ fn file_row(
     let path = f.path.clone();
     let pick = handler(main, {
         let path = path.clone();
-        move |m, _, cx| m.select_commit_file(project, path.clone(), cx)
+        move |m, _, cx| {
+            m.set_git_cursor(project, Some(Cur::CommitFile(path.clone())), false);
+            m.select_commit_file(project, path.clone(), cx)
+        }
     });
     let log = handler(main, {
         let path = path.clone();
@@ -1739,10 +1849,15 @@ fn file_row(
     .py(px(4.))
     .border_1()
     .border_color(gpui::transparent_black())
+    .relative()
     .when(picked, move |d| d.border_color(cyan).shadow(vec![glow]))
+    .when(cursor.is_some(), |d| {
+        d.border_color(cyan).shadow(vec![super::nav::ring(cx)])
+    })
     .hover(move |s| s.bg(hover))
     .cursor_pointer()
     .on_click(move |_, window, cx| pick(window, cx))
+    .children(cursor)
     .child(
         div()
             .w(px(36.))
@@ -1789,6 +1904,7 @@ fn render_file_diff(
     f: &FileDiff,
     state: &Option<Entity<DiffState>>,
     mode: diff::Mode,
+    nav: &Nav,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
@@ -1820,7 +1936,9 @@ fn render_file_diff(
                 .role(Role::Group)
                 .flex_1()
                 .min_h(px(0.))
+                .relative()
                 .child(Diff::new(state).header_visible(false).size_full())
+                .child(nav::focus_probe(nav, state))
                 .into_any_element()
         }
         _ => {

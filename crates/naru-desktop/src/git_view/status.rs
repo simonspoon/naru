@@ -13,19 +13,36 @@ pub const ROOT_REPO: &str = ".";
 pub const PLAN_LIST_MAX: usize = 10;
 
 /// The "?" sheet's rows (`GIT_KEYS` in `gitSearch.ts`), in the web's words:
-/// only the rows the desktop honours. The web's list keys (↑ ↓ / k j, Enter,
-/// Esc / ←, `/`, `[` `]`, the Refs panel's keys) are not ported
-/// (docs/desktop.md, Git, Not ported), so their rows are not shown.
-pub const GIT_KEYS: [(&str, &str); 3] = [
+/// only the rows the desktop honours. The two Refs panel rows are the web's
+/// with the parts the desktop has no counterpart for cut (the branch filter,
+/// a branch scoping History, a stash opening; docs/desktop.md, Git, Not
+/// ported).
+pub const GIT_KEYS: [(&str, &str); 10] = [
+    (
+        "↑ ↓  or  k j",
+        "Move through the focused list (scrolls a focused diff)",
+    ),
+    ("Enter", "Open the focused commit or file"),
+    ("Esc  or  ←", "Back a level"),
+    ("/", "Search"),
+    ("[  ]", "Previous / next changed file"),
     (
         "Click  ⌘/Ctrl-click  Shift-click",
         "Working tree: select one file, toggle one, or extend a range within a section",
+    ),
+    (
+        "Esc",
+        "In a working-tree diff with selected lines: clear the selection first",
     ),
     (
         "⌘/Ctrl+Enter",
         "In the commit subject or body: commit (or amend)",
     ),
     ("?", "Show or hide these keys"),
+    (
+        "Refs panel: Esc",
+        "In the Refs panel: Esc returns to the content",
+    ),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

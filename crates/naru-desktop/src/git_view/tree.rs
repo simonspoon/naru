@@ -21,6 +21,7 @@
 //! `git-files-empty` ("No changed files match.").
 
 use super::diff::Selection;
+use super::nav::{self, Cur};
 use super::status::{Entry, Section, Target, plural};
 use super::{Handler, ProjectGit, button};
 use crate::panels::tagged;
@@ -616,7 +617,7 @@ impl Main {
     }
 
     /// Opens or closes a section, remembered.
-    fn toggle_section(&mut self, section: Section, cx: &mut Context<Self>) {
+    pub(super) fn toggle_section(&mut self, section: Section, cx: &mut Context<Self>) {
         let open = !self.git_section_open(section);
         let map = self
             .layout
@@ -631,7 +632,13 @@ impl Main {
         cx.notify();
     }
 
-    fn toggle_git_dir(&mut self, project: i64, section: Section, id: &str, cx: &mut Context<Self>) {
+    pub(super) fn toggle_git_dir(
+        &mut self,
+        project: i64,
+        section: Section,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) {
         let Some(p) = self.git.projects.get_mut(&project) else {
             return;
         };
@@ -682,10 +689,11 @@ impl Main {
             mods.shift,
         );
         self.set_list_sel(project, next, cx);
+        self.set_git_cursor(project, Some(Cur::File(section, path.to_string())), false);
     }
 
     /// Clears the selection bar's selection (and the diff with it).
-    fn clear_selection(&mut self, project: i64, cx: &mut Context<Self>) {
+    pub(super) fn clear_selection(&mut self, project: i64, cx: &mut Context<Self>) {
         self.set_list_sel(project, None, cx);
     }
 }
@@ -945,6 +953,7 @@ pub(super) fn render_list(
         let title = format!("{} ({})", s.section.title(), s.entries.len());
         let toggle = main.clone();
         let section = s.section;
+        let at_head = p.nav.is(&Cur::Section(section));
         let head_label = if open {
             title.clone()
         } else {
@@ -958,15 +967,21 @@ pub(super) fn render_list(
                 .child(
                     tagged(format!("git-section-{key}"), head_label)
                         .role(Role::Heading)
+                        .relative()
                         .flex()
                         .gap_1()
                         .cursor_pointer()
                         .font_weight(gpui::FontWeight::BOLD)
+                        .when(at_head, |d| d.shadow(vec![nav::ring(cx)]))
                         .on_click(move |_, _, cx| {
                             toggle
-                                .update(cx, |m, cx| m.toggle_section(section, cx))
+                                .update(cx, |m, cx| {
+                                    m.set_git_cursor(project, Some(Cur::Section(section)), false);
+                                    m.toggle_section(section, cx)
+                                })
                                 .ok();
                         })
+                        .children(at_head.then(|| nav::reveal(&p.nav, &p.scroll)))
                         .child(
                             div()
                                 .text_color(pal.muted)
@@ -999,6 +1014,7 @@ pub(super) fn render_list(
                         } else {
                             vec![entry.clone()]
                         };
+                        let at = p.nav.is(&Cur::File(entry.section, entry.file.path.clone()));
                         file_row(
                             main,
                             project,
@@ -1008,6 +1024,7 @@ pub(super) fn render_list(
                             primary || in_sel,
                             many,
                             &targets,
+                            at.then(|| nav::reveal(&p.nav, &p.scroll).into_any_element()),
                             act,
                             cx,
                         )
@@ -1019,7 +1036,19 @@ pub(super) fn render_list(
                         entries,
                         open,
                     } => dir_row(
-                        main, project, s.section, id, label, *depth, *open, entries, act, cx,
+                        main,
+                        project,
+                        s.section,
+                        id,
+                        label,
+                        *depth,
+                        *open,
+                        entries,
+                        p.nav
+                            .is(&Cur::Dir(s.section, id.clone()))
+                            .then(|| nav::reveal(&p.nav, &p.scroll).into_any_element()),
+                        act,
+                        cx,
                     ),
                 });
             }
@@ -1061,6 +1090,7 @@ fn file_row(
     picked: bool,
     many: bool,
     targets: &[Entry],
+    cursor: Option<AnyElement>,
     act: &dyn Fn(WriteOp, Target) -> Option<Handler>,
     cx: &App,
 ) -> AnyElement {
@@ -1136,9 +1166,12 @@ fn file_row(
         .pr(px(8.))
         .py(px(3.5))
         .text_size(theme::tokens::TEXT_SM)
+        .relative()
         .when(picked, move |d| d.bg(raised))
+        .when(cursor.is_some(), |d| d.shadow(vec![nav::ring(cx)]))
         .hover(move |s| s.bg(hover))
         .cursor_pointer()
+        .children(cursor)
         .on_click(move |ev, _, cx| {
             let mods = ev.modifiers();
             main.update(cx, |m, cx| {
@@ -1182,6 +1215,7 @@ fn dir_row(
     depth: usize,
     open: bool,
     entries: &[Entry],
+    cursor: Option<AnyElement>,
     act: &dyn Fn(WriteOp, Target) -> Option<Handler>,
     cx: &App,
 ) -> AnyElement {
@@ -1213,10 +1247,14 @@ fn dir_row(
     .pr(px(8.))
     .py(px(3.5))
     .text_size(theme::tokens::TEXT_SM)
+    .relative()
+    .when(cursor.is_some(), |d| d.shadow(vec![nav::ring(cx)]))
     .hover(move |s| s.bg(hover))
     .cursor_pointer()
+    .children(cursor)
     .on_click(move |_, _, cx| {
         main.update(cx, |m, cx| {
+            m.set_git_cursor(project, Some(Cur::Dir(section, toggle_id.clone())), false);
             m.toggle_git_dir(project, section, &toggle_id, cx)
         })
         .ok();

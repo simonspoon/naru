@@ -271,6 +271,11 @@ struct Shown {
 }
 
 impl DiffSlot {
+    /// The diff view, once there is one (the list keys focus it).
+    pub fn view(&self) -> Option<&Entity<DiffState>> {
+        self.state.as_ref()
+    }
+
     /// Whether the diff (not a note) is showing.
     pub fn showing(&self) -> bool {
         self.shown.as_ref().is_some_and(|s| s.note.is_none())
@@ -587,7 +592,9 @@ pub(super) fn render_pane(
                 .role(Role::Group)
                 .flex_1()
                 .min_h(px(0.))
+                .relative()
                 .child(Diff::new(state).header_visible(false).size_full())
+                .child(super::nav::focus_probe(&p.nav, state))
                 .into_any_element()
         }
         (None, None) => words("git-diff-note", LOADING).into_any_element(),

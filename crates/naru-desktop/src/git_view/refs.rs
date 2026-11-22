@@ -27,6 +27,7 @@
 //! `git-notice` and `git-notice-close`; `git-refs-status`;
 //! `git-ref-stash-switch`.
 
+use super::nav::{self, Cur};
 use super::{Handler, ProjectGit, Repo, button, button_tip};
 use crate::Main;
 use crate::panels::tagged;
@@ -1400,6 +1401,29 @@ fn track_text(b: &GitBranch) -> String {
     out
 }
 
+/// The panel's rows the list keys move through, in the order they are drawn:
+/// local branches, remote ones, stashes, then the worktrees
+/// (`nav::branch_key` / `stash_key` / `worktree_key`).
+pub(super) fn ref_items(p: &ProjectGit) -> Vec<String> {
+    let data = &p.refs.data;
+    let mut out: Vec<String> = Vec::new();
+    for kind in [GitBranchKind::Local, GitBranchKind::Remote] {
+        out.extend(
+            data.branches
+                .iter()
+                .filter(|b| b.kind == kind)
+                .map(|b| nav::branch_key(&b.name)),
+        );
+    }
+    out.extend(data.stashes.iter().map(|s| nav::stash_key(s.index)));
+    out.extend(
+        super::status::order_worktrees(&data.worktrees)
+            .into_iter()
+            .map(|w| nav::worktree_key(&w.path)),
+    );
+    out
+}
+
 /// The Refs panel and the dialog over the screen (a form or a confirm).
 pub(super) fn render(
     main: &WeakEntity<Main>,
@@ -1426,6 +1450,7 @@ pub(super) fn render(
         .w(px(360.))
         .flex_none()
         .min_h(px(0.))
+        .track_scroll(&p.refs_scroll)
         .overflow_y_scroll()
         .flex()
         .flex_col()
@@ -1531,11 +1556,24 @@ pub(super) fn render(
         let track = track_text(b);
         let (name_s, name_r, name_d) = (b.name.clone(), b.name.clone(), b.clone());
         let (cur, was_head) = (b.name.clone(), b.is_head);
+        let key = nav::branch_key(&b.name);
+        let at = p.nav.is(&Cur::Ref(key.clone()));
+        let point = main.clone();
         panel = panel.child(
             tagged(format!("git-branch-row-{}", b.name), label)
                 .role(Role::Row)
+                .relative()
                 .flex()
                 .flex_col()
+                .when(at, |d| d.shadow(vec![nav::ring(cx)]))
+                .on_click(move |_, _, cx| {
+                    point
+                        .update(cx, |m, _| {
+                            m.set_git_cursor(project, Some(Cur::Ref(key.clone())), false)
+                        })
+                        .ok();
+                })
+                .children(at.then(|| nav::reveal(&p.nav, &p.refs_scroll)))
                 .child(
                     div()
                         .flex()
@@ -1611,12 +1649,25 @@ pub(super) fn render(
     }
     for b in remote {
         let name = b.name.clone();
+        let key = nav::branch_key(&b.name);
+        let at = p.nav.is(&Cur::Ref(key.clone()));
+        let point = main.clone();
         panel = panel.child(
             tagged(format!("git-branch-row-{}", b.name), b.name.clone())
                 .role(Role::Row)
+                .relative()
                 .flex()
                 .items_center()
                 .gap_1()
+                .when(at, |d| d.shadow(vec![nav::ring(cx)]))
+                .on_click(move |_, _, cx| {
+                    point
+                        .update(cx, |m, _| {
+                            m.set_git_cursor(project, Some(Cur::Ref(key.clone())), false)
+                        })
+                        .ok();
+                })
+                .children(at.then(|| nav::reveal(&p.nav, &p.refs_scroll)))
                 .child(
                     div()
                         .flex_1()
@@ -1686,14 +1737,27 @@ pub(super) fn render(
                 cx,
             )
         };
+        let key = nav::stash_key(s.index);
+        let at = p.nav.is(&Cur::Ref(key.clone()));
+        let point = main.clone();
         panel = panel.child(
             tagged(
                 format!("git-stash-row-{}", s.index),
                 format!("{} {text}", s.name),
             )
             .role(Role::Row)
+            .relative()
             .flex()
             .flex_col()
+            .when(at, |d| d.shadow(vec![nav::ring(cx)]))
+            .on_click(move |_, _, cx| {
+                point
+                    .update(cx, |m, _| {
+                        m.set_git_cursor(project, Some(Cur::Ref(key.clone())), false)
+                    })
+                    .ok();
+            })
+            .children(at.then(|| nav::reveal(&p.nav, &p.refs_scroll)))
             .child(
                 div()
                     .flex()
@@ -1771,18 +1835,25 @@ pub(super) fn render(
             let (main, path) = (main.clone(), w.path.clone());
             move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
                 let path = path.clone();
-                main.update(cx, |m, cx| m.pick_worktree(project, path, window, cx))
-                    .ok();
+                main.update(cx, |m, cx| {
+                    m.set_git_cursor(project, Some(Cur::Ref(nav::worktree_key(&path))), false);
+                    m.pick_worktree(project, path, window, cx)
+                })
+                .ok();
             }
         });
+        let at = p.nav.is(&Cur::Ref(nav::worktree_key(&w.path)));
         let pal = crate::theme::palette(cx);
         let hover = pal.surface_hover;
         panel = panel.child(
             tagged(format!("git-worktree-row-{}", w.path), label)
                 .role(Role::Row)
+                .relative()
                 .flex()
                 .flex_col()
                 .when(selected, |d| d.bg(pal.surface_raised))
+                .when(at, |d| d.shadow(vec![nav::ring(cx)]))
+                .children(at.then(|| nav::reveal(&p.nav, &p.refs_scroll)))
                 .when(pick.is_none(), |d| d.opacity(0.6))
                 .when_some(pick, |d, f| {
                     d.cursor_pointer().hover(move |s| s.bg(hover)).on_click(f)
