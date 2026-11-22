@@ -503,6 +503,7 @@ impl Render for ScreenPanel {
                         format!("v{v}")
                     }
                 }),
+                id,
                 project.description.clone().filter(|d| !d.is_empty()),
             ))
         });
@@ -557,7 +558,7 @@ impl Render for ScreenPanel {
                         .child(title);
                     match project_head {
                         None => h1.into_any_element(),
-                        Some((version, description)) => {
+                        Some((version, id, description)) => {
                             let p = theme::palette(cx);
                             // `.project-heading`: wraps, .75rem apart; GPUI has no
                             // baseline, so the bottoms line up.
@@ -584,15 +585,14 @@ impl Render for ScreenPanel {
                                             .child(version),
                                     )
                                 }))
-                                .when_some(description, |d, text| {
-                                    d.child(
-                                        tagged("project-description".to_string(), text.clone())
-                                            .role(Role::Label)
-                                            .flex_1()
-                                            .min_w(px(0.))
-                                            .text_color(p.muted)
-                                            .child(text),
-                                    )
+                                .when_some(self.main.upgrade(), |d, m| {
+                                    d.child(board::project_description(
+                                        &self.main,
+                                        m.read(cx),
+                                        id,
+                                        description,
+                                        cx,
+                                    ))
                                 })
                                 .into_any_element()
                         }

@@ -29,7 +29,7 @@ use gpui::{
 use gpui_component::input::{
     Escape, Input, InputEvent, InputState, Paste, Textarea, TextareaState,
 };
-use naru::core::{Priority, Project, Status, Task, TaskPatch};
+use naru::core::{Priority, Project, ProjectPatch, Status, Store, Task, TaskNote, TaskPatch};
 
 /// The columns, left to right. `cancelled` has none, as on the web board.
 pub const COLUMNS: [Status; 4] = [
@@ -173,6 +173,141 @@ pub(crate) fn describe(e: &crate::data::Error) -> String {
     format!("{code}: {e}")
 }
 
+/// The layout key of project `id`'s collapsed columns
+/// (`collapsedColumnsKey` in `frontend/src/boardView.ts`).
+pub fn collapsed_key(id: i64) -> String {
+    format!("naru-board-collapsed-{id}")
+}
+
+/// The collapsed columns a saved value names, in board order; anything that
+/// is not an array of column statuses is "all expanded"
+/// (`loadCollapsedColumns`).
+pub fn collapsed_from(saved: Option<&serde_json::Value>) -> Vec<Status> {
+    let Some(serde_json::Value::Array(list)) = saved else {
+        return Vec::new();
+    };
+    COLUMNS
+        .into_iter()
+        .filter(|s| list.iter().any(|v| v.as_str() == Some(s.as_str())))
+        .collect()
+}
+
+/// `list` with `status` added if absent, removed if present
+/// (`toggleCollapsed`).
+pub fn toggle_collapsed(list: &[Status], status: Status) -> Vec<Status> {
+    if list.contains(&status) {
+        list.iter().copied().filter(|&s| s != status).collect()
+    } else {
+        list.iter().copied().chain([status]).collect()
+    }
+}
+
+/// What the add-note box may submit: the draft as typed, or `None` when it
+/// is blank or longer than the store takes (`noteToSubmit` in
+/// `frontend/src/taskNotes.ts`).
+pub fn note_to_submit(draft: &str) -> Option<&str> {
+    (!draft.trim().is_empty() && draft.len() <= Store::TASK_NOTE_MAX).then_some(draft)
+}
+
+/// A note's session shortened for its meta line (`sessionLabel`).
+pub fn session_label(session: Option<&str>) -> Option<String> {
+    let s = session.filter(|s| !s.trim().is_empty())?;
+    Some(s.chars().take(8).collect())
+}
+
+/// The three free-text fields the panel edits in place (the modal's
+/// `InlineEdit`s under Acceptance, Artifact and Result).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Field {
+    Acceptance,
+    Artifact,
+    Result,
+}
+
+impl Field {
+    const ALL: [Field; 3] = [Field::Acceptance, Field::Artifact, Field::Result];
+
+    fn slug(self) -> &'static str {
+        match self {
+            Field::Acceptance => "acceptance",
+            Field::Artifact => "artifact",
+            Field::Result => "result",
+        }
+    }
+
+    fn heading(self) -> &'static str {
+        match self {
+            Field::Acceptance => "Acceptance",
+            Field::Artifact => "Artifact",
+            Field::Result => "Result",
+        }
+    }
+
+    fn placeholder(self) -> &'static str {
+        match self {
+            Field::Acceptance => "no acceptance criteria — click to add",
+            Field::Artifact => "no artifact — click to add",
+            Field::Result => "no result — click to add",
+        }
+    }
+
+    fn value(self, task: &Task) -> &str {
+        match self {
+            Field::Acceptance => task.acceptance.as_deref(),
+            Field::Artifact => task.artifact.as_deref(),
+            Field::Result => task.result.as_deref(),
+        }
+        .unwrap_or("")
+    }
+
+    /// The patch saving `text`: an empty field clears it, as the web's
+    /// `a === '' ? null : a`.
+    pub fn patch(self, text: String) -> TaskPatch {
+        let value = Some((!text.is_empty()).then_some(text));
+        match self {
+            Field::Acceptance => TaskPatch {
+                acceptance: value,
+                ..Default::default()
+            },
+            Field::Artifact => TaskPatch {
+                artifact: value,
+                ..Default::default()
+            },
+            Field::Result => TaskPatch {
+                result: value,
+                ..Default::default()
+            },
+        }
+    }
+}
+
+/// An open in-place editor: Artifact is one line (Enter saves), the other two
+/// are multi-line, as on the web.
+enum FieldInput {
+    Multi(Entity<TextareaState>),
+    Single {
+        state: Entity<InputState>,
+        _enter: Subscription,
+    },
+}
+
+impl FieldInput {
+    fn value(&self, cx: &App) -> String {
+        match self {
+            FieldInput::Multi(s) => s.read(cx).value().to_string(),
+            FieldInput::Single { state, .. } => state.read(cx).value().to_string(),
+        }
+    }
+
+    fn focused(&self, window: &Window, cx: &App) -> bool {
+        use gpui::Focusable as _;
+        match self {
+            FieldInput::Multi(s) => s.read(cx).focus_handle(cx).is_focused(window),
+            FieldInput::Single { state, .. } => state.read(cx).focus_handle(cx).is_focused(window),
+        }
+    }
+}
+
 /// The panel's two text fields and what they were last seeded with, so a
 /// reload can tell an outside edit from the person's own typing.
 struct Editor {
@@ -181,6 +316,19 @@ struct Editor {
     tags: Entity<InputState>,
     seed_description: String,
     seed_tags: String,
+    /// The open Acceptance / Artifact / Result editors.
+    fields: Vec<(Field, FieldInput)>,
+    /// The task's notes, oldest first; `None` until the first read answers.
+    notes: Option<Result<Vec<TaskNote>, String>>,
+    /// The add-note and add-subtask boxes.
+    note: Entity<TextareaState>,
+    subtask: Entity<TextareaState>,
+    /// The project chooser's list is open.
+    choosing_project: bool,
+    /// "delete task" was pressed once: confirm or cancel shows.
+    delete_armed: bool,
+    /// Redraws as the note box changes (its button dims on a blank one).
+    _typed: Subscription,
 }
 
 /// The create-task form's fields (`CreateTaskPanel.tsx`).
@@ -231,6 +379,10 @@ pub struct Board {
     /// The open project's app version (`core::version`, the web header's
     /// badge), for whichever of its tabs is open: `(project, version)`.
     version: Option<(i64, Option<String>)>,
+    /// The header's project description being edited: `(project, box)`.
+    description_edit: Option<(i64, Entity<TextareaState>)>,
+    /// The last description save's error.
+    description_error: Option<String>,
 }
 
 impl Board {
@@ -245,6 +397,8 @@ impl Board {
             create: None,
             create_seq: 0,
             version: None,
+            description_edit: None,
+            description_error: None,
         }
     }
 
@@ -282,6 +436,11 @@ impl Board {
             Some((p, v)) if *p == id => v.as_deref(),
             _ => None,
         }
+    }
+
+    /// Whether the open task's project chooser is showing its list.
+    pub fn choosing_project(&self) -> bool {
+        self.selected.as_ref().is_some_and(|e| e.choosing_project)
     }
 
     /// The project whose create-task form is open, if it is.
@@ -339,7 +498,13 @@ impl Main {
     /// header does once per project page. Best-effort: no folder, no
     /// manifest or a failed read is no badge.
     fn load_project_version(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let Some(project) = route::project_id(&self.layout.screen) else {
+        let project = route::project_id(&self.layout.screen);
+        // A description draft belongs to the project it was opened on.
+        if self.board.description_edit.as_ref().map(|(p, _)| *p) != project {
+            self.board.description_edit = None;
+            self.board.description_error = None;
+        }
+        let Some(project) = project else {
             self.board.version = None;
             return;
         };
@@ -430,6 +595,10 @@ impl Main {
                 }
                 None => {}
             }
+        }
+        // Another process may have added a note.
+        if let Some(id) = self.board.selected() {
+            self.load_notes(id, window, cx);
         }
         if let Some(id) = self.board.pending.take() {
             self.select_task(id, window, cx);
@@ -657,16 +826,421 @@ impl Main {
                 .default_value(task.description.clone())
         });
         let tags_input = cx.new(|cx| InputState::new(window, cx).default_value(tags.clone()));
+        let note = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(2, 8)
+                .placeholder("add a note — notes are append-only")
+        });
+        let subtask = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(2, 8)
+                .placeholder("what the subtask is — the first line becomes its name")
+        });
+        let typed = cx.subscribe(&note, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        });
         self.board.selected = Some(Editor {
             id,
             description,
             tags: tags_input,
             seed_description: task.description,
             seed_tags: tags,
+            fields: Vec::new(),
+            notes: None,
+            note,
+            subtask,
+            choosing_project: false,
+            delete_armed: false,
+            _typed: typed,
         });
         self.board.error = None;
+        self.load_notes(id, window, cx);
         window.focus(&self.board.focus, cx);
         cx.notify();
+    }
+
+    /// Reads task `id`'s notes into its panel (`naru task notes`).
+    fn load_notes(&mut self, id: i64, window: &Window, cx: &mut Context<Self>) {
+        let notes = self.data.call(move |store| store.list_task_notes(id));
+        cx.spawn_in(window, async move |this, cx| {
+            let notes = notes.await.map_err(|e| describe(&e));
+            this.update(cx, |this, cx| {
+                if let Some(editor) = this.board.selected.as_mut().filter(|e| e.id == id) {
+                    // A failed re-read keeps the notes already shown.
+                    if notes.is_ok() || !matches!(editor.notes, Some(Ok(_))) {
+                        editor.notes = Some(notes);
+                    }
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Runs `write` for the open task `id`, then `done` with its answer if
+    /// that task's panel is still open; a failure shows in the panel. The
+    /// board reloads either way.
+    fn task_write<T: Send + 'static>(
+        &mut self,
+        id: i64,
+        write: impl FnOnce(&mut Store) -> naru::core::Result<T> + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let written = self.data.call(write);
+        cx.spawn_in(window, async move |this, cx| {
+            let written = written.await;
+            this.update_in(cx, |this, window, cx| {
+                let open = this.board.selected() == Some(id);
+                match written {
+                    Ok(v) if open => {
+                        this.board.error = None;
+                        done(this, v, window, cx);
+                    }
+                    Ok(_) => {}
+                    Err(e) if open => this.board.error = Some(describe(&e)),
+                    Err(e) => eprintln!("naru-desktop: task {id}: {}", describe(&e)),
+                }
+                this.load_board(window, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Opens `field`'s in-place editor on its stored value.
+    fn edit_field(&mut self, field: Field, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.board.selected() else {
+            return;
+        };
+        let Some(task) = self.board.loaded().iter().find(|t| t.id == id) else {
+            return;
+        };
+        let value = field.value(task).to_string();
+        if self
+            .board
+            .selected
+            .as_ref()
+            .is_some_and(|e| e.fields.iter().any(|(f, _)| *f == field))
+        {
+            return;
+        }
+        let input = match field {
+            Field::Artifact => {
+                let state = cx.new(|cx| InputState::new(window, cx).default_value(value));
+                state.update(cx, |s, cx| s.focus(window, cx));
+                let enter = cx.subscribe_in(
+                    &state,
+                    window,
+                    move |this, _, e: &InputEvent, window, cx| {
+                        if matches!(e, InputEvent::PressEnter { .. }) {
+                            this.save_field(field, window, cx);
+                        }
+                    },
+                );
+                FieldInput::Single {
+                    state,
+                    _enter: enter,
+                }
+            }
+            _ => {
+                let state = cx.new(|cx| {
+                    TextareaState::new(window, cx)
+                        .auto_grow(4, 14)
+                        .default_value(value)
+                });
+                state.update(cx, |s, cx| s.focus(window, cx));
+                FieldInput::Multi(state)
+            }
+        };
+        if let Some(editor) = self.board.selected.as_mut() {
+            editor.fields.push((field, input));
+        }
+        cx.notify();
+    }
+
+    /// Closes `field`'s editor without saving; the panel keeps the focus,
+    /// so escape still reaches it.
+    fn cancel_field(&mut self, field: Field, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(editor) = self.board.selected.as_mut() {
+            editor.fields.retain(|(f, _)| *f != field);
+            window.focus(&self.board.focus, cx);
+            cx.notify();
+        }
+    }
+
+    /// Saves `field` through the chokepoint; the editor closes on success and
+    /// stays open with the error on a failure.
+    fn save_field(&mut self, field: Field, window: &Window, cx: &mut Context<Self>) {
+        let Some(editor) = &self.board.selected else {
+            return;
+        };
+        let Some((_, input)) = editor.fields.iter().find(|(f, _)| *f == field) else {
+            return;
+        };
+        let (id, patch) = (editor.id, field.patch(input.value(cx)));
+        self.task_write(
+            id,
+            move |store| naru::core::receipt::update_task(store, id, &patch),
+            move |this, task: Task, window, cx| {
+                // Show the saved value at once, not the old one until the
+                // reload answers.
+                if let Some(Ok(tasks)) = this.board.tasks.as_mut()
+                    && let Some(t) = tasks.iter_mut().find(|t| t.id == task.id)
+                {
+                    *t = task;
+                }
+                this.cancel_field(field, window, cx);
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Appends the note box's text to the open task (`naru task note`).
+    fn add_note(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(editor) = &self.board.selected else {
+            return;
+        };
+        let draft = editor.note.read(cx).value().to_string();
+        let Some(body) = note_to_submit(&draft).map(String::from) else {
+            return;
+        };
+        let id = editor.id;
+        self.task_write(
+            id,
+            move |store| store.add_task_note(id, &body, None),
+            move |this, _, window, cx| {
+                if let Some(editor) = &this.board.selected {
+                    editor.note.update(cx, |s, cx| s.set_value("", window, cx));
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Creates a subtask of the open task from the subtask box: `todo`, as
+    /// the web's form does (only top-level adds default to backlog).
+    fn add_subtask(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(editor) = &self.board.selected else {
+            return;
+        };
+        let description = editor.subtask.read(cx).value().to_string();
+        let id = editor.id;
+        let Some(project) = self
+            .board
+            .loaded()
+            .iter()
+            .find(|t| t.id == id)
+            .map(|t| t.project_id)
+        else {
+            return;
+        };
+        if !can_create(&description) {
+            return;
+        }
+        self.task_write(
+            id,
+            move |store| {
+                naru::core::receipt::create_task(
+                    store,
+                    project,
+                    &description,
+                    Priority::Medium,
+                    &[],
+                    Some(id),
+                    None,
+                    None,
+                    Some(Status::Todo),
+                )
+            },
+            move |this, _, window, cx| {
+                if let Some(editor) = &this.board.selected {
+                    editor
+                        .subtask
+                        .update(cx, |s, cx| s.set_value("", window, cx));
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn toggle_project_chooser(&mut self, cx: &mut Context<Self>) {
+        if let Some(editor) = self.board.selected.as_mut() {
+            editor.choosing_project = !editor.choosing_project;
+            cx.notify();
+        }
+    }
+
+    /// Moves the open task (and its subtree) to `project` (`naru task move`)
+    /// and follows it there, as the web does. The store refuses a subtask or
+    /// an in_progress task; the refusal shows in the panel.
+    fn move_task_to(&mut self, project: i64, window: &Window, cx: &mut Context<Self>) {
+        let Some(id) = self.board.selected() else {
+            return;
+        };
+        self.task_write(
+            id,
+            move |store| store.move_task(id, project),
+            move |this, _, window, cx| {
+                if let Some(editor) = this.board.selected.as_mut() {
+                    editor.choosing_project = false;
+                }
+                this.board.open_task_on_load(id);
+                this.open(route::project_route(project), window, cx);
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn arm_task_delete(&mut self, armed: bool, cx: &mut Context<Self>) {
+        if let Some(editor) = self.board.selected.as_mut() {
+            editor.delete_armed = armed;
+            cx.notify();
+        }
+    }
+
+    /// Deletes the open task and its subtree (`naru task delete`), then
+    /// closes the panel.
+    fn delete_open_task(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(id) = self.board.selected() else {
+            return;
+        };
+        self.task_write(
+            id,
+            move |store| store.delete_task(id),
+            |this, _, window, cx| this.close_task(window, cx),
+            window,
+            cx,
+        );
+    }
+
+    /// Escape in the panel: cancels the in-place editor it was typed in
+    /// (that one only, as each web `InlineEdit` does), else closes an open
+    /// chooser or an armed delete; with none of those, the panel.
+    fn escape_task_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.board.selected.as_mut() else {
+            return;
+        };
+        if let Some(field) = editor
+            .fields
+            .iter()
+            .find(|(_, input)| input.focused(window, cx))
+            .map(|(f, _)| *f)
+        {
+            return self.cancel_field(field, window, cx);
+        }
+        if editor.choosing_project || editor.delete_armed {
+            editor.choosing_project = false;
+            editor.delete_armed = false;
+            cx.notify();
+            return;
+        }
+        self.close_task(window, cx);
+    }
+
+    /// The open board's collapsed columns.
+    fn collapsed_columns(&self, project: i64) -> Vec<Status> {
+        collapsed_from(self.layout.panels.get(&collapsed_key(project)))
+    }
+
+    /// Folds or unfolds `status`'s column on `project`'s board and keeps it.
+    fn toggle_column(&mut self, project: i64, status: Status, cx: &mut Context<Self>) {
+        let list = toggle_collapsed(&self.collapsed_columns(project), status);
+        let key = collapsed_key(project);
+        if list.is_empty() {
+            self.layout.panels.remove(&key);
+        } else {
+            let words = list.iter().map(|s| s.as_str().into()).collect();
+            self.layout
+                .panels
+                .insert(key, serde_json::Value::Array(words));
+        }
+        self.save();
+        cx.notify();
+    }
+
+    /// Opens the header's description editor on project `id`'s description.
+    fn edit_project_description(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .board
+            .description_edit
+            .as_ref()
+            .is_some_and(|(p, _)| *p == id)
+        {
+            return;
+        }
+        let value = self
+            .project_list()
+            .iter()
+            .find(|p| p.id == id)
+            .and_then(|p| p.description.clone())
+            .unwrap_or_default();
+        let state = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(2, 10)
+                .default_value(value)
+        });
+        state.update(cx, |s, cx| s.focus(window, cx));
+        self.board.description_edit = Some((id, state));
+        self.board.description_error = None;
+        cx.notify();
+    }
+
+    fn cancel_project_description(&mut self, cx: &mut Context<Self>) {
+        if self.board.description_edit.take().is_some() {
+            self.board.description_error = None;
+            cx.notify();
+        }
+    }
+
+    /// Saves the header's description (`naru project update
+    /// --description`); empty clears it. Closes on success, keeps the box and
+    /// shows the error on a failure.
+    fn save_project_description(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some((id, state)) = &self.board.description_edit else {
+            return;
+        };
+        let (id, text) = (*id, state.read(cx).value().to_string());
+        let patch = ProjectPatch {
+            description: Some((!text.is_empty()).then_some(text)),
+            ..Default::default()
+        };
+        let written = self
+            .data
+            .call(move |store| store.update_project(id, &patch));
+        cx.spawn_in(window, async move |this, cx| {
+            let written = written.await;
+            this.update_in(cx, |this, window, cx| {
+                if this
+                    .board
+                    .description_edit
+                    .as_ref()
+                    .is_some_and(|(p, _)| *p == id)
+                {
+                    match &written {
+                        Ok(_) => {
+                            this.board.description_edit = None;
+                            this.board.description_error = None;
+                        }
+                        Err(e) => this.board.description_error = Some(describe(e)),
+                    }
+                }
+                // The data thread does not report this app's own write.
+                this.reload(window, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Closes the panel.
@@ -993,7 +1567,55 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
             .into_any_element(),
         Some(Ok(tasks)) => {
             let shown = shown_tasks(tasks, project, hide_subs, hide_children && aggregates);
+            let collapsed = state.collapsed_columns(project);
             let columns = columns(&shown).into_iter().map(|column| {
+                let status = column.status;
+                let fold = {
+                    let main = main.clone();
+                    move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+                        main.update(cx, |m, cx| m.toggle_column(project, status, cx))
+                            .ok();
+                    }
+                };
+                let word = status_word(status);
+                if collapsed.contains(&status) {
+                    // `.kanban-collapse-strip`: a 2.5rem strip, the caret, the
+                    // count and the status word read downwards (GPUI has no
+                    // `writing-mode`, so its letters stack).
+                    let n = column.total;
+                    let label = format!(
+                        "{word}, {n} {}, collapsed. Expand column",
+                        if n == 1 { "task" } else { "tasks" }
+                    );
+                    let hover = p.cyan.opacity(0.08);
+                    return tagged(format!("board-column-{}", status.as_str()), label)
+                        .flex_none()
+                        .w(px(40.))
+                        .min_h(px(128.))
+                        .py(tokens::SPACE_0_5)
+                        .rounded(tokens::RADIUS_LG)
+                        .bg(p.surface)
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(tokens::SPACE_0_5)
+                        .text_size(tokens::TEXT_XS)
+                        .text_color(p.text)
+                        .on_click(fold)
+                        .child("▸")
+                        .child(div().text_color(p.muted).child(n.to_string()))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .font_weight(tokens::WEIGHT_HEADING)
+                                .line_height(relative(1.1))
+                                .children(word.chars().map(|c| c.to_string())),
+                        );
+                }
                 let label = format!("{} ({})", status_label(column.status), column.total);
                 let cards = nested(&column.cards).into_iter().map(|(task, sub)| {
                     card(main, task, sub, board.selected() == Some(task.id), cx)
@@ -1019,11 +1641,28 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
                         // the count muted beside the status word.
                         div()
                             .flex()
+                            .items_center()
                             .gap(tokens::SPACE_0_25)
                             .text_size(tokens::TEXT_XS)
                             .font_weight(tokens::WEIGHT_HEADING)
                             .line_height(relative(1.25))
                             .text_color(p.text_h)
+                            // `.kanban-collapse-toggle`: the muted ▾, cyan
+                            // on hover.
+                            .child({
+                                let cyan = p.cyan;
+                                tagged(
+                                    format!("board-collapse-{}", status.as_str()),
+                                    format!("Collapse {word} column"),
+                                )
+                                .pr(px(5.6))
+                                .text_color(p.muted)
+                                .font_weight(gpui::FontWeight::NORMAL)
+                                .cursor_pointer()
+                                .hover(move |s| s.text_color(cyan))
+                                .on_click(fold)
+                                .child("▾")
+                            })
                             .child(status_word(column.status))
                             .child(div().text_color(p.muted).child(column.total.to_string())),
                     )
@@ -1048,7 +1687,14 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
         Some(form) => Some(create_panel(main, board, form, cx)),
         None => board.selected.as_ref().and_then(|editor| {
             let task = board.loaded().iter().find(|t| t.id == editor.id)?;
-            Some(task_panel(main, board, editor, task, cx))
+            Some(task_panel(
+                main,
+                board,
+                editor,
+                task,
+                state.project_list(),
+                cx,
+            ))
         }),
     };
     Some(
@@ -1070,6 +1716,100 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
             .children(panel)
             .into_any_element(),
     )
+}
+
+/// The project page header's description (`.project-heading`'s muted
+/// `InlineEdit`): the text, or "no description — click to add", opening a box
+/// with save and cancel; on every tab of the project.
+pub(crate) fn project_description(
+    main: &WeakEntity<Main>,
+    state: &Main,
+    id: i64,
+    description: Option<String>,
+    cx: &App,
+) -> AnyElement {
+    let p = theme::palette(cx);
+    match state
+        .board
+        .description_edit
+        .as_ref()
+        .filter(|(p, _)| *p == id)
+    {
+        Some((_, input)) => {
+            let (save, cancel, escape) = (main.clone(), main.clone(), main.clone());
+            div()
+                .id("project-description-edit")
+                .key_context("ProjectDescription")
+                .capture_action(move |_: &Escape, _, cx| {
+                    escape
+                        .update(cx, |m, cx| m.cancel_project_description(cx))
+                        .ok();
+                    cx.stop_propagation();
+                })
+                .flex_1()
+                .min_w(px(240.))
+                .flex()
+                .flex_col()
+                .gap(tokens::SPACE_0_5)
+                .child(
+                    div()
+                        .debug_selector(|| "project-description-input".to_string())
+                        .child(
+                            Textarea::new(input)
+                                .accessibility_id("project-description-input")
+                                .aria_label("Project description")
+                                .bg(p.surface_field)
+                                .text_size(tokens::TEXT_CONTROL),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(tokens::SPACE_0_5)
+                        .child(
+                            button("project-description-save".to_string(), "save", false, cx)
+                                .on_click(move |_, window, cx| {
+                                    save.update(cx, |m, cx| m.save_project_description(window, cx))
+                                        .ok();
+                                }),
+                        )
+                        .child(
+                            button(
+                                "project-description-cancel".to_string(),
+                                "cancel",
+                                false,
+                                cx,
+                            )
+                            .on_click(move |_, _, cx| {
+                                cancel
+                                    .update(cx, |m, cx| m.cancel_project_description(cx))
+                                    .ok();
+                            }),
+                        )
+                        .when_some(state.board.description_error.clone(), |d, e| {
+                            d.child(error_line("project-description-error", e, cx))
+                        }),
+                )
+                .into_any_element()
+        }
+        None => {
+            let main = main.clone();
+            let shown = description.unwrap_or_else(|| "no description — click to add".into());
+            tagged("project-description".to_string(), shown.clone())
+                .flex_1()
+                .min_w(px(0.))
+                .cursor_pointer()
+                .text_color(p.muted)
+                .on_click(move |_, window, cx| {
+                    main.update(cx, |m, cx| m.edit_project_description(id, window, cx))
+                        .ok();
+                })
+                .child(shown)
+                .into_any_element()
+        }
+    }
 }
 
 /// The create-task form in the panel's place.
@@ -1251,14 +1991,347 @@ fn create_panel(main: &WeakEntity<Main>, board: &Board, form: &CreateForm, cx: &
         .into_any_element()
 }
 
+/// One of the Acceptance / Artifact / Result sections: its heading, then the
+/// value (or a muted "click to add") that opens an editor with save and
+/// cancel when clicked (`InlineEdit`).
+fn field_section(
+    main: &WeakEntity<Main>,
+    editor: &Editor,
+    task: &Task,
+    field: Field,
+    cx: &App,
+) -> Div {
+    let p = theme::palette(cx);
+    let slug = field.slug();
+    let open = editor.fields.iter().find(|(f, _)| *f == field);
+    let body = match open {
+        Some((_, input)) => {
+            let (save, cancel) = (main.clone(), main.clone());
+            let id = format!("task-{slug}-input");
+            let selector = id.clone();
+            let field_el = match input {
+                FieldInput::Multi(state) => Textarea::new(state)
+                    .accessibility_id(id)
+                    .aria_label(field.heading())
+                    .bg(p.surface_field)
+                    .text_size(tokens::TEXT_CONTROL)
+                    .into_any_element(),
+                FieldInput::Single { state, .. } => Input::new(state)
+                    .accessibility_id(id)
+                    .aria_label(field.heading())
+                    .bg(p.surface_field)
+                    .text_size(tokens::TEXT_CONTROL)
+                    .into_any_element(),
+            };
+            div()
+                .flex()
+                .flex_col()
+                .gap(tokens::SPACE_0_5)
+                .child(div().debug_selector(move || selector).child(field_el))
+                .child(
+                    div()
+                        .flex()
+                        .gap(tokens::SPACE_0_5)
+                        .child(
+                            button(format!("task-{slug}-save"), "save", false, cx).on_click(
+                                move |_, window, cx| {
+                                    save.update(cx, |m, cx| m.save_field(field, window, cx))
+                                        .ok();
+                                },
+                            ),
+                        )
+                        .child(
+                            button(format!("task-{slug}-cancel"), "cancel", false, cx).on_click(
+                                move |_, window, cx| {
+                                    cancel
+                                        .update(cx, |m, cx| m.cancel_field(field, window, cx))
+                                        .ok();
+                                },
+                            ),
+                        ),
+                )
+                .into_any_element()
+        }
+        None => {
+            let main = main.clone();
+            let value = field.value(task).to_string();
+            let empty = value.is_empty();
+            let shown = if empty {
+                field.placeholder().to_string()
+            } else {
+                value
+            };
+            tagged(format!("task-{slug}"), shown.clone())
+                .cursor_pointer()
+                .text_color(if empty { p.muted } else { p.text })
+                .on_click(move |_, window, cx| {
+                    main.update(cx, |m, cx| m.edit_field(field, window, cx))
+                        .ok();
+                })
+                .child(shown)
+                .into_any_element()
+        }
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(tokens::SPACE_0_5)
+        .child(heading(field.heading(), cx))
+        .child(body)
+}
+
+/// The project chooser (the modal's project `<select>`): the current
+/// project's name, opening a list of the others; a subtask moves with its
+/// parent, so its chooser is off.
+fn project_chooser(
+    main: &WeakEntity<Main>,
+    editor: &Editor,
+    task: &Task,
+    projects: &[Project],
+    cx: &App,
+) -> Div {
+    let name = projects
+        .iter()
+        .find(|p| p.id == task.project_id)
+        .map_or_else(
+            || format!("project {}", task.project_id),
+            |p| p.name.clone(),
+        );
+    let sub = task.parent_id.is_some();
+    let toggle = main.clone();
+    let head = crate::panels::tip(
+        theme::button(
+            tagged("task-project".to_string(), format!("Project: {name}")),
+            editor.choosing_project,
+            !sub,
+            cx,
+        )
+        .child(format!("{name} ▾"))
+        .when(!sub, |d| {
+            d.on_click(move |_, _, cx| {
+                toggle.update(cx, |m, cx| m.toggle_project_chooser(cx)).ok();
+            })
+        }),
+        if sub {
+            "A subtask moves with its parent"
+        } else {
+            "Move to another project (subtasks move too)"
+        },
+    );
+    let list = editor.choosing_project.then(|| {
+        let options = projects.iter().map(|p| {
+            let (main, to) = (main.clone(), p.id);
+            let here = to == task.project_id;
+            button(format!("task-project-{to}"), &p.name, here, cx).when(!here, |d| {
+                d.on_click(move |_, window, cx| {
+                    main.update(cx, |m, cx| m.move_task_to(to, window, cx)).ok();
+                })
+            })
+        });
+        div()
+            .id("task-project-list")
+            .debug_selector(|| "task-project-list".to_string())
+            .flex()
+            .flex_wrap()
+            .gap(tokens::SPACE_0_25)
+            .children(options)
+    });
+    div()
+        .flex()
+        .flex_col()
+        .gap(tokens::SPACE_0_5)
+        .child(div().flex().child(head))
+        .children(list)
+}
+
+/// Notes (`NotesSection`): oldest first, each with its age and session, then
+/// the append-only box and its button.
+fn notes_section(main: &WeakEntity<Main>, editor: &Editor, cx: &App) -> Div {
+    let p = theme::palette(cx);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let list: Vec<AnyElement> = match &editor.notes {
+        None => vec![
+            div()
+                .text_color(p.muted)
+                .child("Loading…")
+                .into_any_element(),
+        ],
+        Some(Err(e)) => vec![div().text_color(p.red).child(e.clone()).into_any_element()],
+        Some(Ok(notes)) if notes.is_empty() => {
+            vec![
+                div()
+                    .text_color(p.muted)
+                    .child("no notes")
+                    .into_any_element(),
+            ]
+        }
+        Some(Ok(notes)) => notes
+            .iter()
+            .map(|n| {
+                let mut meta = crate::workflows::time_ago(&n.created_at, now);
+                if let Some(s) = session_label(n.session.as_deref()) {
+                    meta.push_str(&format!(" · session {s}"));
+                }
+                tagged(format!("task-note-{}", n.id), n.body.clone())
+                    .role(Role::ListItem)
+                    .flex()
+                    .flex_col()
+                    .child(div().text_color(p.muted).child(meta))
+                    .child(div().child(n.body.clone()))
+                    .into_any_element()
+            })
+            .collect(),
+    };
+    let ready = note_to_submit(&editor.note.read(cx).value()).is_some();
+    let add = main.clone();
+    div()
+        .flex()
+        .flex_col()
+        .gap(tokens::SPACE_0_5)
+        .child(heading("Notes", cx))
+        .children(list)
+        .child(
+            div()
+                .debug_selector(|| "task-note-input".to_string())
+                .child(
+                    Textarea::new(&editor.note)
+                        .accessibility_id("task-note-input")
+                        .aria_label("Add a note")
+                        .bg(p.surface_field)
+                        .text_size(tokens::TEXT_CONTROL),
+                ),
+        )
+        .child(
+            div().flex().child(
+                theme::button(
+                    tagged("task-note-add".to_string(), "add note"),
+                    false,
+                    ready,
+                    cx,
+                )
+                .child("add note")
+                .on_click(move |_, window, cx| {
+                    add.update(cx, |m, cx| m.add_note(window, cx)).ok();
+                }),
+            ),
+        )
+}
+
+/// "delete task" (`ConfirmDelete`): one press arms it in place, showing
+/// what goes, with confirm and cancel; no dialog.
+fn delete_section(main: &WeakEntity<Main>, editor: &Editor, subtasks: usize, cx: &App) -> Div {
+    let row = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(tokens::SPACE_0_5);
+    if !editor.delete_armed {
+        let main = main.clone();
+        return row.child(
+            crate::workflows::danger("task-delete".to_string(), "delete task", cx).on_click(
+                move |_, _, cx| {
+                    main.update(cx, |m, cx| m.arm_task_delete(true, cx)).ok();
+                },
+            ),
+        );
+    }
+    let (confirm, cancel) = (main.clone(), main.clone());
+    let message = format!("Deletes this task and {subtasks} subtask(s).");
+    row.child(
+        tagged("task-delete-message".to_string(), message.clone())
+            .role(Role::Label)
+            .child(message),
+    )
+    .child(
+        crate::workflows::danger("task-delete-confirm".to_string(), "confirm", cx).on_click(
+            move |_, window, cx| {
+                confirm
+                    .update(cx, |m, cx| m.delete_open_task(window, cx))
+                    .ok();
+            },
+        ),
+    )
+    .child(
+        button("task-delete-cancel".to_string(), "cancel", false, cx).on_click(move |_, _, cx| {
+            cancel.update(cx, |m, cx| m.arm_task_delete(false, cx)).ok();
+        }),
+    )
+}
+
+/// Subtasks: the add box and button, then each subtask as a row
+/// (`TaskRow`) that opens it in the panel.
+fn subtasks_section(main: &WeakEntity<Main>, editor: &Editor, subtasks: &[&Task], cx: &App) -> Div {
+    let p = theme::palette(cx);
+    let add = main.clone();
+    let rows: Vec<AnyElement> = if subtasks.is_empty() {
+        vec![div().text_color(p.muted).child("None.").into_any_element()]
+    } else {
+        subtasks
+            .iter()
+            .map(|t| {
+                let (main, id) = (main.clone(), t.id);
+                tagged(format!("task-subtask-{id}"), t.name.clone())
+                    .role(Role::ListItem)
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(tokens::SPACE_0_25)
+                    .cursor_pointer()
+                    .on_click(move |_, window, cx| {
+                        main.update(cx, |m, cx| m.select_task(id, window, cx)).ok();
+                    })
+                    .child(div().text_color(p.cyan).child(t.name.clone()))
+                    .child(badge(status_word(t.status), p.muted, p.border, cx))
+                    .child(priority_badge(t.priority, cx))
+                    .when(t.blocked, |d| {
+                        d.child(badge("blocked", p.magenta, p.magenta.opacity(0.6), cx))
+                    })
+                    .into_any_element()
+            })
+            .collect()
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(tokens::SPACE_0_5)
+        .child(heading("Subtasks", cx))
+        .child(
+            div()
+                .debug_selector(|| "task-subtask-input".to_string())
+                .child(
+                    Textarea::new(&editor.subtask)
+                        .accessibility_id("task-subtask-input")
+                        .aria_label("Subtask description")
+                        .bg(p.surface_field)
+                        .text_size(tokens::TEXT_CONTROL),
+                ),
+        )
+        .child(div().flex().child(
+            button("task-subtask-add".to_string(), "add subtask", false, cx).on_click(
+                move |_, window, cx| {
+                    add.update(cx, |m, cx| m.add_subtask(window, cx)).ok();
+                },
+            ),
+        ))
+        .children(rows)
+}
+
 fn task_panel(
     main: &WeakEntity<Main>,
     board: &Board,
     editor: &Editor,
     task: &Task,
+    projects: &[Project],
     cx: &App,
 ) -> AnyElement {
     let p = theme::palette(cx);
+    let subtasks: Vec<&Task> = board
+        .loaded()
+        .iter()
+        .filter(|t| t.parent_id == Some(task.id))
+        .collect();
     let statuses = STATUSES.iter().map(|&status| {
         let main = main.clone();
         theme::button(
@@ -1294,7 +2367,9 @@ fn task_panel(
         .track_focus(&board.focus)
         // Escape reaches here before a focused text field swallows it.
         .capture_action(move |_: &Escape, window, cx| {
-            escape.update(cx, |m, cx| m.close_task(window, cx)).ok();
+            escape
+                .update(cx, |m, cx| m.escape_task_panel(window, cx))
+                .ok();
             cx.stop_propagation();
         })
         .child(
@@ -1363,6 +2438,7 @@ fn task_panel(
                     .gap(tokens::SPACE_0_25)
                     .children(priorities),
             )
+            .child(project_chooser(main, editor, task, projects, cx))
             .child(heading("Tags (comma separated)", cx))
             .child(
                 div().debug_selector(|| "task-tags".to_string()).child(
@@ -1381,7 +2457,15 @@ fn task_panel(
                         save_tags.update(cx, |m, cx| m.save_tags(window, cx)).ok();
                     },
                 ),
-            )),
+            ))
+            .children(
+                Field::ALL
+                    .into_iter()
+                    .map(|field| field_section(main, editor, task, field, cx)),
+            )
+            .child(notes_section(main, editor, cx))
+            .child(delete_section(main, editor, subtasks.len(), cx))
+            .child(subtasks_section(main, editor, &subtasks, cx)),
         )
         .into_any_element()
 }
@@ -1533,6 +2617,44 @@ mod tests {
         assert!(!can_create(""));
         assert!(!can_create("  \n\t "));
         assert!(can_create(" a task "));
+    }
+
+    #[test]
+    fn collapsed_columns_read_in_board_order_and_toggle() {
+        let saved = serde_json::json!(["done", "bogus", "todo", 3]);
+        assert_eq!(collapsed_from(Some(&saved)), [Status::Todo, Status::Done]);
+        assert!(collapsed_from(Some(&serde_json::json!("todo"))).is_empty());
+        assert!(collapsed_from(None).is_empty());
+        let list = toggle_collapsed(&[Status::Todo], Status::Done);
+        assert_eq!(list, [Status::Todo, Status::Done]);
+        assert_eq!(toggle_collapsed(&list, Status::Todo), [Status::Done]);
+        assert_eq!(collapsed_key(7), "naru-board-collapsed-7");
+    }
+
+    #[test]
+    fn a_note_needs_text_within_the_store_limit() {
+        assert_eq!(note_to_submit(" a\n b "), Some(" a\n b "));
+        assert_eq!(note_to_submit(" \n "), None);
+        assert_eq!(note_to_submit(&"x".repeat(Store::TASK_NOTE_MAX + 1)), None);
+        assert_eq!(
+            session_label(Some("abcdef123456")).as_deref(),
+            Some("abcdef12")
+        );
+        assert_eq!(session_label(Some(" ")), None);
+        assert_eq!(session_label(None), None);
+    }
+
+    #[test]
+    fn an_emptied_field_clears_and_text_sets() {
+        assert_eq!(Field::Artifact.patch(String::new()).artifact, Some(None));
+        assert_eq!(
+            Field::Result.patch("r".into()).result,
+            Some(Some("r".to_string()))
+        );
+        assert_eq!(
+            Field::Acceptance.patch(" ".into()).acceptance,
+            Some(Some(" ".into()))
+        );
     }
 
     #[test]

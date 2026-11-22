@@ -13,6 +13,7 @@ cargo test -p naru-desktop        # headless; needs `cargo build --bin naru` fir
 scripts/desktop-check.sh          # the gate (docs/gates.md)
 scripts/desktop-live.sh           # loki check of the running app (see Shell below)
 scripts/desktop-board-live.sh     # loki check of the board and task panel (see Board below)
+scripts/desktop-task-panel-live.sh # loki check of the task panel's sections, column collapse and header description (see Board below)
 scripts/desktop-inbox-live.sh     # loki check of the inbox and the kb (see Inbox and Knowledge base below)
 scripts/desktop-live-hub-live.sh  # loki check of the live hub and the mic shortcut (see Live hub below)
 scripts/desktop-live-audio-live.sh  # loki check of native live audio, BlackHole 2ch only (see Live audio below)
@@ -157,16 +158,30 @@ and, until its screen is built, "Not built yet"; a project shows its board,
   tab, the version of the app in the project's folder (`project-version`,
   `core::version::version_of`, `v`-prefixed unless the manifest already is;
   absent with no folder or no manifest) and the description, muted
-  (`project-description`). Not editable in place (the web's InlineEdit); not
-  shown for an archived project, which the nav's list does not hold.
+  (`project-description`; "no description — click to add" when there is
+  none). Clicking it opens a box in place (`project-description-input`, with
+  `project-description-save` / `project-description-cancel`, escape cancels;
+  task 2990, the web's `InlineEdit`) that saves through
+  `Store::update_project` (`naru project update --description`; emptied, it
+  clears) and reloads the project list; a refused save keeps the box and shows
+  `project-description-error`. A draft is dropped when another project's page
+  opens. Not shown for an archived project, which the nav's list does not
+  hold.
 - **Board scope and toggles** (task 2978): a parent's board also shows its
   non-archived descendants' tasks (`board::board_project_ids`, the web's
   `boardProjectIds`). Above the columns, `board-toggle-board-hide-subtasks`
   and, only while the board holds a child project's task,
   `board-toggle-board-hide-child-projects` (label ends ` (on)` / ` (off)`);
   both are global and kept in `layout.panels` (`board-hide-subtasks`,
-  `board-hide-child-projects`), as the web keeps them in `localStorage`. Not
-  ported: collapsing a column.
+  `board-hide-child-projects`), as the web keeps them in `localStorage`.
+- **Collapsing a column** (task 2990, `KanbanBoard.tsx`): a column's head
+  starts with a muted ▾ (`board-collapse-<status>`, "Collapse queued
+  column") that folds it into a 2.5rem strip (`board-column-<status>`, label
+  "queued, 3 tasks, collapsed. Expand column": ▸, the count, the status word
+  read downwards, its letters stacked as GPUI has no `writing-mode`); clicking
+  the strip unfolds it. Kept per project in `layout.panels` under
+  `naru-board-collapsed-<id>` (a JSON array of statuses, removed when none is
+  folded), the web's `localStorage` key.
 - **Screen**: choosing a row sets `layout.screen` and saves the layout. A
   launch opens the saved screen (`dashboard` when there is no layout file); a
   saved `projects/<id>` whose project is gone opens the dashboard, and the
@@ -671,9 +686,44 @@ parts (`columns`, `parse_tags`) are unit tested.
 
 Clicking a card opens the task panel beside the board: the description (a
 multi-line input, Save), one button per status and per priority (each saves on
-click), the tags (a comma-separated input, Save; split, trimmed, empties
-dropped, as `parseTags` in `frontend/src/tags.ts`), a close button (escape
-closes too, also from inside a field) and the last write's error.
+click; the web's two selects stay button rows here), the project chooser, the
+tags (a comma-separated input, Save; split, trimmed, empties dropped, as
+`parseTags` in `frontend/src/tags.ts`), Acceptance, Artifact and Result,
+Notes, delete task and Subtasks (task 2990, `TaskPanel.tsx`), a close button
+and the last write's error. Escape cancels the in-place editor it is typed in,
+else closes an open chooser or an armed delete, else closes the panel (also
+from inside the description, tags, note or subtask box).
+
+- **Project chooser** (`task-project`, label "Project: <name>"): opens a list
+  of the nav's projects (`task-project-<id>`, the current one marked);
+  choosing one runs `Store::move_task` (`naru task move`, the whole subtree)
+  and follows the task to that project's board with its panel open, as the
+  web follows its hash. Off for a subtask ("A subtask moves with its parent");
+  an in_progress task's refusal shows as the panel's error.
+- **Acceptance, Artifact, Result**: each a heading over its value or a muted
+  "no … — click to add" (`task-<field>`); a click opens an editor in place
+  (`task-<field>-input`, multi-line, Artifact one line where Enter saves) with
+  `task-<field>-save` / `task-<field>-cancel`. Saving runs
+  `receipt::update_task`; an emptied field clears (`a === '' ? null : a`).
+  Shown as plain text (the web renders markdown).
+- **Notes**: oldest first (`task-note-<id>`: its age, ` · session <8 chars>`,
+  the body), "no notes" with none, then the append-only box
+  (`task-note-input`) and `task-note-add`, dimmed while the draft is blank or
+  over `Store::TASK_NOTE_MAX` bytes (`noteToSubmit`). Adding runs
+  `Store::add_task_note` (no session, as the web). Notes are re-read on every
+  board reload, so another process's note shows.
+- **Delete task** (`task-delete`, red): the web's `ConfirmDelete`, armed in
+  place: "Deletes this task and N subtask(s)." (`task-delete-message`) with
+  `task-delete-confirm` and `task-delete-cancel`; no dialog. Confirming runs
+  `Store::delete_task` (the cascade `naru task delete` does) and closes the
+  panel.
+- **Subtasks**: the box (`task-subtask-input`) and `task-subtask-add`, which
+  creates a `todo` subtask through `receipt::create_task` (the web's form;
+  only top-level adds default to backlog), then each direct subtask
+  (`task-subtask-<id>`: name, status, priority, blocked) that opens it in the
+  panel, or "None.".
+- Not ported from the modal: the claim line, "Subtask of", Receipt, Blocked
+  by and Attachments.
 
 - **Writes**: every edit runs on the data thread as
   `core::receipt::update_task(store, id, &TaskPatch{..})`, the chokepoint the
@@ -701,6 +751,13 @@ closes too, also from inside a field) and the last write's error.
 | `task-description`, `task-description-save` | The description field, its Save |
 | `task-tags`, `task-tags-save` | The tags field, its Save |
 | `task-panel-close`, `task-panel-error` | Close; the last write's error (only while there is one) |
+| `board-collapse-<status>` | A column's ▾ (folds it) |
+| `task-project`, `task-project-list`, `task-project-<id>` | The project chooser, its list, a project in it |
+| `task-<field>`, `task-<field>-input`, `-save`, `-cancel` | Acceptance / Artifact / Result (`acceptance`, `artifact`, `result`) |
+| `task-note-<id>`, `task-note-input`, `task-note-add` | A note, the add-note box, its button |
+| `task-delete`, `task-delete-message`, `task-delete-confirm`, `task-delete-cancel` | Delete task, armed |
+| `task-subtask-<id>`, `task-subtask-input`, `task-subtask-add` | A subtask row, the add-subtask box, its button |
+| `project-description`, `project-description-input`, `-save`, `-cancel`, `-error` | The header's description and its editor |
 
 `scripts/desktop-board-live.sh` (macOS, loki, the running dev app) creates a
 throwaway project with one task, opens the project and its card, clicks
@@ -708,6 +765,16 @@ throwaway project with one task, opens the project and its card, clicks
 runs `naru task update --status backlog` and asserts `task-panel-status`
 follows within 2 s (timed); it deletes the project (and task) on exit. Not part of
 `desktop-check.sh`.
+
+`scripts/desktop-task-panel-live.sh` (task 2990; same setup, two throwaway
+projects A and B) saves A's header description, folds and unfolds the todo
+column, saves Acceptance and Artifact (Enter), adds a note and a subtask,
+arms and confirms delete task on the subtask, then moves the task to B and
+waits for B's board to show it; every write is asserted through the CLI's
+read of the db. It wheel-scrolls the task panel to reach a section below its
+fold, and holds the input lock across each click and the typing that
+follows. Typing is real System Events input: another run typing outside the
+lock at the same moment corrupts it.
 
 ### Create task (task 2913)
 

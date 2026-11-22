@@ -55,6 +55,12 @@ fn open(cx: &mut TestAppContext, db: &Path, dir: &Path) -> Shell {
 
 /// Opens the window on `screen`.
 fn open_at(cx: &mut TestAppContext, db: &Path, dir: &Path, screen: &str) -> Shell {
+    open_sized(cx, db, dir, screen, 800.)
+}
+
+/// Opens the window on `screen`, `h` tall: the panel's later sections sit
+/// below the first 800px, and a test clicks without scrolling.
+fn open_sized(cx: &mut TestAppContext, db: &Path, dir: &Path, screen: &str, h: f32) -> Shell {
     cx.executor().allow_parking();
     let layout = dir.join("layout.json");
     // Tall enough for the task panel's last field under the shell header
@@ -65,7 +71,7 @@ fn open_at(cx: &mut TestAppContext, db: &Path, dir: &Path, screen: &str) -> Shel
             x: 0.,
             y: 0.,
             w: 1000.,
-            h: 800.,
+            h,
         }),
         ..Layout::default()
     }
@@ -633,4 +639,277 @@ fn a_board_without_child_projects_has_no_child_toggle(cx: &mut TestAppContext) {
             .is_none()
     );
     assert!(shell.find(cx, "project-version").is_none());
+}
+
+/// Opens project 1's board in a tall window with task `id`'s panel open.
+fn open_panel(cx: &mut TestAppContext, db: &Path, dir: &Path, tasks: usize, id: i64) -> Shell {
+    let shell = open_sized(cx, db, dir, "projects/1", 2400.);
+    shell.ready(cx, tasks, id);
+    shell.click(cx, &format!("task-card-{id}"));
+    shell.wait(cx, "the panel", |s, cx| s.find(cx, "task-panel").is_some());
+    shell
+}
+
+/// Acceptance, Artifact and Result each open in place from their "click to
+/// add" line, save through the chokepoint and close; an emptied one clears.
+#[gpui::test]
+fn acceptance_artifact_and_result_edit_in_place(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("naru.db");
+    let store = seed(&db, &[("only", Status::Todo)]);
+    let shell = open_panel(cx, &db, tmp.path(), 1, 1);
+    for (slug, text) in [
+        ("acceptance", "it works"),
+        ("artifact", "abc123"),
+        ("result", "done it"),
+    ] {
+        shell.click(cx, &format!("task-{slug}"));
+        shell.wait(cx, "the editor", |s, cx| {
+            s.find(cx, &format!("task-{slug}-input")).is_some()
+        });
+        cx.simulate_input(shell.window.into(), text);
+        if slug == "artifact" {
+            // One line: Enter saves.
+            cx.simulate_keystrokes(shell.window.into(), "enter");
+        } else {
+            shell.click(cx, &format!("task-{slug}-save"));
+        }
+        shell.wait(cx, "the editor to close", |s, cx| {
+            s.find(cx, &format!("task-{slug}-input")).is_none()
+        });
+    }
+    let task = store.get_task(1).unwrap();
+    assert_eq!(task.acceptance.as_deref(), Some("it works"));
+    assert_eq!(task.artifact.as_deref(), Some("abc123"));
+    assert_eq!(task.result.as_deref(), Some("done it"));
+
+    // Cancel leaves it; escape closes the editor, not the panel.
+    shell.click(cx, "task-result");
+    shell.wait(cx, "the editor", |s, cx| {
+        s.find(cx, "task-result-input").is_some()
+    });
+    cx.simulate_input(shell.window.into(), " more");
+    cx.simulate_keystrokes(shell.window.into(), "escape");
+    shell.wait(cx, "escape to cancel", |s, cx| {
+        s.find(cx, "task-result-input").is_none()
+    });
+    assert!(shell.find(cx, "task-panel").is_some());
+    assert_eq!(
+        store.get_task(1).unwrap().result.as_deref(),
+        Some("done it")
+    );
+}
+
+/// A note appends through the store and shows under Notes; the box empties.
+#[gpui::test]
+fn a_note_is_added_and_listed(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("naru.db");
+    let mut store = seed(&db, &[("only", Status::Todo)]);
+    let earlier = store
+        .add_task_note(1, "from the cli", Some("abcdef123456"))
+        .unwrap();
+    let shell = open_panel(cx, &db, tmp.path(), 1, 1);
+    shell.wait(cx, "the cli's note", |s, cx| {
+        s.find(cx, &format!("task-note-{}", earlier.id)).is_some()
+    });
+    shell.click(cx, "task-note-input");
+    cx.simulate_input(shell.window.into(), "from the panel");
+    shell.click(cx, "task-note-add");
+    shell.wait(cx, "the note in the db", |_, _| {
+        store.list_task_notes(1).unwrap().len() == 2
+    });
+    let note = store.list_task_notes(1).unwrap().pop().unwrap();
+    assert_eq!(note.body, "from the panel");
+    shell.wait(cx, "the note listed", |s, cx| {
+        s.find(cx, &format!("task-note-{}", note.id)).is_some()
+    });
+}
+
+/// A subtask is created as `todo` under the task and listed; clicking its row
+/// opens it in the panel.
+#[gpui::test]
+fn a_subtask_is_added_listed_and_opens(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("naru.db");
+    let store = seed(&db, &[("parent", Status::Backlog)]);
+    let shell = open_panel(cx, &db, tmp.path(), 1, 1);
+    shell.click(cx, "task-subtask-input");
+    cx.simulate_input(shell.window.into(), "the child");
+    shell.click(cx, "task-subtask-add");
+    shell.wait(cx, "the subtask row", |s, cx| {
+        s.find(cx, "task-subtask-2").is_some()
+    });
+    let child = store.get_task(2).unwrap();
+    assert_eq!(child.parent_id, Some(1));
+    assert_eq!(child.status, Status::Todo);
+    shell.click(cx, "task-subtask-2");
+    shell.wait(cx, "the subtask open", |s, cx| s.selected(cx) == Some(2));
+}
+
+/// "delete task" arms in place with the cascade count; cancel disarms,
+/// confirm deletes the subtree and closes the panel.
+#[gpui::test]
+fn delete_task_asks_in_place_then_deletes_the_subtree(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("naru.db");
+    let mut store = seed(&db, &[("parent", Status::Todo), ("keep", Status::Todo)]);
+    store
+        .create_task(1, "child", Priority::Low, &[], Some(1), None, None, None)
+        .unwrap();
+    let shell = open_panel(cx, &db, tmp.path(), 3, 1);
+    shell.click(cx, "task-delete");
+    shell.wait(cx, "the confirm", |s, cx| {
+        s.find(cx, "task-delete-confirm").is_some()
+    });
+    let message = shell.visual(cx).debug_bounds("task-delete-message");
+    assert!(message.is_some());
+    shell.click(cx, "task-delete-cancel");
+    shell.wait(cx, "disarmed", |s, cx| {
+        s.find(cx, "task-delete-confirm").is_none()
+    });
+    assert!(store.get_task(1).is_ok());
+    shell.click(cx, "task-delete");
+    shell.wait(cx, "the confirm", |s, cx| {
+        s.find(cx, "task-delete-confirm").is_some()
+    });
+    shell.click(cx, "task-delete-confirm");
+    shell.wait(cx, "the panel to close", |s, cx| {
+        s.find(cx, "task-panel").is_none() && s.find(cx, "task-card-1").is_none()
+    });
+    assert!(store.get_task(1).is_err());
+    assert!(store.get_task(3).is_err());
+    assert!(store.get_task(2).is_ok());
+}
+
+/// The project chooser moves a top-level task to another project and follows
+/// it there; a subtask's chooser does not open; an in_progress task's move
+/// is refused with the store's error.
+#[gpui::test]
+fn the_project_chooser_moves_a_task_and_follows_it(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("naru.db");
+    let mut store = seed(
+        &db,
+        &[("mover", Status::Todo), ("busy", Status::InProgress)],
+    );
+    let other = store
+        .create_project("Beta", None, None, None, None)
+        .unwrap();
+    store
+        .create_task(
+            1,
+            "its child",
+            Priority::Low,
+            &[],
+            Some(1),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    let shell = open_panel(cx, &db, tmp.path(), 3, 3);
+    // A subtask moves with its parent: no list.
+    shell.click(cx, "task-project");
+    shell.wait(cx, "a draw", |_, _| true);
+    assert!(
+        !shell
+            .main
+            .read_with(cx, |m, _| m.board().choosing_project())
+    );
+    assert!(shell.find(cx, "task-project-list").is_none());
+
+    shell.click(cx, "task-card-2");
+    shell.wait(cx, "the busy task", |s, cx| s.selected(cx) == Some(2));
+    shell.click(cx, "task-project");
+    shell.wait(cx, "the list", |s, cx| {
+        s.find(cx, "task-project-list").is_some()
+    });
+    shell.click(cx, &format!("task-project-{}", other.id));
+    shell.wait(cx, "the refusal", |s, cx| s.error(cx).is_some());
+    assert_eq!(store.get_task(2).unwrap().project_id, 1);
+
+    shell.click(cx, "task-card-1");
+    shell.wait(cx, "the mover", |s, cx| s.selected(cx) == Some(1));
+    shell.click(cx, "task-project");
+    shell.wait(cx, "the list", |s, cx| {
+        s.find(cx, "task-project-list").is_some()
+    });
+    shell.click(cx, &format!("task-project-{}", other.id));
+    shell.wait(cx, "the move", |s, cx| {
+        screen(s, cx) == format!("projects/{}", other.id) && s.selected(cx) == Some(1)
+    });
+    assert_eq!(store.get_task(1).unwrap().project_id, other.id);
+    assert_eq!(store.get_task(3).unwrap().project_id, other.id);
+}
+
+/// A column's caret folds it into a strip and the strip unfolds it; the fold
+/// is kept per project with the layout.
+#[gpui::test]
+fn a_column_collapses_to_a_strip_and_back(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("naru.db");
+    seed(&db, &[("queued", Status::Todo), ("later", Status::Backlog)]);
+    let shell = open(cx, &db, tmp.path());
+    shell.ready(cx, 2, 1);
+    shell.click(cx, "board-collapse-todo");
+    shell.wait(cx, "the strip", |s, cx| {
+        s.find(cx, "task-card-1").is_none() && s.find(cx, "board-collapse-todo").is_none()
+    });
+    assert!(shell.find(cx, "board-column-todo").is_some());
+    assert!(shell.find(cx, "task-card-2").is_some());
+    let saved = Layout::load(&tmp.path().join("layout.json"));
+    assert_eq!(
+        saved.panels.get("naru-board-collapsed-1"),
+        Some(&serde_json::json!(["todo"]))
+    );
+    shell.click(cx, "board-column-todo");
+    shell.wait(cx, "the column back", |s, cx| {
+        s.find(cx, "task-card-1").is_some()
+    });
+    let saved = Layout::load(&tmp.path().join("layout.json"));
+    assert_eq!(saved.panels.get("naru-board-collapsed-1"), None);
+}
+
+/// The header's description reads "click to add" when there is none, edits
+/// in place and saves to the project; emptying it clears it.
+#[gpui::test]
+fn the_header_description_edits_in_place(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("naru.db");
+    let store = seed(&db, &[("only", Status::Todo)]);
+    let shell = open(cx, &db, tmp.path());
+    shell.ready(cx, 1, 1);
+    shell.click(cx, "project-description");
+    shell.wait(cx, "the box", |s, cx| {
+        s.find(cx, "project-description-input").is_some()
+    });
+    cx.simulate_input(shell.window.into(), "what alpha is");
+    shell.click(cx, "project-description-save");
+    shell.wait(cx, "the box to close", |s, cx| {
+        s.find(cx, "project-description-input").is_none()
+    });
+    assert_eq!(
+        store.get_project(1).unwrap().description.as_deref(),
+        Some("what alpha is")
+    );
+    // Escape cancels.
+    shell.click(cx, "project-description");
+    shell.wait(cx, "the box", |s, cx| {
+        s.find(cx, "project-description-input").is_some()
+    });
+    cx.simulate_keystrokes(shell.window.into(), "escape");
+    shell.wait(cx, "escape to cancel", |s, cx| {
+        s.find(cx, "project-description-input").is_none()
+    });
+    // Emptied, it clears.
+    shell.click(cx, "project-description");
+    shell.wait(cx, "the box", |s, cx| {
+        s.find(cx, "project-description-input").is_some()
+    });
+    cx.simulate_keystrokes(shell.window.into(), "cmd-a backspace");
+    shell.click(cx, "project-description-save");
+    shell.wait(cx, "the clear", |_, _| {
+        store.get_project(1).unwrap().description.is_none()
+    });
 }

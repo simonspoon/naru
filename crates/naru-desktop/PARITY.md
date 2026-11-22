@@ -13,8 +13,9 @@ Exempt: `#/templates` (hidden gallery), `#/projects` (phone-only page), the
 | --- | --- | --- | --- | --- |
 | shell (nav, switcher, theme) | `lib.rs`, `route.rs`, `panels.rs` | `scripts/desktop-live.sh` | 2893 | [x] |
 | shell header layout bar (Talk / Review / Build, `+`, `↺`, `⋮` menu; not ported: the unsent-ink freeze) | `dock_layouts.rs`, `panes.rs` | headless `tests/dock_layouts.rs`; `scripts/desktop-header-live.sh` | 2981 | [x] |
-| `#/projects/<id>` (board) | `board.rs` | `scripts/desktop-board-live.sh` | 2894 | [x] |
-| `#/projects/<id>/tasks/<id>` (task panel) | `board.rs` | `scripts/desktop-board-live.sh` | 2894 | [x] |
+| `#/projects/<id>` (board; column collapse ▾/▸ per project: task 2990) | `board.rs` | `scripts/desktop-board-live.sh`, `scripts/desktop-task-panel-live.sh` | 2894, 2990 | [x] |
+| `#/projects/<id>/tasks/<id>` (task panel; project chooser, Acceptance/Artifact/Result in place, Notes, delete task armed in place, Subtasks: task 2990; status and priority stay button rows; not ported: claim line, Subtask of, Receipt, Blocked by, Attachments, markdown rendering) | `board.rs` | `scripts/desktop-board-live.sh`, `scripts/desktop-task-panel-live.sh` | 2894, 2990 | [x] |
+| project header description, inline-editable on every project tab | `board.rs`, `panels.rs` | `scripts/desktop-task-panel-live.sh` | 2978, 2990 | [x] |
 | `#/projects/<id>/create-task` | `board.rs`, `panels.rs` (Add task) | `scripts/desktop-create-task-live.sh` (staged attachments + clipboard image paste: task 2969; not ported: the `a` shortcut, dragging the form) | 2913, 2969 | [x] |
 | `#/inbox[/read\|archived]` | `inbox.rs` | `scripts/desktop-inbox-live.sh` (New view + archive; Read/Archived views not driven) | 2895 | [x] |
 | `#/kb[/<note>]` | `kb.rs` | `scripts/desktop-inbox-live.sh` | 2895 | [x] |
