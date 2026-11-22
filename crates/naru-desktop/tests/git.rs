@@ -269,6 +269,50 @@ fn the_working_tree_is_grouped_and_stage_unstage_discard_match_git(cx: &mut Test
 }
 
 #[gpui::test]
+fn the_keys_button_and_the_question_mark_key_show_the_keys_sheet(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let folder = tmp.path().join("repo");
+    repo(&folder);
+    std::fs::write(folder.join("a.txt"), "a changed\n").unwrap();
+    let plain = tmp.path().join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    let db = tmp.path().join("naru.db");
+    seed(&db, &folder, &plain);
+    let shell = open(cx, &db, tmp.path(), "projects/1/git");
+    let open_now = |cx: &mut TestAppContext| shell.main.read_with(cx, |m, _| m.git_keys_open());
+
+    // The button opens and closes the sheet.
+    shell.wait_for(cx, "git-keys-button");
+    assert!(!shell.has(cx, "git-keys-pop"));
+    shell.click(cx, "git-keys-button");
+    shell.wait_for(cx, "git-keys-pop");
+    shell.click(cx, "git-keys-button");
+    shell.wait_gone(cx, "git-keys-pop");
+
+    // The click left focus on the screen: ? opens it, Escape closes it.
+    cx.simulate_keystrokes(shell.window.into(), "?");
+    shell.wait_for(cx, "git-keys-pop");
+    cx.simulate_keystrokes(shell.window.into(), "escape");
+    shell.wait_gone(cx, "git-keys-pop");
+    // ? again, and in History too.
+    shell.click(cx, "git-mode-history");
+    cx.simulate_keystrokes(shell.window.into(), "?");
+    shell.wait_for(cx, "git-keys-pop");
+    cx.simulate_keystrokes(shell.window.into(), "?");
+    shell.wait_gone(cx, "git-keys-pop");
+    shell.click(cx, "git-mode-tree");
+
+    // Typing ? in a box types it, the sheet stays shut.
+    shell.wait_for(cx, "git-files-filter");
+    shell.click(cx, "git-files-filter");
+    cx.simulate_keystrokes(shell.window.into(), "?");
+    shell.wait(cx, "the filter to read ?", |s, cx| {
+        s.main.read_with(cx, |m, _| m.git_filter(1) == "?")
+    });
+    assert!(!open_now(cx));
+}
+
+#[gpui::test]
 fn the_repo_picker_switches_between_repos(cx: &mut TestAppContext) {
     let tmp = tempfile::tempdir().unwrap();
     let folder = tmp.path().join("multi");

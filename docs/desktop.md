@@ -3051,6 +3051,19 @@ the picked file (task 2929, `git_view/diff.rs`), and the commit box (task
   while a write runs, the dialog is up or the diff is being read again; after
   a write the pick is cleared and the tab reads again, staying busy until
   that read lands (as after a commit).
+- **Keys sheet** (task 2997; `GitView.tsx`'s `.git-keys`): after Working
+  tree / History the `?` button `git-keys-button` (AX `Keyboard shortcuts`,
+  `(expanded)` while open; the web's title `Keyboard shortcuts (?)` as its
+  tooltip) opens and closes the sheet `git-keys-pop` (`Git tab keys`) under
+  it. The Git screen tracks its own focus handle (a click inside it focuses
+  it): with focus on the screen itself, never in a text box, `?` toggles the
+  sheet and Escape closes it. The sheet lists only the rows of the web's
+  `GIT_KEYS` the desktop honours (`status::GIT_KEYS`: click / cmd-click /
+  shift-click selection, Cmd-Enter in the commit box, and `?`); the web's
+  list keys are not ported (Not
+  ported, History), so their rows are not shown. `tests/git.rs`
+  (`the_keys_button_and_the_question_mark_key_show_the_keys_sheet`) and
+  `scripts/desktop-git-keys-live.sh`.
 - **Refs panel** (task 2933; `git_view/refs.rs`, the web's `GitSidePanel.tsx`
   with `gitRefs.ts` and `createGitRefActions` ported): `git-refs`, a column
   right of the files, shown and hidden by the header's `git-refs-toggle`
@@ -3217,7 +3230,9 @@ Events), printing `ok:` lines and `desktop-git-worktree-live: PASS`;
 
   commit file filter, hunting unloaded parents, Create branch here / Copy,
   branching from a History commit, a branch scope for History (from the side
-  panel), opening a new commit's sha in History, keyboard keys.
+  panel), opening a new commit's sha in History, keyboard keys (↑ ↓ / k j,
+  Enter, Esc / ←, `/`, `[` `]`, the Refs panel's keys; Cmd-Enter in the
+  commit box, `?` and the sheet's Escape are ported).
 - **Refs panel**: the branch filter box and remote grouping, the `Create
   branch here` note under a detached HEAD (New branch already starts there),
   a failed form write kept inline in the form (it shows in `git-alert`).

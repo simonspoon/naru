@@ -196,6 +196,11 @@ pub struct GitView {
     projects: HashMap<i64, ProjectGit>,
     /// The confirm dialog's (Escape answers no).
     focus: Option<FocusHandle>,
+    /// The Git screen's own, for its keys (`?`, Escape); a click inside the
+    /// screen focuses it, a text box takes focus from it.
+    keys_focus: Option<FocusHandle>,
+    /// The "?" keys sheet is open (`showKeys`).
+    keys: bool,
 }
 
 impl GitView {
@@ -459,6 +464,9 @@ impl Main {
         self.git.project = Some(project);
         if self.git.focus.is_none() {
             self.git.focus = Some(cx.focus_handle());
+        }
+        if self.git.keys_focus.is_none() {
+            self.git.keys_focus = Some(cx.focus_handle());
         }
         let picked = self.picked_repo(project);
         let picked_worktree = self.picked_worktree(project);
@@ -1019,6 +1027,17 @@ impl Main {
         }
     }
 
+    /// Shows or hides the "?" keys sheet.
+    fn toggle_git_keys(&mut self, cx: &mut Context<Self>) {
+        self.git.keys = !self.git.keys;
+        cx.notify();
+    }
+
+    /// Whether the "?" keys sheet is open.
+    pub fn git_keys_open(&self) -> bool {
+        self.git.keys
+    }
+
     fn dismiss_git_alert(&mut self, project: i64, cx: &mut Context<Self>) {
         if let Some(p) = self.git.projects.get_mut(&project) {
             p.alert = None;
@@ -1124,6 +1143,135 @@ fn button_tip(
         })
         .child(text.to_string())
         .into_any_element()
+}
+
+/// `.git-keys`: the "?" button (`Keyboard shortcuts`, the web's title
+/// `Keyboard shortcuts (?)` as its tooltip) and, while open, the keys sheet
+/// `git-keys-pop` under it (`.git-keys-pop`: right-aligned, `--panel` on a
+/// `--border-bright` hairline at `--r-md`, 0.8rem).
+fn keys_control(main: &WeakEntity<Main>, open: bool, cx: &App) -> AnyElement {
+    let p = crate::theme::palette(cx);
+    let mono = crate::theme::tokens::FONT_MONO;
+    let toggle = main.clone();
+    let label = if open {
+        "Keyboard shortcuts (expanded)"
+    } else {
+        "Keyboard shortcuts"
+    };
+    let button = crate::panels::tip(
+        tagged("git-keys-button".to_string(), label),
+        "Keyboard shortcuts (?)",
+    );
+    let button = crate::theme::button(button, false, true, cx)
+        .flex_none()
+        .min_w(px(32.))
+        .justify_center()
+        .font_family(mono)
+        .cursor_pointer()
+        .on_click(move |_, _, cx| {
+            toggle.update(cx, |m, cx| m.toggle_git_keys(cx)).ok();
+        })
+        .child("?");
+    let sheet = open.then(|| {
+        let rows = status::GIT_KEYS.iter().map(|(k, what)| {
+            div()
+                .flex()
+                .items_start()
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(190.))
+                        .flex()
+                        .items_start()
+                        .py(px(3.2))
+                        .pr(px(12.))
+                        .child(
+                            div()
+                                .min_w(px(0.))
+                                .px(px(5.6))
+                                .py(px(1.6))
+                                .rounded(crate::theme::tokens::RADIUS_SM)
+                                .bg(p.surface)
+                                .font_family(mono)
+                                .text_size(px(11.52))
+                                .child(k.to_string()),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .py(px(3.2))
+                        .child(what.to_string()),
+                )
+        });
+        gpui::deferred(
+            tagged("git-keys-pop".to_string(), "Git tab keys")
+                .role(Role::Dialog)
+                .absolute()
+                .right_0()
+                .top_full()
+                .mt(px(5.6))
+                .w(px(384.))
+                .px(px(12.))
+                .py(px(9.6))
+                .border_1()
+                .border_color(p.border_bright)
+                .rounded(crate::theme::tokens::RADIUS_MD)
+                .bg(p.panel)
+                .text_size(px(12.8))
+                .flex()
+                .flex_col()
+                .children(rows)
+                .child(
+                    div()
+                        .mt(px(8.))
+                        .text_size(px(11.52))
+                        .text_color(p.muted)
+                        .child("Keys work while focus is inside the Git tab, not while typing."),
+                ),
+        )
+    });
+    div()
+        .relative()
+        .flex_none()
+        .child(button)
+        .children(sheet)
+        .into_any_element()
+}
+
+/// The Git screen's keys (`GitView.tsx`'s `onKeyDown`, the ported part): `?`
+/// shows or hides the keys sheet and Escape closes it, only while focus is
+/// on the screen itself, so never while typing in one of its boxes.
+fn screen_keys(
+    el: gpui::Stateful<gpui::Div>,
+    main: &WeakEntity<Main>,
+    focus: Option<&FocusHandle>,
+) -> gpui::Stateful<gpui::Div> {
+    let Some(focus) = focus.cloned() else {
+        return el;
+    };
+    let main = main.clone();
+    el.track_focus(&focus)
+        .on_key_down(move |e: &KeyDownEvent, window, cx| {
+            let m = &e.keystroke.modifiers;
+            if !focus.is_focused(window) || m.platform || m.control || m.alt {
+                return;
+            }
+            let key = crate::prefs::keyboard::web_key(&e.keystroke);
+            main.update(cx, |m, cx| match key.as_deref() {
+                Some("?") => {
+                    m.toggle_git_keys(cx);
+                    cx.stop_propagation();
+                }
+                Some("Escape") if m.git.keys => {
+                    m.toggle_git_keys(cx);
+                    cx.stop_propagation();
+                }
+                _ => {}
+            })
+            .ok();
+        })
 }
 
 /// The Git screen when its route is open.
@@ -1353,13 +1501,16 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
     let picker = repo_picker(main, project, p, cx);
     let (refs_panel, refs_dialog) =
         refs::render(main, project, p, state.git.focus.as_ref(), cx).unzip();
-    // Working tree | History sits at the end of the header line.
-    let header = header.child(history::mode_toggle(main, project, p.history.on, cx));
+    // Working tree | History, then the "?" keys button, end the header line.
+    let header = header
+        .child(history::mode_toggle(main, project, p.history.on, cx))
+        .child(keys_control(main, state.git.keys, cx));
+    let keys_focus = state.git.keys_focus.as_ref();
     if p.history.on {
         // History takes the list's and the diff's place; the Refs panel, while
         // shown, stays beside it.
         return Some(
-            screen()
+            screen_keys(screen(), main, keys_focus)
                 .p_2()
                 .children(picker)
                 .child(header)
@@ -1396,7 +1547,7 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
         // Beside the panel the list may shrink, never push it off the window.
         .when(refs_panel.is_some(), |b| b.min_w(px(0.)));
     Some(
-        screen()
+        screen_keys(screen(), main, keys_focus)
             .p_2()
             .children(picker)
             .child(header)

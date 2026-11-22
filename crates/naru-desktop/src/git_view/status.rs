@@ -12,6 +12,22 @@ pub const ROOT_REPO: &str = ".";
 /// Paths the discard dialog lists before "and N more".
 pub const PLAN_LIST_MAX: usize = 10;
 
+/// The "?" sheet's rows (`GIT_KEYS` in `gitSearch.ts`), in the web's words:
+/// only the rows the desktop honours. The web's list keys (↑ ↓ / k j, Enter,
+/// Esc / ←, `/`, `[` `]`, the Refs panel's keys) are not ported
+/// (docs/desktop.md, Git, Not ported), so their rows are not shown.
+pub const GIT_KEYS: [(&str, &str); 3] = [
+    (
+        "Click  ⌘/Ctrl-click  Shift-click",
+        "Working tree: select one file, toggle one, or extend a range within a section",
+    ),
+    (
+        "⌘/Ctrl+Enter",
+        "In the commit subject or body: commit (or amend)",
+    ),
+    ("?", "Show or hide these keys"),
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Section {
     Conflicts,
