@@ -1612,6 +1612,7 @@ fn commit_list(
 /// The picked commit: back, subject, body, author and committer, hash,
 /// parents, the merge note, the totals and files, then the picked file's
 /// diff.
+#[allow(clippy::too_many_arguments)]
 fn detail_pane(
     main: &WeakEntity<Main>,
     project: i64,

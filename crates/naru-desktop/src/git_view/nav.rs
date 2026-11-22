@@ -338,7 +338,8 @@ impl Main {
                 status::active_worktree_path(&p.refs.data.worktrees, p.worktree.as_deref())
                     .map(|path| Cur::Ref(worktree_key(&path)));
             let cur = active.or_else(|| super::refs::ref_items(p).into_iter().next().map(Cur::Ref));
-            self.set_git_cursor(project, cur, true);
+            // No scroll: opening the panel leaves it where it was.
+            self.set_git_cursor(project, cur, false);
         } else if p.nav.cursor.as_ref().map(Cur::list) == Some(ListKind::Refs) {
             self.set_git_cursor(project, None, false);
         }

@@ -562,7 +562,10 @@ usage chips.
   cmd-k switcher. Esc or a click outside closes it.
 - **Inbox.** Opens the Inbox route; unread badge counted as the web does (not
   read, not archived); active style on that route; fresh through `Changes`.
-- **Live controls.** Not live, or live but not joined: LiveHub's buttons
+- **Live controls.** The press that starts a session also joins it, as the
+  web's does (`startLive` then `claimVoice`): `start_live` sets
+  `join_on_ready`, and `join_if_started` joins once the session and naru-audio's
+  mic mode are known (a failed or ended start clears it; task 2999). Not live, or live but not joined: LiveHub's buttons
   (Attach / Detach / Restart agent / Pause / Resume, `liveControls`, pure Rust
   in `header::controls`). Live and joined: the Naru mark (a static seven-bar
   mark, not the animated one), a "voice guard" chip while the guard is live, the
