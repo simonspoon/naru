@@ -40,6 +40,67 @@ and the ssh options, for later steps' scripts.
 Coordinates given to `loki.sh` are the guest's screen points (1024x768),
 not the host's.
 
+## Two VMs with Naru inside (task 3005)
+
+Step 3 of the chain: two clones, `naru-test-1` and `naru-test-2`, each running
+a throwaway Naru server and Naru Desktop built from a given commit, with its
+own data dir, so nothing is shared with the host or each other.
+
+```bash
+scripts/vm/up.sh [commit]          # setup both VMs, build once, deploy into both in parallel (default HEAD)
+scripts/vm/deploy.sh <vm> [commit] # (re)deploy one commit into one running VM; fresh data dir every time
+scripts/vm/build.sh [commit]       # (called by deploy) host build, cached in ~/.naru-vm/builds/<sha>
+scripts/vm/down.sh [--delete]      # shut both down; --delete also removes the clones
+```
+
+- **Build** (`build.sh`): a detached `git worktree` of the commit in
+  `~/.naru-vm/src/<sha>` (outside the repo), `target/` warmed from the main
+  checkout's by `scripts/worktree-warm.sh`, `node_modules` APFS-cloned from
+  main's when `package-lock.json` matches (else `npm ci`), the frontend built,
+  `cargo build --release --bin naru`, then `scripts/desktop-app.sh` (no
+  `--install`). `naru`, `Naru Desktop.app` and `COMMIT` are kept in
+  `~/.naru-vm/builds/<sha>`; the worktree is removed. A second call for the
+  same commit returns at once. It builds, it does not gate: no `cargo test`,
+  no lint (that is `scripts/build.sh`'s job).
+- **In the guest** (`deploy.sh`), all under `~/naru-test`:
+
+  | Path | What |
+  | --- | --- |
+  | `build/` | the commit's `naru`, `Naru Desktop.app`, `COMMIT`; `/usr/local/bin/naru` links to `build/naru` |
+  | `data/` | `NARU_HOME`, db, config, kb, hooks, attachments. Wiped on every deploy (the app's macOS state under `~/Library`, e.g. window frames, is not) |
+  | `env.sh` | `. ~/naru-test/env.sh` gives a guest shell the same `NARU_*` variables serve and the app run with, so `naru` there reads the VM's own db |
+  | `serve.log`, `app.log` | serve's and the app's output |
+
+  Serve listens on the guest's `127.0.0.1:7771` (watchers off, as
+  `scripts/dev-env.sh` runs it); the app is opened with `open -n --env …`
+  pointing at that data dir and `NARU_SERVE_URL=http://127.0.0.1:7771`. No
+  audio daemon runs in the guest (`NARU_AUDIO_URL` points at a dead port).
+  deploy stops the previous serve and app first, and ends only once serve
+  answers `/api/version` and loki sees the app's window
+  (`--bundle-id com.naru.desktop`).
+- **Two at most**: `up.sh` refuses while any VM other than these two runs;
+  `setup.sh` refuses a third.
+- **Drive it**: `scripts/vm/loki.sh <vm> …` for the app,
+  `vm_ssh <vm> '. ~/naru-test/env.sh && naru …'` (from `lib.sh`) for the
+  CLI against the VM's db.
+
+- **Reading the app with loki**: as on the host, GPUI builds its AX tree
+  only after a first query, so make one throwaway
+  `scripts/vm/loki.sh <vm> tree <window> --depth 1` and wait ~2 s before
+  `find`/`click-element` (until then the window is one empty `AXGroup`).
+  The window id comes from `windows --bundle-id com.naru.desktop -f json`
+  (`.[0].window_id`). The app renders fine on the guest's paravirtual GPU.
+- **Builds are serialised per commit** (a `builds/<sha>.lock` dir with the
+  holder's pid); a build killed mid-way leaves its worktree, which the next
+  build of that commit removes and starts over.
+
+Proof (2026-11-22, commit cc591a76): first build 3 min 35 s (warm target),
+then `up.sh` with both VMs already booted 10 s, a single redeploy 4 s.
+`naru project create proof-<vm>` in each guest (via `env.sh`) showed in that
+guest's app nav as `nav-project-1` with that name only, clicking it set
+`screen-title` to it; the host db had no `proof-*` project; a redeploy left
+the guest's project list empty; `down.sh` stopped both.
+
 ## Why `fetch-image.py` instead of `tart pull`
 
 `tart pull` reads all layers over one HTTP/2 connection; on this Mac's link a
