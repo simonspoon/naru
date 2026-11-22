@@ -54,6 +54,7 @@ pub mod route;
 pub mod scripts;
 pub mod serve;
 pub mod settings;
+pub mod sim_input;
 pub mod terminal;
 pub mod theme;
 pub mod tool_burst;

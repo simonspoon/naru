@@ -17,7 +17,13 @@
 #   - Ctrl-G, 3, Return: the status bar's caret reads `3:1`.
 # The project and the temp dir are deleted on exit. Every naru command carries
 # the dev NARU_HOME/NARU_DB.
+#
+# Input is in-app simulated by default (naru task 3003, docs/desktop.md "In-app
+# simulated input"): clicks, keys and typing go to the app's own socket, so
+# the run never activates the app or moves the cursor and can run while the
+# person uses the Mac. NARU_DESKTOP_INPUT=os drives it with real loki input.
 set -euo pipefail
+export NARU_DESKTOP_INPUT="${NARU_DESKTOP_INPUT:-app}"
 
 if [ "$(uname)" != Darwin ]; then echo "desktop-files-editor-live: skipped (macOS only)"; exit 0; fi
 fail() { echo "FAIL: $*" >&2; exit 1; }

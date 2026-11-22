@@ -202,11 +202,50 @@ ui_lock_release() { [ -z "$UI_LOCK_HELD" ] || { lock_drop "$UI_LOCK"; UI_LOCK_HE
 audio_lock_hold() { [ -n "$AUDIO_LOCK_HELD" ] || { lock_take "$AUDIO_LOCK" "$AUDIO_LOCK_WAIT" && AUDIO_LOCK_HELD=1; }; }
 audio_lock_release() { [ -z "$AUDIO_LOCK_HELD" ] || { lock_drop "$AUDIO_LOCK"; AUDIO_LOCK_HELD=""; }; }
 
+# In-app simulated input (naru task 3003, docs/desktop.md): with
+# NARU_DESKTOP_INPUT=app, loki()'s click, click-element, drag, wheel, key and
+# type aimed at this run's app ($PID, or its window $W) go to the app's own
+# socket (NARU_DESKTOP_INPUT_SOCKET, default $DEV/desktop-input.sock, opened
+# by a debug build that scripts/dev-desktop.sh starts) through
+# scripts/desktop-sim-input.py: no activation, no cursor move, no input lock.
+# menu, click --relative and input aimed at another app (a native save
+# panel) still take real OS input below. The socket's app must be $PID.
+SIM_SOCK="${NARU_DESKTOP_INPUT_SOCKET:-$DEV/desktop-input.sock}"
+SIM_CHECKED=""
+sim_input() {
+  local a prev="" sub=$1
+  [ "${NARU_DESKTOP_INPUT:-}" = app ] && [ -n "${PID:-}" ] || return 1
+  case "$sub" in click | click-element | drag | wheel | type | key) ;; *) return 1 ;; esac
+  for a in "$@"; do
+    case "$prev" in
+      --pid) [ "$a" = "$PID" ] || return 1 ;;
+      --window) [ "$a" = "${W:-}" ] || return 1 ;;
+      --bundle-id) return 1 ;;
+    esac
+    case "$a" in --relative | --pid=* | --window=* | --bundle-id=*) return 1 ;; esac
+    prev=$a
+  done
+  [ "$sub" = click-element ] && [ "${2:-}" != "${W:-}" ] && return 1
+  if [ -z "$SIM_CHECKED" ]; then
+    local got
+    got=$(python3 "$ROOT/scripts/desktop-sim-input.py" "$SIM_SOCK" ping) ||
+      { echo "FAIL: NARU_DESKTOP_INPUT=app but no app answers on $SIM_SOCK" >&2; exit 1; }
+    [ "$got" = "$PID" ] ||
+      { echo "FAIL: $SIM_SOCK is pid $got's, not this run's app ($PID)" >&2; exit 1; }
+    SIM_CHECKED=1
+  fi
+  return 0
+}
+
 loki() {
   case "${1:-}" in
     click | click-element | drag | wheel | type | key | menu) ;;
     *) command loki "$@"; return ;;
   esac
+  if sim_input "$@"; then
+    python3 "$ROOT/scripts/desktop-sim-input.py" "$SIM_SOCK" "$@"
+    return
+  fi
   local sub=$1 a targeted="" rc=0 held=$UI_LOCK_HELD
   shift
   for a in "$@"; do

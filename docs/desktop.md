@@ -27,7 +27,7 @@ scripts/desktop-agent-watcher-hover-live.sh  # loki check: hover messages and to
 scripts/desktop-ambient-live.sh   # loki check: the Ambient rows equal dev serve's ambient log (see Ambient below)
 scripts/desktop-artifacts-live.sh # loki check of the project Artifacts tab (see Artifacts below)
 scripts/desktop-files-tree-live.sh # loki check: the project Files tab's tree rows equal tree_level, expand works, a file's first line shows (see Files below)
-scripts/desktop-files-editor-live.sh # loki check: the Files editor types, marks dirty, Cmd-S writes the file and clears it, Ctrl-G 3 reads 3:1 (see Files below)
+scripts/desktop-files-editor-live.sh # in-app input (task 3003) check: the Files editor types, marks dirty, Cmd-S writes the file and clears it, Ctrl-G 3 reads 3:1 (see Files below)
 scripts/desktop-files-tabs-live.sh   # loki check: three files make three tabs, a close leaves two, Split makes files-pane-right, the tabs survive a tab switch (see Files below)
 scripts/desktop-files-find-live.sh   # loki check: Cmd-F ZEBRA reads 1 of 3, Replace all with OKAPI and Cmd-S leave 0 ZEBRA and 3 OKAPI on disk (see Files below)
 scripts/desktop-files-search-live.sh # loki check: Cmd-P zeb lists zebra.txt first, Cmd-Shift-F OKAPI-<pid> lists exactly the 2 fixture hits and a click opens the file at its line (see Files below)
@@ -463,6 +463,79 @@ kept frontmost in the live-hub check). `desktop-live-audio-live.sh` and
 each holds `/tmp/naru-desktop-audio.lock` for its whole run (wait up to
 900 s). Never wait for another run with `pgrep -f` on a script name: the
 pattern also matches the waiting shell's own command line, so it never ends.
+
+### In-app simulated input (task 3003)
+
+loki's input is real OS input: it activates the app, moves the person's
+cursor and posts keystrokes to the frontmost app, so a live check takes over
+the Mac. A debug build started with `NARU_DESKTOP_INPUT_SOCKET=<path>`
+(`scripts/dev-desktop.sh` sets `$NARU_DEV_DIR/desktop-input.sock`) instead
+listens on that Unix socket (mode 0600) and delivers input to its own window
+through GPUI's `Window::dispatch_event` / `dispatch_keystroke`, the path a
+real event takes once AppKit hands it over (`src/sim_input.rs`). The app is
+never activated and the cursor never moves. A release build (the real app)
+does not compile the listener in (`#[cfg(debug_assertions)]` in `main.rs`).
+
+Protocol: one JSON object per line, answered by one line, `{"ok":true}` or
+`{"error":"..."}`. Coordinates are screen points as `loki find` reports them,
+converted to the window's content (frame minus title bar; primary display
+only, since GPUI's mac `bounds()` is relative to the window's own screen):
+`ping` (answers `pid`), `click` (`x`, `y`, `button` left|right, `count`,
+`modifiers` `cmd+shift`), `move`, `drag` (`x1 y1 x2 y2 steps`), `wheel`
+(`x y dx dy`, loki's sign: +dy shows what is below), `key` (`combo` in loki's
+spelling, `return` = GPUI's `enter`), `type` (`text`, one keystroke per
+character, 16 ms apart).
+
+`scripts/desktop-sim-input.py <socket> <loki subcommand> <loki args>` is the
+client: it takes loki's own arguments, and `click-element` finds the element
+with `loki find` (a read) and clicks its centre. With `NARU_DESKTOP_INPUT=app`,
+the lib's `loki()` wrapper hands `click`, `click-element`, `drag`, `wheel`,
+`key` and `type` aimed at the run's own app (`$PID`, or its window `$W`, or no
+target) to it, takes no input lock, and first checks the socket's `ping` pid
+is `$PID` (a run whose app was started without the socket fails there rather
+than driving another app). `menu`, `click --relative` and input aimed at
+another process (a native save panel) still go to real loki under the lock.
+`scripts/desktop-files-editor-live.sh` defaults to `NARU_DESKTOP_INPUT=app`
+(`=os` for real input); every other script opts in with the variable.
+
+Reads are unchanged: loki still reads the AX tree, so the window must stay
+uncovered (`desktop_place`) or GPUI stops redrawing it. Covered windows and
+real OS input are what the VMs in the "Isolated live testing" chain are for.
+
+Proof (2026-11-22, one dev app, Finder frontmost, cursor and frontmost app
+sampled every 0.2 s): `files-editor`, `files-ops` (includes a drag),
+`files-find`, `files-search`, `git-keys`, `board`, `inbox` and `files-tabs`
+passed with `NARU_DESKTOP_INPUT=app`, the cursor at one position and Finder
+frontmost throughout each run; wheel scrolled `cc-body` 250 points each way.
+`files-tabs` needs `NARU_DESKTOP_SIZE=1728x1080` when the dev layout docks
+Whiteboard and Chat beside Main (the default Talk layout): at 1440x900 the
+Files pane has no room to split (`can_split`), so `files-split` never shows,
+whatever the input.
+
+Which scripts can switch (by what they use; the eight above are verified,
+the rest are not yet run in app mode):
+
+- Likely as is (GPUI-only clicks, keys, typing, wheel, drag): agent-watcher,
+  ambient, files-tree/-watch, git-commit/-diff/-history/
+  -hunks/-list-keys/-refs/-status, header, library, nav-custom (its relaunch
+  needs the new pid), the polish-* scripts, prefs, prefs-chords/-clips/
+  -tiers/-voices, settings, task-panel, terminal, terminal-dock/-panes,
+  theme, theme-editor, workflows, phase9-scaffold, inbox-speech, live-audio
+  (audio itself unaffected), fonts (reads only).
+- Start their own app, so they must pass `NARU_DESKTOP_INPUT_SOCKET` to it
+  first: cc, create-task, project-dashboard, live-hub.
+- Need real OS input (the VMs): native open/save panels (chat's attach,
+  create-task, library-hooks, prefs-mark, workflows-parity), the global
+  Ctrl-Opt-Cmd-M hotkey (live-hub, registered with Carbon, outside GPUI),
+  anything inside a wry web view (whiteboard and pen: live-board, live-pen;
+  artifacts; the Files preview's web view, so files-preview and
+  files-media where they click inside it), which is a native WKWebView GPUI
+  events never reach, a raw `command loki` click used to park the real
+  cursor for hover (agent-watcher-hover; the in-app `move` could replace it),
+  and the held-Cmd click through System Events in git-worktree (`click` with
+  `modifiers` could replace it). Clipboard steps (chat, terminal-select,
+  live-pen) read the real pasteboard, so in-app Cmd-V should work but is
+  unverified.
 
 ### Nav arrangement (task 2943)
 

@@ -35,6 +35,8 @@ export NARU_HOOKS_FILE="$dev/hooks.json"
 export NARU_ATTACHMENTS_DIR="$dev/attachments"
 export NARU_AUDIO_URL="${NARU_AUDIO_URL:-http://127.0.0.1:7871}"
 export NARU_SERVE_URL="http://127.0.0.1:$port"
+# In-app simulated input for the live tests (task 3003, docs/desktop.md).
+export NARU_DESKTOP_INPUT_SOCKET="${NARU_DESKTOP_INPUT_SOCKET:-$dev/desktop-input.sock}"
 
 cd "$root"
 exec cargo run --quiet -p naru-desktop

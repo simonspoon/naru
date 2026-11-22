@@ -45,6 +45,14 @@ fn main() {
             // Cmd-Q and the close button quit unless a Files draft is unsaved
             // (task 2967).
             naru_desktop::files::quit::install(window.into(), &main, cx);
+            // In-app simulated input for the live tests (task 3003): compiled
+            // into a debug build only, never the real app.
+            #[cfg(debug_assertions)]
+            if let Some(path) = std::env::var_os(naru_desktop::sim_input::ENV)
+                && let Err(why) = naru_desktop::sim_input::listen(path.as_ref(), window.into(), cx)
+            {
+                eprintln!("naru-desktop: simulated input socket not opened: {why}");
+            }
             cx.activate(true);
         });
 }
