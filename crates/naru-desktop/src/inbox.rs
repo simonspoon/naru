@@ -372,6 +372,24 @@ pub(crate) fn button(id: String, label: &str, cx: &App) -> gpui::Stateful<gpui::
     theme::button(tagged(id, label.to_string()), false, true, cx).child(label.to_string())
 }
 
+/// [`button`] showing the web's glyph instead of the word (task 2988): `label`
+/// stays its accessible label, `title` (the web's) its tooltip.
+pub(crate) fn icon_button(
+    id: &str,
+    label: &str,
+    title: &str,
+    glyph: crate::icons::Glyph,
+    cx: &App,
+) -> gpui::Stateful<gpui::Div> {
+    theme::button(
+        crate::panels::tip(tagged(id.to_string(), label.to_string()), title.to_string()),
+        false,
+        true,
+        cx,
+    )
+    .child(glyph.icon(16.))
+}
+
 /// The inbox screen, or `None` on any other screen.
 pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElement> {
     if state.screen() != ROUTE {

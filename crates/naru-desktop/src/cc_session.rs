@@ -1908,11 +1908,16 @@ fn node_panel(main: &WeakEntity<Main>, open: &OpenNode, cx: &App) -> AnyElement 
                 .items_center()
                 .gap_2()
                 .child(
-                    button("cc-node-text-close".to_string(), "✕ Close", cx).on_click(
-                        move |_, _, cx| {
-                            close.update(cx, |m, cx| m.close_cc_node(cx)).ok();
-                        },
-                    ),
+                    crate::theme::button(
+                        tagged("cc-node-text-close".to_string(), "✕ Close"),
+                        false,
+                        true,
+                        cx,
+                    )
+                    .child("✕")
+                    .on_click(move |_, _, cx| {
+                        close.update(cx, |m, cx| m.close_cc_node(cx)).ok();
+                    }),
                 )
                 .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title)),
         )

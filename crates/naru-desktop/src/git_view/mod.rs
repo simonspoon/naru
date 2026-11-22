@@ -1085,6 +1085,20 @@ fn button(
     on: Option<Handler>,
     cx: &App,
 ) -> AnyElement {
+    button_tip(id, label, text, danger, on, false, cx)
+}
+
+/// [`button`] that, when `tooltip`, also shows its label as the web's `title`
+/// (a glyph-only control, task 2988).
+fn button_tip(
+    id: String,
+    label: String,
+    text: &str,
+    danger: bool,
+    on: Option<Handler>,
+    tooltip: bool,
+    cx: &App,
+) -> AnyElement {
     let theme = cx.theme();
     let off = on.is_none();
     let label = if off {
@@ -1092,7 +1106,13 @@ fn button(
     } else {
         label
     };
-    crate::theme::button(tagged(id, label), false, !off, cx)
+    let el = tagged(id, label.clone());
+    let el = if tooltip {
+        crate::panels::tip(el, label)
+    } else {
+        el
+    };
+    crate::theme::button(el, false, !off, cx)
         .flex_none()
         .when(danger && !off, |d| d.text_color(theme.danger))
         .when_some(on, |d, on| {

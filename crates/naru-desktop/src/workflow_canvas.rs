@@ -1240,10 +1240,14 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> AnyElement {
                         .text_size(crate::theme::tokens::TEXT_BUTTON)
                         .font_weight(crate::theme::tokens::WEIGHT_BUTTON)
                         .line_height(gpui::relative(1.5))
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
                         .when(read_only, |d| d.opacity(0.5))
                         .when(!read_only, |d| {
                             d.cursor_grab().hover(move |s| s.bg(fill.opacity(0.85)))
                         })
+                        .children(crate::icons::Glyph::for_kind(kind).map(|g| g.icon(14.4)))
                         .child(info.label)
                         .on_click(act(main, move |m, window, cx| m.add_node(kind, window, cx)))
                 }))
@@ -1533,6 +1537,7 @@ fn card(
         (Some(WorkflowStepStatus::Running), _) => Some(theme.warning),
         _ => None,
     };
+    let has_icon = crate::icons::Glyph::for_kind(n.kind).is_some();
     let kind = n.kind.as_str();
     let aria = match &status_text {
         Some(w) => format!("{} · {kind} · {w}", n.title),
@@ -1647,14 +1652,28 @@ fn card(
                 .border_color(p.cyan)
                 .rounded_t(crate::theme::tokens::RADIUS_MD),
         )
+        .children(crate::icons::Glyph::for_kind(n.kind).map(|glyph| {
+            // `.wf-node-icon` before the title, a .4rem gap.
+            div()
+                .absolute()
+                .left(s(14.))
+                .top_0()
+                .h(s(30.))
+                .flex()
+                .items_center()
+                .text_color(p.text_h)
+                .child(glyph.icon(12. * z))
+        }))
         .child(
             tagged(format!("wf-node-{id}-title"), n.title.clone())
                 .role(gpui::Role::Label)
                 .child(n.title.to_uppercase())
                 .absolute()
-                .left(s(14.))
+                .left(s(if has_icon { 32.4 } else { 14. }))
                 .top_0()
-                .w(s(g.w - if comment { 28. } else { 96. }))
+                .w(s(g.w
+                    - if comment { 28. } else { 96. }
+                    - if has_icon { 18.4 } else { 0. }))
                 .h(s(30.))
                 .flex()
                 .items_center()
@@ -1994,8 +2013,18 @@ fn inspector(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyEleme
                     .flex_col()
                     .gap_2()
                     .child(
-                        label("wf-inspector-kind", node.kind.as_str().to_string())
-                            .text_color(muted_color),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .children(
+                                crate::icons::Glyph::for_kind(node.kind)
+                                    .map(|g| g.icon(14.).text_color(muted_color)),
+                            )
+                            .child(
+                                label("wf-inspector-kind", node.kind.as_str().to_string())
+                                    .text_color(muted_color),
+                            ),
                     )
                     .child(line_input("wf-inspector-title", "Title", &ins.title))
                     .children(

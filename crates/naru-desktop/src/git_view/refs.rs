@@ -27,7 +27,7 @@
 //! `git-notice` and `git-notice-close`; `git-refs-status`;
 //! `git-ref-stash-switch`.
 
-use super::{Handler, ProjectGit, Repo, button};
+use super::{Handler, ProjectGit, Repo, button, button_tip};
 use crate::Main;
 use crate::panels::tagged;
 use gpui::prelude::FluentBuilder as _;
@@ -1334,8 +1334,8 @@ fn control(
     cx: &App,
 ) -> AnyElement {
     match reason {
-        Some(r) => button(id, format!("{label}: {r}"), text, danger, None, cx),
-        None => button(id, label, text, danger, Some(handler), cx),
+        Some(r) => button_tip(id, format!("{label}: {r}"), text, danger, None, true, cx),
+        None => button_tip(id, label, text, danger, Some(handler), true, cx),
     }
 }
 
@@ -1494,7 +1494,7 @@ pub(super) fn render(
     let new_branch = control(
         "git-branch-new".into(),
         ref_label(RefVerb::NewBranch, "", &ctx),
-        "New branch",
+        "+",
         false,
         off.clone().or_else(|| new_branch_reason(unborn)),
         on(main, move |m, w, cx| {
@@ -1574,7 +1574,7 @@ pub(super) fn render(
                         .child(control(
                             format!("git-branch-switch-{}", b.name),
                             ref_label(RefVerb::Switch, &b.name, &ctx),
-                            "Switch",
+                            "→",
                             false,
                             r_switch,
                             on(main, move |m, w, cx| {
@@ -1585,7 +1585,7 @@ pub(super) fn render(
                         .child(control(
                             format!("git-branch-rename-{}", b.name),
                             ref_label(RefVerb::Rename, &b.name, &ctx),
-                            "Rename",
+                            "✎",
                             false,
                             r_rename,
                             on(main, move |m, w, cx| {
@@ -1600,7 +1600,7 @@ pub(super) fn render(
                         .child(control(
                             format!("git-branch-delete-{}", cur),
                             ref_label(RefVerb::Delete, &b.name, &ctx),
-                            "Delete",
+                            "✕",
                             true,
                             r_delete,
                             on(main, move |m, w, cx| m.ref_delete(project, &name_d, w, cx)),
@@ -1628,7 +1628,7 @@ pub(super) fn render(
                 .child(control(
                     format!("git-branch-from-remote-{}", b.name),
                     ref_label(RefVerb::BranchFromRemote, &b.name, &ctx),
-                    "New local branch",
+                    "+",
                     false,
                     off.clone().or_else(|| new_branch_reason(unborn)),
                     on(main, move |m, w, cx| {
@@ -1646,7 +1646,7 @@ pub(super) fn render(
     let push = control(
         "git-stash-push".into(),
         ref_label(RefVerb::Stash, "", &ctx),
-        "Stash",
+        "+",
         false,
         off.clone().or_else(|| stash_push_reason(&ctx, unborn)),
         on(main, move |m, w, cx| {
@@ -1717,24 +1717,12 @@ pub(super) fn render(
                     .child(one(
                         StashOp::Apply,
                         RefVerb::Apply,
-                        "Apply",
+                        "↧",
                         "apply",
                         r_apply.clone(),
                     ))
-                    .child(one(
-                        StashOp::Pop,
-                        RefVerb::Pop,
-                        "Pop",
-                        "pop",
-                        r_apply.clone(),
-                    ))
-                    .child(one(
-                        StashOp::Drop,
-                        RefVerb::Drop,
-                        "Drop",
-                        "drop",
-                        off.clone(),
-                    )),
+                    .child(one(StashOp::Pop, RefVerb::Pop, "⤒", "pop", r_apply.clone()))
+                    .child(one(StashOp::Drop, RefVerb::Drop, "✕", "drop", off.clone())),
             ),
         );
     }

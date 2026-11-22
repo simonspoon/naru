@@ -44,6 +44,16 @@ pub fn tagged(id: String, label: impl Into<SharedString>) -> Stateful<Div> {
         .debug_selector(move || selector)
 }
 
+/// The web's `title` on a control that shows an icon where the web does
+/// (task 2988): a tooltip, since the word is no longer on screen. The
+/// accessible label stays the one `tagged` gave it.
+pub fn tip(el: Stateful<Div>, text: impl Into<SharedString>) -> Stateful<Div> {
+    let text = text.into();
+    el.tooltip(move |window, cx| {
+        gpui_component::tooltip::Tooltip::new(text.clone()).build(window, cx)
+    })
+}
+
 /// A dock panel's title as the web's `.dock-tab.active` (App.css): the grip,
 /// then the label at 0.8rem / 600 in `--text-h` over a 2px `--cyan` underline.
 /// `active` comes from the panel's `Panel::set_active`.

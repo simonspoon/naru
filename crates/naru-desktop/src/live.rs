@@ -21,8 +21,9 @@ pub use chat::sync_focus;
 use crate::Main;
 use crate::audio::{AudioEvent, AudioLink, IoFactory};
 use crate::caption;
-use crate::inbox::button;
-use crate::panels::tagged;
+use crate::icons::Glyph;
+use crate::inbox::{button, icon_button};
+use crate::panels::{tagged, tip};
 use crate::panes::Pane;
 use crate::serve::Serve;
 use crate::theme::{self, tokens};
@@ -2024,9 +2025,11 @@ fn parts(
         })
         .when(session.is_some(), |d| {
             d.child(
-                button("live-end".to_string(), "End", cx).on_click(move |_, window, cx| {
-                    end.update(cx, |m, cx| m.end_live(window, cx)).ok();
-                }),
+                icon_button("live-end", "End", "End the conversation", Glyph::End, cx).on_click(
+                    move |_, window, cx| {
+                        end.update(cx, |m, cx| m.end_live(window, cx)).ok();
+                    },
+                ),
             )
             .child(join_switch(main, live, cx))
             .child(mic_switch(main, &live.mic, cx))
@@ -2252,28 +2255,38 @@ fn board_tools(main: &WeakEntity<Main>, live: &Live, cx: &App) -> AnyElement {
         let (id, pinned) = (board.id, board.pinned_at.is_some());
         let pin = main.clone();
         strip = strip.child(
-            board_tool(
-                "live-board-pin",
+            tip(
+                board_tool(
+                    "live-board-pin",
+                    if pinned {
+                        "unpin this board"
+                    } else {
+                        "pin this board"
+                    },
+                    true,
+                    cx,
+                ),
                 if pinned {
-                    "unpin this board"
+                    "Pinned — click to unpin"
                 } else {
-                    "pin this board"
+                    "Pin this board"
                 },
-                true,
-                cx,
             )
             .when(pinned, |d| d.text_color(p.amber))
             .on_click(move |_, _, cx| {
                 pin.update(cx, |m, cx| m.pin_board(id, !pinned, cx)).ok();
             })
-            .child(mark(Mark::Pin, pinned)),
+            .child(if pinned { Glyph::PinFilled } else { Glyph::Pin }.icon(14.)),
         );
     }
     if live.live_session().is_some() {
         strip = strip.child(
-            board_tool("live-board-new", "start a new blank board", !frozen, cx)
-                .on_click(on(|m, cx| m.new_board(cx)))
-                .child(mark(Mark::Plus, false)),
+            tip(
+                board_tool("live-board-new", "start a new blank board", !frozen, cx),
+                "New board",
+            )
+            .on_click(on(|m, cx| m.new_board(cx)))
+            .child(Glyph::Plus.icon(14.)),
         );
     }
     strip = strip.children(pen::pen_tools(main, live, cx));
@@ -2312,21 +2325,25 @@ fn board_tools(main: &WeakEntity<Main>, live: &Live, cx: &App) -> AnyElement {
     let max = live.board_max;
     strip
         .child(
-            board_tool(
-                "live-board-maximize",
+            tip(
+                board_tool(
+                    "live-board-maximize",
+                    if max {
+                        "restore the whiteboard"
+                    } else {
+                        "fill the page with the whiteboard"
+                    },
+                    !frozen,
+                    cx,
+                ),
                 if max {
-                    "restore the whiteboard"
+                    "Restore (Esc)"
                 } else {
-                    "fill the page with the whiteboard"
+                    "Fill the page"
                 },
-                !frozen,
-                cx,
             )
             .on_click(on(|m, cx| m.toggle_board_max(cx)))
-            .child(mark(
-                if max { Mark::Restore } else { Mark::Maximize },
-                false,
-            )),
+            .child(if max { Glyph::Restore } else { Glyph::Maximize }.icon(14.)),
         )
         .into_any_element()
 }
@@ -2351,117 +2368,6 @@ fn board_tool(id: &str, label: &str, enabled: bool, cx: &App) -> gpui::Stateful<
         .when(enabled, move |d| {
             d.cursor_pointer().hover(move |s| s.border_color(hover))
         })
-}
-
-/// The strip's drawn glyphs, the web's `.live-icon-mark` SVGs on their 24-unit
-/// grid at 14px: stroked 2 units wide in the button's colour.
-#[derive(Clone, Copy)]
-enum Mark {
-    Pin,
-    Plus,
-    Maximize,
-    Restore,
-    Pen,
-    Undo,
-    Clear,
-}
-
-impl Mark {
-    /// The polylines (24-unit grid); the pin's first one is its head.
-    fn lines(self) -> &'static [&'static [(f32, f32)]] {
-        match self {
-            Mark::Pin => &[
-                &[
-                    (9., 4.),
-                    (15., 4.),
-                    (14., 10.),
-                    (17., 13.),
-                    (7., 13.),
-                    (10., 10.),
-                    (9., 4.),
-                ],
-                &[(12., 13.), (12., 20.)],
-            ],
-            Mark::Plus => &[&[(12., 5.), (12., 19.)], &[(5., 12.), (19., 12.)]],
-            Mark::Maximize => &[
-                &[(4., 9.), (4., 4.), (9., 4.)],
-                &[(15., 4.), (20., 4.), (20., 9.)],
-                &[(20., 15.), (20., 20.), (15., 20.)],
-                &[(9., 20.), (4., 20.), (4., 15.)],
-            ],
-            Mark::Restore => &[
-                &[(4., 9.), (9., 9.), (9., 4.)],
-                &[(20., 9.), (15., 9.), (15., 4.)],
-                &[(20., 15.), (15., 15.), (15., 20.)],
-                &[(4., 15.), (9., 15.), (9., 20.)],
-            ],
-            // The web's PenMark, UndoMark (its arc as a polyline) and
-            // ClearMark.
-            Mark::Pen => &[
-                &[
-                    (4., 20.),
-                    (5., 15.),
-                    (16., 4.),
-                    (20., 8.),
-                    (9., 19.),
-                    (4., 20.),
-                ],
-                &[(14., 6.), (18., 10.)],
-            ],
-            Mark::Undo => &[
-                &[(9., 14.), (4., 9.), (9., 4.)],
-                &[
-                    (4., 9.),
-                    (14., 9.),
-                    (17., 9.8),
-                    (19.2, 12.),
-                    (20., 15.),
-                    (19.2, 18.),
-                    (17., 20.2),
-                    (14., 21.),
-                    (11., 21.),
-                ],
-            ],
-            Mark::Clear => &[
-                &[(4., 7.), (20., 7.)],
-                &[(9., 7.), (9., 4.), (15., 4.), (15., 7.)],
-                &[(6., 7.), (7., 20.), (17., 20.), (18., 7.)],
-            ],
-        }
-    }
-}
-
-/// A 14px glyph in the current text colour; `filled` fills the pin's head.
-fn mark(mark: Mark, filled: bool) -> impl IntoElement {
-    const SIZE: f32 = 14.;
-    let k = SIZE / 24.;
-    gpui::canvas(
-        |_, window, _| window.text_style().color,
-        move |bounds, color, window, _| {
-            let at = |(x, y): (f32, f32)| {
-                gpui::point(bounds.origin.x + px(x * k), bounds.origin.y + px(y * k))
-            };
-            for (i, line) in mark.lines().iter().enumerate() {
-                let mut builders = vec![gpui::PathBuilder::stroke(px(2. * k))];
-                if filled && i == 0 {
-                    builders.push(gpui::PathBuilder::fill());
-                }
-                for mut path in builders {
-                    for (j, &p) in line.iter().enumerate() {
-                        if j == 0 {
-                            path.move_to(at(p));
-                        } else {
-                            path.line_to(at(p));
-                        }
-                    }
-                    if let Ok(path) = path.build() {
-                        window.paint_path(path, color);
-                    }
-                }
-            }
-        },
-    )
-    .size(px(SIZE))
 }
 
 /// A markdown board drawn natively (`.live-board-markdown.markdown-doc`): a
@@ -2531,30 +2437,49 @@ fn join_switch(main: &WeakEntity<Main>, live: &Live, cx: &App) -> AnyElement {
         (true, false) => "Joining… (press to cancel)",
         (true, true) => "Leave",
     };
-    theme::button(
-        tagged("live-join".to_string(), label.to_string()).role(Role::Switch),
+    // Joined, leaving is the web's Detach: its unplugged cord (`DetachMark`).
+    let switch = theme::button(
+        tip(
+            tagged("live-join".to_string(), label.to_string()).role(Role::Switch),
+            text,
+        ),
         live.joined,
         true,
         cx,
     )
     .on_click(move |_, _, cx| {
         main.update(cx, |m, cx| m.toggle_join(cx)).ok();
-    })
-    .child(text)
-    .into_any_element()
+    });
+    if live.joined && live.audio.is_some() {
+        switch.child(Glyph::Detach.icon(16.)).into_any_element()
+    } else {
+        switch.child(text).into_any_element()
+    }
 }
 
 /// The mic switch: disabled until naru-audio's first `state`.
 fn mic_switch(main: &WeakEntity<Main>, mic: &Mic, cx: &App) -> AnyElement {
     let connecting = *mic == Mic::Connecting;
     let main = main.clone();
+    let on = matches!(mic, Mic::Mode(m) if m == "live");
     let switch = theme::button(
-        tagged("live-mic".to_string(), mic.label().to_string()).role(Role::Switch),
-        matches!(mic, Mic::Mode(m) if m == "live"),
+        tip(
+            tagged("live-mic".to_string(), mic.label().to_string()).role(Role::Switch),
+            mic_text(mic),
+        ),
+        on,
         !connecting,
         cx,
     )
-    .child(mic_text(mic));
+    .child(
+        // Slashed only when muted: ambient still hears.
+        if matches!(mic, Mic::Mode(m) if m == "muted") {
+            Glyph::MicSlashed
+        } else {
+            Glyph::Mic
+        }
+        .icon(16.),
+    );
     if connecting {
         return switch.into_any_element();
     }

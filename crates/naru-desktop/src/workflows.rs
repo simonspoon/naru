@@ -2003,7 +2003,7 @@ fn run_pill(id: String, enabled: bool, cx: &App) -> gpui::Stateful<Div> {
                 .text_color(p.text_h)
                 .hover(move |s| s.bg(hover).shadow(vec![glow(fill.opacity(0.35), 12.)]))
         })
-        .child(div().text_size(theme::tokens::TEXT_XS).child("▶"))
+        .child(crate::icons::Glyph::WfPlay.icon(12.))
         .child("run")
 }
 
@@ -2143,13 +2143,21 @@ fn builder(main: &WeakEntity<Main>, state: &Main, cx: &App) -> AnyElement {
         .gap_2()
         .child(line_input("wf-run-input", "Run input", &b.input).w(px(260.)))
         .child(
-            button(
-                "wf-run".to_string(),
-                if busy { "running…" } else { "▶ Run" },
+            // The web's `<PlayIcon /> Run`: the ported glyph, then the word
+            // (the accessible label stays `▶ Run`).
+            theme::button(
+                tagged(
+                    "wf-run".to_string(),
+                    if busy { "running…" } else { "▶ Run" },
+                ),
                 false,
                 !busy,
                 cx,
             )
+            .flex_none()
+            .gap(px(4.))
+            .child(crate::icons::Glyph::WfPlay.icon(14.4))
+            .child(if busy { "running…" } else { "Run" })
             .on_click(act(main, |m, window, cx| m.run_builder(window, cx))),
         )
         .child(

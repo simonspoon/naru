@@ -27,8 +27,9 @@
 use super::{Live, Turn};
 use crate::Main;
 use crate::devices::{self, Choice};
-use crate::inbox::button;
-use crate::panels::tagged;
+use crate::icons::Glyph;
+use crate::inbox::{button, icon_button};
+use crate::panels::{tagged, tip};
 use crate::theme::{self, tokens};
 use base64::Engine as _;
 use gpui::prelude::FluentBuilder as _;
@@ -975,17 +976,24 @@ pub(super) fn composer(
             )
     });
 
+    // The choosers are icons, as the web's microphone source is its sliders
+    // (`SlidersMark`, title "Microphone source"); the speaker, which the web
+    // has no chooser for, is its speaker glyph. The label keeps the choice.
     let device = |kind: Kind, label: &str, picked: &Option<String>| {
         let id = format!("live-device-{}", kind.id());
         let text = format!("{label}: {}", picked.as_deref().unwrap_or("Default"));
+        let (glyph, title) = match kind {
+            Kind::Input => (Glyph::Sliders, "Microphone source"),
+            Kind::Output => (Glyph::Speaker, "Speaker"),
+        };
         let main = main.clone();
         theme::button(
-            tagged(id, text.clone()).role(Role::Button),
+            tip(tagged(id, text.clone()).role(Role::Button), title),
             chat.menu == Some(kind),
             true,
             cx,
         )
-        .child(text)
+        .child(glyph.icon(16.))
         .on_click(move |_, _, cx| {
             main.update(cx, |m, cx| m.toggle_device_menu(kind, cx)).ok();
         })
@@ -1073,17 +1081,21 @@ pub(super) fn composer(
             }),
         )
         .child({
+            let on = matches!(&mic_mode, super::Mic::Mode(m) if m == "live");
             let b = theme::button(
-                tagged(
-                    "live-composer-mic".to_string(),
-                    mic_mode.label().to_string(),
-                )
-                .role(Role::Switch),
-                matches!(&mic_mode, super::Mic::Mode(m) if m == "live"),
+                tip(
+                    tagged(
+                        "live-composer-mic".to_string(),
+                        mic_mode.label().to_string(),
+                    )
+                    .role(Role::Switch),
+                    if on { "Stop listening" } else { "Listen" },
+                ),
+                on,
                 !connecting,
                 cx,
             )
-            .child("Mic");
+            .child(Glyph::Mic.icon(19.));
             if connecting {
                 b
             } else {
@@ -1093,14 +1105,23 @@ pub(super) fn composer(
             }
         })
         .child(
-            button("live-attach".to_string(), "Attach", cx).on_click(move |_, window, cx| {
+            icon_button(
+                "live-attach",
+                "Attach",
+                "Attach a picture",
+                Glyph::Paperclip,
+                cx,
+            )
+            .on_click(move |_, window, cx| {
                 attach.update(cx, |m, cx| m.attach_prompt(window, cx)).ok();
             }),
         )
         .child(
-            button("live-send".to_string(), "Send", cx).on_click(move |_, window, cx| {
-                send.update(cx, |m, cx| m.send_live(window, cx)).ok();
-            }),
+            icon_button("live-send", "Send", "Send (Enter)", Glyph::Send, cx).on_click(
+                move |_, window, cx| {
+                    send.update(cx, |m, cx| m.send_live(window, cx)).ok();
+                },
+            ),
         );
 
     let hint = format!(

@@ -11,8 +11,9 @@
 //! LiveOrb}.tsx` and App.tsx's `HeaderUsage`.
 
 use crate::cc::{Severity, usage_pct, usage_severity};
+use crate::icons::Glyph;
 use crate::live::{Mic, Pending};
-use crate::panels::tagged;
+use crate::panels::{tagged, tip};
 use crate::serve::Serve;
 use crate::theme::{self, tokens};
 use crate::{Main, inbox, route};
@@ -767,7 +768,7 @@ impl Main {
                                     label,
                                     off,
                                     false,
-                                    mic_glyph(off),
+                                    if off { Glyph::MicSlashed } else { Glyph::Mic }.icon(16.),
                                     cx,
                                 )
                                 .on_click(cx.listener(
@@ -786,7 +787,12 @@ impl Main {
                                     label,
                                     false,
                                     false,
-                                    ambient_glyph(ambient),
+                                    if ambient {
+                                        Glyph::LiveWave
+                                    } else {
+                                        Glyph::Ambient
+                                    }
+                                    .icon(16.),
                                     cx,
                                 )
                                 .on_click(cx.listener(|this, _, _, cx| this.toggle_ambient(cx))),
@@ -799,7 +805,12 @@ impl Main {
                                     pause.label,
                                     live.paused(),
                                     pause.disabled,
-                                    pause_glyph(live.paused()),
+                                    if live.paused() {
+                                        Glyph::HeaderResume
+                                    } else {
+                                        Glyph::HeaderPause
+                                    }
+                                    .icon(16.),
                                     cx,
                                 )
                                 .on_click(cx.listener(|this, _, _, cx| this.toggle_pause(cx))),
@@ -818,7 +829,12 @@ impl Main {
                                     label,
                                     muted,
                                     false,
-                                    speaker_glyph(muted),
+                                    if muted {
+                                        Glyph::SpeakerMuted
+                                    } else {
+                                        Glyph::Speaker
+                                    }
+                                    .icon(16.),
                                     cx,
                                 )
                                 .on_click(
@@ -840,7 +856,7 @@ impl Main {
                                     label,
                                     true,
                                     end.disabled,
-                                    end_glyph(detach),
+                                    if detach { Glyph::Detach } else { Glyph::End }.icon(16.),
                                     cx,
                                 )
                                 .on_click(cx.listener(
@@ -893,7 +909,8 @@ impl Main {
     ) -> Stateful<Div> {
         let p = theme::palette(cx);
         let hover = p.button_hover;
-        tagged(id.to_string(), label.to_string())
+        // `HeaderButton`: named, no word, its label as the title.
+        tip(tagged(id.to_string(), label.to_string()), label.to_string())
             .size(px(26.))
             .flex()
             .items_center()
@@ -932,129 +949,6 @@ impl Main {
                     .rounded(px(1.2))
                     .bg(Hsla::from(gpui::rgb(colour)))
             }))
-    }
-}
-
-// ---- glyphs (the web's 24-unit SVGs, 16px, stroked 2 wide) --------------
-
-type Line = Vec<(f32, f32)>;
-
-/// Points on a circle of radius `r` about `(cx, cy)`, from `a` to `b`
-/// degrees (SVG's y axis points down, so 270 is the top).
-fn arc(cx: f32, cy: f32, r: f32, a: f32, b: f32) -> Line {
-    const STEPS: usize = 14;
-    (0..=STEPS)
-        .map(|i| {
-            let t = (a + (b - a) * i as f32 / STEPS as f32).to_radians();
-            (cx + r * t.cos(), cy + r * t.sin())
-        })
-        .collect()
-}
-
-fn glyph(lines: Vec<Line>) -> impl IntoElement {
-    const SIZE: f32 = 16.;
-    let k = SIZE / 24.;
-    gpui::canvas(
-        |_, window, _| window.text_style().color,
-        move |bounds, color, window, _| {
-            for line in &lines {
-                let mut path = gpui::PathBuilder::stroke(px(2. * k));
-                for (j, (x, y)) in line.iter().enumerate() {
-                    let at = gpui::point(bounds.origin.x + px(x * k), bounds.origin.y + px(y * k));
-                    if j == 0 {
-                        path.move_to(at);
-                    } else {
-                        path.line_to(at);
-                    }
-                }
-                if let Ok(path) = path.build() {
-                    window.paint_path(path, color);
-                }
-            }
-        },
-    )
-    .size(px(SIZE))
-}
-
-fn mic_glyph(slashed: bool) -> impl IntoElement {
-    let mut body = arc(12., 7., 3., 180., 360.);
-    body.extend(arc(12., 11., 3., 0., 180.));
-    body.push((9., 7.));
-    let mut lines = vec![
-        body,
-        arc(12., 11., 7., 0., 180.),
-        vec![(12., 18.), (12., 21.)],
-        vec![(9., 21.), (15., 21.)],
-    ];
-    if slashed {
-        lines.push(vec![(4., 3.), (20., 21.)]);
-    }
-    glyph(lines)
-}
-
-/// Ambient is radio waves; Live (while in ambient) is a ring and a dot.
-fn ambient_glyph(in_ambient: bool) -> impl IntoElement {
-    if in_ambient {
-        glyph(vec![
-            arc(12., 12., 8., 0., 360.),
-            vec![(12., 12.), (12.1, 12.)],
-        ])
-    } else {
-        glyph(vec![
-            vec![(12., 12.), (12.1, 12.)],
-            arc(12., 12., 5., -40., 40.),
-            arc(12., 12., 5., 140., 220.),
-            arc(12., 12., 9., -40., 40.),
-            arc(12., 12., 9., 140., 220.),
-        ])
-    }
-}
-
-fn pause_glyph(paused: bool) -> impl IntoElement {
-    if paused {
-        glyph(vec![vec![(7., 5.), (19., 12.), (7., 19.), (7., 5.)]])
-    } else {
-        glyph(vec![vec![(8., 5.), (8., 19.)], vec![(16., 5.), (16., 19.)]])
-    }
-}
-
-fn speaker_glyph(muted: bool) -> impl IntoElement {
-    let mut lines = vec![vec![
-        (4., 9.),
-        (8., 9.),
-        (13., 5.),
-        (13., 19.),
-        (8., 15.),
-        (4., 15.),
-        (4., 9.),
-    ]];
-    if muted {
-        lines.push(vec![(17., 9.), (22., 15.)]);
-        lines.push(vec![(22., 9.), (17., 15.)]);
-    } else {
-        lines.push(arc(13., 12., 5., -50., 50.));
-        lines.push(arc(13., 12., 9., -50., 50.));
-    }
-    glyph(lines)
-}
-
-/// Detach is a plug, End the power symbol.
-fn end_glyph(detach: bool) -> impl IntoElement {
-    if detach {
-        let mut body = vec![(6., 8.), (18., 8.), (18., 11.)];
-        body.extend(arc(12., 11., 6., 0., 180.));
-        body.extend([(6., 11.), (6., 8.)]);
-        glyph(vec![
-            vec![(9., 3.), (9., 8.)],
-            vec![(15., 3.), (15., 8.)],
-            body,
-            vec![(12., 17.), (12., 21.)],
-        ])
-    } else {
-        glyph(vec![
-            vec![(12., 3.), (12., 12.)],
-            arc(12., 12., 8., -50., 230.),
-        ])
     }
 }
 

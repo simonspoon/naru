@@ -26,10 +26,11 @@
 //!   board, zoom and fill are disabled and a newly pushed board does not take
 //!   the view away (`ink::held_view`).
 
-use super::{Live, Mark, board_tool, mark};
+use super::{Live, board_tool};
 use crate::Main;
+use crate::icons::Glyph;
 use crate::ink::{self, Backdrop, Book, Frame, InkImage, Point};
-use crate::panels::tagged;
+use crate::panels::{tagged, tip};
 use crate::theme;
 use crate::whiteboard::{self, Board};
 use base64::Engine as _;
@@ -947,38 +948,51 @@ pub(super) fn pen_tools(main: &WeakEntity<Main>, live: &Live, cx: &App) -> Vec<A
         }
     };
     let mut out = vec![
-        board_tool(
-            "live-board-pen",
+        tip(
+            board_tool(
+                "live-board-pen",
+                if pen.on {
+                    "put the pen down"
+                } else {
+                    "draw on the whiteboard"
+                },
+                true,
+                cx,
+            ),
             if pen.on {
-                "put the pen down"
+                "Stop drawing"
             } else {
-                "draw on the whiteboard"
+                "Draw on the board"
             },
-            true,
-            cx,
         )
         .role(Role::Switch)
         .when(pen.on, |d| {
             d.text_color(p.magenta).border_color(p.magenta.opacity(0.5))
         })
         .on_click(on(|m, cx| m.toggle_pen(cx)))
-        .child(mark(Mark::Pen, false))
+        .child(Glyph::Pen.icon(14.))
         .into_any_element(),
     ];
     if pen.on {
         let undo = !ink.strokes.is_empty();
         let clear = undo || !ink.images.is_empty();
         out.push(
-            board_tool("live-board-undo", "undo the last stroke", undo, cx)
-                .on_click(on(|m, cx| m.undo_ink(cx)))
-                .child(mark(Mark::Undo, false))
-                .into_any_element(),
+            tip(
+                board_tool("live-board-undo", "undo the last stroke", undo, cx),
+                "Undo",
+            )
+            .on_click(on(|m, cx| m.undo_ink(cx)))
+            .child(Glyph::Undo.icon(14.))
+            .into_any_element(),
         );
         out.push(
-            board_tool("live-board-clear", "clear the ink", clear, cx)
-                .on_click(on(|m, cx| m.clear_ink(cx)))
-                .child(mark(Mark::Clear, false))
-                .into_any_element(),
+            tip(
+                board_tool("live-board-clear", "clear the ink", clear, cx),
+                "Clear the ink",
+            )
+            .on_click(on(|m, cx| m.clear_ink(cx)))
+            .child(Glyph::Clear.icon(14.))
+            .into_any_element(),
         );
     }
     out
