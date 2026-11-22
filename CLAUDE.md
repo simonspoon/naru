@@ -209,6 +209,7 @@ Each doc is authoritative. The longer summaries that used to sit here are in
 | Artifacts | `docs/artifacts.md` |
 | Custom panels | `docs/custom-panels.md` |
 | Native desktop app (`crates/naru-desktop`; a debug build never opens the real data) | `docs/desktop.md` |
+| Test VMs (Tart macOS guests loki drives over ssh) | `docs/vm.md` |
 
 ## Untrusted input
 

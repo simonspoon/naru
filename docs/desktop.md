@@ -501,6 +501,7 @@ another process (a native save panel) still go to real loki under the lock.
 Reads are unchanged: loki still reads the AX tree, so the window must stay
 uncovered (`desktop_place`) or GPUI stops redrawing it. Covered windows and
 real OS input are what the VMs in the "Isolated live testing" chain are for.
+The VM tooling is `scripts/vm/` (`docs/vm.md`).
 
 Proof (2026-11-22, one dev app, Finder frontmost, cursor and frontmost app
 sampled every 0.2 s): `files-editor`, `files-ops` (includes a drag),
