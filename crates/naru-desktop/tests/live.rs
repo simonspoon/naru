@@ -70,6 +70,8 @@ struct S {
     drop_gen: u64,
     /// The session's `ambient`.
     ambient: Option<bool>,
+    /// An utterance POST is refused with a 409.
+    utterance_fail: bool,
     /// What `GET /api/live/ambient/log` answers; `None` is serve's 503.
     ambient_log: Option<Value>,
     /// The driver's `context_tokens` and `agent_ended`, and the voice guard.
@@ -250,10 +252,17 @@ fn serve_one(mut stream: TcpStream, s: Arc<Mutex<S>>) {
             ("POST", "/api/live/speaker" | "/api/live/leave") => ("200 OK", json!({})),
             ("POST", p) if p.starts_with("/api/live/turns/") => ("200 OK", json!({})),
             ("POST", "/api/live/utterance") => {
-                let wait = s.utterance_ms;
+                let (wait, fail) = (s.utterance_ms, s.utterance_fail);
                 drop(s);
                 std::thread::sleep(Duration::from_millis(wait));
-                ("201 Created", json!({"id": 99}))
+                if fail {
+                    (
+                        "409 Conflict",
+                        json!({"error": {"code": "conflict", "message": "another client speaks"}}),
+                    )
+                } else {
+                    ("201 Created", json!({"id": 99}))
+                }
             }
             _ => (
                 "404 Not Found",
@@ -2040,5 +2049,618 @@ fn a_pasted_picture_lands_on_the_board_and_x_removes_it(cx: &mut TestAppContext)
     shell.click(cx, "live-board-ink-image-remove-1");
     shell.wait(cx, "the picture removed", |s, cx| {
         label(s, cx) == "ink: 0 strokes, 0 pictures"
+    });
+}
+
+// ---- the Chat dock panel (task 2987) ----
+
+/// A shell with a Chat panel docked beside the live screen: the chat's ids
+/// are the ones the docked panel draws (the route omits its own transcript
+/// and composer while a Chat panel is shown).
+fn open_chat(cx: &mut TestAppContext, stub: &Stub, dir: &Path) -> Shell {
+    cx.executor().allow_parking();
+    let db = dir.join("naru.db");
+    Store::open(&db).unwrap();
+    let layout = dir.join("layout.json");
+    let mut dock = common::one_screen_dock();
+    dock["center"]["children"] =
+        json!([common::tabs(&["ScreenPanel"]), common::tabs(&["ChatPanel"])]);
+    dock["center"]["info"]["stack"]["sizes"] = json!([300.0, 400.0]);
+    let mut panels = std::collections::BTreeMap::new();
+    panels.insert(naru_desktop::DOCK_KEY.to_string(), dock);
+    Layout {
+        screen: "live".into(),
+        panels,
+        ..Layout::default()
+    }
+    .save(&layout)
+    .unwrap();
+    let base = stub.base.clone();
+    let (window, main) = cx.update(|cx| {
+        gpui_component::init(cx);
+        let (window, main) =
+            common::open_main(cx, Data::open(db), layout).expect("open the main window");
+        main.update(cx, |m, cx| m.attach_live(Serve::new(&base), cx));
+        (window, main)
+    });
+    Shell { window, main }
+}
+
+fn many_turns(n: i64) -> Vec<Value> {
+    (1..=n)
+        .map(|i| {
+            let role = if i % 2 == 0 { "naru" } else { "user" };
+            turn(i, role, &format!("turn number {i} with some words to fill"))
+        })
+        .collect()
+}
+
+#[gpui::test]
+fn the_chat_transcript_is_bounded_and_follows_the_newest_turn(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = Stub::start();
+    stub.with(|s| {
+        s.session = Some(5);
+        s.turns = many_turns(60);
+    });
+    let shell = open_chat(cx, &stub, tmp.path());
+    shell.wait(cx, "the turns", |s, cx| s.find(cx, "live-turns").is_some());
+    shell.wait(cx, "the last turn", |s, cx| {
+        s.main.read_with(cx, |m, _| m.live().turns().len()) == 60
+    });
+    // Let the scroll settle on the bottom.
+    shell.wait(cx, "the newest turn on screen", |s, cx| {
+        match (s.find(cx, "live-turns"), s.find(cx, "live-turn-60")) {
+            (Some(t), Some(l)) => l.bottom() <= t.bottom() + gpui::px(1.),
+            _ => false,
+        }
+    });
+    let transcript = shell.find(cx, "live-turns").unwrap();
+    let panel = shell.find(cx, "dock-panel-chat").unwrap();
+    assert!(
+        transcript.size.height < panel.size.height,
+        "the transcript is bounded by the panel, not its content: {transcript:?} in {panel:?}"
+    );
+    let last = shell.find(cx, "live-turn-60").unwrap();
+    assert!(last.top() >= transcript.top(), "{last:?} in {transcript:?}");
+}
+
+impl Shell {
+    fn mouse_to(&self, cx: &mut TestAppContext, at: gpui::Point<Pixels>) {
+        self.visual(cx)
+            .simulate_mouse_move(at, None, Modifiers::none());
+    }
+
+    fn wheel(&self, cx: &mut TestAppContext, at: gpui::Point<Pixels>, dy: f32) {
+        self.visual(cx).simulate_event(gpui::ScrollEvent {
+            position: at,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(dy))),
+            modifiers: Modifiers::none(),
+            touch_phase: gpui::TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
+        });
+    }
+
+    fn redraw(&self, cx: &mut TestAppContext) {
+        cx.run_until_parked();
+        cx.update_window(self.window.into(), |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+    }
+}
+
+fn pill(shell: &Shell, cx: &mut TestAppContext) -> Option<String> {
+    shell.main.read_with(cx, |m, _| m.live().jump_pill())
+}
+
+fn chat_turn_on_screen(shell: &Shell, cx: &mut TestAppContext, id: i64) -> bool {
+    match (
+        shell.find(cx, "live-turns"),
+        shell.find(cx, &format!("live-turn-{id}")),
+    ) {
+        (Some(t), Some(l)) => {
+            l.top() >= t.top() - gpui::px(1.) && l.bottom() <= t.bottom() + gpui::px(1.)
+        }
+        _ => false,
+    }
+}
+
+#[gpui::test]
+fn scrolled_away_the_chat_stops_following_and_offers_a_pill_that_counts_new_turns(
+    cx: &mut TestAppContext,
+) {
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = Stub::start();
+    stub.with(|s| {
+        s.session = Some(5);
+        s.turns = many_turns(40);
+    });
+    let shell = open_chat(cx, &stub, tmp.path());
+    shell.wait(cx, "the newest turn on screen", |s, cx| {
+        chat_turn_on_screen(s, cx, 40)
+    });
+    assert!(
+        shell.find(cx, "live-jump-latest").is_none(),
+        "at the bottom"
+    );
+    // A new turn at the bottom keeps following.
+    stub.with(|s| s.turns.push(turn(41, "naru", "one more at the bottom")));
+    cx.executor()
+        .advance_clock(POLL + Duration::from_millis(100));
+    shell.wait(cx, "turn 41 on screen", |s, cx| {
+        chat_turn_on_screen(s, cx, 41)
+    });
+
+    // Wheel up: following stops, the pill shows without a count.
+    let transcript = shell.find(cx, "live-turns").unwrap();
+    shell.wheel(cx, transcript.center(), 600.);
+    shell.wait(cx, "the pill", |s, cx| {
+        s.find(cx, "live-jump-latest").is_some()
+    });
+    assert_eq!(pill(&shell, cx).as_deref(), Some("Jump to latest"));
+    assert!(!chat_turn_on_screen(&shell, cx, 41));
+    // A naru turn arriving while away neither scrolls nor hides the pill.
+    stub.with(|s| s.turns.push(turn(42, "naru", "while you were away")));
+    cx.executor()
+        .advance_clock(POLL + Duration::from_millis(100));
+    shell.wait(cx, "(1 new)", |s, cx| {
+        pill(s, cx).as_deref() == Some("Jump to latest (1 new)")
+    });
+    assert!(!chat_turn_on_screen(&shell, cx, 42));
+    // Clicking it goes to the newest turn and follows again.
+    shell.click(cx, "live-jump-latest");
+    shell.wait(cx, "the newest turn", |s, cx| {
+        chat_turn_on_screen(s, cx, 42)
+    });
+    shell.wait(cx, "no pill", |s, cx| {
+        s.find(cx, "live-jump-latest").is_none()
+    });
+
+    // The person's own new turn brings a scrolled-away chat back down.
+    let transcript = shell.find(cx, "live-turns").unwrap();
+    shell.wheel(cx, transcript.center(), 600.);
+    shell.wait(cx, "the pill again", |s, cx| {
+        s.find(cx, "live-jump-latest").is_some()
+    });
+    stub.with(|s| s.turns.push(turn(43, "user", "my own words")));
+    cx.executor()
+        .advance_clock(POLL + Duration::from_millis(100));
+    shell.wait(cx, "own turn on screen", |s, cx| {
+        chat_turn_on_screen(s, cx, 43)
+    });
+    assert!(shell.find(cx, "live-jump-latest").is_none());
+}
+
+#[gpui::test]
+fn the_composer_hides_until_the_pointer_is_near_the_bottom_or_it_is_needed(
+    cx: &mut TestAppContext,
+) {
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = Stub::start();
+    stub.with(|s| {
+        s.session = Some(5);
+        s.turns = many_turns(4);
+    });
+    let shell = open_chat(cx, &stub, tmp.path());
+    shell.wait(cx, "the turns", |s, cx| s.find(cx, "live-turn-4").is_some());
+    assert!(shell.find(cx, "live-input").is_none(), "hidden by default");
+    assert!(shell.find(cx, "live-send").is_none());
+    let panel = shell.find(cx, "dock-panel-chat").unwrap();
+    let away = gpui::point(panel.center().x, panel.top() + gpui::px(60.));
+    let strip = gpui::point(panel.center().x, panel.bottom() - gpui::px(20.));
+
+    // The pointer in the bottom strip reveals it.
+    shell.mouse_to(cx, strip);
+    shell.wait(cx, "the composer", |s, cx| {
+        s.find(cx, "live-input").is_some()
+    });
+    let transcript_with = shell.find(cx, "live-turns").unwrap().size.height;
+    // A point over the shown box but above the bottom strip: once hidden,
+    // the old box no longer counts as the zone.
+    let old_box = {
+        let input = shell.find(cx, "live-input").unwrap();
+        gpui::point(panel.center().x, input.top() + gpui::px(2.))
+    };
+    assert!(old_box.y < panel.bottom() - gpui::px(80.), "{old_box:?}");
+    // Leaving does not hide it at once, only after the delay.
+    shell.mouse_to(cx, away);
+    shell.redraw(cx);
+    assert!(
+        shell.find(cx, "live-input").is_some(),
+        "still there at once"
+    );
+    cx.executor().advance_clock(Duration::from_millis(500));
+    shell.redraw(cx);
+    assert!(
+        shell.find(cx, "live-input").is_some(),
+        "still there at 0.5s"
+    );
+    cx.executor().advance_clock(Duration::from_millis(600));
+    shell.wait(cx, "it hides", |s, cx| s.find(cx, "live-input").is_none());
+    // Hidden, it takes no height: the transcript has the room.
+    assert!(shell.find(cx, "live-turns").unwrap().size.height > transcript_with);
+    // Where the box was is not the zone while it is hidden.
+    shell.mouse_to(cx, old_box);
+    shell.redraw(cx);
+    assert!(
+        shell.find(cx, "live-input").is_none(),
+        "the hidden box's old place revealed it"
+    );
+    shell.mouse_to(cx, away);
+    cx.executor().advance_clock(Duration::from_millis(1100));
+    shell.redraw(cx);
+
+    // Back within the delay cancels the hide.
+    shell.mouse_to(cx, strip);
+    shell.wait(cx, "shown again", |s, cx| {
+        s.find(cx, "live-input").is_some()
+    });
+    shell.mouse_to(cx, away);
+    cx.executor().advance_clock(Duration::from_millis(600));
+    shell.mouse_to(cx, strip);
+    cx.executor().advance_clock(Duration::from_millis(600));
+    shell.redraw(cx);
+    assert!(
+        shell.find(cx, "live-input").is_some(),
+        "the timer was cancelled"
+    );
+
+    // A draft keeps it, even with the pointer away past the delay.
+    shell.click(cx, "live-input");
+    cx.simulate_input(shell.window.into(), "half a thought");
+    shell.mouse_to(cx, away);
+    cx.executor().advance_clock(Duration::from_millis(1500));
+    shell.redraw(cx);
+    assert!(shell.find(cx, "live-input").is_some(), "a draft keeps it");
+    assert_eq!(
+        shell.main.read_with(cx, |m, cx| m.live().draft(cx)),
+        "half a thought"
+    );
+}
+
+#[gpui::test]
+fn a_blur_with_the_pointer_away_waits_the_hide_delay(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = Stub::start();
+    stub.with(|s| {
+        s.session = Some(5);
+        s.turns = many_turns(2);
+    });
+    let shell = open_chat(cx, &stub, tmp.path());
+    shell.wait(cx, "the turns", |s, cx| s.find(cx, "live-turn-2").is_some());
+    let panel = shell.find(cx, "dock-panel-chat").unwrap();
+    let away = gpui::point(panel.center().x, panel.top() + gpui::px(60.));
+    let strip = gpui::point(panel.center().x, panel.bottom() - gpui::px(20.));
+    shell.mouse_to(cx, strip);
+    shell.wait(cx, "the composer", |s, cx| {
+        s.find(cx, "live-input").is_some()
+    });
+    shell.click(cx, "live-input");
+    shell.mouse_to(cx, away);
+    cx.executor().advance_clock(Duration::from_millis(1500));
+    shell.redraw(cx);
+    assert!(shell.find(cx, "live-input").is_some(), "focus keeps it");
+    // Focus moves to the transcript: the box lingers a delay, then folds.
+    shell.click(cx, "live-turns");
+    shell.redraw(cx);
+    assert!(
+        shell.find(cx, "live-input").is_some(),
+        "lingers after the blur"
+    );
+    cx.executor().advance_clock(Duration::from_millis(1100));
+    shell.wait(cx, "it folds", |s, cx| s.find(cx, "live-input").is_none());
+}
+
+#[gpui::test]
+fn draft_mode_appends_what_is_heard_and_send_it_sends_the_box(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = Stub::start();
+    stub.with(|s| {
+        s.session = Some(5);
+        s.turns = many_turns(2);
+    });
+    let shell = open_chat(cx, &stub, tmp.path());
+    shell.main.update(cx, |m, _| m.set_audio_io(mem_io()));
+    shell.wait(cx, "the mic state", |s, cx| s.mic(cx) == "live");
+    let panel = shell.find(cx, "dock-panel-chat").unwrap();
+    shell.mouse_to(
+        cx,
+        gpui::point(panel.center().x, panel.bottom() - gpui::px(20.)),
+    );
+    shell.wait(cx, "the composer", |s, cx| {
+        s.find(cx, "live-auto-send").is_some()
+    });
+    assert!(shell.main.read_with(cx, |m, _| m.auto_send()));
+    shell.click(cx, "live-auto-send");
+    shell.wait(cx, "Draft", |s, cx| {
+        !s.main.read_with(cx, |m, _| m.auto_send())
+    });
+    // Remembered in the layout file.
+    let saved = Layout::load(&tmp.path().join("layout.json"));
+    assert_eq!(saved.panels.get("liveAutoSend"), Some(&json!(false)));
+
+    shell.click(cx, "live-join");
+    shell.wait(cx, "joined", |s, cx| {
+        s.main.read_with(cx, |m, _| m.live().joined())
+    });
+    stub.with(|s| s.utterance_out = Some("fix the build".into()));
+    shell.wait(cx, "the heard words in the box", |s, cx| {
+        s.main.read_with(cx, |m, cx| m.live().draft(cx)) == "fix the build"
+    });
+    assert!(stub.requests("POST", "/api/live/utterance").is_empty());
+    stub.with(|s| s.utterance_out = Some("and the tests, send it".into()));
+    shell.wait(cx, "the box sent", |_, _| {
+        !stub.requests("POST", "/api/live/utterance").is_empty()
+    });
+    assert_eq!(
+        serde_json::from_str::<Value>(&stub.requests("POST", "/api/live/utterance")[0]).unwrap(),
+        json!({"text": "fix the build and the tests"})
+    );
+    shell.wait(cx, "the box cleared", |s, cx| {
+        s.main.read_with(cx, |m, cx| m.live().draft(cx)).is_empty()
+    });
+
+    // Back to Auto: a heard utterance posts at once.
+    shell.click(cx, "live-auto-send");
+    shell.wait(cx, "Auto", |s, cx| {
+        s.main.read_with(cx, |m, _| m.auto_send())
+    });
+    assert!(
+        !Layout::load(&tmp.path().join("layout.json"))
+            .panels
+            .contains_key("liveAutoSend")
+    );
+}
+
+fn a_png(rgb: u8) -> Vec<u8> {
+    let mut png = Vec::new();
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([rgb, 120, 40, 255]))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    png
+}
+
+fn reveal(shell: &Shell, cx: &mut TestAppContext) {
+    let panel = shell.find(cx, "dock-panel-chat").unwrap();
+    shell.mouse_to(
+        cx,
+        gpui::point(panel.center().x, panel.bottom() - gpui::px(20.)),
+    );
+    shell.wait(cx, "the composer", |s, cx| {
+        s.find(cx, "live-input").is_some()
+    });
+}
+
+#[gpui::test]
+fn a_pasted_picture_is_staged_and_rides_the_next_turn_and_text_still_pastes(
+    cx: &mut TestAppContext,
+) {
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = Stub::start();
+    stub.with(|s| {
+        s.session = Some(5);
+        s.turns = many_turns(2);
+    });
+    let shell = open_chat(cx, &stub, tmp.path());
+    shell.wait(cx, "the turns", |s, cx| s.find(cx, "live-turn-2").is_some());
+    reveal(&shell, cx);
+    shell.click(cx, "live-input");
+    // A text paste still pastes text; no chip.
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("see this".into()));
+    cx.simulate_keystrokes(shell.window.into(), "cmd-v");
+    shell.wait(cx, "the pasted text", |s, cx| {
+        s.main.read_with(cx, |m, cx| m.live().draft(cx)) == "see this"
+    });
+    assert!(shell.find(cx, "live-staged-image").is_none());
+
+    // An image on the clipboard stages as a chip and types nothing.
+    let png = a_png(200);
+    cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(
+        gpui::ImageFormat::Png,
+        png.clone(),
+    )));
+    cx.simulate_keystrokes(shell.window.into(), "cmd-v");
+    shell.wait(cx, "the chip", |s, cx| {
+        s.find(cx, "live-staged-image").is_some()
+            && s.find(cx, "live-staged-image-remove").is_some()
+    });
+    assert_eq!(
+        shell.main.read_with(cx, |m, cx| m.live().draft(cx)),
+        "see this"
+    );
+
+    // × takes it back; pasting again stages it once more.
+    shell.click(cx, "live-staged-image-remove");
+    shell.wait(cx, "no chip", |s, cx| {
+        s.find(cx, "live-staged-image").is_none()
+    });
+    shell.click(cx, "live-input");
+    cx.simulate_keystrokes(shell.window.into(), "cmd-v");
+    shell.wait(cx, "the chip again", |s, cx| {
+        s.find(cx, "live-staged-image").is_some()
+    });
+
+    // A refused send keeps the picture and the text.
+    stub.with(|s| s.utterance_fail = true);
+    shell.click(cx, "live-send");
+    shell.wait(cx, "the refusal", |s, cx| {
+        s.find(cx, "live-error").is_some() && !s.main.read_with(cx, |m, _| m.live().sending())
+    });
+    assert!(
+        shell.find(cx, "live-staged-image").is_some(),
+        "kept on failure"
+    );
+    assert_eq!(
+        shell.main.read_with(cx, |m, cx| m.live().draft(cx)),
+        "see this"
+    );
+
+    // The next send carries it, and clears the chip and the box.
+    stub.with(|s| s.utterance_fail = false);
+    shell.click(cx, "live-send");
+    shell.wait(cx, "the chip gone", |s, cx| {
+        s.find(cx, "live-staged-image").is_none()
+    });
+    let bodies = stub.requests("POST", "/api/live/utterance");
+    let body: Value = serde_json::from_str(bodies.last().unwrap()).unwrap();
+    assert_eq!(body["text"], "see this");
+    assert_eq!(
+        body["image"]["png_base64"],
+        base64::engine::general_purpose::STANDARD.encode(&png)
+    );
+    assert!(body.get("ink").is_none());
+    shell.wait(cx, "the box cleared", |s, cx| {
+        s.main.read_with(cx, |m, cx| m.live().draft(cx)).is_empty()
+    });
+}
+
+#[gpui::test]
+fn a_picture_alone_may_be_sent_and_a_dropped_file_adds_its_path_or_stages(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = Stub::start();
+    stub.with(|s| {
+        s.session = Some(5);
+        s.turns = many_turns(2);
+    });
+    let shell = open_chat(cx, &stub, tmp.path());
+    shell.wait(cx, "the turns", |s, cx| s.find(cx, "live-turn-2").is_some());
+    let (pic, note) = (tmp.path().join("shot.png"), tmp.path().join("notes.txt"));
+    std::fs::write(&pic, a_png(10)).unwrap();
+    std::fs::write(&note, "hello").unwrap();
+    let (main, paths) = (shell.main.clone(), vec![pic.clone(), note.clone()]);
+    cx.update_window(shell.window.into(), |_, window, cx| {
+        main.update(cx, |m, cx| m.stage_paths(paths, window, cx))
+    })
+    .unwrap();
+    // The picture is staged, the other file's absolute path is in the draft,
+    // and both keep the composer shown.
+    shell.wait(cx, "the chip", |s, cx| {
+        s.find(cx, "live-staged-image").is_some()
+    });
+    assert_eq!(
+        shell.main.read_with(cx, |m, cx| m.live().draft(cx)),
+        note.display().to_string()
+    );
+    shell.click(cx, "live-send");
+    shell.wait(cx, "sent", |_, _| {
+        !stub.requests("POST", "/api/live/utterance").is_empty()
+    });
+    let body: Value =
+        serde_json::from_str(&stub.requests("POST", "/api/live/utterance")[0]).unwrap();
+    assert_eq!(body["text"], note.display().to_string());
+    assert!(body["image"]["png_base64"].is_string());
+
+    // A picture with no words goes alone.
+    let (main, paths) = (shell.main.clone(), vec![pic]);
+    cx.update_window(shell.window.into(), |_, window, cx| {
+        main.update(cx, |m, cx| m.stage_paths(paths, window, cx))
+    })
+    .unwrap();
+    shell.wait(cx, "the chip", |s, cx| {
+        s.find(cx, "live-staged-image").is_some()
+    });
+    shell.wait(cx, "the box emptied", |s, cx| {
+        s.main.read_with(cx, |m, cx| m.live().draft(cx)).is_empty()
+    });
+    shell.click(cx, "live-send");
+    shell.wait(cx, "the second send", |_, _| {
+        stub.requests("POST", "/api/live/utterance").len() == 2
+    });
+    let body: Value =
+        serde_json::from_str(&stub.requests("POST", "/api/live/utterance")[1]).unwrap();
+    assert_eq!(body["text"], "");
+}
+
+#[gpui::test]
+fn the_device_menus_remember_a_pick_and_a_joined_link_restarts_on_it(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = Stub::start();
+    stub.with(|s| {
+        s.session = Some(5);
+        s.turns = many_turns(2);
+    });
+    let shell = open_chat(cx, &stub, tmp.path());
+    shell.main.update(cx, |m, _| {
+        m.set_audio_io(mem_io());
+        m.set_device_lister(Arc::new(|| {
+            (
+                vec!["Mic A".to_string(), "BlackHole 2ch".to_string()],
+                vec!["Speakers B".to_string()],
+            )
+        }));
+    });
+    shell.wait(cx, "the mic state", |s, cx| s.mic(cx) == "live");
+    reveal(&shell, cx);
+    shell.click(cx, "live-join");
+    shell.wait(cx, "joined", |s, cx| {
+        s.main.read_with(cx, |m, _| m.live().joined())
+    });
+    let audio_starts =
+        |stub: &Stub| stub.with(|s| s.frames.iter().filter(|f| f["role"] == "audio").count());
+    assert_eq!(audio_starts(&stub), 1);
+
+    shell.click(cx, "live-device-input");
+    shell.wait(cx, "the options", |s, cx| {
+        s.find(cx, "live-device-option-input-2").is_some()
+    });
+    assert!(shell.find(cx, "live-device-option-input-3").is_none());
+    shell.click(cx, "live-device-option-input-2");
+    shell.wait(cx, "the link restarted", |s, cx| {
+        audio_starts(&stub) == 2 && s.main.read_with(cx, |m, _| m.live().joined())
+    });
+    let saved = Layout::load(&tmp.path().join("layout.json"));
+    assert_eq!(
+        saved.panels.get("liveInputDevice"),
+        Some(&json!("BlackHole 2ch"))
+    );
+    assert!(!saved.panels.contains_key("liveOutputDevice"));
+
+    // The output list is its own, and Default removes the pick.
+    shell.click(cx, "live-device-output");
+    shell.wait(cx, "the output options", |s, cx| {
+        s.find(cx, "live-device-option-output-1").is_some()
+    });
+    shell.click(cx, "live-device-option-output-1");
+    shell.wait(cx, "restarted again", |_, _| audio_starts(&stub) == 3);
+    shell.click(cx, "live-device-input");
+    shell.wait(cx, "the options", |s, cx| {
+        s.find(cx, "live-device-option-input-0").is_some()
+    });
+    shell.click(cx, "live-device-option-input-0");
+    shell.wait(cx, "restarted a third time", |_, _| {
+        audio_starts(&stub) == 4
+    });
+    let saved = Layout::load(&tmp.path().join("layout.json"));
+    assert!(!saved.panels.contains_key("liveInputDevice"));
+    assert_eq!(
+        saved.panels.get("liveOutputDevice"),
+        Some(&json!("Speakers B"))
+    );
+}
+
+#[gpui::test]
+fn the_keyboard_scrolls_the_focused_transcript(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = Stub::start();
+    stub.with(|s| {
+        s.session = Some(5);
+        s.turns = many_turns(40);
+    });
+    let shell = open_chat(cx, &stub, tmp.path());
+    shell.wait(cx, "the newest turn on screen", |s, cx| {
+        chat_turn_on_screen(s, cx, 40)
+    });
+    shell.click(cx, "live-turns");
+    cx.simulate_keystrokes(shell.window.into(), "pageup");
+    shell.wait(cx, "the pill after PageUp", |s, cx| {
+        pill(s, cx).is_some() && !chat_turn_on_screen(s, cx, 40)
+    });
+    cx.simulate_keystrokes(shell.window.into(), "home");
+    shell.wait(cx, "the first turn", |s, cx| chat_turn_on_screen(s, cx, 1));
+    cx.simulate_keystrokes(shell.window.into(), "end");
+    shell.wait(cx, "the newest turn again", |s, cx| {
+        chat_turn_on_screen(s, cx, 40) && pill(s, cx).is_none()
     });
 }

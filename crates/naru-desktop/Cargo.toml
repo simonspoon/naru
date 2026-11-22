@@ -81,7 +81,7 @@ tokio = { version = "1.52.3", default-features = false, features = ["rt-multi-th
 # composed as an SVG and rasterized to the PNG a turn carries. GPUI's own
 # resvg (same features) and image, so the lockfile gains no crate.
 resvg = { version = "0.46.0", default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images"] }
-image = { version = "0.25.10", default-features = false, features = ["png", "tiff"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "tiff", "jpeg", "gif", "webp"] }
 
 # The whiteboard pen (task 2984): the web view's snapshot (WKWebView
 # takeSnapshot, decoded from the NSImage's TIFF) and the window's own pixels

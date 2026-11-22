@@ -319,6 +319,9 @@ pub(crate) fn body(pane: Pane) -> Stateful<Div> {
 
 impl Render for PanePanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.pane == Pane::Chat {
+            live::sync_focus(&self.main, window, cx);
+        }
         let content = self.main.upgrade().map(|main| {
             let state = main.read(cx);
             match self.pane {

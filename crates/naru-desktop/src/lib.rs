@@ -321,6 +321,7 @@ impl Main {
                 cx.notify();
             }
         }));
+        let auto_send = Main::auto_send_saved(&layout);
         let mut this = Main {
             data,
             projects: None,
@@ -334,7 +335,7 @@ impl Main {
             cc_session: cc_session::SessionView::default(),
             inbox: inbox::Inbox::new(),
             kb: kb::Kb::new(),
-            live: live::Live::new(window, cx),
+            live: live::Live::new(window, cx, auto_send),
             watcher: watcher::Watcher::default(),
             ambient: ambient::Ambient::default(),
             artifacts: artifacts::Artifacts::new(),

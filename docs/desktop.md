@@ -18,6 +18,7 @@ scripts/desktop-live-hub-live.sh  # loki check of the live hub and the mic short
 scripts/desktop-live-audio-live.sh  # loki check of native live audio, BlackHole 2ch only (see Live audio below)
 scripts/desktop-live-board-live.sh  # loki check of the live whiteboard (see Whiteboard below)
 scripts/desktop-live-pen-live.sh    # loki check of the whiteboard pen (see "The pen" below)
+scripts/desktop-chat-live.sh        # loki check of the Chat panel: scroll and jump pill, auto-hiding composer, Auto/Draft, a pasted or attached picture (see "The Chat panel" below)
 scripts/desktop-cc-live.sh        # loki check: dashboard totals equal `naru cc summary` (see CC Dashboard below)
 scripts/desktop-agent-watcher-live.sh  # loki check: the watcher's jobs and queue equal dev serve's feed (see Agent watcher below)
 scripts/desktop-agent-watcher-hover-live.sh  # loki check: hover messages and tool-call chips from a real session (see Agent watcher below)
@@ -895,6 +896,9 @@ capture, playback and captions are Live audio below; the whiteboard is a later p
 | `live-turn-<id>` | A turn; label = `You: <text>` or `Naru: <text>` |
 | `live-turn-image-<id>` | A turn's picture thumbnail (only once its bytes are in) |
 | `live-input`, `live-send` | The typed line and its Send (only while live) |
+| `live-turns`, `live-jump-latest` | The transcript scroller; the "Jump to latest" pill (The Chat panel below) |
+| `live-auto-send`, `live-composer-mic`, `live-attach`, `live-device-input`, `live-device-output`, `live-device-hint` | The composer's other controls |
+| `live-staged-image`, `live-staged-image-remove` | The staged picture's chip and its × |
 | `live-mic` | The mic switch; label = `connecting`, `live` or `muted` (the mode name for any other) |
 | `live-mic-indicator` | The app-wide chip; same label |
 | `live-error` | The last poll's or action's error (only while there is one) |
@@ -914,13 +918,95 @@ helper reads the other mode within 2 s, Finder is still frontmost, and
 It ends the session on exit. The chord is global: do not run it while naru-mac
 or another app binds Ctrl-Opt-Cmd-M. Not part of `desktop-check.sh`.
 
+### The Chat panel (task 2987)
+
+The Chat dock panel (`live::chat_view`, built from `parts()`; its logic is
+`live/chat.rs`) works like the web's live chat (`LiveHub.tsx`, with the pure
+rules of `liveScroll.ts`, `liveComposerReveal.ts`, `liveDraftMode.ts`,
+`livePastedImage.ts` ported and unit tested). The Live route draws the same
+transcript and composer, but its composer is always shown (only the docked
+panel auto-hides it).
+
+- **Scrolling.** The transcript (`live-turns`) is the one scroller: its
+  column (`left`) carries `min_h(0)`, because as a flex item of the panel's
+  column it otherwise grew to its content (3222 px in a 593 px panel, found by
+  the headless test) and nothing scrolled. Wheel, trackpad and, while the
+  transcript has focus (a click focuses it), PageUp / PageDown / Home / End /
+  Up / Down scroll it. It **follows** new turns only while within 48 px of the
+  bottom (`NEAR_BOTTOM_PX`); the person's own new turn (role `user`, id above
+  the highest seen) always forces follow; a picture arriving or the composer
+  showing or hiding keeps a following transcript pinned. Scrolled away, a
+  "Jump to latest" pill (`live-jump-latest`, label `Jump to latest` or
+  `Jump to latest (N new)`, N = turns since leaving) sits centred at the foot
+  of the transcript; clicking it scrolls to the bottom and follows again.
+- **Composer.** Shown iff the pointer is in the bottom 72 px of the chat body
+  (or, while shown, anywhere over the composer), the input has focus, the
+  draft is non-empty or a picture is staged. It leaves 1000 ms after the
+  pointer does (a timer, cancelled when the pointer returns), and a blur with
+  the pointer away waits that delay too. Hidden it takes no height. A mouse
+  press counts as the pointer arriving (loki's click moves the pointer without
+  a move event). It needs a session, as before.
+- **Row.** The input (Enter sends), `live-device-input` / `live-device-output`
+  (the choosers), `live-auto-send` (label `Auto` / `Draft`), `live-composer-mic`
+  (the mic switch's `toggle_mic`; label = the mode, `connecting`, `live` or
+  `muted`), `live-attach` (an open panel) and `live-send`, then the quiet line
+  `live-device-hint` ("Microphone: ... · Speaker: ...").
+- **Auto / Draft.** Auto posts each heard utterance (as before). Draft appends
+  it to the box (`appendHeard`: one space, trimmed; every utterance lands
+  however short) unless it ends with "send it" (`stripSendIt`, case and
+  punctuation ignored, not inside a word): then the stripped piece is appended
+  and the whole box is sent. The placeholder reads `draft — say "send it" or
+  press Enter to send`. Remembered in the layout file (`panels.liveAutoSend`,
+  `false` = Draft, absent = Auto).
+- **Devices.** The choosers list the cpal input and output devices ("Default"
+  first); the pick is saved in the layout file (`liveInputDevice`,
+  `liveOutputDevice`, absent = Default), is what `devices::open_chosen` opens
+  at the next join, and changing it while joined stops the audio link and
+  joins again. The hard rule is unchanged and lives in `devices::choose_named`:
+  a debug build opens only `BlackHole 2ch` (the lists offer only that, and any
+  other pick is an error that opens nothing, with no fallback); a release
+  build opens the named device, or logs that it is gone and uses the system
+  default. AX ids of the open menu's rows: `live-device-option-<input|output>-<n>`
+  (0 = Default).
+- **Pictures.** Three ways to stage one: `live-attach` (an open panel), ⌘V into
+  the focused input when the clipboard holds an image (a text paste still
+  pastes text; the board's own ⌘V is a separate focus), and a drop of files on
+  the panel. A picture is kept as a PNG, or re-encoded to one when it is a TIFF
+  (the `image` crate is built with `png` and `tiff` only): anything else is
+  "not a picture this app can read" for a paste, and for a picked or dropped
+  **file** its absolute path is added to the draft instead (serve takes only
+  pictures); over serve's cap (`LIVE_INK_MAX`, 8 MB) it is an error in
+  `live-error` saying so. One picture is staged at a time, as a chip with a
+  thumbnail (`live-staged-image`) and an ×
+  (`live-staged-image-remove`) above the input. It rides the next turn, typed
+  or heard (Auto), as `{"text", "image": {"png_base64"}}`; the text may be
+  empty. A turn carries ink or a picture, not both: `media_for_turn` lets the
+  picture win and the ink stays pending. The chip clears on success and stays
+  on failure.
+
+`scripts/desktop-chat-live.sh` (macOS, loki, the running dev app and dev serve
+:7771; no audio device is opened) starts a throwaway session, posts 40 turns,
+and asserts the newest turn is inside the transcript's frame, the pill appears
+after a wheel scroll up and reads `(1 new)` after one more Naru turn, a click on
+it shows the newest turn, the composer is absent with the pointer away, present
+after a click in the bottom strip and gone about a second after the pointer
+leaves, `live-auto-send` flips and the layout file remembers Draft, and a PNG
+pasted with ⌘V stages a chip whose turn carries the picture (skipped when the
+clipboard already holds an image or files, so the person's is never
+overwritten), and a JPEG picked through Attach's open panel stages a chip and
+an empty-text turn carries it as a PNG (`NARU_CHAT_SHOT=<path>` keeps a
+screenshot). Not part of `desktop-check.sh`. Not driven live: speech into the
+box in Draft mode and the composer's mic button (they need the dev naru-audio
+on :7871; headless tests in `tests/live.rs` cover Draft), drag and drop (the
+drop and Attach share `stage_paths`).
+
 ### Live audio (part B)
 
 The app is the audio client the web page and naru-mac are: it joins the live
 conversation's audio, captures the microphone, speaks Naru's turns and shows
 them as captions. All the mechanics are naru-audio's (`live-protocol.md`).
 
-- **Devices (a hard rule, `devices.rs::choose`).** A debug build opens only the
+- **Devices (a hard rule, `devices.rs::choose` / `choose_named`, which also takes the Chat panel's pick).** A debug build opens only the
   device named exactly `BlackHole 2ch`, for input and for output. When either
   is missing, joining fails with `live-error` ("no input device named
   \"BlackHole 2ch\": a debug build opens only that device ...") and nothing is
@@ -947,7 +1033,8 @@ them as captions. All the mechanics are naru-audio's (`live-protocol.md`).
   socket does not reconnect by itself; the mic control socket does).
 - **Capture**: microphone frames go out as `0x00` + samples, 100 ms each, once
   `ready`. naru-audio's `utterance` events are posted as
-  `POST /api/live/utterance {text}` (no `client`, so no 409).
+  `POST /api/live/utterance {text}` (no `client`, so no 409). In Draft mode (the Chat
+  panel's switch) they are appended to the input instead.
 - **Voice**: the due Naru turn is the oldest one with words that is not played,
   not already taken in hand, newer than the page at join (history is never
   spoken) and whose speaker is null or this client (`next_speak`, `may_speak`).

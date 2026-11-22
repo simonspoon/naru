@@ -33,9 +33,41 @@ pub enum Pick {
 /// [`DEBUG_DEVICE`] among `names` and says why when there is none; a release
 /// build takes the default. `kind` is "input" or "output", for the message.
 pub fn choose(debug: bool, kind: &str, names: &[String]) -> Result<Pick, String> {
-    if !debug {
-        return Ok(Pick::Default);
+    choose_named(debug, kind, names, None).map(|(pick, _)| pick)
+}
+
+/// [`choose`] with the person's pick (`wanted`: `None` is "Default"). A debug
+/// build still opens only [`DEBUG_DEVICE`], so any other pick is an error and
+/// nothing is opened. A release build opens a named device that is there and
+/// otherwise falls back to the default, with a note saying so.
+pub fn choose_named(
+    debug: bool,
+    kind: &str,
+    names: &[String],
+    wanted: Option<&str>,
+) -> Result<(Pick, Option<String>), String> {
+    if debug {
+        if let Some(other) = wanted.filter(|w| *w != DEBUG_DEVICE) {
+            return Err(format!(
+                "the {kind} device \"{other}\" is not allowed: a debug build opens only \
+                 \"{DEBUG_DEVICE}\", so nothing was opened"
+            ));
+        }
+        return choose_debug(kind, names).map(|pick| (pick, None));
     }
+    match wanted {
+        Some(name) if names.iter().any(|n| n == name) => Ok((Pick::Named(name.to_string()), None)),
+        Some(name) => Ok((
+            Pick::Default,
+            Some(format!(
+                "the {kind} device \"{name}\" is gone: using the system default"
+            )),
+        )),
+        None => Ok((Pick::Default, None)),
+    }
+}
+
+fn choose_debug(kind: &str, names: &[String]) -> Result<Pick, String> {
     if names.iter().any(|n| n == DEBUG_DEVICE) {
         Ok(Pick::Named(DEBUG_DEVICE.to_string()))
     } else {
@@ -46,12 +78,55 @@ pub fn choose(debug: bool, kind: &str, names: &[String]) -> Result<Pick, String>
     }
 }
 
-/// Opens capture and playback under the rule above, for this build.
-pub fn open_default() -> Result<Box<dyn Io>, String> {
-    open(cfg!(debug_assertions))
+/// The devices the person may pick from: in a debug build only
+/// [`DEBUG_DEVICE`] (when present), in a release build every name once.
+pub fn offered(debug: bool, names: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for n in names {
+        if (!debug || n == DEBUG_DEVICE) && !out.contains(n) {
+            out.push(n.clone());
+        }
+    }
+    out
 }
 
-fn open(debug: bool) -> Result<Box<dyn Io>, String> {
+/// The person's picks; `None` is "Default".
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Choice {
+    pub input: Option<String>,
+    pub output: Option<String>,
+}
+
+/// The input and output device names cpal lists, as [`offered`] for this build.
+pub fn list() -> (Vec<String>, Vec<String>) {
+    let host = cpal::default_host();
+    let all = |input: bool| -> Vec<String> {
+        let devices = if input {
+            host.input_devices().map(|d| d.collect::<Vec<_>>())
+        } else {
+            host.output_devices().map(|d| d.collect::<Vec<_>>())
+        };
+        devices
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|d| d.name().ok())
+            .collect()
+    };
+    let debug = cfg!(debug_assertions);
+    (offered(debug, &all(true)), offered(debug, &all(false)))
+}
+
+/// Opens capture and playback under the rule above, for this build.
+pub fn open_default() -> Result<Box<dyn Io>, String> {
+    open(cfg!(debug_assertions), &Choice::default())
+}
+
+/// [`open_default`] with the person's picks.
+pub fn open_chosen(choice: &Choice) -> Result<Box<dyn Io>, String> {
+    open(cfg!(debug_assertions), choice)
+}
+
+fn open(debug: bool, choice: &Choice) -> Result<Box<dyn Io>, String> {
     let host = cpal::default_host();
     let names = |input: bool| -> Vec<String> {
         let devices = if input {
@@ -66,8 +141,12 @@ fn open(debug: bool) -> Result<Box<dyn Io>, String> {
             .collect()
     };
     // Both are decided before either is opened.
-    let input = choose(debug, "input", &names(true))?;
-    let output = choose(debug, "output", &names(false))?;
+    let (input, note) = choose_named(debug, "input", &names(true), choice.input.as_deref())?;
+    note.into_iter()
+        .for_each(|n| eprintln!("naru-desktop: {n}"));
+    let (output, note) = choose_named(debug, "output", &names(false), choice.output.as_deref())?;
+    note.into_iter()
+        .for_each(|n| eprintln!("naru-desktop: {n}"));
     let find = |pick: Pick, input: bool| -> Result<cpal::Device, String> {
         match pick {
             Pick::Default => if input {
@@ -300,5 +379,51 @@ mod tests {
             choose(false, "output", &names(&["BlackHole 2ch"])),
             Ok(Pick::Default)
         );
+    }
+
+    #[test]
+    fn a_debug_build_refuses_any_pick_but_blackhole_2ch() {
+        let all = names(&["MacBook Pro Microphone", "BlackHole 2ch"]);
+        let err = choose_named(true, "input", &all, Some("MacBook Pro Microphone")).unwrap_err();
+        assert!(err.contains("not allowed") && err.contains("nothing was opened"));
+        // Even a name that is not listed, and a pick of the debug device.
+        assert!(choose_named(true, "output", &all, Some("Nope")).is_err());
+        assert_eq!(
+            choose_named(true, "input", &all, Some("BlackHole 2ch")),
+            Ok((Pick::Named("BlackHole 2ch".into()), None))
+        );
+        // Default in a debug build is still the debug device, or an error.
+        assert_eq!(
+            choose_named(true, "input", &all, None),
+            Ok((Pick::Named("BlackHole 2ch".into()), None))
+        );
+        assert!(choose_named(true, "input", &names(&["Mic"]), None).is_err());
+    }
+
+    #[test]
+    fn a_release_build_opens_a_named_device_or_falls_back_saying_so() {
+        let all = names(&["Mic A", "Mic B"]);
+        assert_eq!(
+            choose_named(false, "input", &all, Some("Mic B")),
+            Ok((Pick::Named("Mic B".into()), None))
+        );
+        let (pick, note) = choose_named(false, "input", &all, Some("Gone")).unwrap();
+        assert_eq!(pick, Pick::Default);
+        assert!(note.unwrap().contains("\"Gone\" is gone"));
+        assert_eq!(
+            choose_named(false, "output", &all, None),
+            Ok((Pick::Default, None))
+        );
+    }
+
+    #[test]
+    fn a_debug_build_offers_only_blackhole_2ch() {
+        let all = names(&["Mic A", "BlackHole 2ch", "BlackHole 2ch", "BlackHole 16ch"]);
+        assert_eq!(offered(true, &all), names(&["BlackHole 2ch"]));
+        assert_eq!(
+            offered(false, &all),
+            names(&["Mic A", "BlackHole 2ch", "BlackHole 16ch"])
+        );
+        assert!(offered(true, &names(&["Mic A"])).is_empty());
     }
 }

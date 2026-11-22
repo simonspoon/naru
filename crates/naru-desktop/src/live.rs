@@ -13,7 +13,10 @@
 //! ignored. The shell's global shortcut ([`crate::hotkey`]) toggles the same
 //! intent. Nothing here touches a microphone or a speaker.
 
+mod chat;
 mod pen;
+
+pub use chat::sync_focus;
 
 use crate::Main;
 use crate::audio::{AudioEvent, AudioLink, IoFactory};
@@ -35,7 +38,7 @@ use gpui::{
     img, px, relative,
 };
 use gpui_component::ActiveTheme;
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState};
 use gpui_component::text::TextView;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -493,6 +496,9 @@ pub struct Speaking {
     pub duration: Option<f64>,
 }
 
+/// Lists the input and output devices a person may pick.
+type DeviceLister = Arc<dyn Fn() -> (Vec<String>, Vec<String>) + Send + Sync>;
+
 /// A turn's picture and its thumbnail size.
 type TurnPicture = (Arc<gpui::Image>, (f32, f32));
 
@@ -578,20 +584,38 @@ pub struct Live {
     images: std::collections::HashMap<i64, Option<TurnPicture>>,
     input: Entity<InputState>,
     scroll: ScrollHandle,
+    /// The chat's follow, composer reveal, staged picture and device menu (task 2987).
+    chat: chat::Chat,
+    /// The main window, for the work that needs it off an async event.
+    window: gpui::AnyWindowHandle,
+    /// The person's device picks the audio factory opens, and what lists devices.
+    devices: Arc<std::sync::Mutex<crate::devices::Choice>>,
+    lister: DeviceLister,
     /// Wakes the poll loop early (after an action).
     poke: Option<UnboundedSender<()>>,
     _poll: Option<Task<()>>,
     _typed: Subscription,
+    _focus: [Subscription; 2],
 }
 
 impl Live {
-    pub(crate) fn new(window: &mut Window, cx: &mut Context<Main>) -> Live {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Say something to Naru…"));
+    pub(crate) fn new(window: &mut Window, cx: &mut Context<Main>, auto_send: bool) -> Live {
+        let placeholder = Main::placeholder(auto_send);
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let typed = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
                 this.send_live(window, cx);
             }
         });
+        // The input's own Focus/Blur events never reach a subscriber here, so
+        // the composer follows the window's focus of its handle instead.
+        let handle = gpui::Focusable::focus_handle(input.read(cx), cx);
+        let focus = [
+            cx.on_focus_in(&handle, window, |this, _, cx| this.chat_focus(true, cx)),
+            cx.on_focus_out(&handle, window, |this, _, _, cx| this.chat_focus(false, cx)),
+        ];
+        let devices: Arc<std::sync::Mutex<crate::devices::Choice>> = Default::default();
+        let chosen = devices.clone();
         Live {
             serve: None,
             session: None,
@@ -626,7 +650,10 @@ impl Live {
             handled: Default::default(),
             speaking: None,
             last_claim: None,
-            io_factory: Arc::new(crate::devices::open_default),
+            io_factory: Arc::new(move || {
+                let choice = chosen.lock().unwrap().clone();
+                crate::devices::open_chosen(&choice)
+            }),
             action_error: None,
             context_tokens: None,
             agent_ended: None,
@@ -637,9 +664,14 @@ impl Live {
             images: Default::default(),
             input,
             scroll: ScrollHandle::new(),
+            chat: chat::Chat::new(cx),
+            window: window.window_handle(),
+            devices,
+            lister: Arc::new(crate::devices::list),
             poke: None,
             _poll: None,
             _typed: typed,
+            _focus: focus,
         }
     }
 
@@ -878,12 +910,13 @@ impl Main {
                     live.turns.clear();
                     live.images.clear();
                     live.turns_session = id;
+                    live.chat.reset();
                 }
                 // A cursor taken for another session skipped this one's
                 // first turns: drop the answer and ask again from the start.
                 let stale = id != asked_session && asked_after.is_some();
                 if !stale && merge_turns(&mut live.turns, snapshot.turns) {
-                    live.scroll.scroll_to_bottom();
+                    live.chat.merged(&live.turns, &live.scroll);
                 }
                 self.fetch_turn_images(cx);
                 let live = &mut self.live;
@@ -946,6 +979,7 @@ impl Main {
                         // cleared the map).
                         Ok(image) if m.live.images.contains_key(&id) => {
                             m.live.images.insert(id, Some(image));
+                            m.live.chat.pin(&m.live.scroll);
                             cx.notify();
                         }
                         Ok(_) => {}
@@ -1350,6 +1384,7 @@ impl Main {
         }
         self.live.action_error = None;
         self.client_id();
+        self.sync_device_choice();
         self.live.join_cut = self.live.turns.last().map_or(0, |t| t.id);
         self.live.handled.clear();
         // The audio socket's `start` carries a mode, and joining an existing
@@ -1528,8 +1563,12 @@ impl Main {
                 self.live.speaking = None;
                 self.maybe_speak();
             }
+            AudioEvent::Utterance(text) if !self.auto_send() => self.draft_heard(text, cx),
             AudioEvent::Utterance(text) => {
-                if !text.trim().is_empty() && !self.send_with_ink(&text, false, None, cx) {
+                if text.trim().is_empty() {
+                } else if self.turn_media() == chat::Media::Image {
+                    self.post_image_turn(text, false, cx);
+                } else if !self.send_with_ink(&text, false, None, cx) {
                     self.live_fire("/api/live/utterance".into(), json!({"text": text}), cx);
                 }
             }
@@ -1722,10 +1761,16 @@ impl Main {
 
     fn send_live(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.live.input.read(cx).value().trim().to_string();
-        if text.is_empty() || self.live.live_session().is_none() || self.live.sending {
+        let picture = self.live.staged_picture();
+        if (text.is_empty() && !picture) || self.live.live_session().is_none() || self.live.sending
+        {
             return;
         }
         self.live.sending = true;
+        if self.turn_media() == chat::Media::Image {
+            self.post_image_turn(text, true, cx);
+            return;
+        }
         // New ink on a board rides on this turn (task 2984).
         if self.send_with_ink(&text, true, Some(window), cx) {
             return;
@@ -1737,6 +1782,14 @@ impl Main {
             window,
             cx,
         );
+    }
+
+    /// What the next turn carries: a staged picture, else pending board ink.
+    fn turn_media(&self) -> chat::Media {
+        chat::media_for_turn(
+            self.live.staged_picture(),
+            crate::ink::pending(&self.live.pen.book).is_some(),
+        )
     }
 
     /// The live screen's state.
@@ -1823,7 +1876,7 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
         state.pane_visible(Pane::Chat),
         state.pane_visible(Pane::Board),
     );
-    let parts = parts(main, state, !board, cx);
+    let parts = parts(main, state, !board, (!chat).then_some(false), cx);
     let (controls, left, right, session) = (parts.controls, parts.left, parts.right, parts.session);
     // Maximised, the whiteboard is all the screen shows (the web's
     // `.live-board-section.maximized`).
@@ -1879,9 +1932,10 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElem
 /// composer.
 pub fn chat_view(main: &WeakEntity<Main>, state: &Main, cx: &App) -> AnyElement {
     let theme = cx.theme();
-    let parts = parts(main, state, false, cx);
-    tagged("live-chat".to_string(), "Chat")
+    let parts = parts(main, state, false, Some(true), cx);
+    let body = tagged("live-chat".to_string(), "Chat")
         .role(Role::Group)
+        .relative()
         .size_full()
         .flex()
         .flex_col()
@@ -1895,14 +1949,14 @@ pub fn chat_view(main: &WeakEntity<Main>, state: &Main, cx: &App) -> AnyElement 
                     .child(error),
             )
         })
-        .child(parts.left)
-        .into_any_element()
+        .child(parts.left);
+    chat::body(body, main, &state.live).into_any_element()
 }
 
 /// The Whiteboard dock panel: the live screen's board stepper and web view,
 /// or "No whiteboard yet".
 pub fn board_view(main: &WeakEntity<Main>, state: &Main, cx: &App) -> AnyElement {
-    let parts = parts(main, state, true, cx);
+    let parts = parts(main, state, true, None, cx);
     let none = state.live.shown_board().is_none();
     div()
         .size_full()
@@ -1921,7 +1975,13 @@ pub fn board_view(main: &WeakEntity<Main>, state: &Main, cx: &App) -> AnyElement
         .into_any_element()
 }
 
-fn parts(main: &WeakEntity<Main>, state: &Main, claim_board: bool, cx: &App) -> Parts {
+fn parts(
+    main: &WeakEntity<Main>,
+    state: &Main,
+    claim_board: bool,
+    chat: Option<bool>,
+    cx: &App,
+) -> Parts {
     let live = &state.live;
     let theme = cx.theme();
     let p = theme::palette(cx);
@@ -1933,7 +1993,7 @@ fn parts(main: &WeakEntity<Main>, state: &Main, claim_board: bool, cx: &App) -> 
         (Some(None), None) => "No live conversation".to_string(),
         (None, None) => "Loading…".to_string(),
     };
-    let (start, end, send) = (main.clone(), main.clone(), main.clone());
+    let (start, end) = (main.clone(), main.clone());
     let controls = div()
         .flex()
         .items_center()
@@ -2040,6 +2100,7 @@ fn parts(main: &WeakEntity<Main>, state: &Main, claim_board: bool, cx: &App) -> 
             .mt(gap)
             .when(user, |d| d.justify_end())
             .child(bubble)
+            .into_any_element()
     });
     // A markdown board is drawn natively, every other kind is the web view; a
     // shown Whiteboard panel has the board instead.
@@ -2053,48 +2114,29 @@ fn parts(main: &WeakEntity<Main>, state: &Main, claim_board: bool, cx: &App) -> 
     } else {
         None
     };
+    // The transcript scrolls inside a column that is itself bounded
+    // (`min_h(0)`): as a flex item in the Chat panel's column `left` would
+    // otherwise grow to its content and nothing would ever scroll.
+    // `chat` is `Some(auto-hide)` when this call's transcript is drawn.
+    let composer = chat.and_then(|autohide| chat::composer(main, state, autohide, cx));
     let left = div()
         .flex()
         .flex_col()
         .gap_3()
         .flex_1()
         .min_w(px(0.))
-        .child(
-            div()
-                .id("live-turns")
-                .track_scroll(&live.scroll)
-                .flex_1()
-                .min_h(px(0.))
-                .overflow_y_scroll()
-                // `.live-transcript`: no frame, .75rem padding (the rows carry the gaps).
-                .flex()
-                .flex_col()
-                .p(tokens::SPACE_0_75)
-                .children(empty)
-                .children(turns),
-        )
-        .when(session.is_some(), |d| {
-            d.child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .debug_selector(|| "live-input".to_string())
-                            .child(
-                                Input::new(&live.input)
-                                    .accessibility_id("live-input")
-                                    .aria_label("Message to Naru"),
-                            ),
-                    )
-                    .child(button("live-send".to_string(), "Send", cx).on_click(
-                        move |_, window, cx| {
-                            send.update(cx, |m, cx| m.send_live(window, cx)).ok();
-                        },
-                    )),
-            )
-        });
+        .min_h(px(0.))
+        .child(chat::transcript(
+            main,
+            live,
+            chat.map(|_| composer.is_some()),
+            empty
+                .into_iter()
+                .map(IntoElement::into_any_element)
+                .chain(turns),
+            cx,
+        ))
+        .children(composer);
     // The whiteboard: its tools strip (`.live-board-tools`) above the board
     // area, where a markdown board is drawn natively and every other kind is
     // the web view (a native overlay positioned over that area).
