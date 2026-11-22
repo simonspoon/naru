@@ -1,23 +1,29 @@
 //! The Agents dock pane (task 2982): the web's docked Agents panel
 //! (`AgentListContent` + `renderCard` in `AgentSidebar.tsx`, the `.agent-card*`
 //! rules of `App.css`) drawn from the watcher's session list. The rules are
-//! `agent_cards.rs`; this only lays them out. Not drawn: opening a card as a
-//! dock tab, the stop button, the recent-steps trail, the listening mic glyph on
-//! the live card, the enter and leave animations, the alarm countdown.
+//! `agent_cards.rs`; this only lays them out. The recent-steps trail toggle,
+//! the live card's listening mic / working pulse and a subagent's alarm
+//! countdown are task 2992's. Not drawn: opening a card as a dock tab, the stop
+//! button, the enter and leave animations. The web's list rail (its ‹ ›
+//! collapse and maximize/restore) belongs to the undocked sidebar only; the
+//! docked panel this ports has none.
 
 use crate::Main;
-use crate::agent_cards::{self as cards, BUCKETS, Bucket, Tint};
-use crate::panels::tagged;
+use crate::agent_cards::{self as cards, Activity, Alarms, BUCKETS, Bucket, Tint};
+use crate::icons::Glyph;
+use crate::panels::{tagged, tip};
 use crate::theme::{self, Palette, tokens};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Div, Hsla, InteractiveElement, IntoElement, ParentElement, Role,
-    StatefulInteractiveElement, Styled, WeakEntity, div, px, rgb,
+    Animation, AnimationExt as _, AnyElement, App, Div, Hsla, InteractiveElement, IntoElement,
+    ParentElement, Role, StatefulInteractiveElement, Styled, WeakEntity, div, pulsating_between,
+    px, rgb,
 };
-use naru::core::{AgentChild, AgentSession, Project};
+use naru::core::{AgentChild, AgentChildState, AgentSession, Project};
+use std::time::Duration;
 
 /// `Date.now()`.
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
@@ -128,9 +134,98 @@ fn frame(id: String, label: String, accent: Hsla, fill: Hsla, p: &Palette) -> gp
         )
 }
 
+/// The live card's activity (`.agent-card-activity`): the mic while it is
+/// listening, else an amber dot pulsing while it works.
+fn activity_mark(activity: Activity, p: &Palette) -> AnyElement {
+    let (id, title) = (
+        "agents-live-activity".to_string(),
+        match activity {
+            Activity::Listening => "Listening for the next spoken turn",
+            Activity::Working => "Working",
+        },
+    );
+    let mark = tip(
+        tagged(id, activity.label())
+            .role(Role::Image)
+            .flex_none()
+            .mr(px(6.4)),
+        title,
+    );
+    match activity {
+        Activity::Listening => mark
+            .text_color(p.text)
+            .child(Glyph::Mic.icon(12.))
+            .into_any_element(),
+        Activity::Working => mark
+            .size(px(8.))
+            .rounded_full()
+            .bg(p.amber)
+            .with_animation(
+                "agents-live-working",
+                Animation::new(Duration::from_millis(1200))
+                    .repeat()
+                    .with_easing(pulsating_between(0.35, 1.0)),
+                |d, delta| d.opacity(delta),
+            )
+            .into_any_element(),
+    }
+}
+
+/// The recent-steps trail (`.agent-card-trail`), newest first.
+fn trail_list(
+    a: &AgentSession,
+    trail: &[cards::TrailStep],
+    now: i64,
+    p: &Palette,
+) -> gpui::Stateful<Div> {
+    div()
+        .id(gpui::SharedString::from(format!(
+            "agents-trail-{}",
+            a.session_id
+        )))
+        .accessibility_id(format!("agents-trail-{}", a.session_id))
+        .role(Role::List)
+        .aria_label("Recent steps")
+        .mt(px(3.2))
+        .flex()
+        .flex_col()
+        .min_w(px(0.))
+        .children(trail.iter().enumerate().map(|(i, t)| {
+            // The full step on hover, as the web's `title`.
+            let text = t.text.clone();
+            div()
+                .id(gpui::SharedString::from(format!(
+                    "agents-trail-{}-{i}",
+                    a.session_id
+                )))
+                .tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(text.clone()).build(window, cx)
+                })
+                .flex()
+                .items_baseline()
+                .gap(px(8.))
+                .min_w(px(0.))
+                .text_size(px(11.2))
+                .line_height(px(15.7))
+                .text_color(p.muted)
+                .child(one_line(div()).flex_1().child(t.text.clone()))
+                .when_some(t.at_ms, |d, at| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .font_family(tokens::FONT_MONO)
+                            .text_size(px(10.9))
+                            .child(format!("{} ago", cards::elapsed_since(at, now))),
+                    )
+                })
+        }))
+}
+
 fn card(
+    main: &WeakEntity<Main>,
     a: &AgentSession,
     pinned: bool,
+    trail_shown: bool,
     projects: &[Project],
     now: i64,
     p: &Palette,
@@ -146,6 +241,9 @@ fn card(
     } else {
         a.waiting_for.as_deref().filter(|w| !w.is_empty())
     };
+    let trail = cards::step_trail(a);
+    let activity = pinned.then(|| cards::live_activity(&a.children));
+    let alarms = cards::attribute_alarms(&a.children);
     let note = cards::row_note(a);
     let stalled = cards::is_stalled_row(a);
     let model = cards::model_tag(a.model.as_deref());
@@ -175,6 +273,7 @@ fn card(
         .flex()
         .items_center()
         .child(dot(dot_colour(p, a, pinned)))
+        .children(activity.map(|act| activity_mark(act, p)))
         .child(
             one_line(div())
                 .flex_initial()
@@ -190,19 +289,56 @@ fn card(
         .when_some(chips.task, |d, text| d.child(chip(text, p.cyan, p)))
         .child(right(clock, p));
 
-    let doing = headline.map(|text| {
+    let trail_toggle = (!trail.is_empty()).then(|| {
+        let toggle = main.clone();
+        let sid = a.session_id.clone();
+        tagged(
+            format!("agents-trail-toggle-{}", a.session_id),
+            if trail_shown {
+                "Hide recent steps"
+            } else {
+                "Show recent steps"
+            },
+        )
+        .flex_none()
+        .ml_auto()
+        .px(px(4.8))
+        .rounded(px(4.))
+        .cursor_pointer()
+        .font_family(tokens::FONT_MONO)
+        .text_size(px(10.9))
+        .text_color(p.muted)
+        .hover(|s| s.text_color(p.text))
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            toggle
+                .update(cx, |m, cx| {
+                    m.watcher.toggle_trail(&sid);
+                    cx.notify();
+                })
+                .ok();
+        })
+        .child(format!(
+            "{} {}",
+            if trail_shown { "▾" } else { "▸" },
+            trail.len()
+        ))
+    });
+    let doing = (headline.is_some() || trail_toggle.is_some()).then(|| {
         div()
             .mt(px(3.2))
             .flex()
             .items_baseline()
             .gap(px(5.6))
             .min_w(px(0.))
-            .child(
-                one_line(div())
-                    .flex_initial()
-                    .text_size(px(12.5))
-                    .child(text),
-            )
+            .when_some(headline, |d, text| {
+                d.child(
+                    one_line(div())
+                        .flex_initial()
+                        .text_size(px(12.5))
+                        .child(text),
+                )
+            })
             .when_some(step, |d, age| {
                 d.child(
                     div()
@@ -212,7 +348,9 @@ fn card(
                         .child(format!("· {age}")),
                 )
             })
+            .children(trail_toggle)
     });
+    let trail_rows = (trail_shown && !trail.is_empty()).then(|| trail_list(a, &trail, now, p));
 
     let meta = (wait.is_some() || note.is_some() || stalled).then(|| {
         let badge = |text: String| {
@@ -254,13 +392,14 @@ fn card(
     let main_card = frame(id, label, accent_now, fill, p)
         .child(title)
         .children(doing)
+        .children(trail_rows)
         .children(meta)
         .children(model_line)
         .into_any_element();
 
     let mut out = vec![main_card];
     for (i, c) in subs.into_iter().enumerate() {
-        out.push(sub_card(a, i, c, accent_now, now, p));
+        out.push(sub_card(a, i, c, &alarms, accent_now, now, p));
     }
     out
 }
@@ -270,6 +409,7 @@ fn sub_card(
     a: &AgentSession,
     index: usize,
     c: &AgentChild,
+    alarms: &Alarms,
     accent: Hsla,
     now: i64,
     p: &Palette,
@@ -289,6 +429,32 @@ fn sub_card(
         }
     });
     let fill = if shell { p.panel } else { p.surface_raised };
+    // `AlarmBadge`: the attributed timer's time left, while the child runs.
+    let alarm = alarms
+        .end_of(c)
+        .filter(|_| c.state != AgentChildState::Finished)
+        .and_then(|end| cards::remaining_ms(end, now))
+        .map(|left| {
+            let text = cards::format_countdown(left);
+            tip(
+                tagged(
+                    format!("agents-subcard-alarm-{}-{index}", a.session_id),
+                    format!("alarm: {text} left"),
+                )
+                .role(Role::Status),
+                format!("alarm: {text} left"),
+            )
+            .mt(px(2.4))
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(px(4.))
+            .font_family(tokens::FONT_MONO)
+            .text_size(px(10.9))
+            .text_color(p.muted)
+            .child(Glyph::Alarm.icon(10.9))
+            .child(text)
+        });
     // Indented by the wrapper's padding: a margin beside `w_full` would push
     // the card's right edge (and its clock) past the panel.
     let card = frame(
@@ -316,7 +482,8 @@ fn sub_card(
             .when(!shell, |d| d.child(tag("sub-agent", p)))
             .child(right(clock, p)),
     )
-    .children(body.map(|text| one_line(div()).mt(px(3.2)).text_size(px(12.5)).child(text)));
+    .children(body.map(|text| one_line(div()).mt(px(3.2)).text_size(px(12.5)).child(text)))
+    .children(alarm);
     div().w_full().pl(px(22.4)).child(card).into_any_element()
 }
 
@@ -389,7 +556,8 @@ pub fn view(main: &WeakEntity<Main>, state: &Main, cx: &App) -> AnyElement {
             let (live_row, rest) =
                 cards::pin_live_agent(&cards::newest_first(sessions), agent_id.as_deref());
             if let Some(a) = live_row {
-                body.push(list(card(a, true, projects, now, &p)).into_any_element());
+                let open = state.watcher.trail_open(&a.session_id);
+                body.push(list(card(main, a, true, open, projects, now, &p)).into_any_element());
             }
             if rest.is_empty() && live_row.is_none() {
                 body.push(
@@ -420,7 +588,10 @@ pub fn view(main: &WeakEntity<Main>, state: &Main, cx: &App) -> AnyElement {
                     section = section.child(list(
                         in_bucket
                             .into_iter()
-                            .flat_map(|a| card(a, false, projects, now, &p))
+                            .flat_map(|a| {
+                                let open = state.watcher.trail_open(&a.session_id);
+                                card(main, a, false, open, projects, now, &p)
+                            })
                             .collect(),
                     ));
                 }

@@ -5,11 +5,13 @@
 //! everywhere (epoch ms), so the tests pin durations. Drawing is
 //! `agents_panel.rs`.
 //!
-//! Not ported: the lingering/dissolve bookkeeping (`reconcileLingering`,
-//! `markSeen`) and the alarm attribution (`agentAlarm.ts`), so a timer shell is
-//! a shell card here, with no countdown on its subagent.
+//! The alarm attribution is `agentAlarm.ts` (task 2992): a timer shell is its
+//! subagent's countdown, not a card. Not ported: the lingering/dissolve
+//! bookkeeping (`reconcileLingering`, `markSeen`).
 
 use naru::core::{AgentChild, AgentChildKind, AgentChildState, AgentSession, Project};
+use regex::Regex;
+use std::sync::LazyLock;
 
 /// The sidebar's three sections, in display order (`BUCKETS`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -385,11 +387,14 @@ pub fn without_listen(children: Vec<&AgentChild>) -> Vec<&AgentChild> {
 /// A running child older than this under a `done` session is a leaked process.
 const STALE_CHILD_MS: i64 = 60 * 60 * 1000;
 
-/// `visibleChildren` (without the alarm attribution): a `done` session's
-/// running children older than an hour are dropped; no start time is kept.
+/// `visibleChildren`: a timer shell attributed to a subagent is that card's
+/// countdown, not a card; a `done` session's running children older than an
+/// hour are dropped; no start time is kept.
 pub fn visible_children(a: &AgentSession, now_ms: i64) -> Vec<&AgentChild> {
+    let alarms = attribute_alarms(&a.children);
     a.children
         .iter()
+        .filter(|c| !alarms.is_hidden(c))
         .filter(|c| {
             if a.state.as_deref() != Some("done") || c.state != AgentChildState::Running {
                 return true;
@@ -455,6 +460,256 @@ pub fn child_card(c: &AgentChild) -> (String, Option<String>) {
 pub fn child_elapsed(started_at: Option<&str>, now_ms: i64) -> Option<String> {
     let started = naru_time_ms(started_at)?;
     Some(compact_secs(((now_ms - started) / 1000).max(0)))
+}
+
+// ---- the recent-steps trail and the live card's activity ----------------
+
+/// One step of `stepTrail`: its one-line text and when it began (epoch ms).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrailStep {
+    pub text: String,
+    pub at_ms: Option<i64>,
+}
+
+/// `stepTrail`: the session's recent steps, newest first, each collapsed to
+/// one line; a step with no text is dropped.
+pub fn step_trail(a: &AgentSession) -> Vec<TrailStep> {
+    a.recent_steps
+        .iter()
+        .rev()
+        .filter_map(|s| {
+            response_preview(Some(&s.text)).map(|text| TrailStep {
+                text,
+                at_ms: naru_time_ms(s.at.as_deref()),
+            })
+        })
+        .collect()
+}
+
+/// `liveActivity`'s two answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Activity {
+    Listening,
+    Working,
+}
+
+impl Activity {
+    /// The mark's accessible label (`aria-label={activity}`).
+    pub fn label(self) -> &'static str {
+        match self {
+            Activity::Listening => "listening",
+            Activity::Working => "working",
+        }
+    }
+}
+
+/// `liveActivity`: `Listening` while a listen child is running (the agent is
+/// parked on the person), `Working` otherwise.
+pub fn live_activity(children: &[AgentChild]) -> Activity {
+    if children
+        .iter()
+        .any(|c| is_listen_child(c) && c.state == AgentChildState::Running)
+    {
+        Activity::Listening
+    } else {
+        Activity::Working
+    }
+}
+
+// ---- alarms (`agentAlarm.ts`) --------------------------------------------
+
+/// How long before a shell a subagent may have started and still be the one
+/// its timer was armed for (`ATTRIBUTION_WINDOW_MS`).
+const ATTRIBUTION_WINDOW_MS: i64 = 120 * 1000;
+/// `SKEW_MS`: a subagent this far after the shell still counts as before it.
+const SKEW_MS: i64 = 5 * 1000;
+/// `naru alarm arm`'s own default for `--after`.
+const ALARM_DEFAULT_SECS: f64 = 20. * 60.;
+
+fn seconds_of(n: &str, unit: Option<&str>) -> Option<f64> {
+    let scale = match unit.unwrap_or("s") {
+        "s" => 1.,
+        "m" => 60.,
+        "h" => 3600.,
+        "d" => 86400.,
+        _ => return None,
+    };
+    let v = n.parse::<f64>().ok()? * scale;
+    (v.is_finite() && v > 0.).then_some(v)
+}
+
+/// `commandText`: the paired Bash call's command, else the body of the
+/// `eval '…'` in the raw `zsh -c 'source … && eval …'` ps wrapper.
+fn command_text(c: &AgentChild) -> String {
+    if let Some(cmd) = c.command.as_deref().filter(|s| !s.is_empty()) {
+        return cmd.trim().to_string();
+    }
+    static EVAL: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?s)eval '(.*?)'(?: <|$)").expect("static regex"));
+    match EVAL.captures(&c.name) {
+        Some(m) => m[1].trim().to_string(),
+        None => c.name.trim().to_string(),
+    }
+}
+
+/// `timerSeconds`: the seconds a timer command waits, `None` when it is not
+/// one: `sleep <n>[smhd]` alone or backgrounded (`sleep <n> & …`), or
+/// `naru|mesa alarm arm … [--after <dur>]` (default 20m). (The web's
+/// lookaheads are written as consumed alternatives; the captures are the same.)
+pub fn timer_seconds(cmd: &str) -> Option<f64> {
+    let text = cmd.trim();
+    static SLEEP: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^sleep\s+([0-9]+(?:\.[0-9]+)?)([smhd])?\s*(?:$|&(?:[^&]|$))")
+            .expect("static regex")
+    });
+    static ARM: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:naru|mesa)\s+alarm\s+arm(?:\s|$)").expect("static regex")
+    });
+    static AFTER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"--after[=\s]+([0-9]+(?:\.[0-9]+)?)([smhd])?(?:\s|$|[&;|])")
+            .expect("static regex")
+    });
+    if let Some(m) = SLEEP.captures(text) {
+        return seconds_of(&m[1], m.get(2).map(|u| u.as_str()));
+    }
+    if ARM.is_match(text) {
+        return match AFTER.captures(text) {
+            Some(a) => seconds_of(&a[1], a.get(2).map(|u| u.as_str())),
+            None => Some(ALARM_DEFAULT_SECS),
+        };
+    }
+    None
+}
+
+fn start_of(c: &AgentChild) -> Option<i64> {
+    naru_time_ms(c.started_at.as_deref())
+}
+
+/// `mentions`: `name` (trimmed, lowercased) in `haystack` as a whole word,
+/// where a word runs over `[A-Za-z0-9_-]`.
+fn mentions(haystack: &str, name: &str) -> bool {
+    let n = name.trim().to_lowercase();
+    if n.is_empty() {
+        return false;
+    }
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    haystack.match_indices(&n).any(|(i, _)| {
+        !haystack[..i].chars().next_back().is_some_and(word)
+            && !haystack[i + n.len()..].chars().next().is_some_and(word)
+    })
+}
+
+/// `attributeAlarms`' answer, keyed by the child itself (the web's `Map` and
+/// `Set` key on object identity too).
+#[derive(Default)]
+pub struct Alarms<'a> {
+    /// Subagent → the epoch ms its attributed timer ends.
+    ends_at: Vec<(&'a AgentChild, i64)>,
+    /// Timer shells attributed to a subagent: not drawn as cards.
+    hidden: Vec<&'a AgentChild>,
+}
+
+impl<'a> Alarms<'a> {
+    pub fn end_of(&self, c: &AgentChild) -> Option<i64> {
+        self.ends_at
+            .iter()
+            .find(|(s, _)| std::ptr::eq(*s, c))
+            .map(|(_, end)| *end)
+    }
+
+    pub fn is_hidden(&self, c: &AgentChild) -> bool {
+        self.hidden.iter().any(|s| std::ptr::eq(*s, c))
+    }
+
+    /// Any countdown still running at `now_ms` (the panel then repaints each second).
+    pub fn any_left(&self, now_ms: i64) -> bool {
+        self.ends_at
+            .iter()
+            .any(|(_, end)| remaining_ms(*end, now_ms).is_some())
+    }
+}
+
+/// The newest-started of `subs` (no start counts as 0); the first on a tie,
+/// like the web's stable sort.
+fn newest<'a>(subs: impl Iterator<Item = &'a AgentChild>) -> Option<&'a AgentChild> {
+    let mut best: Option<(&AgentChild, i64)> = None;
+    for s in subs {
+        let t = start_of(s).unwrap_or(0);
+        if best.is_none_or(|(_, b)| t > b) {
+            best = Some((s, t));
+        }
+    }
+    best.map(|(s, _)| s)
+}
+
+/// `attributeAlarms`: each timer shell among one session's children goes to a
+/// subagent, running or finished: (1) by label, the shell's description or
+/// command names it (its agent type as a whole word, or its description as
+/// text), the newest-started of several; (2) by timing, the newest that
+/// started at or before the shell, at most 120s earlier; (3) else none, and
+/// the shell stays a card. An attributed shell is hidden whatever its state; a
+/// subagent with several running timers shows the latest end.
+pub fn attribute_alarms(children: &[AgentChild]) -> Alarms<'_> {
+    let mut out = Alarms::default();
+    let subs: Vec<&AgentChild> = children
+        .iter()
+        .filter(|c| c.kind == AgentChildKind::Subagent)
+        .collect();
+    for shell in children.iter().filter(|c| c.kind == AgentChildKind::Shell) {
+        let cmd = command_text(shell);
+        let (Some(secs), Some(started)) = (timer_seconds(&cmd), start_of(shell)) else {
+            continue;
+        };
+        let text = format!("{}\n{cmd}", shell.description.as_deref().unwrap_or("")).to_lowercase();
+        let by_label = newest(subs.iter().copied().filter(|s| {
+            mentions(&text, &s.name)
+                || s.description.as_deref().is_some_and(|d| {
+                    let d = d.trim();
+                    !d.is_empty() && text.contains(&d.to_lowercase())
+                })
+        }));
+        let target = by_label.or_else(|| {
+            newest(subs.iter().copied().filter(|s| {
+                start_of(s)
+                    .is_some_and(|t| t <= started + SKEW_MS && started - t <= ATTRIBUTION_WINDOW_MS)
+            }))
+        });
+        let Some(target) = target else {
+            continue;
+        };
+        out.hidden.push(shell);
+        if shell.state != AgentChildState::Running {
+            continue;
+        }
+        let end = started + (secs * 1000.) as i64;
+        match out
+            .ends_at
+            .iter_mut()
+            .find(|(s, _)| std::ptr::eq(*s, target))
+        {
+            Some((_, e)) => *e = (*e).max(end),
+            None => out.ends_at.push((target, end)),
+        }
+    }
+    out
+}
+
+/// `remainingMs`: the milliseconds left, `None` once run out (no badge).
+pub fn remaining_ms(ends_at: i64, now_ms: i64) -> Option<i64> {
+    let left = ends_at - now_ms;
+    (left > 0).then_some(left)
+}
+
+/// `formatCountdown`: `m:ss` under an hour, `h:mm:ss` from one up; rounds up
+/// so it never reads `0:00` while time remains.
+pub fn format_countdown(ms: i64) -> String {
+    let total = (ms.max(0) + 999) / 1000;
+    let (h, m, s) = (total / 3600, (total % 3600) / 60, total % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
 }
 
 #[cfg(test)]
@@ -842,5 +1097,179 @@ mod tests {
             child_elapsed(Some("1970-01-01 00:01:00"), 0).as_deref(),
             Some("0s")
         );
+    }
+
+    // ---- task 2992: the trail, the live activity, the alarms (`agentAlarm.test.ts`)
+
+    #[test]
+    fn the_trail_is_newest_first_one_line_and_skips_empties() {
+        let a = session(
+            r#"{"recentSteps":[{"text":"first","at":"2026-10-12 08:00:00"},
+                {"text":"  ","at":null},{"text":"second\n  step","at":null}]}"#,
+        );
+        assert_eq!(
+            step_trail(&a),
+            vec![
+                TrailStep {
+                    text: "second step".into(),
+                    at_ms: None
+                },
+                TrailStep {
+                    text: "first".into(),
+                    at_ms: naru_time_ms(Some("2026-10-12 08:00:00"))
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn the_live_card_is_listening_only_while_a_listen_runs() {
+        let listen = child(r#"{"command":"naru live listen"}"#);
+        let done = child(r#"{"command":"naru live listen","state":"finished"}"#);
+        let sub = child(r#"{"kind":"subagent","name":"Explore"}"#);
+        assert_eq!(live_activity(&[listen, sub.clone()]), Activity::Listening);
+        assert_eq!(
+            live_activity(&[child(r#"{"command":"sleep 5"}"#), sub]),
+            Activity::Working
+        );
+        assert_eq!(live_activity(&[done]), Activity::Working);
+        assert_eq!(live_activity(&[]), Activity::Working);
+    }
+
+    #[test]
+    fn timer_seconds_reads_a_lone_or_backgrounded_sleep_and_alarm_arm() {
+        assert_eq!(
+            timer_seconds(r#"sleep 1200 & echo "alarm pid $!"; wait $!"#),
+            Some(1200.)
+        );
+        assert_eq!(timer_seconds("sleep 2m"), Some(120.));
+        assert_eq!(
+            timer_seconds("naru alarm arm recon --after 20m"),
+            Some(1200.)
+        );
+        assert_eq!(timer_seconds("mesa alarm arm --after 90"), Some(90.));
+        assert_eq!(timer_seconds("naru alarm arm reviewer"), Some(1200.));
+        assert_eq!(timer_seconds("sleep 90"), Some(90.));
+        assert_eq!(timer_seconds("sleep 1200 &"), Some(1200.));
+        for no in [
+            "npm test",
+            "echo hi; sleep 5",
+            "cat x | sleep 5",
+            "sleep infinity",
+            "timeout 30 npm test",
+            "sleep 30; npm test",
+            "sleep 5 && curl http://x",
+            "sleep 5 | x",
+            "naru task list",
+        ] {
+            assert_eq!(timer_seconds(no), None, "{no}");
+        }
+    }
+
+    fn sub_at(name: &str, at: &str, extra: &str) -> AgentChild {
+        child(&format!(
+            r#"{{"kind":"subagent","id":"agent-{name}","name":"{name}","startedAt":"{at}"{extra}}}"#
+        ))
+    }
+
+    fn timer_at(at: &str, extra: &str) -> AgentChild {
+        child(&format!(
+            r#"{{"startedAt":"{at}","command":"sleep 1200 & wait"{extra}}}"#
+        ))
+    }
+
+    const T0: &str = "2026-01-01 10:00:00";
+
+    fn t0_ms() -> i64 {
+        naru_time_ms(Some(T0)).unwrap()
+    }
+
+    #[test]
+    fn alarms_go_by_label_to_the_newest_of_several() {
+        let kids = vec![
+            sub_at("Explore", "2026-01-01 09:59:00", ""),
+            sub_at("Explore", "2026-01-01 09:59:30", ""),
+            sub_at("Plan", "2026-01-01 09:59:50", ""),
+            timer_at(T0, r#","description":"Arm alarm for explore recon""#),
+        ];
+        let r = attribute_alarms(&kids);
+        assert_eq!(r.end_of(&kids[0]), None);
+        assert_eq!(r.end_of(&kids[1]), Some(t0_ms() + 1_200_000));
+        assert_eq!(r.end_of(&kids[2]), None);
+        assert!(r.is_hidden(&kids[3]));
+    }
+
+    #[test]
+    fn alarms_fall_back_to_timing_or_stay_unattributed() {
+        let kids = vec![
+            sub_at("Explore", "2026-01-01 09:59:00", ""),
+            sub_at("Plan", "2026-01-01 09:59:50", ""),
+            timer_at(T0, ""),
+        ];
+        let r = attribute_alarms(&kids);
+        assert_eq!(r.end_of(&kids[0]), None);
+        assert!(r.end_of(&kids[1]).is_some());
+
+        let kids = vec![
+            sub_at("Explore", "2026-01-01 09:50:00", ""),
+            sub_at("Plan", "2026-01-01 10:05:00", ""),
+            timer_at(T0, ""),
+        ];
+        let r = attribute_alarms(&kids);
+        assert!(!r.is_hidden(&kids[2]));
+        assert!(!r.any_left(0));
+        let npm = [child(&format!(
+            r#"{{"command":"npm test","startedAt":"{T0}"}}"#
+        ))];
+        assert!(!attribute_alarms(&npm).is_hidden(&npm[0]));
+    }
+
+    #[test]
+    fn a_finished_subagent_keeps_its_timer_hidden_and_a_finished_timer_shows_no_badge() {
+        let kids = vec![
+            sub_at("Explore", "2026-01-01 09:59:50", r#","state":"finished""#),
+            timer_at(T0, ""),
+        ];
+        let r = attribute_alarms(&kids);
+        assert!(r.is_hidden(&kids[1]));
+        assert_eq!(r.end_of(&kids[0]), Some(t0_ms() + 1_200_000));
+
+        let kids = vec![
+            sub_at("Explore", "2026-01-01 09:59:50", ""),
+            timer_at(T0, r#","state":"finished""#),
+        ];
+        let r = attribute_alarms(&kids);
+        assert!(r.is_hidden(&kids[1]));
+        assert_eq!(r.end_of(&kids[0]), None);
+    }
+
+    #[test]
+    fn alarms_read_the_eval_body_of_a_raw_ps_name_and_drop_out_of_the_cards() {
+        let kids = vec![
+            sub_at("Explore", "2026-01-01 09:59:50", ""),
+            child(&format!(
+                r#"{{"startedAt":"{T0}","name":"/bin/zsh -c source /x/snap && eval 'sleep 600 & wait' < /dev/null && pwd"}}"#
+            )),
+        ];
+        let r = attribute_alarms(&kids);
+        assert_eq!(r.end_of(&kids[0]), Some(t0_ms() + 600_000));
+        assert!(r.any_left(t0_ms()));
+        assert!(!r.any_left(t0_ms() + 600_000));
+        let a = AgentSession {
+            children: kids,
+            ..session("{}")
+        };
+        let shown = visible_children(&a, t0_ms());
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].name, "Explore");
+    }
+
+    #[test]
+    fn the_countdown_rounds_up_and_ends_at_zero() {
+        assert_eq!(format_countdown(1_182_000), "19:42");
+        assert_eq!(format_countdown(3_725_000), "1:02:05");
+        assert_eq!(format_countdown(400), "0:01");
+        assert_eq!(remaining_ms(1000, 1000), None);
+        assert_eq!(remaining_ms(2000, 1000), Some(1000));
     }
 }

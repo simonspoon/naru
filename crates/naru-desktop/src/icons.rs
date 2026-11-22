@@ -38,6 +38,7 @@ icons!(
     "chevron-down.svg",
     "chevron-right.svg",
     // Naru's own glyphs (task 2988), see [`Glyph`].
+    "naru/alarm.svg",
     "naru/ambient.svg",
     "naru/clear.svg",
     "naru/detach.svg",
@@ -99,7 +100,7 @@ icons!(
 
 /// The web app's drawn icons (task 2988): each the same SVG as the web's
 /// inline one (`LiveHub.tsx`, `LiveOrb.tsx`, `LiveBoardPanel.tsx`,
-/// `WorkflowIcon.tsx`; `fit-view` is React Flow's
+/// `WorkflowIcon.tsx`, `AgentSidebar.tsx`'s alarm; `fit-view` is React Flow's
 /// `FitViewIcon`, filled), with the CSS that
 /// strokes it (`.live-icon-mark`: 2 units, round caps and joins) written into
 /// the file, under `assets/icons/naru/`. Painted in the text colour, like the
@@ -108,6 +109,7 @@ icons!(
 /// Attach, which the web does not have.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Glyph {
+    Alarm,
     Ambient,
     Clear,
     Detach,
@@ -169,6 +171,7 @@ pub enum Glyph {
 impl Glyph {
     /// Every glyph, for the bundling test.
     pub const ALL: &[Glyph] = &[
+        Glyph::Alarm,
         Glyph::Ambient,
         Glyph::Clear,
         Glyph::Detach,
@@ -230,6 +233,7 @@ impl Glyph {
     /// Its path in [`ICONS`].
     pub fn path(self) -> &'static str {
         match self {
+            Glyph::Alarm => "icons/naru/alarm.svg",
             Glyph::Ambient => "icons/naru/ambient.svg",
             Glyph::Clear => "icons/naru/clear.svg",
             Glyph::Detach => "icons/naru/detach.svg",

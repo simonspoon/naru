@@ -297,11 +297,24 @@ has (the web's ids and tab labels), each a closable dock panel registered in
   (`AGENTS_TICK`, the web's poll), 5 s with the orbit up; the extra ticks re-read only the sessions (stats and the hover chat keep 5 s). Cards sort newest start first. AX ids:
   `agents-card-<sessionId>`, `agents-subcard-<sessionId>-<n>`,
   `agents-section-<blocked|active|done>`, `agents-live-card`, the list
-  `agents-list`. Not ported: opening a card as a dock tab (and the sub-card's
-  read-only pane), the stop ■ button, the recent-steps trail toggle, the
-  enter/leave animations and the lingering of a departed card, the glow and
-  hatching washes, the listening mic on the live card, and the alarm
-  attribution (`agentAlarm.ts`: a timer shell is a shell card, no countdown).
+  `agents-list`. Task 2992 added: the `▸ N`/`▾ N` recent-steps toggle
+  (`stepTrail`, open state per session in memory like the web's `trailOpen`)
+  and the trail under it (each step with its age, full text on hover); the
+  live card's activity mark (`liveActivity`: the web's mic SVG while a
+  `naru live listen` child runs, else an amber dot pulsing); and the alarm
+  attribution (`agentAlarm.ts`: `timerSeconds`, `attributeAlarms`,
+  `remainingMs`, `formatCountdown`): a timer shell attributed to a subagent is
+  not a card, and the subagent's card shows the alarm SVG and the time left
+  while it runs, repainted every second (`tick_alarms`, only while a countdown
+  is left and the feed is shown). AX ids: `agents-trail-toggle-<sessionId>`,
+  `agents-trail-<sessionId>`, `agents-live-activity` (label `listening` or
+  `working`), `agents-subcard-alarm-<sessionId>-<n>` (label `alarm: m:ss
+  left`). Not ported: opening a card as a dock tab (and the sub-card's
+  read-only pane), the stop ■ button, the enter/leave animations and the
+  lingering of a departed card, the glow and hatching washes, the card's
+  headline-plus-trail tooltip. The web's list rail (‹ › collapse, maximize /
+  restore) belongs to the undocked sidebar only, not the docked panel this
+  ports, so it has no counterpart.
 - AX ids: every panel body is `dock-panel-<id>` (`dock-panel-main`,
   `dock-panel-chat`, `dock-panel-board`, `dock-panel-agents`,
   `dock-panel-terminal`, `dock-panel-watcher`, `dock-panel-projects`);

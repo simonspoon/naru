@@ -184,6 +184,11 @@ pub struct Watcher {
     stats_collapsed: bool,
     /// The Agents pane's sections folded shut (in memory only, like the web's).
     agents_collapsed: Vec<Bucket>,
+    /// Session ids whose recent-steps trail is open (in memory only, like
+    /// the web's `trailOpen`).
+    trail_open: Vec<String>,
+    /// A one-second repaint runs while an alarm countdown shows.
+    alarm_ticking: bool,
     hover: Option<Hover>,
     /// The hovered node's transcript (its key, what was read); re-read every
     /// [`TICK`] while shown.
@@ -238,6 +243,8 @@ impl Default for Watcher {
             queue_collapsed: false,
             stats_collapsed: false,
             agents_collapsed: Vec::new(),
+            trail_open: Vec::new(),
+            alarm_ticking: false,
             hover: None,
             chat: None,
             chat_seq: 0,
@@ -289,6 +296,29 @@ impl Watcher {
             }
             None => self.agents_collapsed.push(bucket),
         }
+    }
+
+    pub(crate) fn trail_open(&self, session_id: &str) -> bool {
+        self.trail_open.iter().any(|s| s == session_id)
+    }
+
+    pub(crate) fn toggle_trail(&mut self, session_id: &str) {
+        match self.trail_open.iter().position(|s| s == session_id) {
+            Some(i) => {
+                self.trail_open.remove(i);
+            }
+            None => self.trail_open.push(session_id.to_string()),
+        }
+    }
+
+    /// Any subagent countdown still running (`AlarmBadge`'s own 1s tick).
+    fn alarm_left(&self) -> bool {
+        let now = crate::agents_panel::now_ms();
+        self.sessions().is_some_and(|sessions| {
+            sessions
+                .iter()
+                .any(|s| crate::agent_cards::attribute_alarms(&s.children).any_left(now))
+        })
     }
 
     pub fn queue_collapsed(&self) -> bool {
@@ -763,6 +793,9 @@ impl Main {
                         if started {
                             this.animate_bursts(cx);
                         }
+                        if this.watcher.alarm_left() {
+                            this.tick_alarms(cx);
+                        }
                     }
                     // A failed load keeps the last data on screen.
                     Err(e) => w.error = Some(e),
@@ -770,6 +803,31 @@ impl Main {
                 cx.notify();
             })
             .ok();
+        })
+        .detach();
+    }
+
+    /// Repaints every second while an alarm countdown shows and something
+    /// shows the feed.
+    fn tick_alarms(&mut self, cx: &mut gpui::Context<Self>) {
+        if self.watcher.alarm_ticking {
+            return;
+        }
+        self.watcher.alarm_ticking = true;
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            loop {
+                executor.timer(Duration::from_secs(1)).await;
+                let keep = this.update(cx, |this, cx| {
+                    cx.notify();
+                    let keep = this.watcher_wanted() && this.watcher.alarm_left();
+                    this.watcher.alarm_ticking = keep;
+                    keep
+                });
+                if !matches!(keep, Ok(true)) {
+                    break;
+                }
+            }
         })
         .detach();
     }
