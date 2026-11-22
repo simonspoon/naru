@@ -6,7 +6,8 @@
 # Asserts the header's parts are on screen (version, project switcher, the
 # layout bar with its three built-ins, `⋯`, Inbox, Go to, the live primary),
 # that the version label is the dev serve's version, that the Inbox badge
-# shows the dev db's unread count (or is absent at 0), that choosing Review
+# shows the dev db's unread count (or is absent at 0), that the 7d usage chip
+# is serve's /api/cc/usage read (skipped when serve has none), that choosing Review
 # and then Talk moves the `on` layout, and that the project switcher opens
 # its menu with the "Search all" row. Writes a screenshot of the window to
 # $NARU_DESKTOP_SHOT when set. Exits 1 on a mismatch.
@@ -52,6 +53,17 @@ else
 fi
 echo "ok: inbox badge = $unread"
 
+# The usage chips are serve's /api/cc/usage read (rounded like the web's
+# toFixed(0)); the app's first read lands within a few seconds of starting.
+week=$(curl -fsS "http://127.0.0.1:$PORT/api/cc/usage" | jq -r '.seven_day.utilization // empty | if . > 100 then 100 elif . < 0 then 0 else . end' || true)
+if [ -n "$week" ]; then
+  want="7d $(printf '%.0f' "$week")%"
+  wait_for "header-usage-7d is not '$want'" sh -c "[ \"\$(loki find $W --id header-usage-7d -f json | jq -r '.[0].title // empty')\" = '$want' ]"
+  echo "ok: usage chip $want"
+else
+  echo "skip: serve has no 7-day usage window to compare"
+fi
+
 is_on() { [ "$(title "layout-$1")" = "$2 (on)" ]; }
 loki click-element "$W" --id layout-review >/dev/null
 wait_for "Review did not become the active layout" is_on review Review
@@ -64,7 +76,7 @@ loki click-element "$W" --id project-switcher >/dev/null
 wait_for "the switcher menu did not open" has project-switcher-search
 echo "ok: switcher menu open"
 if [ -n "${NARU_DESKTOP_SHOT:-}" ]; then
-  loki screenshot "$W" -o "$NARU_DESKTOP_SHOT" >/dev/null
+  loki screenshot --window "$W" -o "$NARU_DESKTOP_SHOT" >/dev/null
   echo "shot: $NARU_DESKTOP_SHOT"
 fi
 loki key escape --pid "$PID" >/dev/null

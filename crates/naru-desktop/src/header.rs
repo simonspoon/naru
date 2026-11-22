@@ -249,18 +249,23 @@ impl Main {
     }
 
     /// Naru's version, and the plan-limit read polled every minute;
-    /// `main.rs` calls it once (the headless tests do not: the read is a
-    /// `curl` with the person's token).
+    /// `main.rs` calls it once (the headless tests do not: there is no
+    /// serve). The read is serve's cached `GET /api/cc/usage` like the web's,
+    /// never `usage::fetch()` here: a second caller on the same token is
+    /// answered 429.
     pub fn attach_header(&mut self, serve: Serve, cx: &mut Context<Self>) {
-        self.load_version(serve, cx);
+        self.load_version(serve.clone(), cx);
         self.header._poll = Some(cx.spawn(async move |this, cx| {
             loop {
+                let serve = serve.clone();
                 let usage = cx
                     .background_executor()
-                    .spawn(async { naru::core::usage::fetch() })
+                    .spawn(async move {
+                        serde_json::from_value::<CcUsage>(serve.get("/api/cc/usage").ok()?).ok()
+                    })
                     .await;
                 let shown = this.update(cx, |m, cx| {
-                    m.header.usage = usage.ok();
+                    m.header.usage = usage;
                     cx.notify();
                 });
                 if shown.is_err() {

@@ -12,7 +12,7 @@ Exempt: `#/templates` (hidden gallery), `#/projects` (phone-only page), the
 | Route | Native screen | Loki check | Task | Status |
 | --- | --- | --- | --- | --- |
 | shell (nav, switcher, theme) | `lib.rs`, `route.rs`, `panels.rs` | `scripts/desktop-live.sh` | 2893 | [x] |
-| shell header layout bar (Talk / Review / Build, `+`, `↺`, `⋮` menu; not ported: the unsent-ink freeze) | `dock_layouts.rs`, `panes.rs` | headless `tests/dock_layouts.rs` only; no loki script yet | 2981 | [ ] |
+| shell header layout bar (Talk / Review / Build, `+`, `↺`, `⋮` menu; not ported: the unsent-ink freeze) | `dock_layouts.rs`, `panes.rs` | headless `tests/dock_layouts.rs`; `scripts/desktop-header-live.sh` | 2981 | [x] |
 | `#/projects/<id>` (board) | `board.rs` | `scripts/desktop-board-live.sh` | 2894 | [x] |
 | `#/projects/<id>/tasks/<id>` (task panel) | `board.rs` | `scripts/desktop-board-live.sh` | 2894 | [x] |
 | `#/projects/<id>/create-task` | `board.rs`, `panels.rs` (Add task) | `scripts/desktop-create-task-live.sh` (staged attachments + clipboard image paste: task 2969; not ported: the `a` shortcut, dragging the form) | 2913, 2969 | [x] |

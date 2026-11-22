@@ -549,7 +549,8 @@ usage chips.
 | `header-usage-5h`, `header-usage-7d` | The usage chips |
 
 Tests: unit tests in `header.rs`, headless `tests/header.rs` and the header
-section of `tests/live.rs`. Not ported: the animated mark; no live loki QA.
+section of `tests/live.rs`; live, `scripts/desktop-header-live.sh` (the parts
+shown when not live). Not ported: the animated mark.
 
 ### Styling tokens (task 2940)
 
