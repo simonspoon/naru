@@ -20,7 +20,8 @@
 //! [`type_usages`].
 
 use naru::core::{
-    WorkflowEdge, WorkflowEdgeKind, WorkflowNode, WorkflowNodeKind, WorkflowType, WorkflowTypeField,
+    WorkflowEdge, WorkflowEdgeKind, WorkflowNode, WorkflowNodeKind, WorkflowRun,
+    WorkflowStepStatus, WorkflowType, WorkflowTypeField,
 };
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -1370,7 +1371,7 @@ const SCRIPT_FIELDS: &[FieldSpec] = &[
     f(
         "values",
         "values",
-        "One name=value per line. A value may contain `{input}`, replaced by this node's input text.",
+        "A value may contain `{input}`, replaced by this node's input text.",
         Control::Values,
     ),
 ];
@@ -1415,7 +1416,7 @@ const DECIDE_FIELDS: &[FieldSpec] = &[
     f(
         "options",
         "options",
-        "one option per line (at least two, distinct)",
+        "",
         Control::Lines,
     )
     .req("a decide node needs at least two options"),
@@ -1446,7 +1447,7 @@ const SWITCH_FIELDS: &[FieldSpec] = &[
     f(
         "cases",
         "cases (first match wins)",
-        "JSON list of {\"match\": …, \"label\": …}; at least two, labels distinct",
+        "",
         Control::Json,
     )
     .req("a switch node needs at least two cases"),
@@ -3038,6 +3039,164 @@ pub fn initial_texts(kind: Kind, cfg: &Value) -> HashMap<String, String> {
         .filter(|s| is_text(s.control))
         .map(|s| (s.id.to_string(), spec_text(s, cfg)))
         .collect()
+}
+
+// --- row editors: script values, decide options, switch cases ---
+
+/// The three fields the web edits as rows (name/value pairs, one input per
+/// option, match/label pairs) rather than as one text box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowKind {
+    Values,
+    Options,
+    Cases,
+}
+
+/// Which row editor a control is edited with, if any.
+pub fn row_kind(control: Control) -> Option<RowKind> {
+    match control {
+        Control::Values => Some(RowKind::Values),
+        Control::Lines => Some(RowKind::Options),
+        Control::Json => Some(RowKind::Cases),
+        _ => None,
+    }
+}
+
+/// How many input boxes a row of `kind` has.
+pub fn row_cols(kind: RowKind) -> usize {
+    match kind {
+        RowKind::Options => 1,
+        RowKind::Values | RowKind::Cases => 2,
+    }
+}
+
+/// The rows a field starts with, from the config (one `Vec` of cells each).
+pub fn initial_rows(kind: RowKind, key: &str, cfg: &Value) -> Vec<Vec<String>> {
+    let v = get_path(cfg, key).filter(|v| !v.is_null());
+    let text = |x: &Value| x.as_str().map_or_else(|| js_string(x), String::from);
+    match kind {
+        RowKind::Values => v
+            .and_then(Value::as_object)
+            .map(|o| o.iter().map(|(k, x)| vec![k.clone(), text(x)]).collect())
+            .unwrap_or_default(),
+        RowKind::Options => v
+            .and_then(Value::as_array)
+            .map(|a| a.iter().map(|x| vec![text(x)]).collect())
+            .unwrap_or_default(),
+        RowKind::Cases => v
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .map(|c| {
+                        let cell = |k: &str| c.get(k).map(text).unwrap_or_default();
+                        vec![cell("match"), cell("label")]
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+    }
+}
+
+/// The text [`parse_text`] reads the rows back from: an object of strings
+/// (a blank name is dropped), a line per option, or a JSON list of cases.
+pub fn rows_text(kind: RowKind, rows: &[Vec<String>]) -> String {
+    let cell = |r: &Vec<String>, i: usize| r.get(i).cloned().unwrap_or_default();
+    match kind {
+        RowKind::Values => {
+            let mut map = Map::new();
+            for r in rows {
+                let name = cell(r, 0);
+                if !name.trim().is_empty() {
+                    map.insert(name.trim().to_string(), Value::String(cell(r, 1)));
+                }
+            }
+            Value::Object(map).to_string()
+        }
+        RowKind::Options => rows
+            .iter()
+            .map(|r| cell(r, 0))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        RowKind::Cases => Value::Array(
+            rows.iter()
+                .map(|r| serde_json::json!({"match": cell(r, 0), "label": cell(r, 1)}))
+                .collect(),
+        )
+        .to_string(),
+    }
+}
+
+/// The argument names of a script that no values row names yet (picking a
+/// script adds a row for each, as the web does).
+pub fn missing_value_names(args: &[String], rows: &[Vec<String>]) -> Vec<String> {
+    args.iter()
+        .filter(|a| {
+            !rows
+                .iter()
+                .any(|r| r.first().is_some_and(|n| n.trim() == *a))
+        })
+        .cloned()
+        .collect()
+}
+
+/// A row with every cell blank, for a `+` button.
+pub fn blank_row(kind: RowKind) -> Vec<String> {
+    vec![String::new(); row_cols(kind)]
+}
+
+/// The node kinds whose card offers an output panel (naru task 2531).
+pub fn has_output_panel(kind: Kind) -> bool {
+    matches!(kind, Kind::Cli | Kind::Script)
+}
+
+/// What a node's output panel shows for a run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepOutput {
+    pub status: WorkflowStepStatus,
+    pub text: String,
+}
+
+/// A node's step in `run`: its status and its log so far (a step written
+/// before logs existed falls back to its output then its error), or `None`
+/// when the run has no step for it.
+pub fn step_output(run: Option<&WorkflowRun>, node: i64) -> Option<StepOutput> {
+    let step = run?.steps.iter().find(|s| s.node_id == node)?;
+    let text = step.log.clone().unwrap_or_else(|| {
+        [step.output.as_str(), step.error.as_deref().unwrap_or("")]
+            .into_iter()
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n")
+    });
+    Some(StepOutput {
+        status: step.status,
+        text,
+    })
+}
+
+/// What the log shows when it has no text.
+pub fn output_empty_text(out: Option<&StepOutput>) -> &'static str {
+    if out.is_some_and(|o| o.status == WorkflowStepStatus::Running) {
+        "waiting for output\u{2026}"
+    } else {
+        "no output"
+    }
+}
+
+/// Whether a log scrolled to `top` still follows its tail (within 24px).
+pub fn follows_tail(scroll_height: f32, top: f32, client_height: f32) -> bool {
+    scroll_height - top - client_height < 24.0
+}
+
+/// The node kinds whose editor has one long text field, with its field id and
+/// label (what the expanded editor makes big).
+pub fn big_field(kind: Kind) -> Option<(&'static str, &'static str)> {
+    match kind {
+        Kind::Prompt | Kind::Agent => Some(("prompt", "prompt")),
+        Kind::Cli => Some(("command", "command")),
+        Kind::Decide => Some(("question", "question")),
+        _ => None,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -6460,5 +6619,125 @@ mod tests {
             .unwrap_err(),
             "the value cannot be empty"
         );
+    }
+
+    // --- row editors and the output panel ---
+
+    #[test]
+    fn rows_read_from_and_write_back_to_the_config_shape() {
+        let cfg = json!({"values": {"a": "1", "b": "x y"}});
+        let rows = initial_rows(RowKind::Values, "values", &cfg);
+        assert_eq!(rows, vec![vec!["a", "1"], vec!["b", "x y"]]);
+        let back: Value = serde_json::from_str(&rows_text(RowKind::Values, &rows)).unwrap();
+        assert_eq!(back, cfg["values"]);
+        // A blank name is dropped, a value keeps its spaces.
+        let rows = vec![
+            vec!["".into(), "v".into()],
+            vec![" k ".into(), " v ".into()],
+        ];
+        let back: Value = serde_json::from_str(&rows_text(RowKind::Values, &rows)).unwrap();
+        assert_eq!(back, json!({"k": " v "}));
+
+        let cfg = json!({"options": ["yes", "no"]});
+        let rows = initial_rows(RowKind::Options, "options", &cfg);
+        assert_eq!(rows, vec![vec!["yes"], vec!["no"]]);
+        assert_eq!(rows_text(RowKind::Options, &rows), "yes\nno");
+
+        let cfg = json!({"cases": [{"match": "a", "label": "A"}, {"match": "b", "label": "b"}]});
+        let rows = initial_rows(RowKind::Cases, "cases", &cfg);
+        assert_eq!(rows, vec![vec!["a", "A"], vec!["b", "b"]]);
+        let back: Value = serde_json::from_str(&rows_text(RowKind::Cases, &rows)).unwrap();
+        assert_eq!(back, cfg["cases"]);
+        assert_eq!(initial_rows(RowKind::Cases, "cases", &json!({})).len(), 0);
+    }
+
+    #[test]
+    fn the_row_controls_are_the_three_the_web_edits_as_rows() {
+        assert_eq!(row_kind(Control::Values), Some(RowKind::Values));
+        assert_eq!(row_kind(Control::Lines), Some(RowKind::Options));
+        assert_eq!(row_kind(Control::Json), Some(RowKind::Cases));
+        assert_eq!(row_kind(Control::Headers), None);
+        assert_eq!(blank_row(RowKind::Cases), vec!["", ""]);
+        assert_eq!(blank_row(RowKind::Options), vec![""]);
+    }
+
+    #[test]
+    fn picking_a_script_adds_only_the_arguments_no_row_names() {
+        let rows = vec![vec!["env".to_string(), "x".to_string()]];
+        let args = vec!["env".to_string(), "tag".to_string()];
+        assert_eq!(missing_value_names(&args, &rows), vec!["tag"]);
+        assert_eq!(missing_value_names(&args, &[]).len(), 2);
+    }
+
+    fn step(
+        log: Option<&str>,
+        out: &str,
+        err: Option<&str>,
+        status: WorkflowStepStatus,
+    ) -> WorkflowRun {
+        let st = naru::core::WorkflowStep {
+            node_id: 7,
+            title: "t".into(),
+            kind: Kind::Cli,
+            status,
+            output: out.into(),
+            error: err.map(String::from),
+            duration_ms: 0,
+            started_at: None,
+            log: log.map(String::from),
+        };
+        WorkflowRun {
+            id: 1,
+            workflow_id: 1,
+            trigger: naru::core::WorkflowTrigger::Manual,
+            input: String::new(),
+            status: naru::core::WorkflowRunStatus::Running,
+            steps: vec![st],
+            error: None,
+            started_at: String::new(),
+            finished_at: None,
+        }
+    }
+
+    #[test]
+    fn a_steps_output_is_its_log_else_its_output_and_error() {
+        let ok = WorkflowStepStatus::Ok;
+        let run = step(Some("a\nb"), "x", None, ok);
+        assert_eq!(step_output(Some(&run), 7).unwrap().text, "a\nb");
+        let run = step(None, "out", Some("err"), ok);
+        assert_eq!(step_output(Some(&run), 7).unwrap().text, "out\nerr");
+        let run = step(None, "out", None, ok);
+        assert_eq!(step_output(Some(&run), 7).unwrap().text, "out");
+        assert_eq!(step_output(Some(&run), 8), None);
+        assert_eq!(step_output(None, 7), None);
+    }
+
+    #[test]
+    fn the_output_panel_is_for_cli_and_script_and_says_why_it_is_empty() {
+        assert!(has_output_panel(Kind::Cli) && has_output_panel(Kind::Script));
+        assert!(!has_output_panel(Kind::Prompt) && !has_output_panel(Kind::Branch));
+        let running = step_output(Some(&step(None, "", None, WorkflowStepStatus::Running)), 7);
+        assert_eq!(
+            output_empty_text(running.as_ref()),
+            "waiting for output\u{2026}"
+        );
+        let done = step_output(Some(&step(None, "", None, WorkflowStepStatus::Ok)), 7);
+        assert_eq!(output_empty_text(done.as_ref()), "no output");
+        assert_eq!(output_empty_text(None), "no output");
+    }
+
+    #[test]
+    fn a_log_follows_its_tail_within_24px() {
+        assert!(follows_tail(500., 180., 300.));
+        assert!(follows_tail(500., 200., 300.));
+        assert!(!follows_tail(500., 100., 300.));
+    }
+
+    #[test]
+    fn the_expanded_editor_makes_one_long_field_big() {
+        assert_eq!(big_field(Kind::Cli), Some(("command", "command")));
+        assert_eq!(big_field(Kind::Agent), Some(("prompt", "prompt")));
+        assert_eq!(big_field(Kind::Decide), Some(("question", "question")));
+        assert_eq!(big_field(Kind::Switch), None);
     }
 }

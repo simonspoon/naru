@@ -100,7 +100,9 @@ palette() {
     stage_bottom=$(loki find "$W" --id wf-canvas -f json | jq -r '.[0].frame | (.y + .height) | floor')
     if [ "$y" -lt "$((stage_bottom - 20))" ] && [ "$y" -lt "$((wy + wh - 40))" ]; then break; fi
     read -r px py < <(center wf-palette-trigger)
-    loki wheel --window "$W" "$px" "$((wy + 330))" "0,200" >/dev/null
+    # Inside the palette, just above the stage's bottom (a fixed offset from
+    # the window top can land on the toolbar).
+    loki wheel --window "$W" "$px" "$((stage_bottom - 60))" "0,200" >/dev/null
     sleep 0.2
   done
   click "$id"
@@ -135,10 +137,12 @@ naru_dev workflow edge create "$wf" "$t" "$c" >/dev/null
 click nav-workflows
 wait_for 10 "the overview row" has_element "workflows-row-$wf-name"
 click "workflows-row-$wf-name"
-wait_for 10 "the builder" has_element wf-export
+wait_for 10 "the builder" has_element wf-menu
 
 # --- export ----------------------------------------------------------------------
 file="$TMPD/exported.naru-workflow.json"
+click wf-menu
+wait_for 5 "the more menu" has_element wf-export
 click wf-export
 panel_path "$file"
 wait_for 10 "the exported file" test -s "$file"
@@ -200,7 +204,9 @@ echo "ok: the trigger's every (minutes) appeared for time and saved $(cfg "$imp"
 revs() { naru_dev workflow revisions "$imp" | jq 'length'; }
 n=$(revs)
 [ "$n" -ge 2 ] || fail "only $n revisions after the edits"
-click wf-tab-history
+click wf-menu
+wait_for 5 "the more menu" has_element wf-history
+click wf-history
 wait_for 5 "revision $n in the list" has_element "wf-history-rev-$n"
 wait_for 5 "the newest diff to name the new command" sh -c "loki find '$W' --id wf-history-body -f json | jq -r '.[0].title' | grep -q typed-2965"
 click wf-history-rev-1

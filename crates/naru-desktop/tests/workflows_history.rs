@@ -103,6 +103,14 @@ impl Shell {
         self.find(cx, id).is_some()
     }
 
+    /// Opens the `⋯` menu and clicks one of its items.
+    fn menu(&self, cx: &mut TestAppContext, id: &str) {
+        if !self.has(cx, id) {
+            self.click(cx, "wf-menu");
+        }
+        self.click(cx, id);
+    }
+
     fn click(&self, cx: &mut TestAppContext, id: &str) {
         self.wait(cx, id, |s, cx| s.find(cx, id).is_some());
         let at = self.find(cx, id).unwrap().center();
@@ -121,7 +129,7 @@ impl Shell {
     /// Opens the History tab and waits for its revisions.
     fn history(&self, cx: &mut TestAppContext, newest: i64) {
         self.on_builder(cx);
-        self.click(cx, "wf-tab-history");
+        self.menu(cx, "wf-history");
         self.wait(cx, "the revisions", |s, cx| {
             s.has(cx, &format!("wf-history-rev-{newest}"))
         });
@@ -211,7 +219,7 @@ fn history_lists_revisions_diffs_and_compares(cx: &mut TestAppContext) {
     let (newest, oldest) = (stored[0], *stored.last().unwrap());
     let shell = open(cx, &db, tmp.path(), &format!("workflows/{wf}"));
     shell.history(cx, newest);
-    assert!(shell.has(cx, "wf-tab-history"));
+    assert!(shell.has(cx, "wf-history-back"));
     assert_eq!(shell.revs(cx), stored);
     for r in &stored {
         assert!(shell.has(cx, &format!("wf-history-rev-{r}")), "rev {r}");
@@ -347,7 +355,7 @@ fn export_writes_the_picked_file_and_import_round_trips_it(cx: &mut TestAppConte
     // The native save panel opens on the suggested name; picking a path
     // writes the export there.
     let out = tmp.path().join("picked.naru-workflow.json");
-    shell.click(cx, "wf-export");
+    shell.menu(cx, "wf-export");
     assert!(cx.did_prompt_for_new_path());
     let target = out.clone();
     cx.simulate_new_path_selection(move |_| Some(target));
@@ -361,14 +369,14 @@ fn export_writes_the_picked_file_and_import_round_trips_it(cx: &mut TestAppConte
 
     // A cancelled panel changes nothing.
     std::fs::remove_file(&out).unwrap();
-    shell.click(cx, "wf-export");
+    shell.menu(cx, "wf-export");
     cx.simulate_new_path_selection(|_| None);
     cx.run_until_parked();
     assert!(!out.exists());
 
     // An unwritable path shows the error inline.
     let bad = tmp.path().join("no-such-dir").join("x.json");
-    shell.click(cx, "wf-export");
+    shell.menu(cx, "wf-export");
     cx.simulate_new_path_selection(move |_| Some(bad));
     shell.wait(cx, "the export error", |s, cx| s.has(cx, "wf-export-error"));
 

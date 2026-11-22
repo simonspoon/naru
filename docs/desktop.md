@@ -2195,7 +2195,8 @@ route), the global builder sits on `nav-workflows`.
   - **Read-only** (a built-in): the palette, drags that write, wires, Auto layout and
     the inspector's Save and delete do nothing (selection still opens the inspector).
 - **History** (task 2965, `WorkflowHistory.tsx` / `workflowHistory.ts`): the builder's
-  History tab lists every revision, newest first (`#<rev> <reason> · <author> · <age>`
+  History view (the `⋯` menu's History item, task 2991; it replaces the tab row with
+  `← graph`, `wf-history-back`, which returns to the tab it came from) lists every revision, newest first (`#<rev> <reason> · <author> · <age>`
   and `+a -r`, the lines added and removed against the previous one; none on the oldest
   or when the diff carries a truncation marker; `revision_entries`), read with
   `Store::list_workflow_revisions` on opening the tab and on every reload while the tab
@@ -2213,8 +2214,17 @@ route), the global builder sits on `nav-workflows`.
   shows inline. Picking another revision clears the compare, confirm, note and error.
   Authorship: the desktop's `Store` keeps core's default actor (`cli`), so a revision
   written from the native canvas reads `cli` as the author; left as is.
-  **Deviation**: the web puts History in a `⋯` menu; here it is a fifth tab.
-- **Export** (`export` in the builder header): the platform's save panel
+- **Header menu and inline edit** (task 2991, `WorkflowBuilderView.tsx`): right of Run a
+  `⋯` button (`wf-menu`, "More workflow actions", tooltip "More actions") opens the web's
+  `.workflow-menu-list`: turn on/off, History, duplicate, export and, except on a
+  built-in, delete (armed in place: the web's message, `Delete` / `Cancel`). Choosing an
+  item closes it; so do the button again, a click outside and Escape; closing disarms
+  delete. The name and description (not a built-in's) are click-to-edit like
+  `InlineEdit`: a line box (Enter saves) or a text area (Enter is a new line), each with
+  save / cancel, Escape cancels, an emptied description saves null and an empty one reads
+  `no description — click to add`; a failed save shows under the box. One edit is open
+  at a time; another field's click waits until it is saved or cancelled.
+- **Export** (`export` in the `⋯` menu): the platform's save panel
   (`cx.prompt_for_new_path`, opening in Downloads, suggested name
   `core::workflow::export_file_name`, the same slug the API's download uses:
   `<slug>.naru-workflow.json`), then `Store::export_workflow` written as pretty JSON.
@@ -2233,19 +2243,29 @@ route), the global builder sits on `nav-workflows`.
 ### Not ported
 
 The built-in update banner and
-Install built-ins, the types card, the dock panel, the cli/script node output panel,
-gate approvals, the palette's collapse memory and drag from it, the minimap, the
-header's inline rename and description edit, a pinch gesture (the wheel zooms), the
+Install built-ins, the types card, the dock panel,
+gate approvals, the palette's collapse memory and drag from it, the minimap,
+a pinch gesture (the wheel zooms), the
 card's own `+ output` / `+ input` rows (they are the inspector's), the pin context
-menu and break/make shaping, the inspector's expanded modal editor, pins editor and
+menu and break/make shaping, the pins editor and
 the webhook's copy-curl button (its endpoint is shown as text).
 
+Ported in task 2991 (`WorkflowCanvas.tsx`): the inspector head (kind, `#id`, ⤢ Expand
+editor, ✕ Close editor, which deselects) and the expanded editor, an overlay over the
+canvas (fields and pins on the left, the node's long text in a big editor, Save / delete
+node / collapse below; ⤡ Collapse editor or a backdrop click collapses; the draft is
+kept across both); row editors with `×` and `+` for a script's values, a decide node's
+options and a switch's cases (the read-only `default` row under them; built-ins show
+neither button; saved in the same shape and checked by the same rules as before); and a
+cli or script card's `output` pill in a shown run, opening the web's output card
+(title, the step's status or `not run yet`, × Close output, the step log or its output
+and error, following the tail unless scrolled up 24 px; one at a time).
+
 The inspector's typed controls are all ported except the structures the web edits with a
-widget of its own, which stay text: a switch node's `cases` (a JSON list of
-`{"match", "label"}`, checked and normalised like the web's rows), a try / catch or retry
+widget of its own, which stay text: a try / catch or retry
 node's wrapped config (a JSON object), and the generic rows above. Deviations from the
-web: a script's `values` and an http node's `headers` are one `name=value` / `Name: value`
-per line, not name and value boxes (one holding a newline, or a key holding the separator, is shown and edited as a JSON object instead); a decide node's options are one per line; a
+web: an http node's `headers` are one `Name: value`
+per line, not name and value boxes (one holding a newline, or a key holding the separator, is shown and edited as a JSON object instead); a
 `<select>` is a row of buttons; a one-line text keeps what the web trims or does not (the
 branch value, a reply message, a memory query and a verify `expect` are kept as typed,
 the rest trimmed); the schedule's "Cron" button starts from `* * * * *` and "Until" from
@@ -2265,10 +2285,13 @@ a filter's `regex:`) is the server's to refuse.
 | `project-tab-workflows` | The project's Workflows tab |
 | `wf-page` | The builder (group) |
 | `wf-back`, `wf-name`, `wf-builtin`, `wf-disabled`, `wf-description` | Header |
-| `wf-run-input`, `wf-run`, `wf-toggle`, `wf-duplicate`, `wf-delete`, `wf-delete-confirm`, `wf-delete-cancel` | Header controls |
+| `wf-name-input`, `wf-name-save`, `wf-name-cancel`, `wf-description-input`, `wf-description-save`, `wf-description-cancel` | The inline edit of the name or description |
+| `wf-run-input`, `wf-run`, `wf-menu` | Header controls |
+| `wf-toggle`, `wf-history`, `wf-duplicate`, `wf-export`, `wf-delete`, `wf-delete-message`, `wf-delete-confirm`, `wf-delete-cancel` | The `⋯` menu's items |
+| `wf-history-back` | `← graph`, over the History view |
 | `wf-run-unavailable`, `wf-error`, `wf-missing` | A refused run start (serve down); a failed write or reload; no such workflow |
 | `wf-run-state`, `wf-run-summary` | The shown run's status word and one-line summary |
-| `wf-tab-<canvas\|last-run\|recent-runs\|log\|history>` | The tab row; ` (selected)` on the open tab |
+| `wf-tab-<canvas\|last-run\|recent-runs\|log>` | The tab row; ` (selected)` on the open tab |
 | `wf-steps-empty`, `wf-run-header`, `wf-run-input-echo`, `wf-step-<node id>` (group), `-status`, `-title`, `-duration`, `-error`, `-output` | Last run |
 | `wf-runs-empty`, `wf-run-row-<run id>` | Recent runs |
 | `wf-log-name`, `wf-log-every` (switch), `wf-log-error`, `wf-log-empty`, `wf-log-row-<id>` | Log |
@@ -2280,7 +2303,7 @@ a filter's `regex:`) is the server's to refuse.
 | `wf-history-body` | The diff (`-`, `+` or blank mark, a space, the line) or the full graph text; its label is the text |
 | `wf-history-restore`, `wf-history-confirm`, `wf-history-cancel` | Restore, then its confirm step (`restoring…` while it runs) |
 | `wf-history-note` | `Restored #N as #M` after a restore |
-| `wf-export`, `wf-export-status`, `wf-export-error` | The export button, `Exported to <path>`, a failed write |
+| `wf-export-status`, `wf-export-error` | `Exported to <path>`, a failed write |
 | `wf-import` | `import…` (`importing…` while it runs), on the overview, the Library tab and a project's list |
 | `wf-import-panel` (group), `-headline`, `-open`, `-dismiss`, `-warning-<n>`, `-none-missing`, `-missing-head`, `-missing-<n>` | The import result panel |
 | `wf-import-error` | A failed import (unreadable file, not an export, the store's refusal) |
@@ -2293,6 +2316,10 @@ a filter's `regex:`) is the server's to refuse.
 | `wf-node-<id>-handle-<handle id>` | Every handle: `flow-in`, `flow-out`, `failure`, an exit label (`true`, `false`, an option, `approved`…), `join-in:<label>`, `in:<pin>`, `out:<pin>` |
 | `wf-edge-<id>` (label `<from> → <to> (<branch or kind>)`) | An edge's pill at its midpoint |
 | `wf-inspector` (group), `-kind`, `-title` (input), `-draft-error`, `-error`, `-save`, `-delete` | Node inspector (the field rows scroll; the last three sit under them) |
+| `wf-inspector-id`, `wf-inspector-expand`, `wf-inspector-close`, `wf-inspector-collapse` | The inspector head: `#id`, ⤢ Expand editor, ✕ Close editor, ⤡ Collapse editor (expanded) |
+| `wf-inspector-backdrop`, `wf-inspector-dialog`, `-dialog-side`, `-pins`, `-pin-<in\|out>-<name>`, `-big-label`, `-collapse-foot` | The expanded editor |
+| `wf-inspector-field-<values\|options\|cases>-<i>[-name\|-value\|-match\|-label]`, `-<i>-remove`, `-add` | The row editors (script values, decide options, switch cases) |
+| `wf-node-output-<id>`, `wf-output` (group), `-status`, `-close`, `-log` | A cli/script card's `output` pill and its output card |
 | `wf-inspector-field-<id>-row` (group; label = the field's label), `wf-inspector-field-<id>-hint` | A typed field: its row, and its hint (a note's text is its hint). `<id>` is the config key, except `model-name` (a local model's name), `repeat` and `wait` (a schedule's and a delay's mode), `wrap` / `wrap-config` (a try / catch or retry's wrapped kind and config) |
 | `wf-inspector-field-<id>` (+ `-name`, the label), `-<value>` | The control of that field: the input or text area; for buttons one `wf-inspector-field-<id>-<value>` per value (`-none` for the blank one; ` (selected)` on the chosen); for check boxes one switch per value; a picker's unknown value is `-<value>` labelled `<value> (missing)`. A generic row (a key no spec names) uses the same `wf-inspector-field-<key>` ids and no `-row` or `-hint` |
 | `wf-inspector-outputs`/`-inputs`, `-output-<label>`/`-input-<label>`, `-add-output`/`-add-input`, `-remove-output-<label>`/`-remove-input-<label>`, `-wired`, `-data-<i>` | Parallel / join labels; data wires |

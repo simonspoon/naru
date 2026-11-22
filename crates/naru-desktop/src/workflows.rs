@@ -33,12 +33,12 @@ use crate::serve::Serve;
 use crate::{Main, route, theme};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Div, Entity, InteractiveElement, IntoElement,
-    ParentElement, PathPromptOptions, StatefulInteractiveElement, Styled, Subscription, WeakEntity,
-    Window, div, px,
+    AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement, PathPromptOptions,
+    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, deferred, div, px,
 };
 use gpui_component::ActiveTheme;
-use gpui_component::input::{Escape, Input, InputEvent, InputState};
+use gpui_component::input::{Escape, Input, InputEvent, InputState, Textarea, TextareaState};
 use naru::core::library as core_library;
 use naru::core::workflow::{export_file_name, snapshot_lines};
 use naru::core::{
@@ -406,7 +406,8 @@ pub enum Tab {
 }
 
 impl Tab {
-    const ALL: [Tab; 5] = [Tab::Canvas, Tab::Steps, Tab::Runs, Tab::Log, Tab::History];
+    /// The tab row; History is reached from the `⋯` menu, as on the web.
+    const ALL: [Tab; 4] = [Tab::Canvas, Tab::Steps, Tab::Runs, Tab::Log];
 
     pub fn slug(self) -> &'static str {
         match self {
@@ -536,6 +537,14 @@ pub struct Builder {
     /// The run start's failure (`unavailable: <url>: <why>`).
     unavailable: Option<String>,
     delete_armed: bool,
+    /// The `⋯` menu is open.
+    menu: bool,
+    /// Where the menu's keys land (Escape closes it).
+    focus: FocusHandle,
+    /// The tab History returns to.
+    back_tab: Tab,
+    /// The name or description being edited in place.
+    edit: Option<Edit>,
     log: Vec<WorkflowLogEntry>,
     log_error: Option<String>,
     log_name: Entity<InputState>,
@@ -545,6 +554,34 @@ pub struct Builder {
     export: Option<Result<String, String>>,
     pub(crate) canvas: crate::workflow_canvas::Canvas,
     _subs: Vec<Subscription>,
+}
+
+/// Which header field an [`Edit`] is on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EditField {
+    Name,
+    Description,
+}
+
+/// The web's `InlineEdit` open: a line box (name) or a text area
+/// (description), the failure of its save, and whether a save is in flight.
+struct Edit {
+    field: EditField,
+    line: Option<Entity<InputState>>,
+    area: Option<Entity<TextareaState>>,
+    error: Option<String>,
+    saving: bool,
+    _subs: Vec<Subscription>,
+}
+
+impl Edit {
+    fn text(&self, cx: &App) -> String {
+        match (&self.line, &self.area) {
+            (Some(l), _) => l.read(cx).value().to_string(),
+            (_, Some(a)) => a.read(cx).value().to_string(),
+            _ => String::new(),
+        }
+    }
 }
 
 impl Builder {
@@ -934,6 +971,10 @@ impl Main {
             read_error: None,
             unavailable: None,
             delete_armed: false,
+            menu: false,
+            focus: cx.focus_handle(),
+            back_tab: Tab::Canvas,
+            edit: None,
             log: Vec::new(),
             log_error: None,
             log_name,
@@ -1316,6 +1357,166 @@ impl Main {
         if tab == Tab::Log || tab == Tab::History {
             self.load_workflows(window, cx);
         }
+    }
+
+    /// The `⋯` menu: opens (focus on it, for Escape) or closes. Closing
+    /// disarms an armed delete.
+    fn toggle_menu(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(b) = self.workflows.builder.as_mut() {
+            b.menu = open;
+            if open {
+                window.focus(&b.focus, cx);
+            } else {
+                b.delete_armed = false;
+            }
+            cx.notify();
+        }
+    }
+
+    /// The menu's History item: opens the history over the tab row, or
+    /// returns to the tab it came from.
+    fn toggle_wf_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(b) = self.workflows.builder.as_mut() else {
+            return;
+        };
+        if b.tab == Tab::History {
+            let back = b.back_tab;
+            self.set_tab(back, window, cx);
+        } else {
+            b.back_tab = b.tab;
+            self.set_tab(Tab::History, window, cx);
+        }
+    }
+
+    /// Opens the inline edit on the name or description, focused.
+    fn begin_edit(&mut self, field: EditField, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(b) = self.workflows.builder.as_ref() else {
+            return;
+        };
+        // An open edit keeps its draft until it is saved or cancelled.
+        if b.edit.is_some() {
+            return;
+        }
+        let Some(wf) = b.view().map(|v| &v.workflow).filter(|w| !w.builtin) else {
+            return;
+        };
+        let (line, area, subs) = match field {
+            EditField::Name => {
+                let i = cx.new(|cx| InputState::new(window, cx).default_value(wf.name.clone()));
+                i.update(cx, |i, cx| i.focus(window, cx));
+                let subs = vec![cx.subscribe_in(&i, window, Self::edit_event)];
+                (Some(i), None, subs)
+            }
+            EditField::Description => {
+                let a = cx.new(|cx| {
+                    TextareaState::new(window, cx)
+                        .auto_grow(2, 8)
+                        .default_value(wf.description.clone().unwrap_or_default())
+                });
+                a.update(cx, |a, cx| a.focus(window, cx));
+                let subs = vec![cx.subscribe_in(&a, window, Self::edit_event)];
+                (None, Some(a), subs)
+            }
+        };
+        if let Some(b) = self.workflows.builder.as_mut() {
+            b.edit = Some(Edit {
+                field,
+                line,
+                area,
+                error: None,
+                saving: false,
+                _subs: subs,
+            });
+        }
+        cx.notify();
+    }
+
+    /// Enter saves the name (the description's Enter is a new line); the key
+    /// box owns Escape.
+    fn edit_event(
+        &mut self,
+        _: &Entity<impl gpui::EventEmitter<InputEvent>>,
+        e: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = self
+            .workflows
+            .builder
+            .as_ref()
+            .and_then(|b| b.edit.as_ref())
+            .is_some_and(|e| e.field == EditField::Name);
+        if name && matches!(e, InputEvent::PressEnter { .. }) {
+            self.save_edit(window, cx);
+        }
+    }
+
+    fn cancel_edit(&mut self, cx: &mut Context<Self>) {
+        if let Some(b) = self.workflows.builder.as_mut() {
+            b.edit = None;
+            cx.notify();
+        }
+    }
+
+    /// `Store::update_workflow` with the edited `name` or `description` (an
+    /// emptied description clears it); a failure stays under the box. An
+    /// unchanged value just closes it.
+    fn save_edit(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(b) = self.workflows.builder.as_mut() else {
+            return;
+        };
+        let (id, Some(edit), Some(view)) = (b.id, b.edit.as_mut(), b.view.as_ref()) else {
+            return;
+        };
+        let Ok(view) = view else {
+            return;
+        };
+        if edit.saving {
+            return;
+        }
+        let text = edit.text(cx);
+        let mut patch = WorkflowPatch::default();
+        match edit.field {
+            EditField::Name => {
+                if text == view.workflow.name {
+                    b.edit = None;
+                    cx.notify();
+                    return;
+                }
+                patch.name = Some(text);
+            }
+            EditField::Description => {
+                if text == view.workflow.description.clone().unwrap_or_default() {
+                    b.edit = None;
+                    cx.notify();
+                    return;
+                }
+                patch.description = Some((!text.is_empty()).then_some(text));
+            }
+        }
+        edit.saving = true;
+        edit.error = None;
+        cx.notify();
+        self.db_call(
+            window,
+            cx,
+            move |store| store.update_workflow(id, patch),
+            move |this, done, window, cx| {
+                if let Some(b) = this.workflows.builder.as_mut().filter(|b| b.id == id) {
+                    match done {
+                        Ok(_) => b.edit = None,
+                        Err(e) => {
+                            if let Some(edit) = b.edit.as_mut() {
+                                edit.saving = false;
+                                edit.error = Some(e);
+                            }
+                        }
+                    }
+                }
+                this.load_workflows(window, cx);
+                cx.notify();
+            },
+        );
     }
 
     // --- history ---
@@ -2083,58 +2284,164 @@ fn builder(main: &WeakEntity<Main>, state: &Main, cx: &App) -> AnyElement {
     let running = running_run_id(&b.runs).is_some();
     let busy = b.starting || running;
     let enabled = wf.enabled;
-    let delete: AnyElement = if wf.builtin {
-        div().into_any_element()
+    // The web's `ConfirmDelete` inside the menu.
+    let delete: Option<AnyElement> = if wf.builtin {
+        None
     } else if b.delete_armed {
-        div()
-            .flex()
-            .gap_1()
-            .child(
-                button(
-                    "wf-delete-confirm".to_string(),
-                    &format!(
-                        "Delete with its {} node(s), {} edge(s) and runs? Confirm",
-                        view.nodes.len(),
-                        view.edges.len()
-                    ),
-                    false,
-                    true,
-                    cx,
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    label(
+                        "wf-delete-message",
+                        format!(
+                            "Deletes this workflow with its {} node(s), {} edge(s) and its run \
+                             history. Entries it wrote to logs are kept.",
+                            view.nodes.len(),
+                            view.edges.len()
+                        ),
+                    )
+                    .max_w(px(260.))
+                    .text_color(muted_color),
                 )
-                .text_color(theme.danger)
-                .on_click(act(main, move |m, window, cx| {
-                    m.delete_workflow(id, window, cx)
-                })),
-            )
-            .child(
-                button("wf-delete-cancel".to_string(), "Cancel", false, true, cx).on_click(act(
-                    main,
-                    |m, _, cx| {
-                        if let Some(b) = m.workflows.builder.as_mut() {
-                            b.delete_armed = false;
-                        }
-                        cx.notify();
-                    },
-                )),
-            )
-            .into_any_element()
+                .child(
+                    div()
+                        .flex()
+                        .gap_1()
+                        .child(
+                            button("wf-delete-confirm".to_string(), "Delete", false, true, cx)
+                                .text_color(theme.danger)
+                                .on_click(act(main, move |m, window, cx| {
+                                    m.delete_workflow(id, window, cx)
+                                })),
+                        )
+                        .child(
+                            button("wf-delete-cancel".to_string(), "Cancel", false, true, cx)
+                                .on_click(act(main, |m, _, cx| {
+                                    if let Some(b) = m.workflows.builder.as_mut() {
+                                        b.delete_armed = false;
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .into_any_element(),
+        )
     } else {
-        button("wf-delete".to_string(), "delete", false, true, cx)
-            .on_click(act(main, |m, _, cx| {
-                if let Some(b) = m.workflows.builder.as_mut() {
-                    b.delete_armed = true;
-                }
-                cx.notify();
-            }))
-            .into_any_element()
+        Some(
+            menu_item("wf-delete", "delete workflow", false, cx)
+                .on_click(act(main, |m, _, cx| {
+                    if let Some(b) = m.workflows.builder.as_mut() {
+                        b.delete_armed = true;
+                    }
+                    cx.notify();
+                }))
+                .into_any_element(),
+        )
     };
+    let history_open = b.tab == Tab::History;
+    let open = b.menu;
+    let menu_list = b.menu.then(|| {
+        let enabled_tip = if enabled {
+            "Enabled: fires from its trigger"
+        } else {
+            "Disabled: only runs when asked"
+        };
+        deferred(
+            div()
+                .absolute()
+                .top(px(30.))
+                .right_0()
+                .occlude()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .min_w(px(180.))
+                .p_1()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .bg(theme.popover)
+                .border_1()
+                .border_color(border)
+                .rounded(theme.radius)
+                .child(
+                    crate::panels::tip(
+                        menu_item("wf-toggle", toggle_label(wf), false, cx),
+                        enabled_tip,
+                    )
+                    .on_click(act(main, move |m, window, cx| {
+                        m.toggle_menu(false, window, cx);
+                        m.toggle_workflow(id, enabled, window, cx)
+                    })),
+                )
+                .child(
+                    menu_item("wf-history", "History", history_open, cx)
+                        .aria_label("Workflow history")
+                        .on_click(act(main, |m, window, cx| {
+                            m.toggle_menu(false, window, cx);
+                            m.toggle_wf_history(window, cx)
+                        })),
+                )
+                .child(
+                    menu_item("wf-duplicate", duplicate_label(wf), false, cx).on_click(act(
+                        main,
+                        move |m, window, cx| {
+                            m.toggle_menu(false, window, cx);
+                            m.duplicate_workflow(id, window, cx)
+                        },
+                    )),
+                )
+                .child(menu_item("wf-export", "export", false, cx).on_click(act(
+                    main,
+                    |m, window, cx| {
+                        m.toggle_menu(false, window, cx);
+                        m.export_workflow_file(window, cx)
+                    },
+                )))
+                .children(delete),
+        )
+        .with_priority(2)
+    });
+    let backdrop = b.menu.then(|| {
+        deferred(
+            div()
+                .id("wf-menu-backdrop")
+                .occlude()
+                .absolute()
+                .inset_0()
+                .on_mouse_down(MouseButton::Left, {
+                    let close = main.clone();
+                    move |_, window, cx| {
+                        close
+                            .update(cx, |m, cx| m.toggle_menu(false, window, cx))
+                            .ok();
+                    }
+                }),
+        )
+        .with_priority(1)
+    });
+    let menu = div()
+        .relative()
+        .flex_none()
+        .child(
+            crate::panels::tip(
+                tagged("wf-menu".to_string(), "More workflow actions"),
+                "More actions",
+            )
+            .child("⋯")
+            .on_click(act(main, move |m, window, cx| {
+                m.toggle_menu(!open, window, cx)
+            })),
+        )
+        .children(menu_list);
     let head = div()
         .flex()
         .flex_wrap()
         .items_center()
         .gap_2()
         .child(back_button)
-        .child(label("wf-name", wf.name.clone()).text_lg())
+        .child(editable(main, b, EditField::Name, wf, cx))
         .children(
             wf.builtin
                 .then(|| label("wf-builtin", "built-in".into()).text_color(muted_color)),
@@ -2142,12 +2449,7 @@ fn builder(main: &WeakEntity<Main>, state: &Main, cx: &App) -> AnyElement {
         .children(
             (!enabled).then(|| label("wf-disabled", "disabled".into()).text_color(muted_color)),
         )
-        .children(
-            wf.description
-                .clone()
-                .filter(|d| !d.is_empty())
-                .map(|d| label("wf-description", first_line(&d)).text_color(muted_color)),
-        );
+        .child(editable(main, b, EditField::Description, wf, cx));
     let controls = div()
         .flex()
         .flex_wrap()
@@ -2172,31 +2474,7 @@ fn builder(main: &WeakEntity<Main>, state: &Main, cx: &App) -> AnyElement {
             .child(if busy { "running…" } else { "Run" })
             .on_click(act(main, |m, window, cx| m.run_builder(window, cx))),
         )
-        .child(
-            button("wf-toggle".to_string(), toggle_label(wf), false, true, cx)
-                .on_click(act(main, move |m, window, cx| {
-                    m.toggle_workflow(id, enabled, window, cx)
-                })),
-        )
-        .child(
-            button(
-                "wf-duplicate".to_string(),
-                duplicate_label(wf),
-                false,
-                true,
-                cx,
-            )
-            .on_click(act(main, move |m, window, cx| {
-                m.duplicate_workflow(id, window, cx)
-            })),
-        )
-        .child(
-            button("wf-export".to_string(), "export", false, true, cx)
-                .on_click(act(main, |m, window, cx| {
-                    m.export_workflow_file(window, cx)
-                })),
-        )
-        .child(delete);
+        .child(menu);
     let display = b.run();
     let tabs = Tab::ALL.iter().map(|&t| {
         let on = t == b.tab;
@@ -2218,19 +2496,44 @@ fn builder(main: &WeakEntity<Main>, state: &Main, cx: &App) -> AnyElement {
             .on_click(act(main, move |m, window, cx| m.set_tab(t, window, cx)))
             .child(t.label())
     });
-    let body = match b.tab {
+    // The web swaps the tab row and body for `← graph` and the history.
+    let body: AnyElement = match b.tab {
         Tab::Canvas => canvas_slot(main, state, cx),
         Tab::Steps => run_steps(display, &view.edges, cx),
         Tab::Runs => recent_runs(main, b, cx),
         Tab::Log => log_panel(main, b, cx),
-        Tab::History => history_panel(main, b, cx),
+        Tab::History => div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                button("wf-history-back".to_string(), "← graph", false, true, cx)
+                    .on_click(act(main, |m, window, cx| m.toggle_wf_history(window, cx))),
+            )
+            .child(history_panel(main, b, cx))
+            .into_any_element(),
     };
+    let key_main = main.clone();
     group("wf-page", &wf.name)
+        .track_focus(&b.focus)
+        .on_key_down(move |e: &KeyDownEvent, window, cx| {
+            if e.keystroke.key == "escape" {
+                key_main
+                    .update(cx, |m, cx| {
+                        if m.workflows.builder.as_ref().is_some_and(|b| b.menu) {
+                            m.toggle_menu(false, window, cx);
+                            cx.stop_propagation();
+                        }
+                    })
+                    .ok();
+            }
+        })
         .flex()
         .flex_col()
         .gap_2()
         .child(head)
         .child(controls)
+        .children(backdrop)
         .children(
             b.unavailable
                 .clone()
@@ -2263,8 +2566,116 @@ fn builder(main: &WeakEntity<Main>, state: &Main, cx: &App) -> AnyElement {
                 )
                 .child(label("wf-run-summary", summary).text_color(muted_color))
         }))
-        .child(div().flex().flex_wrap().gap_1().children(tabs))
+        .children((!history_open).then(|| div().flex().flex_wrap().gap_1().children(tabs)))
         .child(body)
+        .into_any_element()
+}
+
+/// One `⋯` menu row; `on` marks it selected.
+fn menu_item(id: &str, text: &str, on: bool, cx: &App) -> gpui::Stateful<Div> {
+    let aria = if on {
+        format!("{text} (selected)")
+    } else {
+        text.to_string()
+    };
+    theme::button(tagged(id.to_string(), aria), on, true, cx)
+        .w_full()
+        .justify_start()
+        .child(text.to_string())
+}
+
+/// The header's name or description: the web's `InlineEdit`. A built-in is a
+/// plain label; otherwise a click opens the box (`<id>-input`) with `-save` and
+/// `-cancel`; Enter (name) saves, Escape cancels, and a failed save stays
+/// under it.
+fn editable(
+    main: &WeakEntity<Main>,
+    b: &Builder,
+    field: EditField,
+    wf: &Workflow,
+    cx: &App,
+) -> AnyElement {
+    let muted_color = cx.theme().muted_foreground;
+    let (id, aria) = match field {
+        EditField::Name => ("wf-name", "Workflow name"),
+        EditField::Description => ("wf-description", "Workflow description"),
+    };
+    if let Some(edit) = b.edit.as_ref().filter(|e| e.field == field) {
+        let input_id = format!("{id}-input");
+        let boxed: AnyElement = match (&edit.line, &edit.area) {
+            (Some(l), _) => Input::new(l)
+                .accessibility_id(input_id.clone())
+                .aria_label(aria)
+                .into_any_element(),
+            (_, Some(a)) => Textarea::new(a)
+                .accessibility_id(input_id.clone())
+                .aria_label(aria)
+                .into_any_element(),
+            _ => div().into_any_element(),
+        };
+        let cancel = main.clone();
+        return div()
+            .key_context("WorkflowAdd")
+            .capture_action(move |_: &Escape, _, cx| {
+                cancel.update(cx, |m, cx| m.cancel_edit(cx)).ok();
+                cx.stop_propagation();
+            })
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .debug_selector(move || input_id)
+                    .min_w(px(260.))
+                    .child(boxed),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_1()
+                    .child(
+                        button(format!("{id}-save"), "save", false, !edit.saving, cx)
+                            .on_click(act(main, |m, window, cx| m.save_edit(window, cx))),
+                    )
+                    .child(
+                        button(format!("{id}-cancel"), "cancel", false, !edit.saving, cx)
+                            .on_click(act(main, |m, _, cx| m.cancel_edit(cx))),
+                    ),
+            )
+            .children(
+                edit.error
+                    .clone()
+                    .map(|e| error_label(&format!("{id}-error"), e, cx)),
+            )
+            .into_any_element();
+    }
+    let text = match field {
+        EditField::Name => wf.name.clone(),
+        EditField::Description => wf.description.clone().unwrap_or_default(),
+    };
+    let shown = match field {
+        _ if wf.builtin => text.clone(),
+        EditField::Description if text.is_empty() => "no description — click to add".to_string(),
+        _ => text.clone(),
+    };
+    if shown.is_empty() {
+        return div().into_any_element();
+    }
+    let el = label(id, shown).when(field == EditField::Name, |d| d.text_lg());
+    if wf.builtin {
+        return el
+            .when(field == EditField::Description, |d| {
+                d.text_color(muted_color)
+            })
+            .into_any_element();
+    }
+    crate::panels::tip(el, "click to edit")
+        .when(field == EditField::Description, |d| {
+            d.text_color(muted_color)
+        })
+        .on_click(act(main, move |m, window, cx| {
+            m.begin_edit(field, window, cx)
+        }))
         .into_any_element()
 }
 

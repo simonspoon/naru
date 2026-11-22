@@ -256,6 +256,14 @@ impl Shell {
         self.visual(cx).simulate_click(at, Modifiers::none());
     }
 
+    /// Opens the `⋯` menu and clicks one of its items.
+    fn menu(&self, cx: &mut TestAppContext, id: &str) {
+        if !self.has(cx, id) {
+            self.click(cx, "wf-menu");
+        }
+        self.click(cx, id);
+    }
+
     fn type_over(&self, cx: &mut TestAppContext, id: &str, text: &str) {
         self.click(cx, id);
         cx.simulate_keystrokes(self.window.into(), "cmd-a");
@@ -597,16 +605,7 @@ fn the_builder_runs_through_serve_and_shows_the_steps(cx: &mut TestAppContext) {
     for t in ["canvas", "last-run", "recent-runs", "log"] {
         assert!(shell.has(cx, &format!("wf-tab-{t}")), "{t}");
     }
-    for part in [
-        "back",
-        "name",
-        "run-input",
-        "run",
-        "toggle",
-        "duplicate",
-        "delete",
-        "canvas",
-    ] {
+    for part in ["back", "name", "run-input", "run", "menu", "canvas"] {
         assert!(shell.has(cx, &format!("wf-{part}")), "{part}");
     }
     // Nothing has run: the Last run tab says so.
@@ -683,7 +682,7 @@ fn serve_down_says_so_on_the_builder_and_everything_else_works(cx: &mut TestAppC
     });
     assert!(store.list_workflow_runs(id).unwrap().is_empty());
     // The rest still works: duplicate opens the copy (disabled).
-    shell.click(cx, "wf-duplicate");
+    shell.menu(cx, "wf-duplicate");
     shell.wait(cx, "the copy", |s, cx| {
         s.screen(cx) != format!("workflows/{id}")
     });
@@ -753,7 +752,7 @@ fn a_run_started_elsewhere_appears_and_the_builder_deletes_after_a_confirm(
     });
 
     // Delete: armed, cancelled, confirmed, then back to the project's list.
-    shell.click(cx, "wf-delete");
+    shell.menu(cx, "wf-delete");
     shell.wait(cx, "the confirm", |s, cx| s.has(cx, "wf-delete-confirm"));
     shell.click(cx, "wf-delete-cancel");
     shell.wait(cx, "the disarm", |s, cx| s.has(cx, "wf-delete"));
@@ -1836,5 +1835,150 @@ fn a_key_no_spec_names_still_has_a_generic_row(cx: &mut TestAppContext) {
     shell.click(cx, "wf-inspector-save");
     shell.wait(cx, "the save", |_, _| {
         config_of(&store, g.wf, n) == json!({"command": "ls", "always": true})
+    });
+}
+
+#[gpui::test]
+fn the_more_menu_opens_closes_and_lists_its_items_in_order(cx: &mut TestAppContext) {
+    let (_turn, env) = setup();
+    let tmp = tempfile::tempdir().unwrap();
+    let (db, mut store) = store_at(tmp.path());
+    let (id, _) = workflow(&mut store, None, "menu one");
+    let shell = open(cx, env, &db, tmp.path(), &format!("workflows/{id}"));
+    shell.on_builder(cx);
+    // Closed: no item, and no History tab in the row.
+    for item in [
+        "wf-toggle",
+        "wf-history",
+        "wf-duplicate",
+        "wf-export",
+        "wf-delete",
+    ] {
+        assert!(!shell.has(cx, item), "{item}");
+    }
+    assert!(!shell.has(cx, "wf-tab-history"));
+    shell.click(cx, "wf-menu");
+    shell.wait(cx, "the menu", |s, cx| s.has(cx, "wf-delete"));
+    let order = [
+        "wf-toggle",
+        "wf-history",
+        "wf-duplicate",
+        "wf-export",
+        "wf-delete",
+    ];
+    let tops: Vec<_> = order
+        .iter()
+        .map(|i| f32::from(shell.find(cx, i).unwrap().origin.y))
+        .collect();
+    assert!(tops.windows(2).all(|w| w[0] < w[1]), "{tops:?}");
+    // The button again closes it.
+    shell.click(cx, "wf-menu");
+    shell.wait(cx, "the close", |s, cx| !s.has(cx, "wf-toggle"));
+    // A click outside closes it too, and nothing underneath sees the click.
+    shell.click(cx, "wf-menu");
+    shell.wait(cx, "the menu", |s, cx| s.has(cx, "wf-toggle"));
+    shell.click(cx, "wf-name");
+    shell.wait(cx, "the close", |s, cx| !s.has(cx, "wf-toggle"));
+    assert!(!shell.has(cx, "wf-name-input"));
+    // Choosing an item closes it: the toggle flips the workflow.
+    let before = store.get_workflow(id).unwrap().enabled;
+    shell.menu(cx, "wf-toggle");
+    shell.wait(cx, "the toggle", |_, _| {
+        store.get_workflow(id).unwrap().enabled != before
+    });
+    shell.wait(cx, "the close", |s, cx| !s.has(cx, "wf-toggle"));
+}
+
+#[gpui::test]
+fn a_built_in_has_no_delete_in_the_menu(cx: &mut TestAppContext) {
+    let (_turn, env) = setup();
+    let tmp = tempfile::tempdir().unwrap();
+    let (db, mut store) = store_at(tmp.path());
+    let (id, _) = workflow(&mut store, None, "shipped");
+    store.mark_workflow_builtin(id, "test-builtin").unwrap();
+    let shell = open(cx, env, &db, tmp.path(), &format!("workflows/{id}"));
+    shell.on_builder(cx);
+    shell.click(cx, "wf-menu");
+    shell.wait(cx, "the menu", |s, cx| s.has(cx, "wf-history"));
+    assert!(shell.has(cx, "wf-toggle"));
+    assert!(!shell.has(cx, "wf-delete"));
+    // The name is a plain label: a click opens no edit box.
+    shell.click(cx, "wf-menu");
+    shell.wait(cx, "the close", |s, cx| !s.has(cx, "wf-history"));
+    shell.click(cx, "wf-name");
+    cx.run_until_parked();
+    assert!(!shell.has(cx, "wf-name-input"));
+}
+
+#[gpui::test]
+fn history_opens_from_the_menu_and_returns_with_back(cx: &mut TestAppContext) {
+    let (_turn, env) = setup();
+    let tmp = tempfile::tempdir().unwrap();
+    let (db, mut store) = store_at(tmp.path());
+    let (id, _) = workflow(&mut store, None, "past");
+    let shell = open(cx, env, &db, tmp.path(), &format!("workflows/{id}"));
+    shell.on_builder(cx);
+    shell.click(cx, "wf-tab-recent-runs");
+    shell.menu(cx, "wf-history");
+    shell.wait(cx, "the history", |s, cx| s.has(cx, "wf-history-back"));
+    // The tab row is replaced while it is open.
+    assert!(!shell.has(cx, "wf-tab-canvas"));
+    shell.click(cx, "wf-history-back");
+    shell.wait(cx, "the previous tab", |s, cx| {
+        !s.has(cx, "wf-history-back") && s.has(cx, "wf-tab-canvas")
+    });
+    shell.main.read_with(cx, |m, _| {
+        assert_eq!(m.workflow_builder().unwrap().tab().slug(), "recent-runs");
+    });
+    // The menu's item toggles it as well.
+    shell.menu(cx, "wf-history");
+    shell.wait(cx, "the history", |s, cx| s.has(cx, "wf-history-back"));
+    shell.menu(cx, "wf-history");
+    shell.wait(cx, "the return", |s, cx| !s.has(cx, "wf-history-back"));
+}
+
+#[gpui::test]
+fn the_name_and_description_edit_in_place_and_escape_cancels(cx: &mut TestAppContext) {
+    let (_turn, env) = setup();
+    let tmp = tempfile::tempdir().unwrap();
+    let (db, mut store) = store_at(tmp.path());
+    let (id, _) = workflow(&mut store, None, "first name");
+    let shell = open(cx, env, &db, tmp.path(), &format!("workflows/{id}"));
+    shell.on_builder(cx);
+    // Escape leaves the name as it was.
+    shell.click(cx, "wf-name");
+    shell.type_over(cx, "wf-name-input", "never saved");
+    cx.simulate_keystrokes(shell.window.into(), "escape");
+    shell.wait(cx, "the label", |s, cx| {
+        s.has(cx, "wf-name") && !s.has(cx, "wf-name-input")
+    });
+    assert_eq!(store.get_workflow(id).unwrap().name, "first name");
+    // Cancel leaves it too.
+    shell.click(cx, "wf-name");
+    shell.type_over(cx, "wf-name-input", "nor this");
+    shell.click(cx, "wf-name-cancel");
+    shell.wait(cx, "the label", |s, cx| !s.has(cx, "wf-name-input"));
+    assert_eq!(store.get_workflow(id).unwrap().name, "first name");
+    // Enter saves the name.
+    shell.click(cx, "wf-name");
+    shell.type_over(cx, "wf-name-input", "second name");
+    cx.simulate_keystrokes(shell.window.into(), "enter");
+    shell.wait(cx, "the rename", |s, cx| {
+        store.get_workflow(id).unwrap().name == "second name" && !s.has(cx, "wf-name-input")
+    });
+    // An empty description shows the placeholder; save stores what was typed.
+    shell.click(cx, "wf-description");
+    shell.type_over(cx, "wf-description-input", "does a thing");
+    shell.click(cx, "wf-description-save");
+    shell.wait(cx, "the description", |s, cx| {
+        store.get_workflow(id).unwrap().description.as_deref() == Some("does a thing")
+            && !s.has(cx, "wf-description-input")
+    });
+    // Emptied, it saves as no description.
+    shell.click(cx, "wf-description");
+    shell.clear(cx, "wf-description-input");
+    shell.click(cx, "wf-description-save");
+    shell.wait(cx, "the cleared description", |_, _| {
+        store.get_workflow(id).unwrap().description.is_none()
     });
 }

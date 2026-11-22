@@ -111,7 +111,9 @@ palette() {
     stage_bottom=$(loki find "$W" --id wf-canvas -f json | jq -r '.[0].frame | (.y + .height) | floor')
     if [ "$y" -lt "$((stage_bottom - 20))" ] && [ "$y" -lt "$((wy + wh - 40))" ]; then break; fi
     read -r px py < <(center wf-palette-trigger)
-    loki wheel --window "$W" "$px" "$((wy + 330))" "0,200" >/dev/null
+    # Inside the palette, just above the stage's bottom (a fixed offset from
+    # the window top can land on the toolbar).
+    loki wheel --window "$W" "$px" "$((stage_bottom - 60))" "0,200" >/dev/null
     sleep 0.2
   done
   click "$id"
@@ -226,7 +228,9 @@ echo "ok: the project's Workflows tab lists $pwf with its trigger label"
 click nav-workflows
 wait_for 5 "the overview row" has_element "workflows-row-$wf-name"
 click "workflows-row-$wf-name"
-wait_for 5 "the builder" has_element wf-delete
+wait_for 5 "the builder" has_element wf-menu
+click wf-menu
+wait_for 3 "the more menu" has_element wf-delete
 click wf-delete
 wait_for 3 "the confirmation" has_element wf-delete-confirm
 click wf-delete-confirm

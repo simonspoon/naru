@@ -33,18 +33,18 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, Entity, Hsla, InteractiveElement,
     IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
-    PathBuilder, Pixels, ScrollEvent, StatefulInteractiveElement, Styled, Subscription, WeakEntity,
-    Window, canvas, div, point, px,
+    PathBuilder, Pixels, ScrollEvent, ScrollHandle, StatefulInteractiveElement, Styled,
+    Subscription, WeakEntity, Window, canvas, div, point, px,
 };
 use gpui_component::ActiveTheme;
-use gpui_component::input::{InputEvent, InputState, TextareaState};
+use gpui_component::input::{InputEvent, InputState, Textarea, TextareaState};
 use naru::core::{
     WorkflowEdge, WorkflowEdgeKind, WorkflowNode, WorkflowNodeKind, WorkflowNodeNew,
     WorkflowNodePatch, WorkflowStepStatus, WorkflowView,
 };
 use serde_json::{Value, json};
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 pub const MIN_ZOOM: f32 = 0.3;
@@ -183,6 +183,15 @@ struct FieldRow {
     ctl: Ctl,
 }
 
+/// One row editor (script values, decide options, switch cases): its rows of
+/// entry boxes, in the order shown. The draft reads them back as text.
+struct RowEdit {
+    /// The field spec's id.
+    id: String,
+    kind: m::RowKind,
+    rows: Vec<Vec<Entity<InputState>>>,
+}
+
 /// The inspector's draft of the selected node.
 struct Inspector {
     node: i64,
@@ -193,6 +202,8 @@ struct Inspector {
     /// The generic rows (keys no spec of the kind names), in key order.
     generic: Vec<m::Field>,
     rows: Vec<FieldRow>,
+    /// The row editors of the fields edited as rows.
+    edits: Vec<RowEdit>,
     /// What the node held when the draft was built or last saved.
     base: (String, Value),
     /// The config the untouched draft builds to (what a save of no edits
@@ -210,6 +221,13 @@ pub struct Canvas {
     zoom: f32,
     selection: Option<Selection>,
     inspector: Option<Inspector>,
+    /// The node editor shown as a dialog (the draft is the same).
+    expanded: bool,
+    /// The node whose output panel is open (one at a time).
+    output: Option<i64>,
+    /// Whether the output log follows its tail (the person has not scrolled up).
+    output_follow: Rc<Cell<bool>>,
+    output_scroll: ScrollHandle,
     /// What the pickers offer, read when an inspector is built.
     refs: m::Refs,
     /// A failed read of the pickers' lists.
@@ -231,6 +249,10 @@ impl Default for Canvas {
             zoom: 1.,
             selection: None,
             inspector: None,
+            expanded: false,
+            output: None,
+            output_follow: Rc::new(Cell::new(true)),
+            output_scroll: ScrollHandle::new(),
             refs: m::Refs::default(),
             refs_error: None,
             error: None,
@@ -380,6 +402,7 @@ impl Main {
                 None => {
                     c.selection = None;
                     c.inspector = None;
+                    c.expanded = false;
                 }
                 Some(node) => {
                     let stored = (node.title.clone(), node.config.clone());
@@ -398,11 +421,15 @@ impl Main {
             },
             Some(Selection::Edge(id)) => {
                 c.inspector = None;
+                c.expanded = false;
                 if !view.edges.iter().any(|e| e.id == id) {
                     c.selection = None;
                 }
             }
-            None => c.inspector = None,
+            None => {
+                c.inspector = None;
+                c.expanded = false;
+            }
         }
         cx.notify();
     }
@@ -432,8 +459,28 @@ impl Main {
         };
         // One entry box per text field id (a field may be declared twice with
         // another hint for another condition).
+        let mut edits: Vec<RowEdit> = Vec::new();
         for spec in m::inspector_fields(node.kind) {
-            if m::is_text(spec.control) && !rows.iter().any(|r| r.id == spec.id) {
+            if let Some(kind) = m::row_kind(spec.control) {
+                if !edits.iter().any(|e| e.id == spec.id) {
+                    let rows = m::initial_rows(kind, spec.key, &node.config)
+                        .iter()
+                        .map(|r| {
+                            r.iter()
+                                .filter_map(|t| match entry(t.clone(), false, window, cx) {
+                                    Ctl::Line(i) => Some(i),
+                                    Ctl::Area(_) => None,
+                                })
+                                .collect()
+                        })
+                        .collect();
+                    edits.push(RowEdit {
+                        id: spec.id.to_string(),
+                        kind,
+                        rows,
+                    });
+                }
+            } else if m::is_text(spec.control) && !rows.iter().any(|r| r.id == spec.id) {
                 let ctl = entry(
                     m::spec_text(spec, &node.config),
                     m::is_area(spec.control),
@@ -466,7 +513,13 @@ impl Main {
                 });
             }
         }
-        let texts = m::initial_texts(node.kind, &node.config);
+        let mut texts = m::initial_texts(node.kind, &node.config);
+        for spec in m::inspector_fields(node.kind) {
+            if let Some(kind) = m::row_kind(spec.control) {
+                let rows = m::initial_rows(kind, spec.key, &node.config);
+                texts.insert(spec.id.to_string(), m::rows_text(kind, &rows));
+            }
+        }
         let typed: Vec<(String, m::FieldKind, String)> = generic
             .iter()
             .filter(|f| rows.iter().any(|r| r.generic.is_some() && r.id == f.key))
@@ -481,6 +534,7 @@ impl Main {
             cfg: node.config.clone(),
             generic,
             rows,
+            edits,
             base: (node.title.clone(), node.config.clone()),
             clean,
             error: None,
@@ -503,6 +557,12 @@ impl Main {
         };
         let mut texts = HashMap::new();
         let mut generic = Vec::new();
+        for edit in &ins.edits {
+            texts.insert(
+                edit.id.clone(),
+                m::rows_text(edit.kind, &edit_texts(edit, cx)),
+            );
+        }
         for row in &ins.rows {
             match &row.generic {
                 None => {
@@ -1489,10 +1549,24 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> AnyElement {
         })
         .child(wires)
         .children(cards)
-        .children(pills);
+        .children(pills)
+        .children(c.output.and_then(|nid| {
+            let n = nodes.iter().find(|n| n.id == nid)?;
+            Some(output_panel(
+                main,
+                &n.title,
+                m::step_output(b.run(), nid),
+                c,
+                cx,
+            ))
+        }));
 
-    let inspector = inspector(main, state, cx);
+    let (inspector, dialog) = match inspector(main, state, cx) {
+        Some((column, dialog)) => (Some(column), dialog),
+        None => (None, None),
+    };
     group("wf-canvas", "Canvas")
+        .relative()
         .flex()
         .flex_col()
         .gap_2()
@@ -1517,6 +1591,7 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> AnyElement {
                 )
                 .children(inspector),
         )
+        .children(dialog)
         .into_any_element()
 }
 
@@ -1718,6 +1793,41 @@ fn card(
                 .text_size(px(11.52 * z))
                 .text_color(p.muted),
         )
+        // `.wf-node-output`: a pill under the summary of a cli or script
+        // card in a shown run, pressed while its panel is open.
+        .children((status.is_some() && m::has_output_panel(n.kind)).then(|| {
+            let open = c.output == Some(id);
+            let main = main.clone();
+            crate::panels::tip(
+                tagged(
+                    format!("wf-node-output-{id}"),
+                    format!("Output of {}", n.title),
+                ),
+                "Show this node's stdout and stderr",
+            )
+            .absolute()
+            .left(s(14.))
+            .top(s(g.h - 26.))
+            .h(s(18.))
+            .px(s(8.))
+            .flex()
+            .items_center()
+            .rounded_full()
+            .border_1()
+            .border_color(if open {
+                p.cyan
+            } else {
+                gpui::transparent_black()
+            })
+            .font_family(crate::theme::tokens::FONT_MONO)
+            .text_size(px(10.88 * z))
+            .text_color(if open { p.text_h } else { p.muted })
+            .child("output")
+            .on_mouse_down(MouseButton::Left, move |_: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                main.update(cx, |m, cx| m.toggle_output(id, cx)).ok();
+            })
+        }))
         // The ring is an overlay, not the card's own border: a border would
         // offset every absolutely placed child (the handles) by its width.
         .child(
@@ -1742,8 +1852,14 @@ fn card(
     root.into_any_element()
 }
 
-/// The inspector column of the selection, if any.
-fn inspector(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyElement> {
+/// The inspector column of the selection, if any, and the dialog over the
+/// canvas when the node editor is expanded (the column is then an empty
+/// placeholder, so the stage keeps its width).
+fn inspector(
+    main: &WeakEntity<Main>,
+    state: &Main,
+    cx: &App,
+) -> Option<(AnyElement, Option<AnyElement>)> {
     let b = state.workflows.builder.as_ref()?;
     let c = &b.canvas;
     let view = b.view()?;
@@ -1812,25 +1928,28 @@ fn inspector(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyEleme
                     .map(|b| format!(" · {b}"))
                     .unwrap_or_default()
             );
-            Some(shell(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(label("wf-inspector-edge", text))
-                    .children((!read_only).then(|| {
-                        button(
-                            "wf-inspector-edge-delete".to_string(),
-                            "delete edge",
-                            false,
-                            true,
-                            cx,
-                        )
-                        .on_click(act(main, move |m, window, cx| {
-                            m.delete_edge(id, window, cx)
+            Some((
+                shell(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(label("wf-inspector-edge", text))
+                        .children((!read_only).then(|| {
+                            button(
+                                "wf-inspector-edge-delete".to_string(),
+                                "delete edge",
+                                false,
+                                true,
+                                cx,
+                            )
+                            .on_click(act(main, move |m, window, cx| {
+                                m.delete_edge(id, window, cx)
+                            }))
                         }))
-                    }))
-                    .into_any_element(),
+                        .into_any_element(),
+                    None,
+                ),
                 None,
             ))
         }
@@ -1848,9 +1967,15 @@ fn inspector(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyEleme
             let types = &view.workflow.types;
             let refs = &c.refs;
             let specs = m::visible_fields(tag, &ins.cfg);
+            let expanded = c.expanded;
+            let big = m::big_field(tag);
             // The hint of the first visible declaration of an id.
             let rows = specs.iter().enumerate().filter_map(|(at, spec)| {
                 if specs[..at].iter().any(|p| p.id == spec.id) {
+                    return None;
+                }
+                // The expanded editor shows its long field in the main pane.
+                if expanded && big.is_some_and(|b| b.0 == spec.id) {
                     return None;
                 }
                 Some(field_row(
@@ -1858,6 +1983,7 @@ fn inspector(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyEleme
                     spec,
                     &ins.cfg,
                     &ins.rows,
+                    &ins.edits,
                     refs,
                     types,
                     node.workflow_id,
@@ -2016,82 +2142,250 @@ fn inspector(main: &WeakEntity<Main>, state: &Main, cx: &App) -> Option<AnyEleme
                         )
                     }))
             });
-            Some(shell(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
+            let info = m::kind_info(node.kind);
+            let pal = crate::theme::palette(cx).clone();
+            let icon_btn = |id: &str, aria: &str, glyph: &str| {
+                crate::theme::button(
+                    crate::panels::tip(tagged(id.to_string(), aria.to_string()), aria.to_string()),
+                    false,
+                    true,
+                    cx,
+                )
+                .flex_none()
+                .child(glyph.to_string())
+            };
+            let head = div()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .children(
+                    crate::icons::Glyph::for_kind(node.kind)
+                        .map(|g| g.icon(14.).text_color(muted_color)),
+                )
+                .child(
+                    label("wf-inspector-kind", node.kind.as_str().to_string())
+                        .text_color(muted_color),
+                )
+                .child(label("wf-inspector-id", format!("#{id}")).text_color(muted_color))
+                .child(div().flex_1())
+                .children(if expanded {
+                    vec![
+                        icon_btn("wf-inspector-collapse", "Collapse editor", "\u{2921}")
+                            .on_click(act(main, |m, _, cx| m.set_expanded(false, cx))),
+                    ]
+                } else {
+                    vec![
+                        icon_btn("wf-inspector-expand", "Expand editor", "\u{2922}")
+                            .on_click(act(main, |m, _, cx| m.set_expanded(true, cx))),
+                        icon_btn("wf-inspector-close", "Close editor", "\u{2715}")
+                            .on_click(act(main, |m, window, cx| m.select(None, window, cx))),
+                    ]
+                });
+            let fields = div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(line_input("wf-inspector-title", "Title", &ins.title))
+                .children(
+                    c.refs_error
+                        .clone()
+                        .map(|e| error_label("wf-inspector-refs-error", e, cx)),
+                )
+                .children(rows)
+                .children(generic_rows)
+                .children(labels_block)
+                .children(wired_block)
+                .into_any_element();
+            let footer = div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .children(
+                    draft_error
+                        .clone()
+                        .map(|e| error_label("wf-inspector-draft-error", e, cx)),
+                )
+                .children(
+                    ins.error
+                        .clone()
+                        .map(|e| error_label("wf-inspector-error", e, cx)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap_1()
+                        .children((!read_only).then(|| {
+                            button("wf-inspector-save".to_string(), "Save", false, savable, cx)
+                                .on_click(act(main, |m, window, cx| m.save_inspector(window, cx)))
+                        }))
+                        .children((!read_only).then(|| {
+                            button(
+                                "wf-inspector-delete".to_string(),
+                                "delete node",
+                                false,
+                                true,
+                                cx,
+                            )
+                            .on_click(act(main, move |m, window, cx| {
+                                m.delete_node(id, window, cx)
+                            }))
+                        }))
+                        .children(expanded.then(|| {
+                            button(
+                                "wf-inspector-collapse-foot".to_string(),
+                                "collapse",
+                                false,
+                                true,
+                                cx,
+                            )
+                            .on_click(act(main, |m, _, cx| m.set_expanded(false, cx)))
+                        })),
+                )
+                .into_any_element();
+            if !expanded {
+                return Some((
+                    shell(
                         div()
                             .flex()
-                            .items_center()
-                            .gap(px(4.))
-                            .children(
-                                crate::icons::Glyph::for_kind(node.kind)
-                                    .map(|g| g.icon(14.).text_color(muted_color)),
-                            )
-                            .child(
-                                label("wf-inspector-kind", node.kind.as_str().to_string())
-                                    .text_color(muted_color),
-                            ),
-                    )
-                    .child(line_input("wf-inspector-title", "Title", &ins.title))
-                    .children(
-                        c.refs_error
-                            .clone()
-                            .map(|e| error_label("wf-inspector-refs-error", e, cx)),
-                    )
-                    .children(rows)
-                    .children(generic_rows)
-                    .children(labels_block)
-                    .children(wired_block)
-                    .into_any_element(),
-                Some(
+                            .flex_col()
+                            .gap_2()
+                            .child(head)
+                            .child(fields)
+                            .into_any_element(),
+                        Some(footer),
+                    ),
+                    None,
+                ));
+            }
+            // The dialog: the fields and the pins on the left, the long field
+            // big in the main pane, the actions below. The column keeps its
+            // width so the stage does not jump; the dialog covers the canvas.
+            let pins = m::pins_of(node, types);
+            let pin_rows = pins
+                .inputs
+                .iter()
+                .map(|p| ("in", p))
+                .chain(pins.outputs.iter().map(|p| ("out", p)))
+                .map(|(dir, p)| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .w(px(8.))
+                                .h(px(8.))
+                                .rounded_full()
+                                .bg(var_color(m::pin_color_var(&p.ty), cx)),
+                        )
+                        .child(label(
+                            &format!("wf-inspector-pin-{dir}-{}", p.name),
+                            format!("{} {dir} \u{b7} {}", p.name, p.ty),
+                        ))
+                });
+            let main_pane = match big {
+                Some((field, text)) => {
+                    let fid = format!("wf-inspector-field-{field}");
+                    let ctl = ins
+                        .rows
+                        .iter()
+                        .find(|r| r.generic.is_none() && r.id == field)
+                        .map(|r| r.ctl.clone());
                     div()
                         .flex()
                         .flex_col()
-                        .gap_2()
-                        .children(
-                            draft_error
-                                .clone()
-                                .map(|e| error_label("wf-inspector-draft-error", e, cx)),
+                        .gap_1()
+                        .child(
+                            label("wf-inspector-big-label", text.to_string())
+                                .text_color(muted_color),
                         )
-                        .children(
-                            ins.error
-                                .clone()
-                                .map(|e| error_label("wf-inspector-error", e, cx)),
-                        )
-                        .children((!read_only).then(|| {
-                            div()
-                                .flex()
-                                .gap_1()
-                                .child(
-                                    button(
-                                        "wf-inspector-save".to_string(),
-                                        "Save",
-                                        false,
-                                        savable,
-                                        cx,
+                        .children(ctl.map(|ctl| match ctl {
+                            Ctl::Area(a) => {
+                                let sel = fid.clone();
+                                div()
+                                    .debug_selector(move || sel)
+                                    .child(
+                                        Textarea::new(&a)
+                                            .accessibility_id(fid)
+                                            .aria_label(text.to_string())
+                                            .h(px(STAGE_H - 150.)),
                                     )
-                                    .on_click(act(main, |m, window, cx| {
-                                        m.save_inspector(window, cx)
-                                    })),
-                                )
-                                .child(
-                                    button(
-                                        "wf-inspector-delete".to_string(),
-                                        "delete node",
-                                        false,
-                                        true,
-                                        cx,
-                                    )
-                                    .on_click(act(main, move |m, window, cx| {
-                                        m.delete_node(id, window, cx)
-                                    })),
-                                )
+                                    .into_any_element()
+                            }
+                            Ctl::Line(i) => line_input(&fid, text, &i).into_any_element(),
                         }))
-                        .into_any_element(),
-                ),
+                }
+                None => div().child(muted(
+                    "This node has no long text to edit; use the fields on the left.",
+                    cx,
+                )),
+            };
+            let dialog = group("wf-inspector-dialog", &format!("Edit {} node", info.label))
+                .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation()
+                })
+                .size_full()
+                .flex()
+                .flex_col()
+                .rounded(theme.radius)
+                .border_1()
+                .border_color(border)
+                .bg(pal.panel)
+                .child(div().p_2().border_b_1().border_color(border).child(head))
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_h_0()
+                        .child(
+                            group("wf-inspector-dialog-side", "Fields")
+                                .w(px(INSPECTOR_W))
+                                .flex_none()
+                                .h_full()
+                                .overflow_y_scroll()
+                                .p_2()
+                                .border_r_1()
+                                .border_color(border)
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .child(fields)
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(
+                                            label("wf-inspector-pins", "pins".to_string())
+                                                .text_color(muted_color),
+                                        )
+                                        .children(pin_rows),
+                                ),
+                        )
+                        .child(div().flex_1().min_w_0().p_2().child(main_pane)),
+                )
+                .child(div().p_2().border_t_1().border_color(border).child(footer));
+            let backdrop = {
+                let main = main.clone();
+                div()
+                    .id("wf-inspector-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .p_4()
+                    .bg(pal.bg.opacity(0.75))
+                    .on_mouse_down(MouseButton::Left, move |_: &MouseDownEvent, _, cx| {
+                        main.update(cx, |m, cx| m.set_expanded(false, cx)).ok();
+                    })
+                    .child(dialog)
+            };
+            Some((
+                div()
+                    .w(px(INSPECTOR_W))
+                    .h(px(STAGE_H))
+                    .flex_none()
+                    .into_any_element(),
+                Some(backdrop.into_any_element()),
             ))
         }
     }
@@ -2107,6 +2401,7 @@ fn field_row(
     spec: &'static m::FieldSpec,
     cfg: &Value,
     rows: &[FieldRow],
+    edits: &[RowEdit],
     refs: &m::Refs,
     types: &[naru::core::WorkflowType],
     workflow: i64,
@@ -2174,6 +2469,7 @@ fn field_row(
             .into_any_element();
     }
     let control: AnyElement = match spec.control {
+        c if m::row_kind(c).is_some() => row_editor(main, spec, edits, read_only, cx),
         c if m::is_text(c) => match rows.iter().find(|r| r.generic.is_none() && r.id == spec.id) {
             Some(FieldRow {
                 ctl: Ctl::Line(i), ..
@@ -2284,6 +2580,207 @@ fn field_row(
     out.into_any_element()
 }
 
+/// The cells of a row editor, as typed.
+fn edit_texts(edit: &RowEdit, cx: &App) -> Vec<Vec<String>> {
+    edit.rows
+        .iter()
+        .map(|r| r.iter().map(|i| i.read(cx).value().to_string()).collect())
+        .collect()
+}
+
+/// `.wf-output-card`: a cli or script node's stdout and stderr for the shown
+/// run, bottom right of the stage. The log follows its tail unless the person
+/// scrolled up.
+fn output_panel(
+    main: &WeakEntity<Main>,
+    title: &str,
+    out: Option<m::StepOutput>,
+    c: &Canvas,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let p = crate::theme::palette(cx).clone();
+    let status = out
+        .as_ref()
+        .and_then(|o| status_word(Some(o.status), false))
+        .unwrap_or_else(|| "not run yet".to_string());
+    let text = match out.as_ref().map(|o| o.text.as_str()) {
+        Some(t) if !t.is_empty() => t.to_string(),
+        _ => m::output_empty_text(out.as_ref()).to_string(),
+    };
+    let (handle, follow) = (c.output_scroll.clone(), c.output_follow.clone());
+    if follow.get() {
+        handle.scroll_to_bottom();
+    }
+    let close = main.clone();
+    let lines = text
+        .lines()
+        .map(|l| div().child(if l.is_empty() { " " } else { l }.to_string()))
+        .collect::<Vec<_>>();
+    group("wf-output", &format!("Output of {title}"))
+        .absolute()
+        .right(px(16.))
+        .bottom(px(42.))
+        .w(px(576.))
+        .max_w_full()
+        .h(px(320.))
+        .flex()
+        .flex_col()
+        .rounded(crate::theme::tokens::RADIUS_MD)
+        .border_1()
+        .border_color(theme.border)
+        .bg(p.panel)
+        .text_size(px(12.8))
+        .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| {
+            cx.stop_propagation()
+        })
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(9.6))
+                .px(px(12.))
+                .py(px(8.))
+                .border_b_1()
+                .border_color(theme.border)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .font_weight(crate::theme::tokens::WEIGHT_HEADING)
+                        .child(title.to_string()),
+                )
+                .child(label("wf-output-status", status).text_color(p.muted))
+                .child(
+                    crate::theme::button(
+                        tagged("wf-output-close".to_string(), "Close output"),
+                        false,
+                        true,
+                        cx,
+                    )
+                    .flex_none()
+                    .child("\u{d7}")
+                    .on_click(move |_, _, cx| {
+                        close.update(cx, |m, cx| m.close_output(cx)).ok();
+                    }),
+                ),
+        )
+        .child(
+            group("wf-output-log", &text)
+                .flex_1()
+                .min_h(px(0.))
+                .overflow_y_scroll()
+                .track_scroll(&handle)
+                .px(px(12.))
+                .py(px(9.6))
+                .flex()
+                .flex_col()
+                .font_family(crate::theme::tokens::FONT_MONO)
+                .text_size(px(12.))
+                .on_scroll({
+                    let handle = handle.clone();
+                    move |_: &ScrollEvent, window, cx| {
+                        cx.stop_propagation();
+                        let (handle, follow) = (handle.clone(), follow.clone());
+                        window.on_next_frame(move |_, _| {
+                            follow.set(m::follows_tail(
+                                f32::from(handle.max_offset().y),
+                                -f32::from(handle.offset().y),
+                                0.,
+                            ));
+                        });
+                    }
+                })
+                .children(lines),
+        )
+        .into_any_element()
+}
+
+/// A field edited as rows: an entry box per cell, a `×` on each row and a
+/// `+` below (both hidden on a built-in).
+fn row_editor(
+    main: &WeakEntity<Main>,
+    spec: &'static m::FieldSpec,
+    edits: &[RowEdit],
+    read_only: bool,
+    cx: &App,
+) -> AnyElement {
+    let Some(edit) = edits.iter().find(|e| e.id == spec.id) else {
+        return div().into_any_element();
+    };
+    let fid = format!("wf-inspector-field-{}", spec.id);
+    let kind = edit.kind;
+    let rows = edit.rows.iter().enumerate().map(|(i, boxes)| {
+        let cells = boxes.iter().enumerate().map(|(c, input)| {
+            let (id, aria) = match (kind, c) {
+                (m::RowKind::Values, 0) => (format!("{fid}-{i}-name"), "name".to_string()),
+                (m::RowKind::Values, _) => (format!("{fid}-{i}-value"), "value".to_string()),
+                (m::RowKind::Options, _) => (format!("{fid}-{i}"), format!("Option {}", i + 1)),
+                (m::RowKind::Cases, 0) => {
+                    (format!("{fid}-{i}-match"), format!("Case {} match", i + 1))
+                }
+                (m::RowKind::Cases, _) => {
+                    (format!("{fid}-{i}-label"), format!("Case {} label", i + 1))
+                }
+            };
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .child(line_input(&id, &aria, input))
+        });
+        let remove = (!read_only).then(|| {
+            let aria = if kind == m::RowKind::Cases {
+                format!("Remove case {}", i + 1)
+            } else {
+                "remove".to_string()
+            };
+            let field = spec.id.to_string();
+            crate::theme::button(
+                crate::panels::tip(tagged(format!("{fid}-{i}-remove"), aria), "remove"),
+                false,
+                true,
+                cx,
+            )
+            .flex_none()
+            .child("\u{d7}")
+            .on_click(act(main, move |m, _, cx| m.remove_row(&field, i, cx)))
+        });
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .children(cells)
+            .children(remove)
+    });
+    let add = (!read_only).then(|| {
+        let field = spec.id.to_string();
+        let text = match kind {
+            m::RowKind::Values => "+ value",
+            m::RowKind::Options => "+ option",
+            m::RowKind::Cases => "+ case",
+        };
+        button(format!("{fid}-add"), text, false, true, cx)
+            .on_click(act(main, move |m, window, cx| {
+                m.add_row(&field, m::blank_row(kind), window, cx)
+            }))
+    });
+    // A switch's catch-all edge is not editable.
+    let default = (kind == m::RowKind::Cases).then(|| {
+        label(&format!("{fid}-default"), "default".to_string())
+            .text_color(cx.theme().muted_foreground)
+    });
+    group(&fid, spec.label)
+        .flex()
+        .flex_col()
+        .gap_1()
+        .children(rows)
+        .children(add)
+        .children(default)
+        .into_any_element()
+}
+
 /// A note's text without its code-span backticks.
 fn note_plain(text: &str) -> String {
     text.replace('`', "")
@@ -2331,8 +2828,8 @@ impl Main {
         cx.notify();
     }
 
-    /// Picks a script, and adds a `name=` line to the values for each of its
-    /// declared arguments that has none yet (as the web does).
+    /// Picks a script, and adds a values row for each of its declared
+    /// arguments that has none yet (as the web does).
     fn pick_script(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.edit_cfg(window, cx, |c| m::apply_choice(c, "script", name));
         if self.canvas_read_only() {
@@ -2348,37 +2845,96 @@ impl Main {
             .find(|s| s.name == name)
             .map(|s| s.args.clone())
             .unwrap_or_default();
-        let Some(Ctl::Area(values)) = c
+        let Some(edit) = c
             .inspector
             .as_ref()
-            .and_then(|i| {
-                i.rows
-                    .iter()
-                    .find(|r| r.generic.is_none() && r.id == "values")
-            })
-            .map(|r| r.ctl.clone())
+            .and_then(|i| i.edits.iter().find(|e| e.kind == m::RowKind::Values))
         else {
             return;
         };
-        let cur = values.read(cx).value().to_string();
-        let have: HashSet<&str> = cur
-            .lines()
-            .map(|l| l.split('=').next().unwrap_or("").trim())
-            .collect();
-        let add: Vec<String> = args
-            .iter()
-            .filter(|a| !have.contains(a.as_str()))
-            .map(|a| format!("{a}="))
-            .collect();
-        if add.is_empty() {
+        let (field, have) = (edit.id.clone(), edit_texts(edit, cx));
+        for arg in m::missing_value_names(&args, &have) {
+            self.add_row(&field, vec![arg, String::new()], window, cx);
+        }
+    }
+
+    /// A row editor's `+`: a new row with `cells` (blank unless a script's
+    /// argument names it).
+    fn add_row(
+        &mut self,
+        field: &str,
+        cells: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.canvas_read_only() {
             return;
         }
-        let mut text = cur.clone();
-        if !text.is_empty() && !text.ends_with('\n') {
-            text.push('\n');
+        let boxes: Vec<Entity<InputState>> = cells
+            .into_iter()
+            .map(|t| cx.new(|cx| InputState::new(window, cx).default_value(t)))
+            .collect();
+        let subs: Vec<Subscription> = boxes
+            .iter()
+            .map(|i| cx.subscribe(i, |_, _, _: &InputEvent, cx| cx.notify()))
+            .collect();
+        let Some(ins) = self.canvas_mut().and_then(|c| c.inspector.as_mut()) else {
+            return;
+        };
+        let Some(edit) = ins.edits.iter_mut().find(|e| e.id == field) else {
+            return;
+        };
+        edit.rows.push(boxes);
+        ins._subs.extend(subs);
+        cx.notify();
+    }
+
+    /// A row editor's `×`: the row at `at` goes.
+    fn remove_row(&mut self, field: &str, at: usize, cx: &mut Context<Self>) {
+        if self.canvas_read_only() {
+            return;
         }
-        text.push_str(&add.join("\n"));
-        values.update(cx, |s, cx| s.set_value(text, window, cx));
+        let Some(edit) = self
+            .canvas_mut()
+            .and_then(|c| c.inspector.as_mut())
+            .and_then(|i| i.edits.iter_mut().find(|e| e.id == field))
+        else {
+            return;
+        };
+        if at < edit.rows.len() {
+            edit.rows.remove(at);
+        }
+        cx.notify();
+    }
+
+    /// The editor's expand / collapse button (and a click on the dialog's
+    /// backdrop): the draft stays as it is.
+    fn set_expanded(&mut self, on: bool, cx: &mut Context<Self>) {
+        if let Some(c) = self.canvas_mut() {
+            c.expanded = on && c.inspector.is_some();
+        }
+        cx.notify();
+    }
+
+    /// A node card's output button: opens that node's output panel, or closes
+    /// it when it is the one open.
+    fn toggle_output(&mut self, node: i64, cx: &mut Context<Self>) {
+        if let Some(c) = self.canvas_mut() {
+            c.output = if c.output == Some(node) {
+                None
+            } else {
+                Some(node)
+            };
+            c.output_follow.set(true);
+        }
+        cx.notify();
+    }
+
+    fn close_output(&mut self, cx: &mut Context<Self>) {
+        if let Some(c) = self.canvas_mut() {
+            c.output = None;
+        }
+        cx.notify();
     }
 
     /// Reads what the pickers offer: the scripts, the library's agents and
