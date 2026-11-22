@@ -13,7 +13,7 @@ Naru inside them, running the live tests) build on it.
 | Hypervisor | Tart 2.42 (`brew install openai/tools/tart`; the `cirruslabs/cli` tap now redirects there, and Homebrew asks you to `brew trust --formula openai/tools/tart` and `openai/tools/softnet`) |
 | Image | `ghcr.io/cirruslabs/macos-golden-gate-base:latest`, macOS 27.2, 31.8 GB compressed, 38 GB on disk |
 | Local base VM | `naru-golden-gate-base`, never booted; every test VM is an APFS clone of it (instant, copy-on-write) |
-| Test VM | `naru-test-1` (any name works), 4 CPU, 8 GB, 1024x768 display, headless (`tart run --no-graphics`) |
+| Test VM | `naru-test-1` (any name works), 4 CPU, 8 GB, 1728x1117 display (setup.sh sets it; the image ships 1024x768), headless (`tart run --no-graphics`) |
 | Guest login | `admin` / `admin`, auto-login to the desktop; passwordless `sudo`; SIP **off** (the image ships that way) |
 | ssh | `admin@$(tart ip <vm>)` with key `~/.naru-vm/id_ed25519` (setup puts it in `authorized_keys`) |
 | loki in the guest | `/usr/local/bin/loki`, a copy of the host's (`LOKI_BIN` overrides) |
@@ -29,7 +29,8 @@ scripts/vm/setup.sh [vm]           # fetch image if needed, clone, boot headless
 scripts/vm/loki.sh <vm> <args...>  # run loki in the guest with the host loki's arguments
 scripts/vm/loki-smoke.sh [vm]      # PASS/FAIL proof: windows, type, click, AX read-back, screenshot, host untouched
 scripts/vm/stop.sh <vm>            # shut down (disk kept; setup.sh brings it back)
-scripts/vm/grant-tcc.sh <vm>       # (called by setup) Accessibility, PostEvent, ScreenCapture for loki over ssh
+scripts/vm/live.sh <test>...       # desktop live tests in the VMs, in parallel (task 3006, below)
+scripts/vm/grant-tcc.sh <vm>       # (called by setup) Accessibility, PostEvent, ScreenCapture, Automation for loki over ssh
 scripts/vm/fetch-image.py          # (called by setup) the fast image download, below
 tart delete <vm>                   # remove a test VM for good
 ```
@@ -37,7 +38,7 @@ tart delete <vm>                   # remove a test VM for good
 `lib.sh` (sourced) has `vm_ssh <vm> <cmd>`, `vm_scp`, `vm_ip`, `vm_running`
 and the ssh options, for later steps' scripts.
 
-Coordinates given to `loki.sh` are the guest's screen points (1024x768),
+Coordinates given to `loki.sh` are the guest's screen points (1728x1117),
 not the host's.
 
 ## Two VMs with Naru inside (task 3005)
@@ -101,6 +102,73 @@ guest's app nav as `nav-project-1` with that name only, clicking it set
 `screen-title` to it; the host db had no `proof-*` project; a redeploy left
 the guest's project list empty; `down.sh` stopped both.
 
+## Running desktop live tests in the VMs (task 3006)
+
+Step 4 of the chain: `scripts/vm/live.sh` runs `scripts/desktop-*-live.sh`
+inside the VMs, spread over both in parallel, and brings the results back.
+
+```bash
+scripts/vm/up.sh                       # once: both VMs booted
+scripts/vm/live.sh board inbox files-ops git-keys   # names, script names or paths
+scripts/vm/live.sh --vms naru-test-1 --commit <ref> --out <dir> <test>...
+```
+
+- **Per run**: `deploy.sh` into every VM in parallel (so each starts on a
+  fresh data dir), and `git archive <commit>` unpacked into the guest's
+  `~/naru-test/src`, so the tests are the deployed commit's.
+- **Per test**, in the guest: `cd ~/naru-test/src`, `env.sh`, then
+  `NARU_DEV_DIR=~/naru-test/data NARU_DEV_PORT=7771
+  NARU_DESKTOP_PID=<the deployed app>` and `bash scripts/<test>`. The script
+  runs exactly as on the host (`desktop-live-lib.sh` included); its loki is
+  the guest's, so the input goes to the guest's screen. Tests run one at a
+  time per VM; the VMs take them from one queue in the order given, a VM that
+  finishes early taking the next (an atomic `mv` per queued file).
+- **Results** in `--out` (default `~/.naru-vm/runs/<time>`): `NNNN-<test>.log` (the
+  script's output; NNNN its place in the queue, so a test given twice keeps
+  both), `NNNN-<test>.png` (the app's window right after the test),
+  `results.tsv` (test, VM, PASS/FAIL, seconds), `wall-seconds` (the test
+  phase, deploy excluded), `deploy-<vm>.log`. Exit 0 only if every test
+  passed.
+- **A test that quits the app** (those that relaunch it through
+  `scripts/dev-desktop.sh` need cargo, which the guest does not have) fails;
+  before the next test the runner reopens the app with the guest's
+  `~/naru-test/open-app.sh` (written by `deploy.sh`).
+- **Guest display** is 1728x1117 (the host's screen; `setup.sh`,
+  `NARU_VM_DISPLAY`), so `desktop_place` gives the tests their usual
+  1440x900 window. At the image's 1024x768 the board's cards land below the
+  fold. tart applies a display change at boot only: `stop.sh`, then `setup.sh`.
+- **Automation**: `desktop_place` asks Finder for the screen bounds and
+  System Events to size the window. Without a grant every such `osascript`
+  over ssh raises a consent prompt nobody answers and hangs 2 min, so
+  `grant-tcc.sh` also grants AppleEvents (Finder, System Events) to loki and
+  sshd-keygen-wrapper, below.
+- **Timeouts and interrupts**: a test gets `NARU_VM_TEST_TIMEOUT` seconds
+  (default 600), then its ssh is killed, the test in the guest too
+  (`pkill`), and the log ends `vm: timed out`. A SIGTERM or Ctrl-C to the
+  runner stops both workers and the guests' tests (exit 130).
+
+Not runnable in the VMs as of a7a26b04 (the same tests on a fresh host dev
+dir may share some of these): `nav-custom` (relaunches through cargo),
+`prefs` (expects `config.json` to exist; a fresh data dir has none), `theme`
+(the window's background pixel differs on the guest's display), and
+`files-tabs`, `git-status`, `settings` failed there on one run each (a
+missing `files-split`, a scroll, a 2 s budget); untried: the rest. Tests that
+need `node`, `claude`, audio or the clipboard of the host are not expected to
+work.
+
+Proof (2026-11-22, commit a7a26b04): the same nine tests (board, inbox,
+task-panel, header, files-tree, files-ops, files-find, files-search,
+git-keys), once with `--vms naru-test-1` and once over both VMs: 9/9 PASS
+both times, the same result per test, 138.6 s against 78.7 s for the test
+phase (1.76x; naru-test-1 ran 4, naru-test-2 5; an earlier pair gave 137.7 s
+and 78.2 s). Each run has a log and a window screenshot per test.
+`terminal` (in the first pair) passed on naru-test-1 and failed on
+naru-test-2; three more runs on each gave 2/3 on naru-test-1 and 3/3 on
+naru-test-2 (its `tput cols` after a window shrink), so it is flaky in the guests and was left out of the
+comparison. A 5 s `NARU_VM_TEST_TIMEOUT` failed the test with the timeout
+line and left no test running in the guest; a SIGTERM mid-run left no
+worker, ssh or guest test behind.
+
 ## Why `fetch-image.py` instead of `tart pull`
 
 `tart pull` reads all layers over one HTTP/2 connection; on this Mac's link a
@@ -123,7 +191,14 @@ these; `grant-tcc.sh` writes the rows for it and for `/usr/local/bin/loki`
 itself (csreq from `codesign -d -r-`: an Apple anchor for the wrapper, the
 cdhash for the ad-hoc-signed loki, so a different loki binary needs the grant
 re-run, which `setup.sh` does every time) into the system `TCC.db` and
-restarts `tccd`. This needs SIP off in the guest, which the image has; on an
+restarts `tccd`. Automation (`kTCCServiceAppleEvents`, Finder and System Events,
+for the live tests' `osascript`) goes in the user's `TCC.db` instead, which
+on macOS 27 is not under `~/Library` but in a
+`/private/var/containers/Data/ProtectedSystem/<uuid>/…` container: the script
+takes the path the user's `tccd` has open (`lsof`). That row needs the
+target's requirement in `indirect_object_code_identity` as well as the
+client's `csreq` (copied from the row macOS writes when Allow is clicked);
+without it tccd prompts anyway. This needs SIP off in the guest, which the image has; on an
 image with SIP on, `grant-tcc.sh` stops with a message rather than guessing.
 
 ## Proof (2026-11-22)

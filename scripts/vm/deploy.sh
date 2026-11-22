@@ -42,8 +42,16 @@ echo "vm: $vm: starting naru serve on the guest's 127.0.0.1:7771"
 vm_ssh "$vm" '. ~/naru-test/env.sh && nohup ~/naru-test/build/naru serve --port 7771 --watch-queue=false --watch-inbox=false --watch-cost=false --watch-retro=false --watch-workflows=false </dev/null >~/naru-test/serve.log 2>&1 &'
 vm_ssh "$vm" 'for _ in $(seq 100); do curl -fsS http://127.0.0.1:7771/api/version >/dev/null 2>&1 && exit 0; sleep 0.2; done; echo "vm: serve did not answer; ~/naru-test/serve.log:" >&2; tail -20 ~/naru-test/serve.log >&2; exit 1'
 
+# open-app.sh: opens Naru Desktop on this environment; deploy runs it below
+# and live.sh again when a test has quit the app (task 3006).
+vm_ssh "$vm" 'cat > ~/naru-test/open-app.sh && chmod +x ~/naru-test/open-app.sh' <<'EOF'
+#!/bin/bash
+. ~/naru-test/env.sh
+exec open -n ~/naru-test/build/"Naru Desktop.app" --stdout ~/naru-test/app.log --stderr ~/naru-test/app.log --env NARU_HOME="$NARU_HOME" --env NARU_DB="$NARU_DB" --env NARU_CONFIG_FILE="$NARU_CONFIG_FILE" --env NARU_KB_DIR="$NARU_KB_DIR" --env NARU_HOOKS_FILE="$NARU_HOOKS_FILE" --env NARU_ATTACHMENTS_DIR="$NARU_ATTACHMENTS_DIR" --env NARU_AUDIO_URL="$NARU_AUDIO_URL" --env NARU_SERVE_URL="$NARU_SERVE_URL" --env PATH="$PATH"
+EOF
+
 echo "vm: $vm: opening Naru Desktop"
-vm_ssh "$vm" '. ~/naru-test/env.sh && open -n ~/naru-test/build/"Naru Desktop.app" --stdout ~/naru-test/app.log --stderr ~/naru-test/app.log --env NARU_HOME="$NARU_HOME" --env NARU_DB="$NARU_DB" --env NARU_CONFIG_FILE="$NARU_CONFIG_FILE" --env NARU_KB_DIR="$NARU_KB_DIR" --env NARU_HOOKS_FILE="$NARU_HOOKS_FILE" --env NARU_ATTACHMENTS_DIR="$NARU_ATTACHMENTS_DIR" --env NARU_AUDIO_URL="$NARU_AUDIO_URL" --env NARU_SERVE_URL="$NARU_SERVE_URL" --env PATH="$PATH"'
+vm_ssh "$vm" '~/naru-test/open-app.sh'
 "$here/loki.sh" "$vm" wait-window --bundle-id com.naru.desktop --timeout 60000 >/dev/null ||
   { vm_ssh "$vm" 'tail -20 ~/naru-test/app.log' >&2 || true; die "$vm: no Naru Desktop window in 60s"; }
 

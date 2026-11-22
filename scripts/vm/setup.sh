@@ -26,7 +26,18 @@ if ! vm_exists "$vm"; then
   tart clone "$vm_base" "$vm"
 fi
 
-# 2. Boot headless. Apple allows two macOS guests at once.
+# 2. Boot headless. Apple allows two macOS guests at once. The display is the
+# host's screen size in points (1728x1117, NARU_VM_DISPLAY overrides), so the
+# desktop live tests get their 1440x900 window (task 3006; at the image's
+# 1024x768 board cards land below the fold). tart applies it at boot only.
+display="${NARU_VM_DISPLAY:-1728x1117}"
+if [ "$(tart get "$vm" --format json | jq -r .Display)" != "$display" ]; then
+  if vm_running "$vm"; then
+    echo "vm: $vm runs at $(tart get "$vm" --format json | jq -r .Display), not $display; scripts/vm/stop.sh $vm and rerun setup to change it" >&2
+  else
+    tart set "$vm" --display "$display"
+  fi
+fi
 if ! vm_running "$vm"; then
   [ "$(vm_running_count)" -lt 2 ] || die "two VMs are already running (Apple's limit); stop one first"
   echo "vm: booting $vm (headless, log $vm_dir/$vm.log)"
