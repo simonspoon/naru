@@ -42,6 +42,7 @@ icons!(
     "naru/clear.svg",
     "naru/detach.svg",
     "naru/end.svg",
+    "naru/fit-view.svg",
     "naru/header-pause.svg",
     "naru/header-resume.svg",
     "naru/live-wave.svg",
@@ -98,7 +99,8 @@ icons!(
 
 /// The web app's drawn icons (task 2988): each the same SVG as the web's
 /// inline one (`LiveHub.tsx`, `LiveOrb.tsx`, `LiveBoardPanel.tsx`,
-/// `WorkflowIcon.tsx`), with the CSS that
+/// `WorkflowIcon.tsx`; `fit-view` is React Flow's
+/// `FitViewIcon`, filled), with the CSS that
 /// strokes it (`.live-icon-mark`: 2 units, round caps and joins) written into
 /// the file, under `assets/icons/naru/`. Painted in the text colour, like the
 /// web's `currentColor`; the control keeps its accessible label. The one
@@ -110,6 +112,7 @@ pub enum Glyph {
     Clear,
     Detach,
     End,
+    FitView,
     HeaderPause,
     HeaderResume,
     LiveWave,
@@ -170,6 +173,7 @@ impl Glyph {
         Glyph::Clear,
         Glyph::Detach,
         Glyph::End,
+        Glyph::FitView,
         Glyph::HeaderPause,
         Glyph::HeaderResume,
         Glyph::LiveWave,
@@ -230,6 +234,7 @@ impl Glyph {
             Glyph::Clear => "icons/naru/clear.svg",
             Glyph::Detach => "icons/naru/detach.svg",
             Glyph::End => "icons/naru/end.svg",
+            Glyph::FitView => "icons/naru/fit-view.svg",
             Glyph::HeaderPause => "icons/naru/header-pause.svg",
             Glyph::HeaderResume => "icons/naru/header-resume.svg",
             Glyph::LiveWave => "icons/naru/live-wave.svg",

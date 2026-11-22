@@ -1271,8 +1271,17 @@ pub fn render(main: &WeakEntity<Main>, state: &Main, cx: &App) -> AnyElement {
                 .on_click(act(main, |m, _, cx| m.zoom_by(ZOOM_STEP, None, false, cx))),
         )
         .child(
-            button("wf-zoom-fit".to_string(), "fit", false, true, cx)
-                .on_click(act(main, |m, _, cx| m.zoom_fit(cx))),
+            // React Flow's fit-view control: its icon and title, the
+            // accessible label still `fit`.
+            crate::theme::button(
+                crate::panels::tip(tagged("wf-zoom-fit".to_string(), "fit"), "Fit View"),
+                false,
+                true,
+                cx,
+            )
+            .flex_none()
+            .child(crate::icons::Glyph::FitView.icon(14.))
+            .on_click(act(main, |m, _, cx| m.zoom_fit(cx))),
         )
         .child(
             button(

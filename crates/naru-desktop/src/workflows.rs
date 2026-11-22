@@ -2044,10 +2044,22 @@ fn builder(main: &WeakEntity<Main>, state: &Main, cx: &App) -> AnyElement {
         theme.muted_foreground,
     );
     let back = route::workflows_list_route(b.project);
-    let back_button = button("wf-back".to_string(), "← workflows", false, true, cx)
-        .on_click(act(main, move |m, window, cx| {
-            m.open(back.clone(), window, cx)
-        }));
+    // The web's `.workflow-back`: the arrow alone, titled; the accessible
+    // label stays `← workflows`.
+    let back_button = theme::button(
+        crate::panels::tip(
+            tagged("wf-back".to_string(), "← workflows"),
+            "Back to workflows",
+        ),
+        false,
+        true,
+        cx,
+    )
+    .flex_none()
+    .child("←")
+    .on_click(act(main, move |m, window, cx| {
+        m.open(back.clone(), window, cx)
+    }));
     let view = match &b.view {
         None => return muted("Loading…", cx).into_any_element(),
         Some(Err(e)) => {
