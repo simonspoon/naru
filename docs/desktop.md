@@ -50,6 +50,7 @@ scripts/desktop-create-task-live.sh       # loki check: the create-task form's c
 scripts/desktop-project-dashboard-live.sh # loki check: a project's Dashboard tab equals serve's project-scoped dashboard (see Project dashboard below)
 scripts/desktop-nav-custom-live.sh        # loki check: a drag reorders the nav and `naru project list`, a collapsed subtree survives a relaunch, nav-toggle hides and shows the nav (see Nav arrangement below)
 scripts/desktop-nav-mark-live.sh          # loki check: the nav mark is drawn and moves by default, Settings > Appearance prefs-nav-mark hides it (config nav-mark off) and shows it again (key removed), see Nav arrangement below
+scripts/desktop-dock-toggle-live.sh       # loki check: dock-toggle-right sits at the header's top right, level with nav-toggle, and hides and shows the right dock (see Panes below)
 ```
 
 ## Mac app (task 2976)
@@ -236,6 +237,14 @@ has (the web's ids and tab labels), each a closable dock panel registered in
   Terminal's `reveal_terminal` shares `reveal_in_dock`, so the `terminal` verb
   now selects the Terminal tab in the Agents group, and adds the panel to the
   right dock only when it was closed).
+- **Dock toggles** (task 3013): the right dock opens and closes from
+  `dock-toggle-right` at the shell header's right end ("Hide right panel" /
+  "Show right panel", `◨` / `▣`), drawn as the left end's `nav-toggle`; a
+  bottom dock, if one is dragged out, gets `dock-toggle-bottom` beside it.
+  Each is drawn only while its dock exists. gpui-component's own tab-bar
+  toggles (top right of the center's right-top group) are turned off
+  (`set_toggle_button_visible(false)`, which hides all three at once). Live:
+  `scripts/desktop-dock-toggle-live.sh`.
 - **Tabs**: the dock skin draws a tab bar on every group with an X on each
   closable tab (the nav's and a dock's last group cannot close). The active tab
   and the inactive ones are styled alike by `dock_tab` (it has no active flag).

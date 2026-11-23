@@ -488,3 +488,44 @@ fn a_whiteboard_behind_another_tab_is_not_visible(cx: &mut TestAppContext) {
     shell.close(cx, Pane::Chat);
     assert!(!visible(&shell, cx, Pane::Chat));
 }
+
+#[gpui::test]
+fn the_header_toggles_the_right_dock_and_the_tab_bars_do_not(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let (db, path) = (tmp.path().join("naru.db"), tmp.path().join("layout.json"));
+    seed(&db);
+    save_layout(&path, None);
+    let shell = open(cx, &db, &path);
+    shell.ready(cx);
+    // No right dock yet: no header toggle for it.
+    assert!(shell.find(cx, "dock-toggle-right").is_none());
+    // Projects opens in a new right dock.
+    shell.click(cx, "panels-menu");
+    shell.wait(cx, "the menu", |s, cx| {
+        s.find(cx, "panels-menu-projects").is_some()
+    });
+    shell.click(cx, "panels-menu-projects");
+    shell.wait(cx, "the projects panel and its toggle", |s, cx| {
+        s.find(cx, "dock-panel-projects").is_some() && s.find(cx, "dock-toggle-right").is_some()
+    });
+    // The toggle sits at the header's right end, right of "Go to".
+    let toggle = shell.find(cx, "dock-toggle-right").unwrap();
+    let hint = shell.find(cx, "shell-hint").unwrap();
+    assert!(toggle.origin.x > hint.origin.x);
+    // gpui-component's tab-bar toggles are gone, for every dock.
+    for at in ["Left", "Right", "Bottom"] {
+        assert!(
+            shell.find(cx, &format!("dock-toggle-{at}")).is_none(),
+            "{at}"
+        );
+    }
+    shell.click(cx, "dock-toggle-right");
+    shell.wait(cx, "the right dock closed", |s, cx| {
+        s.find(cx, "dock-panel-projects").is_none()
+    });
+    assert!(shell.find(cx, "dock-toggle-right").is_some());
+    shell.click(cx, "dock-toggle-right");
+    shell.wait(cx, "the right dock open", |s, cx| {
+        s.find(cx, "dock-panel-projects").is_some()
+    });
+}

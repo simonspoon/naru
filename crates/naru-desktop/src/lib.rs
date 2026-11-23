@@ -1175,8 +1175,53 @@ impl Main {
                     .child(self.render_header_inbox(cx))
                     .child(hint)
                     .child(self.render_header_live(cx))
-                    .children(self.render_header_usage(cx)),
+                    .children(self.render_header_usage(cx))
+                    .children(self.render_dock_toggle(DockPlacement::Bottom, cx))
+                    .children(self.render_dock_toggle(DockPlacement::Right, cx)),
             )
+    }
+
+    /// The right (or bottom) dock's show / hide button at the header's right
+    /// end, drawn as `nav-toggle` is (task 3013). Only while that dock exists,
+    /// as the tab-bar toggle it replaces.
+    fn render_dock_toggle(
+        &self,
+        at: DockPlacement,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let dock = self.dock.read(cx);
+        if !dock.has_dock(at) {
+            return None;
+        }
+        let shown = dock.is_dock_open(at);
+        let (id, label, glyph) = match (at, shown) {
+            (DockPlacement::Bottom, true) => ("dock-toggle-bottom", "Hide bottom panel", "⬓"),
+            (DockPlacement::Bottom, false) => ("dock-toggle-bottom", "Show bottom panel", "▣"),
+            (_, true) => ("dock-toggle-right", "Hide right panel", "◨"),
+            (_, false) => ("dock-toggle-right", "Show right panel", "▣"),
+        };
+        let p = theme::palette(cx).clone();
+        let cyan = p.cyan;
+        Some(
+            tagged(id.to_string(), label)
+                .flex()
+                .items_center()
+                .min_h(px(35.2))
+                .px(px(11.2))
+                .border(px(1.5))
+                .border_color(p.border)
+                .rounded(px(10.))
+                .bg(p.bg)
+                .text_color(p.muted)
+                .text_size(tokens::TEXT_CONTROL)
+                .font_weight(FontWeight::SEMIBOLD)
+                .hover(move |s| s.text_color(cyan))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.dock.update(cx, |d, cx| d.toggle_dock(at, window, cx));
+                    cx.notify();
+                }))
+                .child(glyph),
+        )
     }
 }
 
@@ -1277,6 +1322,10 @@ fn build_dock(
     // The web's dock: every pane has its tab bar, and a tab closes with its X.
     skin.set_panel_style(PanelStyle::TabBar, cx);
     skin.set_close_button_visible(true, cx);
+    // The docks open and close from the shell header (`nav-toggle`,
+    // `dock-toggle-right`, `dock-toggle-bottom`, task 3013), not from a pane's
+    // tab bar. gpui-component hides its tab-bar toggles only all together.
+    skin.set_toggle_button_visible(false, cx);
     let loaded = saved_dock(layout)
         .is_some_and(|state| dock.update(cx, |d, cx| d.load(state, window, cx)).is_ok());
     if loaded {
