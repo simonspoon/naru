@@ -94,6 +94,8 @@ pub(crate) fn dock_tab_style(cx: &App) -> Option<TitleStyle> {
 pub struct NavPanel {
     main: WeakEntity<Main>,
     focus: FocusHandle,
+    /// The nav mark's repaint timer is running.
+    ticking: bool,
 }
 
 impl NavPanel {
@@ -103,7 +105,39 @@ impl NavPanel {
         if let Some(main) = main.upgrade() {
             cx.observe(&main, |_, _, cx| cx.notify()).detach();
         }
-        NavPanel { main, focus }
+        NavPanel {
+            main,
+            focus,
+            ticking: false,
+        }
+    }
+
+    /// Repaints the nav (only) every [`prefs::appearance::MARK_TICK`] while
+    /// the mark shows, as the Appearance tab's previews do.
+    fn start_mark_tick(&mut self, cx: &mut Context<Self>) {
+        if self.ticking {
+            return;
+        }
+        self.ticking = true;
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            loop {
+                executor.timer(prefs::appearance::MARK_TICK).await;
+                let keep = this.update(cx, |this, cx| {
+                    let on = this.main.upgrade().is_some_and(|m| m.read(cx).nav_mark);
+                    if on {
+                        cx.notify();
+                    } else {
+                        this.ticking = false;
+                    }
+                    on
+                });
+                if !matches!(keep, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 }
 
@@ -206,6 +240,20 @@ impl Render for NavPanel {
             .main
             .upgrade()
             .and_then(|main| live::indicator(main.read(cx), cx));
+        // `.nav-orb`: the animated mark over the list, while the setting is on.
+        let nav_mark = self.main.upgrade().and_then(|main| {
+            let m = main.read(cx);
+            m.nav_mark.then(|| {
+                let skin = prefs::appearance::nav_skin(m.mark_skin.as_deref());
+                let mode = prefs::mark::nav_mode(m.live.paused(), m.live.speaking().is_some());
+                let t = m.mark_clock.elapsed().as_secs_f32();
+                let level = prefs::mark::preview_level(mode, t);
+                (skin, mode, t, level)
+            })
+        });
+        if nav_mark.is_some() {
+            self.start_mark_tick(cx);
+        }
         let (projects_open, hint, error) = match self.main.upgrade() {
             Some(main) => {
                 let m = main.read(cx);
@@ -315,6 +363,27 @@ impl Render for NavPanel {
             .flex()
             .flex_col()
             .text_color(p.muted)
+            .children(nav_mark.map(|(skin, mode, t, level)| {
+                tagged("nav-mark".to_string(), "Naru")
+                    .role(Role::Image)
+                    .flex_none()
+                    .h(px(112.))
+                    .mt(tokens::SPACE_0_25)
+                    .mx(tokens::SPACE_1)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(p.panel)
+                    .border_1()
+                    .border_color(p.ring)
+                    .rounded(tokens::RADIUS_MD)
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .size(px(80.))
+                            .child(prefs::mark::mark_in(skin, mode, t, level)),
+                    )
+            }))
             .child(
                 div()
                     .id("nav-rows")

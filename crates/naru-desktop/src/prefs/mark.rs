@@ -796,7 +796,12 @@ fn paint(scene: &Scene, bounds: Bounds<Pixels>, window: &mut Window) {
 /// seconds of the shared preview cycle; fill its parent's size.
 pub fn mark(skin: String, t: f32) -> impl IntoElement {
     let mode = preview_mode(t);
-    let level = preview_level(mode, t);
+    mark_in(skin, mode, t, preview_level(mode, t))
+}
+
+/// [`mark`] in an explicit `mode` at `level` (the nav's mark, which follows
+/// the live state instead of the preview cycle).
+pub fn mark_in(skin: String, mode: Mode, t: f32, level: f32) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, (), window: &mut Window, _: &mut App| {
@@ -806,6 +811,18 @@ pub fn mark(skin: String, t: f32) -> impl IntoElement {
         },
     )
     .size_full()
+}
+
+/// The mode the nav's mark shows (`liveMark.ts::markMode`, with what the
+/// desktop knows): paused, speaking, else idle.
+pub fn nav_mode(paused: bool, speaking: bool) -> Mode {
+    if paused {
+        Mode::Paused
+    } else if speaking {
+        Mode::Speak
+    } else {
+        Mode::Idle
+    }
 }
 
 /// `markSkinCustom.ts::exportFilename`: `<name>.html`, path-unsafe characters
@@ -828,6 +845,14 @@ pub fn export_filename(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nav_mode_follows_pause_then_speech() {
+        assert_eq!(nav_mode(false, false), Mode::Idle);
+        assert_eq!(nav_mode(false, true), Mode::Speak);
+        assert_eq!(nav_mode(true, true), Mode::Paused);
+        assert_eq!(nav_mode(true, false), Mode::Paused);
+    }
 
     #[test]
     fn the_preview_cycles_through_five_states_two_seconds_each() {

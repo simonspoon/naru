@@ -177,6 +177,11 @@ pub struct Main {
     /// The `theme` setting and the active custom theme, as last loaded.
     theme_setting: Option<String>,
     theme_custom: Option<naru::core::Theme>,
+    /// `appearance.nav-mark` and `appearance.mark-skin`, as last loaded, and
+    /// when the nav mark's animation clock started.
+    nav_mark: bool,
+    mark_skin: Option<String>,
+    mark_clock: std::time::Instant,
     /// The theme last applied, so an unchanged one is not applied again.
     applied: Option<naru::core::Theme>,
     layout: Layout,
@@ -330,6 +335,9 @@ impl Main {
             projects: None,
             theme_setting: None,
             theme_custom: None,
+            nav_mark: true,
+            mark_skin: None,
+            mark_clock: std::time::Instant::now(),
             applied: None,
             layout,
             layout_path,
@@ -588,6 +596,8 @@ impl Main {
                 if let Ok(Ok(a)) = appearance {
                     this.theme_setting = a.theme;
                     this.theme_custom = a.custom;
+                    this.nav_mark = a.nav_mark;
+                    this.mark_skin = a.mark_skin;
                 }
                 this.apply_theme(window, cx);
                 // A saved route that was gone falls back to the dashboard, which

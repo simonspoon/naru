@@ -48,6 +48,7 @@ scripts/desktop-workflows-parity-live.sh # loki check: export and import through
 scripts/desktop-create-task-live.sh       # loki check: the create-task form's creates reach `naru task show` (see Create task below)
 scripts/desktop-project-dashboard-live.sh # loki check: a project's Dashboard tab equals serve's project-scoped dashboard (see Project dashboard below)
 scripts/desktop-nav-custom-live.sh        # loki check: a drag reorders the nav and `naru project list`, a collapsed subtree survives a relaunch, nav-toggle hides and shows the nav (see Nav arrangement below)
+scripts/desktop-nav-mark-live.sh          # loki check: the nav mark is drawn and moves by default, Settings > Appearance prefs-nav-mark hides it (config nav-mark off) and shows it again (key removed), see Nav arrangement below
 ```
 
 ## Mac app (task 2976)
@@ -571,6 +572,19 @@ The web's nav customization, in `nav_order.rs` (pure: `zone_for_offset` and
   in the keyboard up/down list. Opening a project inside a collapsed subtree
   (a row, the switcher, a saved screen at launch) expands its ancestors
   (`expandAncestors`).
+- **The nav mark** (`nav-mark`, task 3008): the web's `.nav-orb`, a 112 pt box
+  (`--panel`, ring, `--r-md`) pinned above the scrolling list with the animated
+  mark centred in an 80 pt square, drawn by `prefs/mark.rs` (`mark_in`). It is
+  shown iff config `appearance.nav-mark` is not `off`. `Main::reload`
+  re-reads `nav_mark` and `mark_skin` with the theme, so the Settings switch
+  hides or shows it without a relaunch; a change made outside the app (the
+  web, `config.json`) shows at the next reload, as the theme does (reloads
+  follow db changes, not the config file). Only a shown mark repaints, every
+  `MARK_TICK` (33 ms), and only the nav panel. The skin is `appearance.mark-skin` when built-in,
+  else `waveform` (a custom skin is an HTML document the app cannot run). The
+  mode is paused while the live conversation is paused, speak while it speaks,
+  else idle (`mark::nav_mode`; hear / think have no desktop source). Tests:
+  `tests/nav_mark.rs`.
 - **The "Projects" header** (`nav-projects-toggle`, "Collapse Projects" /
   "Expand Projects") folds the whole project list. Ephemeral, as the web's
   `useState`: not saved, open at every launch.
@@ -607,6 +621,7 @@ Accessibility ids:
 | `nav-projects-toggle` | The Projects section header |
 | `nav-toggle` | The shell header's show / hide nav button |
 | `nav-close` | The Navigate tab's ×: hides the nav as `nav-toggle` does (only while the nav is in the left dock) |
+| `nav-mark` | The animated Naru mark pinned above the nav's list (label "Naru"), only while Settings > Appearance "Show the mark at the top of the nav" is on |
 | `nav-error` | The message of a refused drop |
 | `nav-drop-before-<id>`, `nav-drop-after-<id>` | The drop line, only while a drag hovers that edge |
 

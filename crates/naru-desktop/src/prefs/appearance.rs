@@ -293,6 +293,15 @@ pub fn editor_dirty(theme: &Theme, name: &str, texts: &HashMap<&'static str, Str
     }
 }
 
+/// The skin the nav's mark draws for the saved `mark-skin`: a built-in one,
+/// else the default (a custom skin is an HTML document the app cannot run).
+pub fn nav_skin(saved: Option<&str>) -> String {
+    match saved {
+        Some(s) if mark::is_builtin(s) => s.to_string(),
+        _ => config::DEFAULT_MARK_SKIN.to_string(),
+    }
+}
+
 /// What the tab shows.
 #[derive(Clone)]
 pub struct View {
@@ -1456,6 +1465,13 @@ pub fn render(main: &WeakEntity<Main>, prefs: &super::Prefs, cx: &App) -> AnyEle
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_nav_draws_a_built_in_skin_or_the_default() {
+        assert_eq!(nav_skin(Some("face")), "face");
+        assert_eq!(nav_skin(Some("custom-3")), "waveform");
+        assert_eq!(nav_skin(None), "waveform");
+    }
 
     fn theme(id: &str, name: &str) -> Theme {
         let mut t = Theme::builtin("dark").unwrap();
