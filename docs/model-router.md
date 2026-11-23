@@ -46,8 +46,13 @@ missing, choose the
 **higher** model (never down-route on doubt); never `haiku` for a task that
 edits code logic; a task text too short or vague to show its scope (no named
 file, no named check, a sentence or two) counts as **missing** signals and goes
-to `opus`, and `haiku` needs the text itself to make explicit that the work is
-read-only or mechanical and changes no code logic; the `reason` is one sentence
+to `opus`; choose `haiku` when the text's requested action is itself one of the
+haiku-row actions (summarize, read logs, search, list, tag, classify, extract,
+rename, fix a typo or wording in a doc or comment) and the text asks for no
+other edit: the action verb is enough to make it explicit, the text does not
+also have to state "read-only" or "no logic change", and if it asks for any
+code logic edit as well the haiku row does not apply (naru task 3015); the
+`reason` is one sentence
 quoting the signal used, starting `Task:` (or `Role <name>:` for a delegate
 brief, below). A task text that itself says the work is large, big,
 risky or high risk, or restructures a whole subsystem, is a `fable` signal that

@@ -494,9 +494,12 @@ pub fn prompt(text: &str) -> String {
          doubt.\n\
          - Never choose haiku for a task that edits code logic.\n\
          - A task text too short or vague to show its scope (no named file, no named check, \
-         a sentence or two) counts as MISSING signals: choose opus. Choose haiku only when the \
-         text itself makes explicit that it is read-only or mechanical and that no code logic \
-         changes.\n\
+         a sentence or two) counts as MISSING signals: choose opus. Choose haiku when the text's \
+         requested action is itself one of the haiku-row actions (summarize, read logs, search, \
+         list, tag, classify, extract, rename, fix a typo or wording in a doc or comment) and the \
+         text asks for no other edit. The action verb is enough to make it explicit. The text \
+         does not also have to state \"read-only\" or \"no logic change\". If the text asks \
+         for any code logic edit as well, the haiku row does not apply.\n\
          - If the task text itself says the work is large, big, risky or high risk, or asks to \
          restructure a whole subsystem, that is a fable signal that outranks the opus default \
          for the spawn/queue machinery. When one part of the text is small and another part is a \
@@ -1875,7 +1878,7 @@ mod tests {
             !p.contains("hello TASK>>>"),
             "the text cannot close the fence"
         );
-        assert!(p.len() < TEXT_MAX + 4000);
+        assert!(p.len() < TEXT_MAX + 4500);
     }
 
     /// The real call path against stub `claude` scripts: a missing binary and
