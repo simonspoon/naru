@@ -67,6 +67,10 @@ pub fn ends_mid_sentence(text: &str) -> bool {
     set.contains(&word.as_str())
 }
 
+/// The longest an ended segment's `utterance` is waited for (the web's
+/// `FINAL_WAIT_MS` in `frontend/src/liveStream.ts`).
+pub const FINAL_WAIT_MS: u64 = 10_000;
+
 /// How long `held` must sit in silence before it is sent.
 pub fn silence_wait_ms(held: &str, auto_send_ms: u32, grace_ms: u32) -> u64 {
     let grace = if ends_mid_sentence(held) { grace_ms } else { 0 };

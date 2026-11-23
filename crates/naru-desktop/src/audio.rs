@@ -47,6 +47,10 @@ pub enum AudioEvent {
     Failed(String),
     /// naru-audio heard the person say this.
     Utterance(String),
+    /// naru-audio's VAD opened (`true`) or closed (`false`) a speech segment.
+    Speech(bool),
+    /// naru-audio dropped an ended segment (no `utterance` will come for it).
+    Dropped,
     /// A speak is sounding: seconds played so far and, once the last chunk is
     /// in, the total.
     Progress {
@@ -151,6 +155,8 @@ pub const REFERENCE: u8 = 0x01;
 pub enum Event {
     Ready,
     Utterance(String),
+    Speech(bool),
+    Dropped,
     Chunk {
         id: String,
         rate: u32,
@@ -174,6 +180,9 @@ pub fn parse_event(text: &str) -> Event {
     match v["type"].as_str() {
         Some("ready") => Event::Ready,
         Some("utterance") => Event::Utterance(v["text"].as_str().unwrap_or_default().to_string()),
+        Some("speech") => Event::Speech(v["active"].as_bool().unwrap_or(false)),
+        // A clearing partial is how a dropped segment is answered.
+        Some("partial") if v["text"].as_str() == Some("") => Event::Dropped,
         Some("speak_audio") => {
             let data = v["data"].as_str().unwrap_or_default();
             let bytes = base64::engine::general_purpose::STANDARD
@@ -333,6 +342,12 @@ fn run(
                 Event::Utterance(text) => {
                     let _ = events.unbounded_send(AudioEvent::Utterance(text));
                 }
+                Event::Speech(active) => {
+                    let _ = events.unbounded_send(AudioEvent::Speech(active));
+                }
+                Event::Dropped => {
+                    let _ = events.unbounded_send(AudioEvent::Dropped);
+                }
                 Event::Chunk {
                     id,
                     rate,
@@ -486,6 +501,18 @@ mod tests {
                 message: "c: m".into(),
                 fatal: false
             }
+        );
+        assert_eq!(
+            parse_event(r#"{"type":"speech","active":true,"at":1.5}"#),
+            Event::Speech(true)
+        );
+        assert_eq!(
+            parse_event(r#"{"type":"partial","segment":3,"text":""}"#),
+            Event::Dropped
+        );
+        assert_eq!(
+            parse_event(r#"{"type":"partial","segment":3,"text":"so"}"#),
+            Event::Other
         );
         assert_eq!(parse_event(r#"{"type":"level"}"#), Event::Other);
     }

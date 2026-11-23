@@ -15,7 +15,9 @@
 #      its `live-turn-<id>` row reaches the full text;
 #   2. `say -a "BlackHole 2ch"` a sentence: asserts a user turn containing it
 #      (roughly: one of its words) lands in the conversation within 40 s;
-#   3. presses Leave: `live-join` reads "not joined".
+#   3. `say`s a sentence in two halves with a pause: asserts one user turn
+#      holds both (task 3011; PAUSE_SECS, default 1.5);
+#   4. presses Leave: `live-join` reads "not joined".
 # Needs a speech section in the dev config ($DEV/config.json, e.g. {"speech":
 # {"model":"kokoro-v1.0","voice":"bm_george"}}): naru-audio's default model is a
 # cloning one with no voices, and `speak` then fails with unknown_voice.
@@ -94,7 +96,22 @@ heard() { naru_dev live turns | jq -r '.[] | select(.role == "user") | .text' | 
 wait_for 40 "a user turn from the injected speech" heard
 echo "ok: the injected speech landed as a user turn"
 
-# 3. Leave.
+# 3. A pause mid-thought stays one turn (naru task 3011): naru-audio ends an
+#    utterance at the pause, the app holds it for the silence wait.
+users() { naru_dev live turns | jq '[.[] | select(.role == "user")] | length'; }
+before=$(users)
+say -a "BlackHole 2ch" "so I was thinking about the"
+sleep "${PAUSE_SECS:-1.5}"
+say -a "BlackHole 2ch" "build server for tomorrow morning."
+tail_heard() { naru_dev live turns | jq -r '.[] | select(.role == "user") | .text' | grep -qiE 'tomorrow|morning'; }
+wait_for 40 "a user turn with the words after the pause" tail_heard
+sleep 6   # a split second half would land within the silence wait
+new=$(naru_dev live turns | jq -c --argjson n "$before" '[.[] | select(.role == "user")] | .[$n:] | map(.text)')
+[ "$(echo "$new" | jq length)" = 1 ] || fail "the paused sentence split into $(echo "$new" | jq length) turns: $new"
+echo "$new" | jq -r '.[0]' | grep -qiE 'thinking' || fail "the turn lost the words before the pause: $new"
+echo "ok: the paused sentence is one turn: $new"
+
+# 4. Leave.
 loki click-element "$W" --id live-join >/dev/null
 not_joined() { [ "$(label live-join)" = "not joined" ]; }
 wait_for 5 "live-join to read not joined" not_joined

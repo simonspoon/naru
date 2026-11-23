@@ -604,6 +604,12 @@ pub struct Live {
     /// timer that sends them.
     held: String,
     held_timer: Option<Task<()>>,
+    /// naru-audio's VAD has a speech segment open: the person is still
+    /// talking, so the silence wait does not run (the web's `segmentOpen`).
+    segment_open: bool,
+    /// Segments naru-audio has ended and not yet answered (an `utterance`
+    /// or a drop): the web's `hearing`, which also holds the send.
+    awaiting: u32,
     _typed: Subscription,
     _focus: [Subscription; 2],
 }
@@ -683,6 +689,8 @@ impl Live {
             _poll: None,
             held: String::new(),
             held_timer: None,
+            segment_open: false,
+            awaiting: 0,
             _typed: typed,
             _focus: focus,
         }
@@ -1491,6 +1499,8 @@ impl Main {
         self.live.audio = None;
         self.live.joined = false;
         self.live.speaking = None;
+        self.live.segment_open = false;
+        self.live.awaiting = 0;
     }
 
     /// Ends the audio when its session is over; while joined keeps the claim
@@ -1595,8 +1605,29 @@ impl Main {
                 self.live.speaking = None;
                 self.maybe_speak();
             }
-            AudioEvent::Utterance(text) if !self.auto_send() => self.draft_heard(text, cx),
-            AudioEvent::Utterance(text) => self.hold_heard(text, cx),
+            AudioEvent::Utterance(text) => {
+                self.live.awaiting = self.live.awaiting.saturating_sub(1);
+                if self.auto_send() {
+                    self.hold_heard(text, cx);
+                } else {
+                    self.draft_heard(text, cx);
+                }
+            }
+            AudioEvent::Speech(active) => {
+                // Talking again stops the wait; the segment's end is waited
+                // on until its utterance (or drop) lands. A `max_segment` cut
+                // is answered with no edge of its own, so the count can be
+                // off by one there; `FINAL_WAIT_MS` bounds it, as on the web.
+                self.live.segment_open = active;
+                if !active {
+                    self.live.awaiting += 1;
+                }
+                self.arm_held(cx);
+            }
+            AudioEvent::Dropped => {
+                self.live.awaiting = self.live.awaiting.saturating_sub(1);
+                self.arm_held(cx);
+            }
             AudioEvent::Progress {
                 turn,
                 elapsed,
@@ -1631,6 +1662,16 @@ impl Main {
             return;
         }
         self.live.held = hold::append(&self.live.held, &text);
+        self.arm_held(cx);
+    }
+
+    /// (Re)starts the silence wait on what is held, unless nothing is or
+    /// the person is mid-segment.
+    fn arm_held(&mut self, cx: &mut Context<Self>) {
+        if self.live.segment_open || self.live.held.trim().is_empty() {
+            self.live.held_timer = None;
+            return;
+        }
         // Read fresh each time, as the web does; an unreadable file is the built-ins.
         let (auto, grace) = naru::core::config::live()
             .map(|l| {
@@ -1643,7 +1684,12 @@ impl Main {
                 naru::core::config::DEFAULT_LIVE_AUTO_SEND_MS,
                 naru::core::config::DEFAULT_LIVE_FRAGMENT_GRACE_MS,
             ));
-        let wait = hold::silence_wait_ms(&self.live.held, auto, grace);
+        let mut wait = hold::silence_wait_ms(&self.live.held, auto, grace);
+        // A segment still being transcribed holds it, but a daemon that never
+        // answers cannot hold it for ever (the web's `FINAL_WAIT_MS`).
+        if self.live.awaiting > 0 {
+            wait = wait.max(hold::FINAL_WAIT_MS);
+        }
         self.live.held_timer = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(wait))
@@ -1655,6 +1701,7 @@ impl Main {
     /// Sends what the silence wait held, as one turn.
     fn send_held(&mut self, cx: &mut Context<Self>) {
         self.live.held_timer = None;
+        self.live.awaiting = 0;
         let text = std::mem::take(&mut self.live.held);
         if text.trim().is_empty() {
             return;

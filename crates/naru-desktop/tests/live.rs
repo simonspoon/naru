@@ -66,6 +66,8 @@ struct S {
     speaker: Option<String>,
     /// An `utterance` event for the next audio socket loop to send.
     utterance_out: Option<String>,
+    /// Raw events for the next audio socket loop to send, in order.
+    events_out: Vec<Value>,
     /// Bumped to drop every open socket.
     drop_gen: u64,
     /// The session's `ambient`.
@@ -316,6 +318,11 @@ fn socket(stream: TcpStream, s: Arc<Mutex<S>>) {
         if is_audio && let Some(text) = s.lock().unwrap().utterance_out.take() {
             let event = json!({"type": "utterance", "id": 0, "text": text});
             let _ = ws.send(Message::text(event.to_string()));
+        }
+        if is_audio {
+            for event in std::mem::take(&mut s.lock().unwrap().events_out) {
+                let _ = ws.send(Message::text(event.to_string()));
+            }
         }
         if let Some((code, message)) = s.lock().unwrap().error.take() {
             let event = json!({"type": "error", "code": code, "message": message, "fatal": true});
@@ -882,9 +889,11 @@ fn joining_streams_audio_posts_utterances_and_speaks_new_turns_with_captions(
         }) >= 2
     });
 
-    // What naru-audio heard is posted as the person's turn.
+    // What naru-audio heard is posted as the person's turn, once the
+    // silence wait is over.
     stub.with(|s| s.utterance_out = Some("hello naru".into()));
-    shell.wait(cx, "the utterance", |_, _| {
+    shell.wait(cx, "the utterance", |_, cx| {
+        cx.executor().advance_clock(Duration::from_millis(500));
         !stub.requests("POST", "/api/live/utterance").is_empty()
     });
     assert_eq!(
@@ -932,6 +941,107 @@ fn joining_streams_audio_posts_utterances_and_speaks_new_turns_with_captions(
     shell.wait(cx, "the audio socket to close", |_, _| {
         stub.with(|s| s.open_sockets) == 1
     });
+}
+
+#[gpui::test]
+fn a_pause_mid_thought_is_one_turn_and_an_open_segment_holds_the_send(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = Stub::start();
+    stub.with(|s| s.session = Some(5));
+    let shell = open_audio(cx, &stub, tmp.path(), mem_io());
+    shell.wait(cx, "the join button", |s, cx| {
+        s.find(cx, "live-join").is_some()
+    });
+    shell.wait(cx, "the mic state", |s, cx| s.mic(cx) == "live");
+    shell.click(cx, "live-join");
+    shell.wait(cx, "joined", |s, cx| {
+        s.main.read_with(cx, |m, _| m.live().joined())
+    });
+    let posts = || stub.requests("POST", "/api/live/utterance");
+
+    // The first part lands, then the person starts talking again.
+    push(
+        &shell,
+        &stub,
+        cx,
+        vec![
+            json!({"type": "utterance", "id": 0, "text": "so I was thinking"}),
+            json!({"type": "speech", "active": true, "at": 3.0}),
+        ],
+    );
+    // A segment longer than the silence wait (and its grace) sends nothing.
+    for _ in 0..4 {
+        shell.wait(cx, "settled", |_, _| true);
+        cx.executor().advance_clock(Duration::from_secs(2));
+    }
+    shell.wait(cx, "settled", |_, _| true);
+    assert!(posts().is_empty(), "{:?}", posts());
+
+    // The segment ends; while it is still being transcribed (longer than
+    // the silence wait) nothing goes either.
+    push(
+        &shell,
+        &stub,
+        cx,
+        vec![json!({"type": "speech", "active": false, "at": 11.0})],
+    );
+    for _ in 0..3 {
+        cx.executor().advance_clock(Duration::from_secs(2));
+        shell.wait(cx, "settled", |_, _| true);
+    }
+    assert!(posts().is_empty(), "{:?}", posts());
+
+    // Its words arrive: one turn, after the wait.
+    push(
+        &shell,
+        &stub,
+        cx,
+        vec![json!({"type": "utterance", "id": 1, "text": "about lunch."})],
+    );
+    assert!(posts().is_empty(), "nothing before the wait: {:?}", posts());
+    shell.wait(cx, "the turn", |_, cx| {
+        cx.executor().advance_clock(Duration::from_millis(500));
+        !posts().is_empty()
+    });
+    assert_eq!(posts().len(), 1);
+    assert_eq!(
+        serde_json::from_str::<Value>(&posts()[0]).unwrap(),
+        json!({"text": "so I was thinking about lunch."})
+    );
+
+    // A segment the daemon drops (a clearing partial) holds nothing up:
+    // the held reply goes after the ordinary wait, not the 10 s fallback.
+    push(
+        &shell,
+        &stub,
+        cx,
+        vec![
+            json!({"type": "utterance", "id": 2, "text": "yes"}),
+            json!({"type": "speech", "active": true, "at": 20.0}),
+            json!({"type": "speech", "active": false, "at": 20.5}),
+            json!({"type": "partial", "segment": 9, "text": ""}),
+        ],
+    );
+    for _ in 0..6 {
+        cx.executor().advance_clock(Duration::from_millis(500));
+        shell.wait(cx, "settled", |_, _| true);
+    }
+    assert_eq!(posts().len(), 2, "{:?}", posts());
+    assert_eq!(
+        serde_json::from_str::<Value>(&posts()[1]).unwrap(),
+        json!({"text": "yes"})
+    );
+}
+
+/// Sends `events` on the audio socket and lets the app take them in (they
+/// come over a real socket thread).
+fn push(shell: &Shell, stub: &Stub, cx: &mut TestAppContext, events: Vec<Value>) {
+    stub.with(|s| s.events_out = events);
+    shell.wait(cx, "the events sent", |_, _| {
+        stub.with(|s| s.events_out.is_empty())
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    shell.wait(cx, "settled", |_, _| true);
 }
 
 #[gpui::test]
