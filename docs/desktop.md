@@ -1717,8 +1717,9 @@ fills it.
 | `watcher-zoom-in`, `watcher-zoom-out`, `watcher-fit` | The zoom buttons; Fit returns to the auto-fit |
 | `watcher-queue`, `watcher-queue-toggle` | The queue panel, label `Queue (n)`; its heading (collapse) |
 | `watcher-queue-task-<id>`, `watcher-queue-workflow-<id>` | A queued item; label = its title |
-| `watcher-stat-<cpu\|mem\|gpu\|disk>` | A stats row; label = the newest percent (`23%`) or `unavailable` |
-| `watcher-stats-toggle` | The stats heading (collapse) |
+| `watcher-stats` | The System stats card, label `System stats`; collapsed it hugs its one line (task 3010) |
+| `watcher-stat-<cpu\|mem\|gpu\|disk>` | A stats row, or collapsed a `NAME n%` item on the toggle's line; label = the newest percent (`23%`) or `unavailable` |
+| `watcher-stats-toggle` | The stats heading (collapse), label `System`; collapsed it is the whole strip, label `System stats` |
 | `watcher-hover` | The hover block; label = the node's name |
 | `watcher-hover-turn-<n>` | Its n-th (from 0, oldest first) message; label `<who>: <text>` (`asked`, `agent`, `you`, `naru`) |
 | `watcher-hover-empty` | Its empty-state line; label = the text |
