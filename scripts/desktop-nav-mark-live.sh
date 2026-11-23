@@ -42,26 +42,12 @@ sleep 1
 element() { loki find "$W" --id "$1" -f json | jq -c '.[0] // empty'; }
 has_element() { [ -n "$(loki find "$W" --id "$1" -f json | jq -r '.[0].identifier // empty')" ]; }
 no_element() { ! has_element "$1"; }
-reveal() {
-  local fr wr y wx wy wh dy
-  case "$1" in prefs-*) ;; *) return 0 ;; esac
-  for _ in $(seq 40); do
-    fr=$(loki find "$W" --id "$1" -f json | jq -r '.[0].frame | "\(.y|floor)"')
-    wr=$(loki windows --title Naru --pid "$PID" -f json | jq -r '.[0].frame | "\(.x|floor) \(.y|floor) \(.height|floor)"')
-    set -- "$1" "$fr" $wr
-    y=$2 wx=$3 wy=$4 wh=$5
-    if [ "$y" -lt $((wy + 175)) ]; then dy=-250
-    elif [ "$y" -gt $((wy + wh - 90)) ]; then dy=250
-    else return 0; fi
-    loki wheel --window "$W" $((wx + 700)) $((wy + 400)) "0,$dy" >/dev/null
-    sleep 0.15
-  done
-  return 0
-}
 click() {
   for _ in 1 2 3 4 5 6 7 8 9 10; do
     if has_element "$1"; then
-      reveal "$1"
+      # Bounded by the Main pane, not the window: a docked Agents group can
+      # cover the window's lower part (desktop-live-lib.sh reveal_in).
+      case "$1" in prefs-*) reveal_in dock-panel-main "$1" ;; esac
       loki click-element "$W" --id "$1" >/dev/null && return 0
     fi
     sleep 0.5
