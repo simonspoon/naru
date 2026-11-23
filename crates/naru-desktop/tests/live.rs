@@ -2012,18 +2012,14 @@ fn the_header_attaches_and_one_press_starts_and_joins_a_conversation(cx: &mut Te
         s.session(cx) == Some(5) && s.find(cx, "header-live-mark").is_some()
     });
     assert_eq!(stub.requests("POST", "/api/live"), ["{}"]);
-    // The one press joined too (the web's start then claimVoice): the
-    // primary is Detach, and Pause, the speaker and End are there.
+    // The one press joined too (the web's start then claimVoice): Detach
+    // moves into the cluster (header-end), so no primary press is left, and
+    // Pause, the speaker and End are there.
     shell.wait(cx, "joined", |s, cx| {
         s.main.read_with(cx, |m, _| m.live().joined())
     });
-    for id in [
-        "header-live-primary",
-        "header-mic",
-        "header-pause",
-        "header-speech",
-        "header-end",
-    ] {
+    assert!(shell.find(cx, "header-live-primary").is_none());
+    for id in ["header-mic", "header-pause", "header-speech", "header-end"] {
         assert!(shell.find(cx, id).is_some(), "{id}");
     }
 }
