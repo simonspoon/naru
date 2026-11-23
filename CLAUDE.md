@@ -56,7 +56,7 @@ the surface you touched. What each gate asserts, and its extra env, is in
 
 ## Dev sandbox
 
-Never install to, restart or overwrite the person's real install (`~/.local/bin/naru`, launchd `com.naru.serve` :7777, `com.naru.audio` :7870, `/Applications/Naru.app`) except via `scripts/self-deploy.sh`. Use `scripts/dev-env.sh` (serve :7771, state `~/.naru-dev`) for QA. Ports, paths, ids and the guard hook: `docs/dev-env.md`.
+Never install to, restart or overwrite the person's real install (`~/.local/bin/naru`, launchd `com.naru.serve` :7777, `com.naru.audio` :7870, `/Applications/Naru.app`) except via `scripts/self-deploy.sh`. Use `scripts/dev-env.sh` (serve :7771, state `~/.naru-dev`) for QA. Ports, paths, ids and the guard hook: `docs/dev-env.md`. Desktop (loki) live checks run in the Tart VMs by default (`scripts/vm/live.sh --commit <sha> <test>...`), the host dev env only as the fallback: `docs/vm.md`.
 
 ## Architecture
 

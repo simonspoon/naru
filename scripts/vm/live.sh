@@ -13,7 +13,7 @@ set -euo pipefail
 
 usage="usage: scripts/vm/live.sh [--vms <vm,vm>] [--commit <ref>] [--out <dir>] <test>...
   <test>    a live script: desktop-board-live.sh, scripts/desktop-board-live.sh or just board
-  --vms     the VMs to spread the tests over (default naru-test-1,naru-test-2; running, see up.sh)
+  --vms     the VMs to spread the tests over (default naru-test-1,naru-test-2; booted if stopped)
   --commit  the commit to deploy and test (default HEAD)
   --out     where results go (default ~/.naru-vm/runs/<time>)"
 vms_arg=naru-test-1,naru-test-2 commit_arg=HEAD out=""
@@ -38,7 +38,10 @@ vm_require_tart
 commit="$(git -C "$repo" rev-parse --verify "$commit_arg^{commit}")" || die "unknown commit: $commit_arg"
 IFS=, read -r -a vms <<<"$vms_arg"
 [ ${#vms[@]} -gt 0 ] || die "--vms names no VM"
-for vm in "${vms[@]}"; do vm_running "$vm" || die "$vm is not running (scripts/vm/up.sh)"; done
+vm_lock "${tests[@]}"
+# Boot any VM that is not running yet (setup.sh is idempotent; it refuses a
+# third running VM).
+for vm in "${vms[@]}"; do vm_running "$vm" || "$here/setup.sh" "$vm"; done
 
 # Normalise each test to its script name, and check the commit has it.
 names=()

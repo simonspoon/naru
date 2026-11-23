@@ -415,6 +415,11 @@ Keys (GPUI actions bound in `lib.rs::init`, key contexts `Shell` and `Nav`):
 clicks one project row and asserts `screen-title` shows its name; exit 1 on a
 mismatch. It is not part of `desktop-check.sh` (it needs a display and the app).
 
+**Agents: run live checks in the VMs first** (`scripts/vm/live.sh`,
+docs/vm.md "The default for agents' desktop live checks", task 3007); the
+host recipe below is the fallback when the VMs are unavailable or cannot run
+the test, with `NARU_DESKTOP_INPUT=app` where the script supports it.
+
 **Live checks in parallel (task 2956).** Every `scripts/desktop-*-live.sh` and
 `scripts/desktop-visual-audit.sh` sources `scripts/desktop-live-lib.sh`, so
 several worktrees can live-test their own builds at once. Per run:

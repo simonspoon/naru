@@ -54,3 +54,35 @@ vm_wait_ssh() {
   done
   die "$vm: ssh did not answer in ${wait}s"
 }
+
+# vm_lock: hold the test VMs for this script's whole run (released on exit).
+# live.sh and up.sh redeploy both VMs, so two runs at once (two agents) would
+# swap each other's build out from under their tests; the second waits.
+# The lock is a symlink $vm_dir/run.lock -> the holder's pid, so it appears
+# with its pid in one atomic step; the command is in run.lock.what. A dead
+# holder's lock is taken over under the run.lock.reclaim mutex (re-checked
+# there, so two waiters cannot both take it over); otherwise wait up to
+# NARU_VM_LOCK_WAIT seconds (default 1800), then fail naming the holder.
+# down.sh, stop.sh and deploy.sh do not take it.
+vm_lock() {
+  local lock="$vm_dir/run.lock" wait="${NARU_VM_LOCK_WAIT:-1800}" deadline holder said=""
+  mkdir -p "$vm_dir"
+  trap '[ "$(readlink "${vm_dir:?}/run.lock" 2>/dev/null)" = "$$" ] && rm -f "${vm_dir:?}/run.lock"' EXIT
+  deadline=$((SECONDS + wait))
+  until ln -s "$$" "$lock" 2>/dev/null; do
+    holder="$(readlink "$lock" 2>/dev/null || true)"
+    if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
+      # A reclaim mutex left by a waiter killed mid-reclaim is stale after a minute.
+      [ -z "$(find "$lock.reclaim" -maxdepth 0 -mmin +1 2>/dev/null)" ] || rmdir "$lock.reclaim" 2>/dev/null || true
+      if mkdir "$lock.reclaim" 2>/dev/null; then
+        [ "$(readlink "$lock" 2>/dev/null)" != "$holder" ] || rm -f "$lock"
+        rmdir "$lock.reclaim"
+      fi
+      sleep 0.2; continue
+    fi
+    [ "$SECONDS" -lt "$deadline" ] || die "the VMs are busy: $lock held by pid ${holder:-?} ($(cat "$lock.what" 2>/dev/null || echo '?')) for over ${wait}s"
+    [ -n "$said" ] || { echo "vm: waiting for the VMs: held by pid ${holder:-?} ($(cat "$lock.what" 2>/dev/null || echo '?'))" >&2; said=1; }
+    sleep 2
+  done
+  echo "${0##*/} $*" >"$lock.what"
+}

@@ -16,6 +16,7 @@ vm_require_tart
 # Resolve once, so both VMs get the same sha even if the ref moves meanwhile.
 commit="$(git -C "$here/../.." rev-parse --verify "${1:-HEAD}^{commit}")" || die "unknown commit: ${1:-HEAD}"
 vms=(naru-test-1 naru-test-2)
+vm_lock "$commit"
 
 others="$(tart list --format json | jq -r '.[] | select(.Source == "local" and .Running and .Name != "naru-test-1" and .Name != "naru-test-2") | .Name')"
 [ -z "$others" ] || die "other VMs are running ($others); Apple allows two at once, stop them first"

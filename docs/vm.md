@@ -1,6 +1,8 @@
 # Test VMs (Tart macOS guests driven by loki over ssh)
 
-Naru task 3004, step 2 of the "Isolated live testing" chain (3003–3007). The
+Naru task 3004, step 2 of the "Isolated live testing" chain (3003–3007);
+agents: the route to take for a desktop live check is under "The default for
+agents' desktop live checks" below. The
 goal of the chain: desktop live tests (loki-driven) run in parallel inside
 macOS VMs, so they never take over the person's real mouse, keyboard or
 screen. This page covers one VM, built and proven; later steps (two clones,
@@ -29,7 +31,7 @@ scripts/vm/setup.sh [vm]           # fetch image if needed, clone, boot headless
 scripts/vm/loki.sh <vm> <args...>  # run loki in the guest with the host loki's arguments
 scripts/vm/loki-smoke.sh [vm]      # PASS/FAIL proof: windows, type, click, AX read-back, screenshot, host untouched
 scripts/vm/stop.sh <vm>            # shut down (disk kept; setup.sh brings it back)
-scripts/vm/live.sh <test>...       # desktop live tests in the VMs, in parallel (task 3006, below)
+scripts/vm/live.sh <test>...       # desktop live tests in the VMs, in parallel (task 3006; the agents' default, task 3007)
 scripts/vm/grant-tcc.sh <vm>       # (called by setup) Accessibility, PostEvent, ScreenCapture, Automation for loki over ssh
 scripts/vm/fetch-image.py          # (called by setup) the fast image download, below
 tart delete <vm>                   # remove a test VM for good
@@ -168,6 +170,66 @@ naru-test-2 (its `tput cols` after a window shrink), so it is flaky in the guest
 comparison. A 5 s `NARU_VM_TEST_TIMEOUT` failed the test with the timeout
 line and left no test running in the guest; a SIGTERM mid-run left no
 worker, ssh or guest test behind.
+
+## The default for agents' desktop live checks (task 3007)
+
+Step 5 of the chain. An implementer, ui-verifier or supervisor that needs a
+`scripts/desktop-*-live.sh` check picks the first route that is available:
+
+1. **The VMs** (the default): commit the change (a worktree branch commit is
+   fine; the VMs build a commit, never the working tree), then
+
+   ```bash
+   scripts/vm/live.sh --commit <sha> <test>...   # e.g. board files-ops git-keys
+   ```
+
+   from the repo or worktree. It boots whichever of `naru-test-1`/`-2` is
+   stopped, builds and deploys the commit into both and runs the tests
+   spread over them; read `results.tsv`, the per-test log and the window
+   screenshot in the `--out` dir it prints. Nothing reaches the person's
+   mouse, keyboard or screen. One run holds the VMs at a time
+   (`~/.naru-vm/run.lock`, a symlink to the holder's pid, its command in
+   `run.lock.what`; taken by `live.sh` and `up.sh`, not by `down.sh`,
+   `stop.sh` or `deploy.sh`, so never run those while someone else's run
+   holds it): a second run waits up to `NARU_VM_LOCK_WAIT` seconds (default
+   1800) and says once whom it waits for; a dead holder's lock is taken
+   over. `live.sh` boots a stopped VM through `setup.sh`, which creates a VM
+   it does not find, so pass only `naru-test-1`/`naru-test-2` to `--vms`;
+   with any other VM running `setup.sh` refuses (Apple's two-guest limit). Batch every test a change needs into one call rather than
+   one call per test: each call redeploys.
+2. **The host, in-app input**, when the VMs are unavailable (no `tart`, no
+   `naru-golden-gate-base`, another VM running so Apple's two-guest limit is
+   reached, the lock wait timed out) or the test is one the VMs cannot run
+   (below): the dev environment in docs/desktop.md "Live checks in
+   parallel" with `NARU_DESKTOP_INPUT=app` (docs/desktop.md "In-app
+   simulated input"), which never moves the cursor or activates the app.
+3. **The host, real OS input** (`NARU_DESKTOP_INPUT=os`, the default for all
+   but `files-editor`) only for a test that needs it (a native open/save
+   panel, the global hotkey, a wry web view, the list in docs/desktop.md)
+   and the VMs cannot run; it takes over the Mac while it runs, so say so in
+   the report.
+
+Not for the VMs: tests that relaunch the app through `scripts/dev-desktop.sh`
+(no cargo in the guest), tests that need `node`, `claude`, naru-audio or the
+host's clipboard, and the ones listed under task 3006 above. Report which
+route each check took.
+
+**Watching a run.** The guests run headless, but macOS Screen Sharing is on
+in the image (`com.apple.screensharing` running, port 5900 answering, checked
+2026-11-22): `open "vnc://admin:admin@$(tart ip naru-test-1)"` (and
+`naru-test-2`) shows a guest's screen live while `live.sh` drives it
+(watch only: a click or key in the viewer goes to the guest and can break
+the test). After the run, the per-test window
+screenshots in the `--out` dir show where each test ended.
+
+Proof (2026-11-22, commit 9eeb3da6, both VMs stopped beforehand): one
+`live.sh` call booted both, built the commit and ran the nine tests of task
+3006: 9/9 PASS, 78.4 s for the test phase (`~/.naru-vm/runs/task3007-demo`).
+Two `live.sh` calls started a second apart: the second printed `waiting for
+the VMs: held by pid … (live.sh board)` and ran after the first, both PASS,
+no lock left. The lock alone, with stub holders: six waiters on a dead
+holder's lock took it strictly one after another; a timed-out waiter named
+the holder and left its lock; a SIGTERM'd holder released it.
 
 ## Why `fetch-image.py` instead of `tart pull`
 
