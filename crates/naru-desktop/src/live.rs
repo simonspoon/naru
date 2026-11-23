@@ -14,6 +14,7 @@
 //! intent. Nothing here touches a microphone or a speaker.
 
 mod chat;
+mod hold;
 mod pen;
 
 pub use chat::sync_focus;
@@ -599,6 +600,10 @@ pub struct Live {
     /// Wakes the poll loop early (after an action).
     poke: Option<UnboundedSender<()>>,
     _poll: Option<Task<()>>,
+    /// Heard utterances waiting out the silence wait (see `hold`), and the
+    /// timer that sends them.
+    held: String,
+    held_timer: Option<Task<()>>,
     _typed: Subscription,
     _focus: [Subscription; 2],
 }
@@ -676,6 +681,8 @@ impl Live {
             lister: Arc::new(crate::devices::list),
             poke: None,
             _poll: None,
+            held: String::new(),
+            held_timer: None,
             _typed: typed,
             _focus: focus,
         }
@@ -1448,6 +1455,8 @@ impl Main {
         if self.live.audio.is_none() {
             return;
         }
+        // What was heard before stepping out still goes, as the web's switch-off does.
+        self.send_held(cx);
         self.stop_audio();
         self.release_speaker(cx);
         cx.notify();
@@ -1500,6 +1509,9 @@ impl Main {
             .as_ref()
             .is_some_and(|a| Some(a.session) != current)
         {
+            // The session the held speech belonged to is gone.
+            self.live.held.clear();
+            self.live.held_timer = None;
             self.stop_audio();
             // A session that is still there (another one) holds our claim.
             if current.is_some() {
@@ -1574,6 +1586,7 @@ impl Main {
             }
             AudioEvent::Failed(why) => {
                 self.live.action_error = Some(why);
+                self.send_held(cx);
                 self.stop_audio();
                 self.release_speaker(cx);
             }
@@ -1583,14 +1596,7 @@ impl Main {
                 self.maybe_speak();
             }
             AudioEvent::Utterance(text) if !self.auto_send() => self.draft_heard(text, cx),
-            AudioEvent::Utterance(text) => {
-                if text.trim().is_empty() {
-                } else if self.turn_media() == chat::Media::Image {
-                    self.post_image_turn(text, false, cx);
-                } else if !self.send_with_ink(&text, false, None, cx) {
-                    self.live_fire("/api/live/utterance".into(), json!({"text": text}), cx);
-                }
-            }
+            AudioEvent::Utterance(text) => self.hold_heard(text, cx),
             AudioEvent::Progress {
                 turn,
                 elapsed,
@@ -1615,6 +1621,54 @@ impl Main {
             }
         }
         cx.notify();
+    }
+
+    /// Holds a heard utterance and restarts the silence wait, so a pause
+    /// inside one thought stays one turn (the web's `silenceWaitMs`); the
+    /// joined text is sent when the person has been quiet that long.
+    fn hold_heard(&mut self, text: String, cx: &mut Context<Self>) {
+        if text.trim().is_empty() {
+            return;
+        }
+        self.live.held = hold::append(&self.live.held, &text);
+        // Read fresh each time, as the web does; an unreadable file is the built-ins.
+        let (auto, grace) = naru::core::config::live()
+            .map(|l| {
+                (
+                    l.auto_send_ms.unwrap_or(l.auto_send_ms_default),
+                    l.fragment_grace_ms.unwrap_or(l.fragment_grace_ms_default),
+                )
+            })
+            .unwrap_or((
+                naru::core::config::DEFAULT_LIVE_AUTO_SEND_MS,
+                naru::core::config::DEFAULT_LIVE_FRAGMENT_GRACE_MS,
+            ));
+        let wait = hold::silence_wait_ms(&self.live.held, auto, grace);
+        self.live.held_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(wait))
+                .await;
+            this.update(cx, |m, cx| m.send_held(cx)).ok();
+        }));
+    }
+
+    /// Sends what the silence wait held, as one turn.
+    fn send_held(&mut self, cx: &mut Context<Self>) {
+        self.live.held_timer = None;
+        let text = std::mem::take(&mut self.live.held);
+        if text.trim().is_empty() {
+            return;
+        }
+        // Switched to Draft while it waited: it goes to the box, not out.
+        if !self.auto_send() {
+            self.draft_heard(text, cx);
+            return;
+        }
+        if self.turn_media() == chat::Media::Image {
+            self.post_image_turn(text, false, cx);
+        } else if !self.send_with_ink(&text, false, None, cx) {
+            self.live_fire("/api/live/utterance".into(), json!({"text": text}), cx);
+        }
     }
 
     /// Asks naru-audio to flip the mic (muted <-> live): what the switch and
