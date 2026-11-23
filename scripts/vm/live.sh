@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Run desktop live tests (scripts/desktop-*-live.sh) inside the test VMs, in
-# parallel, over ssh (naru task 3006, docs/vm.md). Each VM gets a fresh deploy
+# parallel, over ssh (naru task 3006, docs/vm.md). The VMs are this run's own
+# clones of the base VM (task 3017), deleted when the run ends however it
+# ends (pass, fail, timeout, Ctrl-C, kill). Each VM gets a fresh deploy
 # of one commit (deploy.sh: the release serve on the guest's :7771 and Naru
 # Desktop against a fresh data dir) plus that commit's source tree in
 # ~/naru-test/src; the tests then run in the guest exactly as on the host,
@@ -11,12 +13,12 @@
 # the app's window after it, and a results table come back to the host.
 set -euo pipefail
 
-usage="usage: scripts/vm/live.sh [--vms <vm,vm>] [--commit <ref>] [--out <dir>] <test>...
+usage="usage: scripts/vm/live.sh [--vms <n>] [--commit <ref>] [--out <dir>] <test>...
   <test>    a live script: desktop-board-live.sh, scripts/desktop-board-live.sh or just board
-  --vms     the VMs to spread the tests over (default naru-test-1,naru-test-2; booted if stopped)
+  --vms     how many VMs to spread the tests over, 1 or 2 (default 2; cloned for this run, deleted after)
   --commit  the commit to deploy and test (default HEAD)
   --out     where results go (default ~/.naru-vm/runs/<time>)"
-vms_arg=naru-test-1,naru-test-2 commit_arg=HEAD out=""
+vms_arg=2 commit_arg=HEAD out=""
 tests=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -36,12 +38,13 @@ repo="$(cd "$here/../.." && pwd)"
 . "$here/lib.sh"
 vm_require_tart
 commit="$(git -C "$repo" rev-parse --verify "$commit_arg^{commit}")" || die "unknown commit: $commit_arg"
-IFS=, read -r -a vms <<<"$vms_arg"
-[ ${#vms[@]} -gt 0 ] || die "--vms names no VM"
+case "$vms_arg" in 1|2) ;; *) echo "vm: --vms takes 1 or 2 (Apple allows two macOS guests), not $vms_arg" >&2; exit 2 ;; esac
 vm_lock "${tests[@]}"
-# Boot any VM that is not running yet (setup.sh is idempotent; it refuses a
-# third running VM).
-for vm in "${vms[@]}"; do vm_running "$vm" || "$here/setup.sh" "$vm"; done
+# Clear clones a dead or overdue run left, then clone and boot this run's own
+# (setup.sh refuses a third running VM, e.g. while up.sh's two run).
+vm_sweep
+vm_ephemeral "$vms_arg"
+for vm in "${vms[@]}"; do "$here/setup.sh" "$vm"; done
 
 # Normalise each test to its script name, and check the commit has it.
 names=()

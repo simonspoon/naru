@@ -31,7 +31,8 @@ scripts/vm/setup.sh [vm]           # fetch image if needed, clone, boot headless
 scripts/vm/loki.sh <vm> <args...>  # run loki in the guest with the host loki's arguments
 scripts/vm/loki-smoke.sh [vm]      # PASS/FAIL proof: windows, type, click, AX read-back, screenshot, host untouched
 scripts/vm/stop.sh <vm>            # shut down (disk kept; setup.sh brings it back)
-scripts/vm/live.sh <test>...       # desktop live tests in the VMs, in parallel (task 3006; the agents' default, task 3007)
+scripts/vm/live.sh <test>...       # desktop live tests in the VMs, in parallel (task 3006; the agents' default, task 3007); the VMs are the run's own clones, deleted after (task 3017)
+scripts/vm/sweep.sh                # delete stale naru-run-* clones (live.sh does this itself first)
 scripts/vm/grant-tcc.sh <vm>       # (called by setup) Accessibility, PostEvent, ScreenCapture, Automation for loki over ssh
 scripts/vm/fetch-image.py          # (called by setup) the fast image download, below
 tart delete <vm>                   # remove a test VM for good
@@ -110,12 +111,12 @@ Step 4 of the chain: `scripts/vm/live.sh` runs `scripts/desktop-*-live.sh`
 inside the VMs, spread over both in parallel, and brings the results back.
 
 ```bash
-scripts/vm/up.sh                       # once: both VMs booted
 scripts/vm/live.sh board inbox files-ops git-keys   # names, script names or paths
-scripts/vm/live.sh --vms naru-test-1 --commit <ref> --out <dir> <test>...
+scripts/vm/live.sh --vms 1 --commit <ref> --out <dir> <test>...
 ```
 
-- **Per run**: `deploy.sh` into every VM in parallel (so each starts on a
+- **Per run**: the run's own clones of the base VM (see "Ephemeral run
+  VMs" below; `--vms` is how many, 1 or 2, default 2), `deploy.sh` into every VM in parallel (so each starts on a
   fresh data dir), and `git archive <commit>` unpacked into the guest's
   `~/naru-test/src`, so the tests are the deployed commit's.
 - **Per test**, in the guest: `cd ~/naru-test/src`, `env.sh`, then
@@ -160,7 +161,7 @@ work.
 
 Proof (2026-11-22, commit a7a26b04): the same nine tests (board, inbox,
 task-panel, header, files-tree, files-ops, files-find, files-search,
-git-keys), once with `--vms naru-test-1` and once over both VMs: 9/9 PASS
+git-keys), once on `naru-test-1` alone and once over both VMs: 9/9 PASS
 both times, the same result per test, 138.6 s against 78.7 s for the test
 phase (1.76x; naru-test-1 ran 4, naru-test-2 5; an earlier pair gave 137.7 s
 and 78.2 s). Each run has a log and a window screenshot per test.
@@ -183,9 +184,9 @@ Step 5 of the chain. An implementer, ui-verifier or supervisor that needs a
    scripts/vm/live.sh --commit <sha> <test>...   # e.g. board files-ops git-keys
    ```
 
-   from the repo or worktree. It boots whichever of `naru-test-1`/`-2` is
-   stopped, builds and deploys the commit into both and runs the tests
-   spread over them; read `results.tsv`, the per-test log and the window
+   from the repo or worktree. It clones and boots two fresh VMs for this
+   run, builds and deploys the commit into both, runs the tests
+   spread over them and deletes the VMs; read `results.tsv`, the per-test log and the window
    screenshot in the `--out` dir it prints. Nothing reaches the person's
    mouse, keyboard or screen. One run holds the VMs at a time
    (`~/.naru-vm/run.lock`, a symlink to the holder's pid, its command in
@@ -193,9 +194,8 @@ Step 5 of the chain. An implementer, ui-verifier or supervisor that needs a
    `stop.sh` or `deploy.sh`, so never run those while someone else's run
    holds it): a second run waits up to `NARU_VM_LOCK_WAIT` seconds (default
    1800) and says once whom it waits for; a dead holder's lock is taken
-   over. `live.sh` boots a stopped VM through `setup.sh`, which creates a VM
-   it does not find, so pass only `naru-test-1`/`naru-test-2` to `--vms`;
-   with any other VM running `setup.sh` refuses (Apple's two-guest limit). Batch every test a change needs into one call rather than
+   over. With any other VM running (e.g. `up.sh`'s two) `setup.sh` refuses
+   (Apple's two-guest limit). Batch every test a change needs into one call rather than
    one call per test: each call redeploys.
 2. **The host, in-app input**, when the VMs are unavailable (no `tart`, no
    `naru-golden-gate-base`, another VM running so Apple's two-guest limit is
@@ -216,8 +216,8 @@ route each check took.
 
 **Watching a run.** The guests run headless, but macOS Screen Sharing is on
 in the image (`com.apple.screensharing` running, port 5900 answering, checked
-2026-11-22): `open "vnc://admin:admin@$(tart ip naru-test-1)"` (and
-`naru-test-2`) shows a guest's screen live while `live.sh` drives it
+2026-11-22): `open "vnc://admin:admin@$(tart ip <vm>)"` (the run's VM
+names, `naru-run-…`, are in `tart list` and in `results.tsv`) shows a guest's screen live while `live.sh` drives it
 (watch only: a click or key in the viewer goes to the guest and can break
 the test). After the run, the per-test window
 screenshots in the `--out` dir show where each test ended.
@@ -230,6 +230,44 @@ the VMs: held by pid … (live.sh board)` and ran after the first, both PASS,
 no lock left. The lock alone, with stub holders: six waiters on a dead
 holder's lock took it strictly one after another; a timed-out waiter named
 the holder and left its lock; a SIGTERM'd holder released it.
+
+## Ephemeral run VMs (task 3017)
+
+Test VMs exist only while a run uses them: two idle 8 GB guests left booted
+for ~21 h held ~25 GB of the host's RAM. `naru-golden-gate-base` is the one
+long-lived VM (never booted); every `live.sh` run, after taking the run
+lock:
+
+1. **Sweeps** (`vm_sweep` in `lib.sh`; by hand `scripts/vm/sweep.sh`): stops
+   and deletes every `naru-run-*` VM whose runner pid is gone or that is
+   older than `NARU_VM_RUN_MAX_AGE` seconds (default 7200).
+2. **Clones** its own VMs, `naru-run-<runner pid>-<epoch>-<i>` (APFS
+   copy-on-write, a second), and boots them through `setup.sh` (ssh key,
+   loki, TCC on each fresh clone, ~25 s).
+3. **Deletes** them when it ends, whatever the end (pass, fail, a test
+   timeout, Ctrl-C, SIGTERM): the EXIT trap SIGTERMs the runner's descendants
+   (a `setup.sh` still cloning), then stops each VM (`tart stop --timeout
+   5`) and `tart delete`s it, and its boot log, before releasing the lock.
+   For a SIGKILL, where no trap runs, a watchdog started with the clones in
+   its own session (so a signal to the runner's process group misses it)
+   waits for the runner's pid to go, then for 3 minutes deletes any of the
+   run's VMs it finds (so a clone an orphaned `setup.sh` makes late goes
+   too). A host reboot loses the watchdog; the next run's sweep catches that.
+   `sweep.sh` takes the run lock, so it never sweeps a run still going.
+
+Proof (2026-11-23, commit 2f0700c9, `live.sh board inbox`): after each run
+`tart list` showed only `naru-golden-gate-base`, stopped, with no `tart run`,
+runner or ssh process left: a pass (2/2, two clones; and 2/2 with
+`--vms 1`), a fail (`NARU_VM_TEST_TIMEOUT=5`, 0/2, exit 1), a SIGTERM to the
+runner while the second clone booted (an orphaned `setup.sh` subshell led to
+`vm_kill_tree`), and a SIGKILL mid-test (the watchdog deleted both within a
+minute; the orphaned worker's ssh to its deleted guest ended on the
+keepalives instead of the 600 s test alarm; the dead holder's `run.lock` was
+taken over by the next run). Clone, boot and setup cost ~25 s per VM per run.
+
+`up.sh`/`down.sh` (`naru-test-1`/`-2`) stay for poking at a deployed build by
+hand; they are not swept, so `down.sh --delete` when done, and `live.sh`
+cannot boot its clones while they run.
 
 ## Why `fetch-image.py` instead of `tart pull`
 
