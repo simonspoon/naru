@@ -2789,3 +2789,73 @@ fn the_keyboard_scrolls_the_focused_transcript(cx: &mut TestAppContext) {
         chat_turn_on_screen(s, cx, 40) && pill(s, cx).is_none()
     });
 }
+
+#[gpui::test]
+fn a_following_chat_stays_on_the_newest_turn_when_its_transcript_shrinks(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = Stub::start();
+    stub.with(|s| {
+        s.session = Some(5);
+        s.turns = many_turns(40);
+    });
+    let shell = open_chat(cx, &stub, tmp.path());
+    shell.wait(cx, "the newest turn on screen", |s, cx| {
+        chat_turn_on_screen(s, cx, 40)
+    });
+    // A refused send puts the error line above the transcript, which shrinks
+    // it from the top; a following transcript keeps its end in view (the
+    // web's ResizeObserver), as it must when the newest bubble grows.
+    reveal(&shell, cx);
+    stub.with(|s| s.utterance_fail = true);
+    shell.click(cx, "live-input");
+    cx.simulate_input(shell.window.into(), "hello");
+    shell.click(cx, "live-send");
+    shell.wait(cx, "the refusal", |s, cx| {
+        s.find(cx, "live-error").is_some() && !s.main.read_with(cx, |m, _| m.live().sending())
+    });
+    for _ in 0..3 {
+        shell.redraw(cx);
+    }
+    assert!(
+        chat_turn_on_screen(&shell, cx, 40),
+        "the newest turn slipped below the fold: {:?} in {:?}",
+        shell.find(cx, "live-turn-40"),
+        shell.find(cx, "live-turns")
+    );
+    assert!(shell.find(cx, "live-jump-latest").is_none());
+}
+
+#[gpui::test]
+fn a_scrolled_away_chat_is_not_pulled_back_when_its_transcript_shrinks(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = Stub::start();
+    stub.with(|s| {
+        s.session = Some(5);
+        s.turns = many_turns(40);
+    });
+    let shell = open_chat(cx, &stub, tmp.path());
+    shell.wait(cx, "the newest turn on screen", |s, cx| {
+        chat_turn_on_screen(s, cx, 40)
+    });
+    reveal(&shell, cx);
+    let transcript = shell.find(cx, "live-turns").unwrap();
+    shell.wheel(cx, transcript.center(), 600.);
+    shell.wait(cx, "the pill", |s, cx| {
+        s.find(cx, "live-jump-latest").is_some()
+    });
+    stub.with(|s| s.utterance_fail = true);
+    shell.click(cx, "live-input");
+    cx.simulate_input(shell.window.into(), "hello");
+    shell.click(cx, "live-send");
+    shell.wait(cx, "the refusal", |s, cx| {
+        s.find(cx, "live-error").is_some() && !s.main.read_with(cx, |m, _| m.live().sending())
+    });
+    for _ in 0..3 {
+        shell.redraw(cx);
+    }
+    assert!(
+        !chat_turn_on_screen(&shell, cx, 40),
+        "pulled back to the end"
+    );
+    assert!(shell.find(cx, "live-jump-latest").is_some());
+}

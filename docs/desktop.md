@@ -21,6 +21,7 @@ scripts/desktop-live-audio-live.sh  # loki check of native live audio, BlackHole
 scripts/desktop-live-board-live.sh  # loki check of the live whiteboard (see Whiteboard below)
 scripts/desktop-live-pen-live.sh    # loki check of the whiteboard pen (see "The pen" below)
 scripts/desktop-chat-live.sh        # loki check of the Chat panel: scroll and jump pill, auto-hiding composer, Auto/Draft, a pasted or attached picture (see "The Chat panel" below)
+scripts/desktop-chat-follow-live.sh # loki check: a following Chat transcript keeps its newest turn in view when it shrinks (see "The Chat panel" below)
 scripts/desktop-cc-live.sh        # loki check: dashboard totals equal `naru cc summary` (see CC Dashboard below)
 scripts/desktop-agent-watcher-live.sh  # loki check: the watcher's jobs and queue equal dev serve's feed (see Agent watcher below)
 scripts/desktop-agent-watcher-hover-live.sh  # loki check: hover messages and tool-call chips from a real session (see Agent watcher below)
@@ -1192,8 +1193,11 @@ panel auto-hides it).
   transcript has focus (a click focuses it), PageUp / PageDown / Home / End /
   Up / Down scroll it. It **follows** new turns only while within 48 px of the
   bottom (`NEAR_BOTTOM_PX`); the person's own new turn (role `user`, id above
-  the highest seen) always forces follow; a picture arriving or the composer
-  showing or hiding keeps a following transcript pinned. Scrolled away, a
+  the highest seen) always forces follow; a picture arriving, the composer
+  showing or hiding, or anything else that moves the end (the scroller's
+  `max_offset` changed since the last frame: a caption revealing its words, the
+  error line, a window or dock resize) keeps a following transcript pinned
+  (task 3009; the web's ResizeObserver and caption follow). Scrolled away, a
   "Jump to latest" pill (`live-jump-latest`, label `Jump to latest` or
   `Jump to latest (N new)`, N = turns since leaving) sits centred at the foot
   of the transcript; clicking it scrolls to the bottom and follows again.
@@ -1253,7 +1257,10 @@ pasted with ⌘V stages a chip whose turn carries the picture (skipped when the
 clipboard already holds an image or files, so the person's is never
 overwritten), and a JPEG picked through Attach's open panel stages a chip and
 an empty-text turn carries it as a PNG (`NARU_CHAT_SHOT=<path>` keeps a
-screenshot). Not part of `desktop-check.sh`. Not driven live: speech into the
+screenshot). Not part of `desktop-check.sh`. `scripts/desktop-chat-follow-live.sh` (task
+3009, same setup, runs in the VMs) posts 24 long turns, then makes the window
+250 points shorter and asserts the newest turn stays inside the transcript
+with no pill. Not driven live: speech into the
 box in Draft mode and the composer's mic button (they need the dev naru-audio
 on :7871; headless tests in `tests/live.rs` cover Draft), drag and drop (the
 drop and Attach share `stage_paths`).

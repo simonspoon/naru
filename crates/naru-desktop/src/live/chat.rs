@@ -275,6 +275,10 @@ pub(super) struct Chat {
     seen_id: Cell<i64>,
     /// Whether the composer took room in the last frame.
     was_shown: Cell<bool>,
+    /// The scroller's furthest offset when last settled: it moves when the
+    /// content grows (a caption revealing its words) or the scroller resizes
+    /// (the error line), never when the reader scrolls.
+    max_y: Cell<f32>,
     /// A scroll to the end is waiting for its paint (which clears this), so a
     /// settle before then must not read the stale position as "scrolled away".
     pinned: Rc<Cell<bool>>,
@@ -301,6 +305,7 @@ impl Chat {
             away_at: Cell::new(None),
             seen_id: Cell::new(0),
             was_shown: Cell::new(false),
+            max_y: Cell::new(0.),
             pinned: Rc::new(Cell::new(false)),
             focus: cx.focus_handle(),
             body: Rc::new(Cell::new(None)),
@@ -353,19 +358,28 @@ impl Chat {
 
     /// Settles follow from where the reader is (called while drawing): leaving
     /// the bottom stops following and remembers the turn count; coming back
-    /// resumes. A composer that appeared or folded away resized the
-    /// transcript, so while following the end stays pinned.
+    /// resumes. A composer that appeared or folded away, content that grew
+    /// or a scroller that resized moved the end, so while following the end
+    /// stays pinned (the web's ResizeObserver and caption follow).
     fn settle(&self, scroll: &ScrollHandle, turns: usize, shown: bool) {
+        let max_y = f32::from(scroll.max_offset().y);
+        let old_max = self.max_y.replace(max_y);
         // A scroll to the end is waiting for its paint: the position read now
         // is the old one, so it says nothing.
         if self.pinned.get() {
             self.was_shown.set(shown);
             return;
         }
-        if self.was_shown.replace(shown) != shown {
-            if self.following.get() {
-                self.scroll_end(scroll);
-            }
+        let composer = self.was_shown.replace(shown) != shown;
+        // The end moved: judged against the old end, so a reader who scrolled
+        // up in the same frame is let go rather than pulled back.
+        let offset = f32::from(scroll.offset().y);
+        let end_moved = old_max != max_y && is_near_bottom(0.0, (old_max + offset).max(0.0), 0.0);
+        if self.following.get() && (composer || end_moved) {
+            self.scroll_end(scroll);
+            return;
+        }
+        if composer {
             return;
         }
         let from_bottom = f32::from(scroll.max_offset().y) + f32::from(scroll.offset().y);
