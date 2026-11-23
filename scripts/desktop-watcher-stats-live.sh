@@ -64,8 +64,8 @@ for id in cpu mem gpu disk; do
   read -r x y w h < <(frame "watcher-stat-$id")
   awk -v x="$x" -v y="$y" -v w="$w" -v h="$h" -v cx="$cx" -v cy="$cy" -v cw="$cw" -v ch="$ch" -v last="$last" '
     BEGIN { mx = x + w / 2; my = y + h / 2
-            exit !(mx > cx && mx < cx + cw && my > cy && my < cy + ch && x > last
-                   && (my - (cy + ch / 2))^2 < 16) }' ||
+            dy = my - (cy + ch / 2)
+            exit !(mx > cx && mx < cx + cw && my > cy && my < cy + ch && x > last && dy * dy < 16) }' ||
     fail "watcher-stat-$id ($x,$y ${w}x${h}) is not on the collapsed line ($cx,$cy ${cw}x${ch}) after x $last"
   last=$x
 done
