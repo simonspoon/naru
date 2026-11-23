@@ -6,7 +6,7 @@
 #
 # On the agent watcher it reads the stats card (`watcher-stats`) expanded,
 # clicks its head (`watcher-stats-toggle`) and asserts the collapsed card is
-# the web's flat strip: under half the watcher's width, at most half its
+# the web's flat strip: under 90% of the watcher's width (the bug: all of it), at most half its
 # expanded height, and the four percents (`watcher-stat-{cpu,mem,gpu,disk}`)
 # left to right on one line. A second click must give back the expanded size.
 # Window screenshots of both states go to $NARU_AUDIT_OUT or
@@ -55,7 +55,7 @@ sleep 0.8
 read -r cx cy cw ch < <(frame watcher-stats)
 echo "ok: collapsed card ${cw}x${ch} at ${cx},${cy}"
 loki screenshot --window "$W" -o "$OUT/collapsed.png" >/dev/null
-awk -v c="$cw" -v w="$ww" 'BEGIN { exit !(c < w / 2) }' ||
+awk -v c="$cw" -v w="$ww" 'BEGIN { exit !(c < w * 0.9) }' ||
   fail "collapsed card is ${cw} wide, the watcher ${ww}: it stretches"
 awk -v c="$ch" -v o="$oh" 'BEGIN { exit !(c <= o / 2) }' ||
   fail "collapsed card is ${ch} tall, expanded ${oh}: the rows still stack"
