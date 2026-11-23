@@ -11,11 +11,11 @@ vm_dir="${NARU_VM_DIR:-$HOME/.naru-vm}"
 vm_key="$vm_dir/id_ed25519"
 vm_user=admin
 
-# The keepalives end an ssh within ~15 s of its guest going away (a run's
+# The keepalives end an ssh within ~30 s of its guest going away (a run's
 # clone deleted under an orphaned worker after a SIGKILL'd live.sh, task 3017).
 vm_ssh_opts=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
   -o LogLevel=ERROR -o ConnectTimeout=5 -o BatchMode=yes
-  -o ServerAliveInterval=5 -o ServerAliveCountMax=3 -i "$vm_key")
+  -o ServerAliveInterval=5 -o ServerAliveCountMax=6 -i "$vm_key")
 
 die() { echo "vm: $*" >&2; exit 1; }
 
@@ -113,9 +113,11 @@ vm_sweep() {
   names="$(tart list --format json | jq -r --arg p "$vm_run_prefix" '.[] | select(.Source == "local" and (.Name | startswith($p))) | .Name')" || die "sweep: tart list failed"
   for name in $names; do
     rest=${name#"$vm_run_prefix"}
+    case "$rest" in [0-9]*-[0-9]*-[0-9]*) ;; *) continue ;; esac
     pid=${rest%%-*}; rest=${rest#*-}; born=${rest%%-*}
     case "$pid$born" in '' | *[!0-9]*) continue ;; esac
     [ "$pid" != "$$" ] || continue
+    born=$((10#$born))
     if ! kill -0 "$pid" 2>/dev/null || [ $((now - born)) -gt "$max" ]; then
       vm_destroy "$name"
       echo "vm: swept stale $name" >&2
