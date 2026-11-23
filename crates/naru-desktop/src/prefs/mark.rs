@@ -510,7 +510,18 @@ pub fn is_builtin(skin: &str) -> bool {
 /// One frame of built-in skin `skin` at clock `t`, in `mode` at `level`.
 /// `None` for anything that is not a built-in skin.
 pub fn scene(skin: &str, mode: Mode, t: f32, level: f32, reduced: bool) -> Option<Scene> {
-    let pal = palette_for(mode);
+    scene_with(skin, mode, t, level, reduced, palette_for(mode))
+}
+
+/// [`scene`] wearing `pal` instead of the mode's own palette.
+pub fn scene_with(
+    skin: &str,
+    mode: Mode,
+    t: f32,
+    level: f32,
+    reduced: bool,
+    pal: Palette,
+) -> Option<Scene> {
     match skin {
         "waveform" => {
             let f = wave_frame(mode, t, level, reduced);
@@ -802,10 +813,15 @@ pub fn mark(skin: String, t: f32) -> impl IntoElement {
 /// [`mark`] in an explicit `mode` at `level` (the nav's mark, which follows
 /// the live state instead of the preview cycle).
 pub fn mark_in(skin: String, mode: Mode, t: f32, level: f32) -> impl IntoElement {
+    mark_with(skin, mode, t, level, palette_for(mode))
+}
+
+/// [`mark_in`] wearing `pal` (the agent watcher's centre orb).
+pub fn mark_with(skin: String, mode: Mode, t: f32, level: f32, pal: Palette) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, (), window: &mut Window, _: &mut App| {
-            if let Some(s) = scene(&skin, mode, t, level, false) {
+            if let Some(s) = scene_with(&skin, mode, t, level, false, pal) {
                 paint(&s, bounds, window);
             }
         },
@@ -822,6 +838,37 @@ pub fn nav_mode(paused: bool, speaking: bool) -> Mode {
         Mode::Speak
     } else {
         Mode::Idle
+    }
+}
+
+/// The agent watcher centre orb's mode for the server poll's Naru state
+/// (`agentOrbit.ts::orbitIndicator` then `liveMark.ts::markMode`): speaking,
+/// working or resting, else idle (listening included).
+pub fn orbit_mode(state: &str) -> Mode {
+    match state {
+        "speaking" => Mode::Speak,
+        "working" | "resting" => Mode::Think,
+        _ => Mode::Idle,
+    }
+}
+
+/// The centre orb's palette (`agentOrbit.ts::orbitPalettes`): one theme
+/// colour per look, every bar and the glow (heard `cyan`, speaking `violet`,
+/// thinking `amber`); idle and paused keep the mark's own, not the brand's
+/// (`paletteFor(mode)` without `brandIdle`). Colours are 0-255 rgb.
+pub fn orbit_palette(mode: Mode, cyan: [f32; 3], violet: [f32; 3], amber: [f32; 3]) -> Palette {
+    let one = |c: [f32; 3]| Palette {
+        bars: [c; 4],
+        glow: c,
+    };
+    match mode {
+        Mode::Hear => one(cyan),
+        Mode::Speak => one(violet),
+        Mode::Think => one(amber),
+        Mode::Idle | Mode::Paused => Palette {
+            bars: [0x3b3550, 0x4a4366, 0x5b537c, 0x6d6592].map(hex),
+            glow: hex(0x6d6592),
+        },
     }
 }
 
@@ -845,6 +892,26 @@ pub fn export_filename(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_orbit_mode_follows_the_polled_state() {
+        assert_eq!(orbit_mode("speaking"), Mode::Speak);
+        assert_eq!(orbit_mode("working"), Mode::Think);
+        assert_eq!(orbit_mode("resting"), Mode::Think);
+        assert_eq!(orbit_mode("listening"), Mode::Idle);
+        assert_eq!(orbit_mode("idle"), Mode::Idle);
+    }
+
+    #[test]
+    fn the_orbit_palette_is_one_theme_colour_per_look() {
+        let (c, v, a) = ([1., 2., 3.], [4., 5., 6.], [7., 8., 9.]);
+        assert_eq!(orbit_palette(Mode::Hear, c, v, a).bars, [c; 4]);
+        assert_eq!(orbit_palette(Mode::Speak, c, v, a).glow, v);
+        assert_eq!(orbit_palette(Mode::Think, c, v, a).bars[0], a);
+        let idle = orbit_palette(Mode::Idle, c, v, a);
+        assert_eq!(idle, orbit_palette(Mode::Paused, c, v, a));
+        assert_eq!(idle.bars[0], [0x3b as f32, 0x35 as f32, 0x50 as f32]);
+    }
 
     #[test]
     fn nav_mode_follows_pause_then_speech() {

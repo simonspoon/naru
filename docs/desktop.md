@@ -24,6 +24,7 @@ scripts/desktop-chat-live.sh        # loki check of the Chat panel: scroll and j
 scripts/desktop-cc-live.sh        # loki check: dashboard totals equal `naru cc summary` (see CC Dashboard below)
 scripts/desktop-agent-watcher-live.sh  # loki check: the watcher's jobs and queue equal dev serve's feed (see Agent watcher below)
 scripts/desktop-agent-watcher-hover-live.sh  # loki check: hover messages and tool-call chips from a real session (see Agent watcher below)
+scripts/desktop-watcher-mark-live.sh  # loki check: the watcher's centre mark is drawn and moves with the nav mark off (see Agent watcher below)
 scripts/desktop-ambient-live.sh   # loki check: the Ambient rows equal dev serve's ambient log (see Ambient below)
 scripts/desktop-artifacts-live.sh # loki check of the project Artifacts tab (see Artifacts below)
 scripts/desktop-files-tree-live.sh # loki check: the project Files tab's tree rows equal tree_level, expand works, a file's first line shows (see Files below)
@@ -1667,13 +1668,24 @@ fills it.
 - **Map**: the 1000 x 1000 map scaled to fit the area (the view is `fit_view` of
   every painted box, centred, aspect kept, until the person pans or zooms), the ring, spokes Naru to
   each job and twigs job to dots (and Naru to its own agents) drawn on a GPUI
-  `canvas`, Naru's disc at the centre with its state (`Naru: <state>`, `idle`
+  `canvas`, Naru's disc at the centre (AX label `Naru: <state>`, `idle`
   with no live session), job discs ringed in the job colour (heavier ring and a
   tint while working, dimmed while idle), the title and `project · stage` (amber
   `needs you` while waiting), dots coloured as on the web (working = the job
   colour, waiting = dashed grey, done = grey, ticked in its label) and labelled by
   role (a workflow step by its node title). Colours come from the app theme
   (`info` for Naru's own agents, `warning` for waiting).
+- **Centre mark** (task 3012, the web's `CentreMark`): Naru's disc (panel
+  fill, bold "Naru" near its foot) carries the live mark in a 116-unit box at
+  its top: the saved built-in skin (`nav_skin`; a custom one falls back to
+  waveform), in this app's conversation's mode when it is paused or speaking,
+  else `mark::orbit_mode` of the polled state (speaking, working/resting =
+  think, else idle), wearing `mark::orbit_palette` (theme `cyan` / `violet` /
+  `amber` per look; idle and paused the mark's own, not the brand's). While the
+  route or the Agent watcher panel shows, `animate_bursts` notifies `Main` every
+  `FRAME` (Main, not a view, for the reason under "The nav mark"), so it moves
+  with the nav mark off. `scripts/desktop-watcher-mark-live.sh` (nav mark
+  off) asserts the disc is drawn and moving.
 - **Hover** (task 2974) over Naru, a job or a dot shows a block beside it
   (right, else left, else over it; kept inside the map: `tool_burst::place_hover`,
   the web's `placeHover`, with the block's height estimated since GPUI lays it

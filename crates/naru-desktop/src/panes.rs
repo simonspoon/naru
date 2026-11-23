@@ -394,6 +394,10 @@ impl Main {
             self.active_panels.remove(pane.panel_name())
         };
         if changed {
+            // The centre mark's repaint stops while the watcher is a hidden tab.
+            if active && pane == Pane::Watcher {
+                self.animate_bursts(cx);
+            }
             cx.notify();
         }
     }

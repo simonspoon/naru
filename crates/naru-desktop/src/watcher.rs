@@ -24,6 +24,7 @@ use crate::orbit_layout::{
 };
 use crate::panels::tagged;
 use crate::panes::Pane;
+use crate::prefs::mark;
 use crate::theme::{self, tokens};
 use crate::tool_burst::{self as burst, Chip, ToolKind};
 use crate::{Main, route};
@@ -87,6 +88,9 @@ const BURST_SPAN: Duration = Duration::from_millis(
 );
 /// How often a burst in flight repaints.
 const FRAME: Duration = Duration::from_millis(33);
+
+/// The centre mark's box, in map units (web `MARK_PX`).
+const CENTRE_MARK: f64 = 116.0;
 
 /// One feed read: the store half on the data thread over the process half
 /// (sessions and transcript rows) that was captured when it was made. Keeping
@@ -677,6 +681,9 @@ impl Main {
             self.watcher.bursts.clear();
         }
         self.start_watcher_poll(window, cx);
+        if self.orbit_visible() {
+            self.animate_bursts(cx);
+        }
         self.refresh_watcher(full, window, cx);
         // The poller reads the stats; a `Changes` only until the first lands
         // (a launch onto this screen opens it through a `Changes`).
@@ -714,6 +721,9 @@ impl Main {
                     }
                     if !this.watcher.proc_loading {
                         this.refresh_watcher(true, window, cx);
+                    }
+                    if this.orbit_visible() {
+                        this.animate_bursts(cx);
                     }
                     if slow {
                         this.refresh_stats(window, cx);
@@ -832,8 +842,17 @@ impl Main {
         .detach();
     }
 
-    /// Repaints while a burst is in flight, dropping each once it has faded.
-    fn animate_bursts(&mut self, cx: &mut gpui::Context<Self>) {
+    /// The orbit map is on screen: the route, or the Agent watcher panel
+    /// docked, in an open dock and its group's shown tab.
+    fn orbit_visible(&self) -> bool {
+        self.screen() == ROUTE || self.pane_visible(Pane::Watcher)
+    }
+
+    /// Repaints every [`FRAME`] while a burst is in flight, dropping each once
+    /// it has faded, or while the orbit is on screen (its centre mark
+    /// animates). Started by a burst, `load_watcher`, the panel's tab being
+    /// selected and, for any other way back on screen, the poller's tick.
+    pub(crate) fn animate_bursts(&mut self, cx: &mut gpui::Context<Self>) {
         if self.watcher.animating {
             return;
         }
@@ -843,10 +862,11 @@ impl Main {
             loop {
                 executor.timer(FRAME).await;
                 let keep = this.update(cx, |this, cx| {
+                    let orbit = this.orbit_visible();
                     let w = &mut this.watcher;
                     w.expire_bursts(Instant::now());
                     cx.notify();
-                    w.animating = !w.bursts.is_empty();
+                    w.animating = !w.bursts.is_empty() || orbit;
                     w.animating
                 });
                 if !matches!(keep, Ok(true)) {
@@ -1189,8 +1209,8 @@ fn clock(unix: i64) -> String {
 fn map(main: &WeakEntity<Main>, state: &Main, loaded: &Loaded, cx: &App) -> AnyElement {
     let w = &state.watcher;
     let theme = cx.theme();
-    let (muted, border, popover) = (theme.muted_foreground, theme.border, theme.popover);
-    let (warn, violet, accent) = (theme.warning, theme.info, theme.primary);
+    let (muted, border) = (theme.muted_foreground, theme.border);
+    let (warn, violet) = (theme.warning, theme.info);
     // `.orbit text`: `--text`.
     let fg = theme::palette(cx).text;
     let size = w.map_size.get();
@@ -1265,9 +1285,33 @@ fn map(main: &WeakEntity<Main>, state: &Main, loaded: &Loaded, cx: &App) -> AnyE
 
     let mut nodes: Vec<AnyElement> = Vec::new();
 
-    // Naru's disc, at the centre.
+    // Naru's disc, at the centre: the live mark (web `CentreMark`, task 3012)
+    // in its upper part, "Naru" below. The mark wears this app's conversation
+    // when it is paused or speaking, else the server poll's state (which has
+    // no hearing, so the web's cyan Hear look is not reached here). Speaking's
+    // level is the preview envelope, as the nav mark's.
     let naru_state = geo::naru_indicator(loaded.feed.naru_active, &loaded.feed.naru_state);
     let nr = scale.len(NARU_R);
+    let local = mark::nav_mode(state.live.paused(), state.live.speaking().is_some());
+    let mode = if local == mark::Mode::Idle {
+        mark::orbit_mode(naru_state)
+    } else {
+        local
+    };
+    let t = state.mark_clock.elapsed().as_secs_f32();
+    let level = if local == mark::Mode::Speak {
+        mark::preview_level(mode, t)
+    } else {
+        0.
+    };
+    let rgb = |c: Hsla| {
+        let c = c.to_rgb();
+        [c.r * 255., c.g * 255., c.b * 255.]
+    };
+    let tp = theme::palette(cx);
+    let pal = mark::orbit_palette(mode, rgb(tp.cyan), rgb(tp.violet), rgb(tp.amber));
+    let skin = crate::prefs::appearance::nav_skin(state.mark_skin.as_deref());
+    let mark_px = scale.len(CENTRE_MARK);
     nodes.push(
         hoverable(
             tagged("watcher-naru".to_string(), format!("Naru: {naru_state}")),
@@ -1292,20 +1336,23 @@ fn map(main: &WeakEntity<Main>, state: &Main, loaded: &Loaded, cx: &App) -> AnyE
         .top(px(centre.1 - nr))
         .size(px(nr * 2.))
         .rounded_full()
-        .border_2()
-        .border_color(accent)
-        .bg(popover)
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .child(div().text_size(px(scale.font(TITLE_PX))).child("Naru"))
+        .bg(tp.panel)
         .child(
             div()
-                .text_size(px(scale.font(SUB_PX)))
-                .text_color(muted)
-                .child(naru_state),
+                .absolute()
+                .left(px(nr - mark_px / 2.))
+                .top(px(scale.len(4.)))
+                .size(px(mark_px))
+                .child(mark::mark_with(skin, mode, t, level, pal)),
         )
+        .child(label(
+            nr,
+            nr * 2. - scale.len(18.),
+            "Naru",
+            scale.font(TITLE_PX),
+            fg,
+            FontWeight::EXTRA_BOLD,
+        ))
         .into_any_element(),
     );
 
