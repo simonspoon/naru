@@ -580,7 +580,10 @@ The web's nav customization, in `nav_order.rs` (pure: `zone_for_offset` and
   hides or shows it without a relaunch; a change made outside the app (the
   web, `config.json`) shows at the next reload, as the theme does (reloads
   follow db changes, not the config file). Only a shown mark repaints, every
-  `MARK_TICK` (33 ms), and only the nav panel. The skin is `appearance.mark-skin` when built-in,
+  `MARK_TICK` (33 ms), by notifying `Main`, never the nav alone: a frame that
+  re-renders one view reuses the other panels' cached prepaint, which pushes
+  no accessibility nodes, and they drop out of the AX tree (loki then finds
+  only the nav and header). The skin is `appearance.mark-skin` when built-in,
   else `waveform` (a custom skin is an HTML document the app cannot run). The
   mode is paused while the live conversation is paused, speak while it speaks,
   else idle (`mark::nav_mode`; hear / think have no desktop source). Tests:

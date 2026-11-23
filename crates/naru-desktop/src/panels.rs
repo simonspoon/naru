@@ -112,8 +112,11 @@ impl NavPanel {
         }
     }
 
-    /// Repaints the nav (only) every [`prefs::appearance::MARK_TICK`] while
-    /// the mark shows, as the Appearance tab's previews do.
+    /// Repaints every [`prefs::appearance::MARK_TICK`] while the mark shows,
+    /// as the Appearance tab's previews do, by notifying `Main` (every panel
+    /// observes it), not the nav alone: a frame that re-renders one view
+    /// reuses the others' cached prepaint, which pushes no accessibility
+    /// nodes, so the rest of the window drops out of the AX tree (task 3008).
     fn start_mark_tick(&mut self, cx: &mut Context<Self>) {
         if self.ticking {
             return;
@@ -124,13 +127,12 @@ impl NavPanel {
             loop {
                 executor.timer(prefs::appearance::MARK_TICK).await;
                 let keep = this.update(cx, |this, cx| {
-                    let on = this.main.upgrade().is_some_and(|m| m.read(cx).nav_mark);
-                    if on {
-                        cx.notify();
-                    } else {
-                        this.ticking = false;
+                    let main = this.main.upgrade().filter(|m| m.read(cx).nav_mark);
+                    match main {
+                        Some(main) => main.update(cx, |_, cx| cx.notify()),
+                        None => this.ticking = false,
                     }
-                    on
+                    this.ticking
                 });
                 if !matches!(keep, Ok(true)) {
                     break;
