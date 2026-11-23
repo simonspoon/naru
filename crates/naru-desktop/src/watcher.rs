@@ -2178,36 +2178,74 @@ fn stats_strip(main: &WeakEntity<Main>, w: &Watcher, stats: &SystemStats, cx: &A
         ),
     ];
     let collapsed = w.stats_collapsed;
+    // `.orbit-stat-mini`: name and newest percent only, .3rem apart.
+    let minis: Vec<AnyElement> = if collapsed {
+        rows.iter()
+            .map(|((id, name, now, _), colour)| (*id, *name, *now, *colour))
+            .chain([("disk", "DISK", disk, p.amber)])
+            .map(|(id, name, now, colour)| {
+                tagged(format!("watcher-stat-{id}"), stat_label(now))
+                    .role(Role::Group)
+                    .flex()
+                    .gap(px(4.8))
+                    .text_size(px(14.))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(muted)
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .font_weight(FontWeight::EXTRA_BOLD)
+                            .text_color(colour)
+                            .child(percent(now)),
+                    )
+                    .into_any_element()
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let toggle = main.clone();
-    // `.orbit-panel-toggle`, as the queue's.
-    let head = tagged("watcher-stats-toggle".to_string(), "System")
-        .flex()
-        .items_center()
-        .gap(px(9.6))
-        .text_color(p.text)
-        .cursor_pointer()
-        .on_click(move |_, _, cx| {
-            toggle
-                .update(cx, |m, cx| {
-                    m.watcher.stats_collapsed = !m.watcher.stats_collapsed;
-                    cx.notify();
-                })
-                .ok();
-        })
-        .child(
+    // `.orbit-panel-toggle`, as the queue's; collapsed, it is the whole card:
+    // the four `.orbit-stat-mini` percents on one wrapping line.
+    let head = tagged(
+        "watcher-stats-toggle".to_string(),
+        if collapsed { "System stats" } else { "System" },
+    )
+    .flex()
+    .items_center()
+    .gap(px(9.6))
+    .when(collapsed, |d| d.flex_wrap().gap_x(px(12.)).gap_y(px(5.6)))
+    .text_color(p.text)
+    .cursor_pointer()
+    .on_click(move |_, _, cx| {
+        toggle
+            .update(cx, |m, cx| {
+                m.watcher.stats_collapsed = !m.watcher.stats_collapsed;
+                cx.notify();
+            })
+            .ok();
+    })
+    .when(!collapsed, |d| {
+        d.child(
             div()
                 .flex_1()
                 .text_size(px(17.6))
                 .font_weight(FontWeight::BOLD)
                 .child("System"),
         )
-        .child(
-            div()
-                .text_color(muted)
-                .group_hover("watcher-stats-head", |s| s.text_color(p.text))
-                .child(if collapsed { "▸" } else { "▾" }),
-        )
-        .group("watcher-stats-head");
+    })
+    .when(collapsed, |d| d.children(minis))
+    .child(
+        div()
+            .ml_auto()
+            .text_color(muted)
+            .group_hover("watcher-stats-head", |s| s.text_color(p.text))
+            .child(if collapsed { "▸" } else { "▾" }),
+    )
+    .group("watcher-stats-head");
     // `.orbit-stat`: a 2.75rem / 1fr / 2.75rem grid, .5rem apart, .875rem;
     // the name 700 `--muted`, the value 800 in the stat's colour, right-aligned.
     let stat = |tag: String,
@@ -2289,20 +2327,20 @@ fn stats_strip(main: &WeakEntity<Main>, w: &Watcher, stats: &SystemStats, cx: &A
     );
     // `.orbit-stats`: the queue's card without its shadow, stacked rows .4rem
     // apart, up to 22rem wide.
-    div()
+    tagged("watcher-stats".to_string(), "System stats")
         .flex_none()
+        .self_start()
         .flex()
         .flex_col()
         .gap(px(6.4))
         .when(!collapsed, |d| {
             d.w(px(352.)).max_w_full().px(px(12.8)).py(px(11.2))
         })
-        .when(collapsed, |d| d.px(px(9.6)).py(px(5.6)))
+        .when(collapsed, |d| d.max_w_full().px(px(9.6)).py(px(5.6)))
         .rounded(tokens::RADIUS_MD)
         .bg(card(&p))
         .child(head)
-        .children(stat_rows)
-        .child(disk_row)
+        .when(!collapsed, |d| d.children(stat_rows).child(disk_row))
         .into_any_element()
 }
 

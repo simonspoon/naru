@@ -527,3 +527,51 @@ fn a_new_tool_call_bursts_from_its_job_once_and_fades(cx: &mut TestAppContext) {
         s.find(cx, "watcher-chip-task-1-1-0").is_none()
     });
 }
+
+#[gpui::test]
+fn collapsing_the_stats_leaves_one_short_line_of_percents(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("naru.db");
+    let _store = seed(&db);
+    let shell = open(cx, &db, tmp.path());
+    shell.ready(cx);
+    shell.wait(cx, "the stats", |s, cx| {
+        s.find(cx, "watcher-stat-disk").is_some()
+    });
+    let open_card = shell.find(cx, "watcher-stats").unwrap();
+
+    shell.click(cx, "watcher-stats-toggle");
+    shell.wait(cx, "the collapsed stats", |s, cx| {
+        s.main.read_with(cx, |m, _| m.watcher().stats_collapsed())
+    });
+    let watcher = shell.find(cx, "watcher").unwrap();
+    let card = shell.find(cx, "watcher-stats").unwrap();
+    // `.orbit-stats { align-self: flex-start }`: the strip hugs its line, it
+    // never stretches across the watcher.
+    assert!(
+        card.size.width < watcher.size.width / 2.,
+        "collapsed card {card:?} stretches across the watcher {watcher:?}"
+    );
+    assert!(card.size.height < open_card.size.height / 2.);
+    // The four percents sit on one line, left to right.
+    let mut last_x = None;
+    for id in ["cpu", "mem", "gpu", "disk"] {
+        let b = shell.find(cx, &format!("watcher-stat-{id}")).unwrap();
+        assert!(card.contains(&b.center()), "{id} {b:?} outside {card:?}");
+        assert!(
+            (b.center().y - card.center().y).abs() < px(4.),
+            "{id} not on the card's line"
+        );
+        assert!(last_x.is_none_or(|x| b.origin.x > x), "{id} out of order");
+        last_x = Some(b.origin.x);
+    }
+
+    shell.click(cx, "watcher-stats-toggle");
+    shell.wait(cx, "the expanded stats", |s, cx| {
+        !s.main.read_with(cx, |m, _| m.watcher().stats_collapsed())
+    });
+    assert_eq!(
+        shell.find(cx, "watcher-stats").unwrap().size,
+        open_card.size
+    );
+}
