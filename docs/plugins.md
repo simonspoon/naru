@@ -11,9 +11,10 @@ page and it wins over their text: 3022 (host + protocol), 3023 (manifest +
 permissions), 3024 (UI extension points), 3025 (CC Dashboard split). Line
 numbers are as of commit `164f5bbc`.
 
-Out of scope: the native desktop app (`crates/naru-desktop`) and the Mac app,
-which keep working unchanged (see "Native desktop app" under section 8), and
-any plugin marketplace or distribution of third-party plugins.
+Out of scope: the Mac app, which keeps working unchanged, and any plugin
+marketplace or distribution of third-party plugins. The native desktop app
+(`crates/naru-desktop`) shows plugin panels since task 3029 (see "Built in
+3029" and "Native desktop app" under section 8).
 
 ## Agreed decisions
 
@@ -705,12 +706,12 @@ command), so this is asked of the person on task 3025 and does not block 3022–
 
 ### Native desktop app
 
-Out of scope and unchanged. `crates/naru-desktop` has its own views
-(`src/cc.rs`, 2,923 lines; `src/kb.rs`, 1,622) that use `core::cc` and
-`core::kb` directly as a library. Of the routes discussed here it calls only
-`/api/cc/usage` over HTTP, which stays core. It does not load plugin pages or
-panels. Task 3025's check that the workspace (including `naru-desktop`) still
-builds and tests green is the guard.
+Since task 3029 `crates/naru-desktop` shows a plugin's page or panel as a dock
+panel of its own ("Built in 3029"). Its native views (`src/cc.rs`'s dashboard,
+`src/kb.rs`) still use `core::cc` and `core::kb` directly as a library and are
+unchanged: of the routes discussed here the app calls `/api/cc/usage`, and for
+plugin panes `/api/plugins` and the routes beside it, over HTTP, since the
+plugin host lives only in `naru serve`.
 
 ## Build order and new dependencies
 
@@ -1070,3 +1071,67 @@ Additions and deviations:
 - **Process count.** Every serve with the plugin host on now has a
   `plugin-run cc-dashboard` child, and `naru plugin list` always holds the
   bundled `cc-dashboard`.
+
+## Built in 3029
+
+Code: `crates/naru-desktop/src/plugins.rs` (pure), `plugin_panes.rs` (the panel,
+the poll and the bridge on `Main`), `tests/plugins.rs`,
+`scripts/desktop-plugin-live.sh`; `serve.rs` (`post_coded`), `whiteboard.rs`
+(`Surface::eval`, `Surface::messages`), `panels.rs`, `panes.rs`, `lib.rs` and
+`main.rs` take small edits. Nothing in `src/` (core, api, cli) or the frontend
+changed, and no dependency was added. `docs/desktop.md` "Plugin panes" is the
+native-side reference: the pane keys, ids, shells and visibility rules.
+
+What exists: the bundled `cc-dashboard` (and any other plugin with a `ui`)
+appears in the desktop's `⋯` menu and docks as its own panel, with the same
+status shells as section 3 (loading, not installed, restarting with a
+countdown, failed with Restart and View log, the approval prompt with Allow,
+a reason line) and, while `running`, its sandboxed frame in a web view.
+
+Differences from the web host (section 5):
+
+- **Rust is the page.** There is no page script: the pane's task parses what
+  the frame posts and answers it. The rules are `plugins.rs`'s port of
+  `plugins.ts` (`parse_frame_message` with the same limits, `classify_request`,
+  the reply builders), so the frame protocol is the same. `naru.hello` answers
+  `{surface, route, theme}` with the `--naru-*` variables built from the
+  applied theme, and a theme change reaches every frame that has said hello as
+  the `theme` event. An rpc goes to `POST /api/plugins/<id>/rpc` with the
+  pane's own plugin and surface, never anything a message names; its answer's
+  `error.code` and `error.message` pass through, a transport failure is
+  `unavailable` (and refreshes the list). The per-call timeout is the
+  manifest's `rpc_timeout_ms` plus 5 s, for that call only.
+- **IPC.** The web view is a host document (`about:blank` origin, loaded with
+  `load_html`) holding the frame in an `<iframe sandbox="allow-scripts">`; a
+  relay forwards a message from that frame, and only from it, to wry's
+  `window.ipc`. WKWebView also exposes `webkit.messageHandlers.ipc` to
+  subframes, so the sandboxed frame could post to the IPC directly. That is
+  acceptable only because the native side implements exactly the frame
+  protocol, the per-load key check included, and takes the plugin, surface and
+  rpc target from the pane's own state. Keep it that way.
+- **A page is a dock panel.** The desktop has no page router for plugins, so a
+  manifest's `ui.page` opens as `plugin-page:<id>` beside a `ui.panel`'s
+  `plugin:<id>`; the surface the frame is told is `"page"`.
+- **Navigation is confined by the handler**, not by the frame's own limits:
+  `plugins::navigation_allowed` refuses everything but `about:blank`,
+  `about:srcdoc` and the plugin's own UI files, for the sandboxed frame too, so
+  the web's limit on a frame navigating itself away does not apply here. A
+  manifest path that needs percent-escaping is therefore refused too.
+- **`naru.navigate`**: `#/p/<own id>[/<rest>]` records the route (and pushes a
+  `route` event when it changed and the frame is ready); a hash naming a route
+  the desktop has a screen for (`projects/3`, `projects/3/dashboard`, `inbox`,
+  by `route::effective`) opens it through `Main::open`; anything else,
+  another plugin's page included, is ignored. The reply is `null` in every
+  case.
+- **`naru.setContext`** is accepted and kept on the pane; nothing in the
+  desktop reads a live context, so it is otherwise unused.
+- **No deep link, no route persistence, no embed.** The frame's route lives
+  with the pane for the session; a relaunch rebuilds the pane (it is in the
+  saved dock) with an empty route. There is no `#/p/<id>` address, no last-view
+  memory and no project embed surface.
+- **Hidden behind overlays.** A native view covers GPUI content in its bounds,
+  so the web view is hidden while the `⋯` menu or the project switcher is open
+  and while the pane is not its group's shown tab, and shown again without a
+  reload. The layout menu's popover is not counted (the whiteboard's rule).
+- The native dashboard (`src/cc.rs`) still exists and is the dashboard route;
+  the plugin's page is an additional panel, not a replacement.

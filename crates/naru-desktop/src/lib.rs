@@ -47,6 +47,8 @@ pub mod nav_order;
 pub mod orbit_layout;
 mod panels;
 pub mod panes;
+pub mod plugin_panes;
+pub mod plugins;
 pub mod prefs;
 pub mod projects_pane;
 pub mod resample;
@@ -149,6 +151,7 @@ fn init(cx: &mut App) {
         panel_handle(cx.new(terminal::dock::TerminalPanel::new))
     });
     panes::register(cx);
+    plugin_panes::register(cx);
 }
 
 /// The project switcher overlay (cmd-k).
@@ -203,6 +206,8 @@ pub struct Main {
     files: files::Files,
     git: git_view::GitView,
     terminal: terminal::Terminal,
+    /// The plugin list and the plugin panes (task 3029).
+    plugins: plugin_panes::Plugins,
     dock: Entity<DockArea>,
     /// The names of the panels the dock held when it last changed (task 2977).
     docked: std::collections::HashSet<String>,
@@ -358,6 +363,7 @@ impl Main {
             files: files::Files::default(),
             git: git_view::GitView::default(),
             terminal: terminal::Terminal::default(),
+            plugins: Default::default(),
             dock,
             docked: Default::default(),
             hidden_panels: Default::default(),
@@ -632,6 +638,7 @@ impl Main {
         if self.applied.as_ref() != Some(&theme) {
             theme::apply(cx, &theme);
             self.applied = Some(theme);
+            self.plugins_theme_changed(cx);
             cx.notify();
         }
     }
@@ -1230,6 +1237,7 @@ impl Render for Main {
         self.sync_whiteboard(window, cx);
         self.sync_artifacts(window, cx);
         self.sync_files_web(window, cx);
+        self.sync_plugin_panes(window, cx);
         let theme = cx.theme();
         let fg = theme.foreground;
         let bg = theme::palette(cx).bg;

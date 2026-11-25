@@ -58,6 +58,15 @@ pub fn tip(el: Stateful<Div>, text: impl Into<SharedString>) -> Stateful<Div> {
 /// then the label at 0.8rem / 600 in `--text-h` over a 2px `--cyan` underline.
 /// `active` comes from the panel's `Panel::set_active`.
 pub(crate) fn dock_tab(label: &'static str, active: bool, cx: &App) -> impl IntoElement + use<> {
+    dock_tab_text(label.into(), active, cx)
+}
+
+/// [`dock_tab`] for a title the app only learns at run time (a plugin's).
+pub(crate) fn dock_tab_text(
+    label: SharedString,
+    active: bool,
+    cx: &App,
+) -> impl IntoElement + use<> {
     let p = theme::palette(cx);
     let selector = format!("dock-tab-active-{}", label.to_lowercase().replace(' ', "-"));
     div()

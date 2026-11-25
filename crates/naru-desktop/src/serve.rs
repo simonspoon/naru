@@ -148,6 +148,56 @@ impl Serve {
         )
     }
 
+    /// `POST <base><path>` with a JSON body, giving up after `timeout` instead
+    /// of the global one (a plugin's `ui.call` may run for minutes), and
+    /// keeping serve's `error.code` beside its message: `(code, message)`. A
+    /// transport failure is `unavailable`; a refusal with no `error` object is
+    /// `error`.
+    pub fn post_coded(
+        &self,
+        path: &str,
+        body: &Value,
+        timeout: Duration,
+    ) -> Result<Value, (String, String)> {
+        let url = format!("{}{path}", self.base);
+        let down = |e: String| ("unavailable".to_string(), format!("{url}: {e}"));
+        let mut response = self
+            .agent
+            .post(&url)
+            .config()
+            .timeout_global(Some(timeout))
+            .build()
+            .header("Content-Type", "application/json")
+            .send(body.to_string())
+            .map_err(|e| down(e.to_string()))?;
+        let status = response.status().as_u16();
+        let text = response
+            .body_mut()
+            .with_config()
+            .limit(BODY_CAP)
+            .read_to_string()
+            .map_err(|e| down(e.to_string()))?;
+        let json = serde_json::from_str::<Value>(&text);
+        if (200..300).contains(&status) {
+            return match json {
+                Ok(v) => Ok(v),
+                Err(_) if text.trim().is_empty() => Ok(Value::Null),
+                Err(e) => Err(("error".to_string(), format!("{url}: not JSON: {e}"))),
+            };
+        }
+        let error = json.ok().map(|v| v["error"].clone());
+        let field = |k: &str| {
+            error
+                .as_ref()
+                .and_then(|e| e[k].as_str())
+                .map(str::to_string)
+        };
+        Err((
+            field("code").unwrap_or_else(|| "error".to_string()),
+            field("message").unwrap_or_else(|| format!("{url}: HTTP {status}: {text}")),
+        ))
+    }
+
     /// `PUT <base><path>` with a JSON body, parsed as JSON (a board's ink
     /// state, task 2984).
     pub fn put(&self, path: &str, body: &Value) -> Result<Value, String> {

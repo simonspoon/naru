@@ -52,6 +52,7 @@ scripts/desktop-project-dashboard-live.sh # loki check: a project's Dashboard ta
 scripts/desktop-nav-custom-live.sh        # loki check: a drag reorders the nav and `naru project list`, a collapsed subtree survives a relaunch, nav-toggle hides and shows the nav (see Nav arrangement below)
 scripts/desktop-nav-mark-live.sh          # loki check: the nav mark is drawn and moves by default, Settings > Appearance prefs-nav-mark hides it (config nav-mark off) and shows it again (key removed), see Nav arrangement below
 scripts/desktop-dock-toggle-live.sh       # loki check: dock-toggle-right sits at the header's top right, level with nav-toggle, and hides and shows the right dock (see Panes below)
+scripts/desktop-plugin-live.sh            # loki check: the bundled cc-dashboard plugin docks from the `⋯` menu, its frame says ready with a call answered, and the web view is drawn (see Plugin panes below)
 ```
 
 ## Mac app (task 2976)
@@ -352,6 +353,75 @@ has (the web's ids and tab labels), each a closable dock panel registered in
   `projects-archived-hidden`, `projects-section-pinned` / `-all`, and the same
   `projects-top-row-<id>` / `-pin-` / `-running-` / `-needs-` for the pinned
   and recent section's rows.
+
+### Plugin panes (task 3029)
+
+A plugin's UI (`docs/plugins.md`, "Built in 3029") is a dock panel of its own.
+The plugin host runs only inside `naru serve`, so the app reaches it over HTTP
+(what stays in serve goes over HTTP): `GET /api/plugins` polled by `Main`, and
+`POST /api/plugins/<id>/rpc`, `approve`, `restart` and `GET .../log`. No serve
+route or `src/` code changed. The native views, `src/cc.rs`'s dashboard
+included, are untouched: the plugin's page is one more panel, not a
+replacement.
+
+| Pane key | Panel body / `⋯` item (`panels-menu-<tag>`) | Surface | Tab title |
+| --- | --- | --- | --- |
+| `plugin:<id>` | `dock-panel-plugin-<id>` | manifest `ui.panel`, told `"panel"` | `ui.panel.title`, else the plugin's name |
+| `plugin-page:<id>` | `dock-panel-plugin-page-<id>` | manifest `ui.page`, told `"page"` (no page router for plugins) | `ui.page.title`, else the name |
+
+- **One registered panel**, `PluginPanel` (`plugin_panes.rs`), for every
+  plugin: its plugin id and surface are in its `Panel::dump` state
+  (`PanelInfo::Panel({"id", "surface"})`), so a saved dock rebuilds it by name
+  and `Main` finds the pane again by key. Plugin panes are tracked beside the
+  built-in `Pane` enum, `docked` and `active_panels` (which are keyed by panel
+  name): `Plugins` holds, per key, the docked, closed-dock and shown-tab sets.
+- **`⋯` menu**: after the seven built-ins, one item per plugin surface in
+  plugin-name order (`panels-menu-plugin-<id>`, `panels-menu-plugin-page-<id>`,
+  label `<title> (open|closed)`), through the same `reveal_in_dock` path
+  (select if docked, else add to the right dock, 640 wide). Not in the default
+  layout, `DOCK_VERSION` unchanged.
+- **The list**: `Main::attach_plugins` starts the poller (`main.rs`). `None`
+  until the first answer, which is "Loading…", never "This plugin is not
+  installed."; a failed poll keeps the last list. 2 s while a docked pane's
+  plugin is not `running` or any plugin is `starting`/`backoff` (and for 10 s
+  after a refresh: a pane opening, an `unavailable` rpc, an approve or a
+  restart), else 20 s. The pure rules are `plugins.rs`, a port of
+  `frontend/src/plugins.ts` with its tests.
+- **Shell by state** (ids `plugin-shell-<id>`, labelled with the kind
+  `loading|not-found|frame|restarting|failed|approval|reason`): "Loading…",
+  "This plugin is not installed.", "<name> is restarting…" with "Retrying in N
+  s" (repainted each second), "<name> stopped after repeated crashes" with
+  `plugin-restart-<id>` and `plugin-log-<id>` (View log / Hide log, text in
+  `plugin-log-text-<id>`), the approval prompt with `plugin-allow-<id>`, a
+  reason line, or the frame. An action's error is `plugin-error-<id>`. Names
+  and errors are manifest text, drawn as text only. A plugin with both a panel
+  and a page open at once shares these ids (one `plugin-shell-<id>` each).
+- **The frame** (`plugin-frame-<id>`): a web view of its own per pane, made on
+  the first render that needs it, loading a small host document
+  (`plugins::host_document`): one full-size `<iframe sandbox="allow-scripts">`
+  of `<serve>/plugins/<id>/ui/<path>#k=<key>` and a relay (a message whose
+  `e.source` is the iframe goes to `window.ipc`; `window.__naruPost` posts to
+  the iframe). The key is fresh for every load: when the pane first shows a
+  running plugin, when its `pid` changes, and when it returns to `running`.
+  The web view's content is not in the AX tree, so the area's label is the
+  proof a live check reads: `<name>: loading` until the frame's `naru.hello`,
+  then `<name>: ready, <n> calls answered` (rpc calls that got an ok reply).
+- **Visibility**: the view is shown only while the plugin is `running` and the
+  pane is in the dock, its dock open, its group's shown tab, and neither the
+  project switcher nor the `⋯` menu is open (`sync_plugin_panes`, called from
+  `Main`'s render beside the whiteboard's and artifacts'). A view that cannot be
+  made shows the error in the shell; the rest of the app works.
+- **Navigation** is confined by the handler (`plugins::navigation_allowed`:
+  `about:blank`, `about:srcdoc`, or `<serve>/plugins/<id>/ui/<path>`, no dot
+  segments, `%` or `\`). wry gives the handler only the URL, so it covers the
+  sandboxed frame's own navigations too.
+- **Tests**: `tests/plugins.rs` (a loopback stub for serve's plugin routes and a
+  recording surface the test feeds: the menu, docking, the host document's
+  `src` and key, hello, rpc with its pane's plugin and surface, a wrong key
+  dropped, an error's code passed through, navigate, hidden behind the menu and
+  another tab, approval, failed, a saved pane rebuilt on relaunch) and the unit
+  tests in `plugins.rs`. Live: `scripts/desktop-plugin-live.sh` (the bundled
+  `cc-dashboard` page; the VMs run it, `docs/vm.md`).
 
 ### Saved layouts (task 2981)
 

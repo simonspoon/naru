@@ -316,6 +316,16 @@ pub trait Surface {
     fn loads(&mut self) -> Option<futures::channel::mpsc::UnboundedReceiver<String>> {
         None
     }
+    /// Runs `js` in the page (a plugin pane's replies, task 3029); the tests'
+    /// surface records it.
+    fn eval(&mut self, js: &str, cx: &mut App) {
+        let _ = (js, cx);
+    }
+    /// Takes the messages the page posts through `window.ipc`, one JSON text
+    /// each. `None` once taken, and for a surface that has none.
+    fn messages(&mut self) -> Option<futures::channel::mpsc::UnboundedReceiver<String>> {
+        None
+    }
 }
 
 pub use crate::capture::Snap;
@@ -327,10 +337,11 @@ pub type ScrollDone = Box<dyn FnOnce(Option<(f32, f32)>) + Send>;
 pub type SurfaceFactory = Rc<dyn Fn(&mut Window, &mut App) -> Result<Box<dyn Surface>, String>>;
 
 /// A `gpui-webview` web view attached to the window, and its page-load
-/// notices until taken.
-struct Web(
-    gpui::Entity<gpui_webview::WebView>,
-    Option<futures::channel::mpsc::UnboundedReceiver<String>>,
+/// notices and `window.ipc` messages until taken.
+pub(crate) struct Web(
+    pub(crate) gpui::Entity<gpui_webview::WebView>,
+    pub(crate) Option<futures::channel::mpsc::UnboundedReceiver<String>>,
+    pub(crate) Option<futures::channel::mpsc::UnboundedReceiver<String>>,
 );
 
 impl Surface for Web {
@@ -383,6 +394,17 @@ impl Surface for Web {
     fn loads(&mut self) -> Option<futures::channel::mpsc::UnboundedReceiver<String>> {
         self.1.take()
     }
+
+    fn eval(&mut self, js: &str, cx: &mut App) {
+        // A refused script (no page yet) is dropped: the frame asks again.
+        self.0.update(cx, |w, _| {
+            let _ = w.raw().evaluate_script(js);
+        });
+    }
+
+    fn messages(&mut self) -> Option<futures::channel::mpsc::UnboundedReceiver<String>> {
+        self.2.take()
+    }
 }
 
 /// The real thing, for the app (`main.rs`), confined to serve's board routes
@@ -412,7 +434,7 @@ pub(crate) fn confined_factory(base: &str, allowed: fn(&str, &str) -> bool) -> S
                 }
             });
         let web = gpui_webview::WebView::build(builder, window, cx).map_err(|e| e.to_string())?;
-        Ok(Box::new(Web(cx.new(|_| web), Some(loads))) as Box<dyn Surface>)
+        Ok(Box::new(Web(cx.new(|_| web), Some(loads), None)) as Box<dyn Surface>)
     })
 }
 

@@ -37,6 +37,11 @@ fn main() {
                 );
                 m.set_files_web(naru_desktop::files::preview::web_factory());
                 m.attach_header(serve.clone(), cx);
+                m.attach_plugins(
+                    serve.clone(),
+                    naru_desktop::plugins::web_factory(serve.base()),
+                    cx,
+                );
                 m.attach_live(serve, cx);
             });
             if let Err(why) = naru_desktop::hotkey::register(cx, &main) {

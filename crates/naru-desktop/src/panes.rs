@@ -360,6 +360,7 @@ impl Main {
     /// Reads the dock again for what it holds; called whenever it changed.
     pub(crate) fn sync_docked(&mut self, state: &DockAreaState) {
         self.docked = panel_names(state);
+        self.sync_plugin_docked(state);
         // What sits in a closed dock is not on screen.
         self.hidden_panels = [&state.left_dock, &state.right_dock, &state.bottom_dock]
             .into_iter()
@@ -526,6 +527,7 @@ impl Main {
         let mut glow = BoxShadow::new(px(0.), px(0.), p.cyan.opacity(0.2));
         glow.blur_radius = px(24.);
         let (surface, cyan) = (p.surface, p.cyan);
+        let plugin_items = self.plugin_menu_items(cx);
         let items = Pane::ALL.map(|pane| {
             let open = self.pane_shown(pane);
             let label = format!(
@@ -585,7 +587,8 @@ impl Main {
                         .border_color(p.border)
                         .bg(p.panel)
                         .shadow(vec![glow])
-                        .children(items),
+                        .children(items)
+                        .children(plugin_items),
                 ),
         )
     }
