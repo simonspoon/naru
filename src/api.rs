@@ -39,24 +39,24 @@ use tokio_stream::wrappers::ReceiverStream;
 
 use crate::core::{
     AgentSession, ArchiveOutcome, Artifact, ArtifactPatch, ArtifactSummary, AudioTestResult,
-    CcDashboard, CcLiveSession, CcScorecard, CcUsage, ConfigServe, Error, FileTreeEntry, GitBranch,
-    GitBranchDeleteResult, GitCommit, GitCommitDetail, GitCommitFile, GitCommitResult, GitFile,
-    GitFileDiff, GitRefResult, GitRepo, GitRepoView, GitStash, GitStatus, GitWorktree,
-    GitWorktreeDetail, InboxItem, InboxKind, LIVE_AUDIO_MAX, LIVE_BOARD_INK_STATE_MAX,
-    LIVE_BOARD_KEEP, LIVE_INK_MAX, LibraryBuiltinAction, LibraryBundle, LibraryImportResult,
-    LibraryKind, LibraryPatch, LibraryScope, LiveBoardHistoryEntry, LiveBoardHistoryPage,
-    LiveBoardInkEntry, LiveBoardKind, LiveBoardSummary, LiveContext, LiveNotebookEntry, LiveNotice,
-    LiveOffer, LiveState, LiveStatus, LiveTranscript, LiveWindow, ModelRates, NaruVersion,
-    NextResult, Priority, ProjectAgents, ProjectFileNames, ProjectFileTree, ProjectGitBranches,
-    ProjectGitCommitInfo, ProjectGitLog, ProjectGitRepos, ProjectGitStashes, ProjectGitStatus,
-    ProjectGitView, ProjectGitWorktreeDetails, ProjectPatch, ProjectVersion, ReceiptPatch,
-    STALE_CLAIM_MINUTES, Script, ScriptArg, ScriptPatch, ScriptRunEvent, ServeBoolSetting,
-    ServeHostsSetting, ServeNumberSetting, Status, Store, SystemInfo, Task, TaskNote, TaskPatch,
-    TaskSummary, WorkflowEdgeKind, WorkflowGateStatus, WorkflowNodeKind, WorkflowNodeNew,
-    WorkflowNodePatch, WorkflowPatch, WorkflowTrigger, WorkflowType, agents, attachments, audio,
-    board, claude_trust, config, files, git, guard, hooks, inbox_triage, kb, library, listen, live,
-    memory_job, model_router, notify, orbit, project_memory, receipt, runner, script_runs, scripts,
-    speech, supervisor, system, validate_live_client, version, workflow,
+    CcLiveSession, ConfigServe, Error, FileTreeEntry, GitBranch, GitBranchDeleteResult, GitCommit,
+    GitCommitDetail, GitCommitFile, GitCommitResult, GitFile, GitFileDiff, GitRefResult, GitRepo,
+    GitRepoView, GitStash, GitStatus, GitWorktree, GitWorktreeDetail, InboxItem, InboxKind,
+    LIVE_AUDIO_MAX, LIVE_BOARD_INK_STATE_MAX, LIVE_BOARD_KEEP, LIVE_INK_MAX, LibraryBuiltinAction,
+    LibraryBundle, LibraryImportResult, LibraryKind, LibraryPatch, LibraryScope,
+    LiveBoardHistoryEntry, LiveBoardHistoryPage, LiveBoardInkEntry, LiveBoardKind,
+    LiveBoardSummary, LiveContext, LiveNotebookEntry, LiveNotice, LiveOffer, LiveState, LiveStatus,
+    LiveTranscript, LiveWindow, ModelRates, NaruVersion, NextResult, Priority, ProjectAgents,
+    ProjectFileNames, ProjectFileTree, ProjectGitBranches, ProjectGitCommitInfo, ProjectGitLog,
+    ProjectGitRepos, ProjectGitStashes, ProjectGitStatus, ProjectGitView,
+    ProjectGitWorktreeDetails, ProjectPatch, ProjectVersion, ReceiptPatch, STALE_CLAIM_MINUTES,
+    Script, ScriptArg, ScriptPatch, ScriptRunEvent, ServeBoolSetting, ServeHostsSetting,
+    ServeNumberSetting, Status, Store, SystemInfo, Task, TaskNote, TaskPatch, TaskSummary,
+    WorkflowEdgeKind, WorkflowGateStatus, WorkflowNodeKind, WorkflowNodeNew, WorkflowNodePatch,
+    WorkflowPatch, WorkflowTrigger, WorkflowType, agents, attachments, audio, board, claude_trust,
+    config, files, git, guard, hooks, inbox_triage, kb, library, listen, live, memory_job,
+    model_router, notify, orbit, project_memory, receipt, runner, script_runs, scripts, speech,
+    supervisor, system, validate_live_client, version, workflow,
 };
 
 /// The Vite build output, embedded into the binary at compile time.
@@ -86,43 +86,9 @@ struct AppState {
     /// (read fresh) decides. Pins a setting for this run and is what the
     /// Restart Server relaunch is rebuilt from.
     serve_flags: Arc<ServeFlags>,
-    /// CC Dashboard cache, keyed by window. Each entry pairs the db-derived
-    /// `cc_stamp` (persisted cc row counts) seen when it was built with the
-    /// dashboard; a request re-aggregates only when the stamp moved — i.e.
-    /// when any process's ingest added rows. File mtimes are deliberately not
-    /// the key: they can't see a cross-process ingest, and a deleted
-    /// transcript must keep serving the history-inclusive view.
-    cc_cache: Arc<Mutex<HashMap<String, (i64, CcDashboard)>>>,
-    /// Per-project CC Dashboard cache (its own map, not `cc_cache`), keyed by
-    /// `(project_id, window)` so it can never collide with or be invalidated
-    /// independently of the global dashboard's cache. Same stamp-gated
-    /// staleness check as `cc_cache` — `Store::cc_stamp()` is a global
-    /// counter, so any ingest anywhere conservatively invalidates every
-    /// project's cached entry too.
-    project_cc_cache: Arc<Mutex<HashMap<(i64, String), (i64, CcDashboard)>>>,
-    /// Serializes API-driven `cc::sync_shared` runs (a second caller waits, so
-    /// its response still reflects a finished ingest without a second walk).
-    cc_sync: Arc<Mutex<()>>,
-    /// Model scorecard cache (mesa task 1514), keyed by the `(since, until)`
-    /// strings as sent. Each entry carries the `cc_stamp` plus the stored
-    /// agent-definition version count (the change markers come from the
-    /// library, not `cc_*`) and the task-event stamp (the task-outcome
-    /// columns) it was built with; same stamp-gated staleness as
-    /// `cc_cache`.
-    cc_scorecard_cache: Arc<Mutex<HashMap<ScorecardKey, ((i64, i64, String), CcScorecard)>>>,
-    /// Live subscription-usage cache: `(fetched_unix, data)`. The UI polls this,
-    /// but each fetch hits Anthropic's usage endpoint, so a short TTL throttles
-    /// outbound calls. Read-only live data — not the mesa store. Concurrent
-    /// reads never multiply outbound calls: stale-but-present cache is served
-    /// immediately while a single background refresh runs (see `get_cc_usage`).
-    usage_cache: Arc<Mutex<Option<(i64, CcUsage)>>>,
-    /// Single-flight guard for the upstream usage fetch: serializes the
-    /// blocking `curl` so concurrent cold/refresh requests collapse to one
-    /// outbound call instead of a thundering herd (the 429 source).
-    usage_lock: Arc<tokio::sync::Mutex<()>>,
-    /// True while a background (serve-stale) refresh is in flight, so repeated
-    /// polls spawn at most one refresh task.
-    usage_refreshing: Arc<AtomicBool>,
+    /// The CC Dashboard's views and the caches / sync gate / usage state behind
+    /// them (`core::cc_views`, shared with the plugin host).
+    cc_views: crate::core::cc_views::CcViews,
     /// Live Claude Code sessions per project folder, keyed by `local_path`.
     /// Each `claude agents --json` call costs ~0.5s of node startup, so a short
     /// TTL (see [`AGENTS_TTL`]) collapses concurrent polls — multiple open
@@ -3974,19 +3940,14 @@ pub fn serve(flags: ServeFlags) -> crate::core::Result<()> {
         env!("CARGO_PKG_VERSION"),
         store.clone(),
     ));
+    let cc_views = crate::core::cc_views::CcViews::new(store.clone());
     let state = AppState {
         store,
         port,
         lan,
         allow_hosts: allow_hosts.clone(),
         serve_flags: flags.clone(),
-        cc_cache: Arc::new(Mutex::new(HashMap::new())),
-        project_cc_cache: Arc::new(Mutex::new(HashMap::new())),
-        cc_sync: Arc::new(Mutex::new(())),
-        cc_scorecard_cache: Arc::new(Mutex::new(HashMap::new())),
-        usage_cache: Arc::new(Mutex::new(None)),
-        usage_lock: Arc::new(tokio::sync::Mutex::new(())),
-        usage_refreshing: Arc::new(AtomicBool::new(false)),
+        cc_views,
         agents_cache: Arc::new(Mutex::new(HashMap::new())),
         live_blocked_cache: Arc::new(Mutex::new(HashMap::new())),
         live_offer: Arc::new(Mutex::new(None)),
@@ -5309,6 +5270,21 @@ impl From<Error> for ApiError {
             status,
             code: err.code(),
             message: err.to_string(),
+        }
+    }
+}
+
+/// The usage endpoint being unreachable (or reporting no open window) is 502,
+/// a dependency mesa does not own; everything else is the core mapping.
+impl From<crate::core::cc_views::CcViewError> for ApiError {
+    fn from(err: crate::core::cc_views::CcViewError) -> ApiError {
+        match err {
+            crate::core::cc_views::CcViewError::Upstream(message) => ApiError {
+                status: StatusCode::BAD_GATEWAY,
+                code: "unavailable",
+                message,
+            },
+            crate::core::cc_views::CcViewError::Core(e) => e.into(),
         }
     }
 }
@@ -16665,7 +16641,7 @@ async fn list_project_agents(
         let mut cache = state.agents_cache.lock().unwrap();
         // Keys are per-folder; a project that changes local_path leaves its
         // old key behind. Cap the map so those can't accumulate unbounded
-        // (mirrors cc_cache).
+        // (mirrors `CcViews`' dashboard cache).
         if cache.len() >= 64 {
             cache.retain(|_, (at, _)| at.elapsed() < AGENTS_TTL);
         }
@@ -17130,66 +17106,20 @@ struct CcScorecardQuery {
     until: Option<String>,
 }
 
-/// Ingests new transcript lines off the async workers without holding the
-/// store lock across the ingest (`cc::sync_shared` locks it per file).
-async fn cc_sync_api(state: &AppState) -> ApiResult<()> {
-    let store = state.store.clone();
-    let gate = state.cc_sync.clone();
-    blocking(move || {
-        let _one_at_a_time = gate.lock().unwrap_or_else(|e| e.into_inner());
-        crate::core::cc::sync_shared(&store, false).map(|_| ())
-    })
-    .await??;
-    Ok(())
-}
-
-/// `(since, until)` as the caller sent them — the scorecard cache key.
-type ScorecardKey = (Option<String>, Option<String>);
-
 /// The model scorecard (mesa task 1514): `cc::scorecard`, unfiltered by agent.
 /// A bad date is 422 `validation`.
 async fn get_cc_scorecard(
     State(state): State<AppState>,
     Query(q): Query<CcScorecardQuery>,
 ) -> ApiResult<Response> {
-    let stamp = {
-        cc_sync_api(&state).await?;
-        let store = state.store.lock().unwrap();
-        (
-            store.cc_stamp()?,
-            store.library_versions_stamp()?,
-            store.task_events_stamp()?,
-        )
-    };
-    let key: ScorecardKey = (q.since.clone(), q.until.clone());
-    {
-        let cache = state.cc_scorecard_cache.lock().unwrap();
-        if let Some((cached, card)) = cache.get(&key)
-            && *cached == stamp
-        {
-            return Ok(Json(card.clone()).into_response());
-        }
-    }
-    let card = {
-        let store = state.store.lock().unwrap();
-        crate::core::cc::scorecard(&store, q.since.as_deref(), q.until.as_deref(), None)?
-    };
-    {
-        let mut cache = state.cc_scorecard_cache.lock().unwrap();
-        // The bounds are caller input; cap the distinct-key count.
-        if cache.len() >= 16 {
-            cache.clear();
-        }
-        cache.insert(key, (stamp, card.clone()));
-    }
-    Ok(Json(card).into_response())
+    Ok(Json(state.cc_views.scorecard(q.since, q.until).await?).into_response())
 }
 
 #[derive(Deserialize)]
 struct CcQuery {
     /// `7d` | `30d` | `90d` | `all` | `<n>d` | `cc-5h` | `cc-7d`; defaults to
     /// `30d`. The two `cc-*` tokens scope the dashboard to the currently-open
-    /// Claude Code subscription window (see [`usage_window_since`]).
+    /// Claude Code subscription window (see `CcViews::dashboard`).
     #[serde(default)]
     window: Option<String>,
 }
@@ -17204,42 +17134,7 @@ async fn get_cc_dashboard(
     State(state): State<AppState>,
     Query(q): Query<CcQuery>,
 ) -> ApiResult<Response> {
-    let window = q.window.unwrap_or_else(|| "30d".to_string());
-    let since = usage_window_since(&state, &window).await?;
-    let stamp = {
-        cc_sync_api(&state).await?;
-        let store = state.store.lock().unwrap();
-        store.cc_stamp()?
-    };
-    let key = cache_key(&window, since);
-    {
-        let cache = state.cc_cache.lock().unwrap();
-        if let Some((cached, dash)) = cache.get(&key)
-            && *cached == stamp
-        {
-            return Ok(Json(dash.clone()).into_response());
-        }
-    }
-    let mut dash = {
-        let store = state.store.lock().unwrap();
-        match since {
-            Some(s) => crate::core::cc::collect_since(&store, &window, s)?,
-            None => crate::core::cc::collect(&store, &window)?,
-        }
-    };
-    // `collect` returns every session; the web payload is bounded (the true
-    // total stays in `overview.sessions`).
-    dash.sessions.truncate(crate::core::cc::MAX_SESSION_ROWS);
-    {
-        let mut cache = state.cc_cache.lock().unwrap();
-        // `window` is arbitrary caller input (`<n>d`); cap the distinct-key
-        // count so the cache can't grow without bound.
-        if cache.len() >= 16 {
-            cache.clear();
-        }
-        cache.insert(key, (stamp, dash.clone()));
-    }
-    Ok(Json(dash).into_response())
+    Ok(Json(state.cc_views.dashboard(q.window).await?).into_response())
 }
 
 /// `POST /api/cc/reset` — purge the stored cc_* telemetry and re-ingest every
@@ -17264,23 +17159,13 @@ async fn reset_cc_index(
     headers: HeaderMap,
 ) -> ApiResult<Response> {
     require_agent_access(&state, &addr, &headers)?;
-    // Same order as `cc_sync_api` (gate, then store): a reset must not land
-    // between an in-flight sync's files, or its stale cursors would skip rows.
-    let store = state.store.clone();
-    let gate = state.cc_sync.clone();
-    let report = blocking(move || {
-        let _one_at_a_time = gate.lock().unwrap_or_else(|e| e.into_inner());
-        let mut store = store.lock().unwrap();
-        crate::core::cc::reset_and_sync(&mut store)
-    })
-    .await??;
+    let report = state.cc_views.reset().await?;
     Ok(Json(report).into_response())
 }
 
 /// `GET /api/cc/assignments` — every manual project assignment.
 async fn get_cc_assignments(State(state): State<AppState>) -> ApiResult<Response> {
-    let store = state.store.lock().unwrap();
-    Ok(Json(store.cc_assignments(None)?).into_response())
+    Ok(Json(state.cc_views.assignments().await?).into_response())
 }
 
 #[derive(Deserialize)]
@@ -17301,18 +17186,10 @@ async fn put_cc_assignment(
     State(state): State<AppState>,
     Json(body): Json<CcAssignmentBody>,
 ) -> ApiResult<Response> {
-    let agent_id = body.agent_id.unwrap_or_default();
-    let mut store = state.store.lock().unwrap();
-    let rows = match body.project_id {
-        Some(pid) => crate::core::cc::assign_one(&mut store, pid, &body.session_id, &agent_id)?,
-        None => {
-            let removed = store.cc_unassign(Some(&body.session_id), Some(&agent_id), None)?;
-            if removed.is_empty() {
-                return Err(Error::NotFound("no matching assignment".into()).into());
-            }
-            removed
-        }
-    };
+    let rows = state
+        .cc_views
+        .assign(&body.session_id, body.agent_id.as_deref(), body.project_id)
+        .await?;
     Ok(Json(rows).into_response())
 }
 
@@ -17333,21 +17210,8 @@ async fn get_cc_session_graph(
     Path(session_id): Path<String>,
     Query(q): Query<CcGraphQuery>,
 ) -> ApiResult<Response> {
-    // Clamp: `limit` is arbitrary caller input, and the cost of a graph is
-    // linear in the nodes it serializes.
-    let limit = q
-        .limit
-        .unwrap_or(crate::core::cc::GRAPH_NODE_LIMIT)
-        .min(5_000);
-    let graph = {
-        cc_sync_api(&state).await?;
-        let store = state.store.lock().unwrap();
-        crate::core::cc::session_graph(&store, &session_id, limit)?
-    };
-    match graph {
-        Some(g) => Ok(Json(g).into_response()),
-        None => Err(Error::NotFound(format!("no ingested session {session_id}")).into()),
-    }
+    let graph = state.cc_views.session_graph(&session_id, q.limit).await?;
+    Ok(Json(graph).into_response())
 }
 
 /// Returns one graph node's own text (`CcNodeText`) — the body the call tree
@@ -17368,11 +17232,7 @@ async fn get_cc_node_text(
     State(state): State<AppState>,
     Path((session_id, node_id)): Path<(String, String)>,
 ) -> ApiResult<Response> {
-    let text = {
-        cc_sync_api(&state).await?;
-        let store = state.store.lock().unwrap();
-        crate::core::cc::node_text(&store, &session_id, &node_id)?
-    };
+    let text = state.cc_views.node_text(&session_id, &node_id).await?;
     Ok(Json(text).into_response())
 }
 
@@ -17465,15 +17325,7 @@ async fn get_cc_session_detail(
     State(state): State<AppState>,
     Path(session_id): Path<String>,
 ) -> ApiResult<Response> {
-    let detail = {
-        cc_sync_api(&state).await?;
-        let store = state.store.lock().unwrap();
-        crate::core::cc::session_detail(&store, &session_id)?
-    };
-    match detail {
-        Some(d) => Ok(Json(d).into_response()),
-        None => Err(Error::NotFound(format!("no ingested session {session_id}")).into()),
-    }
+    Ok(Json(state.cc_views.session(&session_id).await?).into_response())
 }
 
 /// Project-scoped CC Dashboard: same `CcDashboard` shape as `get_cc_dashboard`,
@@ -17492,50 +17344,7 @@ async fn get_project_cc_dashboard(
     Path(id): Path<i64>,
     Query(q): Query<CcQuery>,
 ) -> ApiResult<Response> {
-    let window = q.window.unwrap_or_else(|| "30d".to_string());
-    let since = usage_window_since(&state, &window).await?;
-    let paths = {
-        let store = state.store.lock().unwrap();
-        let project = store.get_project(id)?; // unknown id -> not_found here
-        let mut paths = project.previous_paths;
-        paths.extend(project.local_path);
-        paths
-    };
-    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
-    let stamp = {
-        cc_sync_api(&state).await?;
-        let store = state.store.lock().unwrap();
-        store.cc_stamp()?
-    };
-    let key = (id, cache_key(&window, since));
-    {
-        let cache = state.project_cc_cache.lock().unwrap();
-        if let Some((cached, dash)) = cache.get(&key)
-            && *cached == stamp
-        {
-            return Ok(Json(dash.clone()).into_response());
-        }
-    }
-    let mut dash = {
-        let store = state.store.lock().unwrap();
-        match since {
-            Some(s) => crate::core::cc::collect_for_project_since(&store, &window, s, &paths)?,
-            None => crate::core::cc::collect_for_project(&store, &window, &paths)?,
-        }
-    };
-    dash.sessions.truncate(crate::core::cc::MAX_SESSION_ROWS);
-    {
-        let mut cache = state.project_cc_cache.lock().unwrap();
-        // `window` is arbitrary caller input and `id` ranges over every
-        // project; cap the distinct-key count (sized up from cc_cache's 16
-        // for the added project_id dimension) so the cache can't grow
-        // without bound.
-        if cache.len() >= 64 {
-            cache.clear();
-        }
-        cache.insert(key, (stamp, dash.clone()));
-    }
-    Ok(Json(dash).into_response())
+    Ok(Json(state.cc_views.project_dashboard(id, q.window).await?).into_response())
 }
 
 #[derive(Deserialize)]
@@ -17548,148 +17357,19 @@ struct CcLiveQuery {
 /// Returns the currently-running sessions. Computed fresh each call (it only
 /// parses recently-modified transcripts) so the UI can poll it on a short
 /// interval; no cache. Read-only, so the Content-Type gate doesn't apply.
-async fn get_cc_live(Query(q): Query<CcLiveQuery>) -> ApiResult<Response> {
-    let minutes = q.minutes.unwrap_or(crate::core::cc::DEFAULT_LIVE_MINUTES);
-    Ok(Json(crate::core::cc::live(minutes)).into_response())
+async fn get_cc_live(
+    State(state): State<AppState>,
+    Query(q): Query<CcLiveQuery>,
+) -> ApiResult<Response> {
+    Ok(Json(state.cc_views.live(q.minutes).await?).into_response())
 }
 
-/// How long a fetched usage snapshot is reused before re-fetching from Anthropic.
-const USAGE_TTL_SECS: i64 = 60;
-
 /// Returns live Claude Code subscription usage (plan limits + reset times),
-/// fetched from Anthropic's usage endpoint and cached for [`USAGE_TTL_SECS`] so
-/// polling the UI doesn't hammer it. Read-only, so the Content-Type gate doesn't
+/// cached by `CcViews::usage`. Read-only, so the Content-Type gate doesn't
 /// apply. When the token is missing or the upstream is unreachable, responds
 /// `502 {"error": {"code": "unavailable", ...}}`.
 async fn get_cc_usage(State(state): State<AppState>) -> ApiResult<Response> {
-    let now = unix_secs();
-    let cached = state.usage_cache.lock().unwrap().clone();
-    match cached {
-        // Fresh: serve straight from cache.
-        Some((at, usage)) if now - at < USAGE_TTL_SECS => Ok(Json(usage).into_response()),
-        // Stale-but-present: serve stale immediately and refresh behind it, so
-        // the client never waits and N concurrent polls cause at most one
-        // outbound call (the `swap` admits a single background refresh).
-        Some((_, stale)) => {
-            if !state.usage_refreshing.swap(true, Ordering::SeqCst) {
-                let state = state.clone();
-                tokio::spawn(async move {
-                    // Reset the flag on the way out — including via panic
-                    // unwind (e.g. a poisoned cache mutex), so a single failed
-                    // refresh can't disable all future ones.
-                    let _reset = ResetOnDrop(&state.usage_refreshing);
-                    let _ = refresh_usage(&state).await;
-                });
-            }
-            Ok(Json(stale).into_response())
-        }
-        // Cold (no cache yet): fetch synchronously, single-flighted so a burst
-        // of first-time requests still makes one upstream call.
-        None => Ok(Json(refresh_usage(&state).await?).into_response()),
-    }
-}
-
-/// Clears the `usage_refreshing` flag when dropped, so the background-refresh
-/// slot is freed even if the refresh task panics mid-flight.
-struct ResetOnDrop<'a>(&'a AtomicBool);
-
-impl Drop for ResetOnDrop<'_> {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::SeqCst);
-    }
-}
-
-/// Fetches live usage from Anthropic and updates the cache, serializing the
-/// blocking `curl` behind `usage_lock` so concurrent callers collapse to one
-/// outbound call. Waiters re-check the cache after acquiring the lock and
-/// return the just-fetched value without hitting the network again.
-async fn refresh_usage(state: &AppState) -> Result<CcUsage, ApiError> {
-    let _guard = state.usage_lock.lock().await;
-    // A peer may have refreshed while we waited for the lock.
-    let now = unix_secs();
-    if let Some((at, usage)) = state.usage_cache.lock().unwrap().as_ref()
-        && now - *at < USAGE_TTL_SECS
-    {
-        return Ok(usage.clone());
-    }
-    // The fetch shells out to `curl` (blocking, up to 10s); keep it off the async
-    // worker thread.
-    let usage = tokio::task::spawn_blocking(crate::core::usage::fetch)
-        .await
-        .map_err(|e| ApiError {
-            status: StatusCode::INTERNAL_SERVER_ERROR,
-            code: "conflict",
-            message: format!("usage fetch panicked: {e}"),
-        })?
-        .map_err(|message| ApiError {
-            status: StatusCode::BAD_GATEWAY,
-            code: "unavailable",
-            message,
-        })?;
-    *state.usage_cache.lock().unwrap() = Some((unix_secs(), usage.clone()));
-    Ok(usage)
-}
-
-/// Cutoff for the two subscription windows (`cc::USAGE_WINDOWS`), read off the
-/// same cached snapshot the Subscription card polls — `Ok(None)` for every
-/// ordinary window, which derives its cutoff from the clock alone.
-///
-/// The cached snapshot is good enough on purpose: a window boundary moves once
-/// every five hours (or seven days), so a reading up to [`USAGE_TTL_SECS`] old
-/// still names the same open window, and the dashboard's 20s poll must not turn
-/// into a `curl` per poll — that is the 429 source `refresh_usage` exists to
-/// avoid. An unreachable endpoint, or one reporting no open window, is
-/// `unavailable`: mesa never invents the cutoff and silently labels some other
-/// span as this session.
-async fn usage_window_since(state: &AppState, window: &str) -> Result<Option<i64>, ApiError> {
-    if !crate::core::cc::is_usage_window(window) {
-        return Ok(None);
-    }
-    let now = unix_secs();
-    let cached = state.usage_cache.lock().unwrap().clone();
-    let usage = match cached {
-        Some((at, usage)) if now - at < USAGE_TTL_SECS => usage,
-        // A refresh that fails falls back to the last snapshot **if the window
-        // it names has not closed yet** — a still-open window is still the
-        // right answer no matter how old the reading is, and this endpoint is
-        // polled from several places and rate-limits (429). A snapshot whose
-        // window has since rolled over is useless, so that failure is real.
-        Some((_, stale)) => match refresh_usage(state).await {
-            Ok(usage) => usage,
-            Err(e) => match (
-                crate::core::cc::usage_window_start(window, &stale),
-                crate::core::cc::usage_window_len(window),
-            ) {
-                (Some(start), Some(len)) if start + len > now => stale,
-                _ => return Err(e),
-            },
-        },
-        None => refresh_usage(state).await?,
-    };
-    crate::core::cc::usage_window_start(window, &usage)
-        .map(Some)
-        .ok_or_else(|| ApiError {
-            status: StatusCode::BAD_GATEWAY,
-            code: "unavailable",
-            message: format!("no open {window} usage window to report on"),
-        })
-}
-
-/// Dashboard cache key. A subscription window's span moves when the window
-/// rolls over while its `cc_stamp` may not have, so the resolved cutoff is part
-/// of the key rather than the window token alone.
-fn cache_key(window: &str, since: Option<i64>) -> String {
-    match since {
-        Some(s) => format!("{window}@{s}"),
-        None => window.to_string(),
-    }
-}
-
-fn unix_secs() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
+    Ok(Json(state.cc_views.usage().await?).into_response())
 }
 
 #[cfg(test)]
@@ -17894,20 +17574,16 @@ mod tests {
     /// file with it) for the test's duration.
     fn test_state() -> (tempfile::TempDir, AppState) {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("test.db")).unwrap();
+        let store = Arc::new(Mutex::new(
+            Store::open(&dir.path().join("test.db")).unwrap(),
+        ));
         let state = AppState {
-            store: Arc::new(Mutex::new(store)),
+            cc_views: crate::core::cc_views::CcViews::new(store.clone()),
+            store,
             port: 0,
             lan: false,
             allow_hosts: Arc::from(Vec::new()),
             serve_flags: Arc::new(ServeFlags::default()),
-            cc_cache: Arc::new(Mutex::new(HashMap::new())),
-            project_cc_cache: Arc::new(Mutex::new(HashMap::new())),
-            cc_sync: Arc::new(Mutex::new(())),
-            cc_scorecard_cache: Arc::new(Mutex::new(HashMap::new())),
-            usage_cache: Arc::new(Mutex::new(None)),
-            usage_lock: Arc::new(tokio::sync::Mutex::new(())),
-            usage_refreshing: Arc::new(AtomicBool::new(false)),
             agents_cache: Arc::new(Mutex::new(HashMap::new())),
             live_blocked_cache: Arc::new(Mutex::new(HashMap::new())),
             live_offer: Arc::new(Mutex::new(None)),

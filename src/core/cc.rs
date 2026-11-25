@@ -6095,7 +6095,7 @@ pub(crate) fn fmt_ts(epoch: i64) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::Write;
 
@@ -8507,7 +8507,7 @@ mod tests {
     /// A session bigger than the graph's node cap: 700 Bash calls (main +
     /// subagent), a `Skill` call, and one message per thread. Ingested straight
     /// into the store so the fixture stays a few lines rather than 700 of JSON.
-    fn seed_big_session(store: &mut Store) {
+    pub(crate) fn seed_big_session(store: &mut Store) {
         let mut tool_calls: Vec<CcToolCallRow> = Vec::new();
         for i in 0..700 {
             tool_calls.push(CcToolCallRow {
