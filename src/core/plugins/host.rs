@@ -3,26 +3,33 @@
 //! process, hands it its token, waits for its `hello`, watches it (exit,
 //! EOF, protocol errors, pings) and restarts it with backoff.
 //!
-//! It holds no business logic: the only plugin-to-core method is
-//! `core.info`, answered by [`dispatch`].
+//! It holds no business logic: a plugin's method is answered by [`dispatch`],
+//! which checks the method's capability against what the plugin was granted
+//! and then calls the same `core` function the matching API handler calls.
+//! Which plugins run is `approval::gate`; the host moves processes to match it
+//! (approve, revoke, disable, enable, rescan).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
+use super::PROTOCOL_MAJORS;
+use super::approval::{self, Approved, Gate, Standing};
 use super::codec::{self, CodecError, Decoded, ErrBody, Message};
-use super::manifest::{PluginSpec, Verdict};
+use super::manifest::{PluginSpec, Sources, Verdict};
 use super::transport::{Endpoint, Local, Transport};
-use super::{CAPABILITIES, PROTOCOL_MAJORS};
+use crate::core::store::{Error, Store};
+use crate::core::types::TaskSummary;
 
 /// In-flight requests allowed per plugin in each direction.
 pub const MAX_IN_FLIGHT: usize = 64;
@@ -77,6 +84,8 @@ impl Default for Timing {
 pub enum Status {
     Invalid,
     Incompatible,
+    Disabled,
+    NeedsApproval,
     /// The host is off on this serve (lock held elsewhere, sandbox guard,
     /// socket could not be bound).
     Unavailable,
@@ -92,33 +101,65 @@ pub enum Status {
 #[derive(Debug, Clone, Serialize)]
 pub struct PluginStatus {
     pub id: String,
+    pub name: String,
     pub version: String,
     pub status: Status,
     pub pid: Option<u32>,
     pub retry_in_ms: Option<u64>,
     pub last_error: Option<String>,
+    /// `true`, `false` or `"bundled"`.
+    pub approved: Approved,
+    pub bundled: bool,
+    /// What the manifest asks for.
+    pub permissions: Vec<String>,
+    /// What was approved (never shrinks).
+    pub approved_permissions: Vec<String>,
+    /// The manifest's permissions that are not approved yet.
+    pub new_permissions: Vec<String>,
 }
 
 impl PluginStatus {
-    /// A manifest with no live state, as the CLI reports it without a serve.
-    pub fn not_running(spec: &PluginSpec) -> PluginStatus {
-        let (status, last_error) = verdict_status(&spec.verdict, Status::NotRunning);
+    /// A manifest and its approval state with no live process, as the CLI
+    /// reports it without a serve: a plugin that could run is `not_running`.
+    pub fn not_running(spec: &PluginSpec, standing: &Standing) -> PluginStatus {
+        let (status, last_error) = gate_status(&approval::gate(spec, standing), Status::NotRunning);
         PluginStatus {
             id: spec.id.clone(),
+            name: spec.name.clone(),
             version: spec.version.clone(),
             status,
             pid: None,
             retry_in_ms: None,
             last_error,
+            approved: approval::approved(spec, standing),
+            bundled: spec.bundled,
+            permissions: spec.permissions.clone(),
+            approved_permissions: standing
+                .approval
+                .as_ref()
+                .map(|a| a.permissions.clone())
+                .unwrap_or_default(),
+            new_permissions: approval::new_permissions(spec, standing),
         }
     }
 }
 
-fn verdict_status(v: &Verdict, ready: Status) -> (Status, Option<String>) {
-    match v {
-        Verdict::Ready => (ready, None),
-        Verdict::Invalid(why) => (Status::Invalid, Some(why.clone())),
-        Verdict::Incompatible(why) => (Status::Incompatible, Some(why.clone())),
+/// The status a gate reports when nothing is running; `run` is the one a
+/// plugin that may run has.
+fn gate_status(g: &Gate, run: Status) -> (Status, Option<String>) {
+    match g {
+        Gate::Run => (run, None),
+        Gate::Invalid(why) => (Status::Invalid, Some(why.clone())),
+        Gate::Incompatible(why) => (Status::Incompatible, Some(why.clone())),
+        Gate::Disabled => (Status::Disabled, None),
+        Gate::NeedsApproval(new) if new.is_empty() => (
+            Status::NeedsApproval,
+            Some("not approved yet: `naru plugin approve` it".to_string()),
+        ),
+        Gate::NeedsApproval(new) => (
+            Status::NeedsApproval,
+            Some(format!("not approved yet, it wants: {}", new.join(", "))),
+        ),
     }
 }
 
@@ -146,15 +187,49 @@ enum SessionCmd {
     },
 }
 
+/// The task that runs one plugin: present exactly while the plugin may run.
+struct Supervisor {
+    ctl: mpsc::UnboundedSender<Ctl>,
+    task: JoinHandle<()>,
+}
+
 struct Entry {
     spec: PluginSpec,
+    standing: Mutex<Standing>,
     live: Mutex<Live>,
-    ctl: Option<mpsc::UnboundedSender<Ctl>>,
+    sup: Mutex<Option<Supervisor>>,
     session: Mutex<Option<mpsc::Sender<SessionCmd>>>,
-    task: Mutex<Option<JoinHandle<()>>>,
+    /// Set when the plugin is being stopped for good (revoked, disabled,
+    /// removed), so `dispatch` refuses it at once, before the stop finishes.
+    revoked: Arc<AtomicBool>,
 }
 
 impl Entry {
+    /// An entry with nothing running. `off` is why the host cannot run it.
+    fn new(spec: PluginSpec, standing: Standing, off: Option<&str>) -> Arc<Entry> {
+        let (status, last_error) = match off {
+            Some(why) => (Status::Unavailable, Some(why.to_string())),
+            None => gate_status(&approval::gate(&spec, &standing), Status::Starting),
+        };
+        Arc::new(Entry {
+            spec,
+            standing: Mutex::new(standing),
+            live: Mutex::new(Live {
+                status,
+                pid: None,
+                retry_at: None,
+                last_error,
+            }),
+            sup: Mutex::new(None),
+            session: Mutex::new(None),
+            revoked: Arc::new(AtomicBool::new(false)),
+        })
+    }
+
+    fn gate(&self) -> Gate {
+        approval::gate(&self.spec, &self.standing.lock().unwrap())
+    }
+
     fn set(
         &self,
         status: Status,
@@ -170,6 +245,28 @@ impl Entry {
             l.last_error = err;
         }
     }
+
+    /// Reports a plugin that is not running because its gate says so.
+    fn set_idle(&self, g: &Gate) {
+        let (status, err) = gate_status(g, Status::NotRunning);
+        let mut l = self.live.lock().unwrap();
+        l.status = status;
+        l.pid = None;
+        l.retry_at = None;
+        l.last_error = err;
+    }
+
+    fn status(&self) -> PluginStatus {
+        let mut st = PluginStatus::not_running(&self.spec, &self.standing.lock().unwrap());
+        let l = self.live.lock().unwrap();
+        st.status = l.status;
+        st.pid = l.pid;
+        st.retry_in_ms = l
+            .retry_at
+            .map(|t| t.saturating_duration_since(Instant::now()).as_millis() as u64);
+        st.last_error = l.last_error.clone();
+        st
+    }
 }
 
 /// What a supervisor needs from the host, shared by every task.
@@ -178,7 +275,7 @@ struct Shared {
     core_version: String,
     timing: Timing,
     endpoint: Endpoint,
-    granted: Vec<String>,
+    store: Arc<Mutex<Store>>,
     tokens: Tokens<Conn>,
 }
 
@@ -186,6 +283,8 @@ type Conn = <Local as Transport>::Stream;
 
 struct Slot<C> {
     plugin: String,
+    /// The capabilities of the plugin's manifest: the `granted` of `welcome`.
+    granted: Vec<String>,
     /// Taken by the first `hello` that names the token.
     tx: Option<oneshot::Sender<Result<C, String>>>,
 }
@@ -196,7 +295,8 @@ type Tokens<C> = Mutex<HashMap<String, Slot<C>>>;
 #[derive(Debug, PartialEq)]
 pub enum Restart {
     NotFound,
-    /// Invalid, incompatible or the host is off: there is no supervisor.
+    /// Not allowed to run (invalid, incompatible, disabled, not approved) or
+    /// the host is off: there is no supervisor.
     NotRunnable(String),
     Restarting,
 }
@@ -214,184 +314,159 @@ impl Clone for Host {
 }
 
 struct Inner {
-    entries: Vec<Arc<Entry>>,
+    entries: Mutex<Vec<Arc<Entry>>>,
+    /// Why the host is off; `None` while `run` is up.
+    off: Option<String>,
+    run: Option<Running>,
+}
+
+/// What a host that is up holds beyond its entries.
+struct Running {
+    shared: Arc<Shared>,
+    sources: Sources,
     accept: Mutex<Option<JoinHandle<()>>>,
-    endpoint: Option<Endpoint>,
     /// The exclusive lock of `plugins.lock`; released at the end of
     /// `shutdown` so a re-exec'd serve can take it.
     lock: Mutex<Option<File>>,
+    /// One approve/revoke/disable/enable/rescan at a time.
+    ops: tokio::sync::Mutex<()>,
 }
 
 impl Host {
     /// A host with nothing to run: no lock, no socket, no tasks.
     pub fn disabled() -> Host {
-        Host::without_machinery(&[], None)
+        Host::off(Vec::new(), "the plugin host is not running")
     }
 
-    fn without_machinery(specs: &[PluginSpec], off: Option<&str>) -> Host {
-        let entries = specs
-            .iter()
-            .map(|s| {
-                let (status, err) = match off {
-                    Some(why) => (Status::Unavailable, Some(why.to_string())),
-                    None => verdict_status(&s.verdict, Status::NotRunning),
-                };
-                Arc::new(Entry {
-                    spec: s.clone(),
-                    live: Mutex::new(Live {
-                        status,
-                        pid: None,
-                        retry_at: None,
-                        last_error: err,
-                    }),
-                    ctl: None,
-                    session: Mutex::new(None),
-                    task: Mutex::new(None),
-                })
-            })
+    /// A host that cannot come up: every plugin reports `unavailable`.
+    fn off(plugins: Vec<(PluginSpec, Standing)>, why: &str) -> Host {
+        let entries = plugins
+            .into_iter()
+            .map(|(s, st)| Entry::new(s, st, Some(why)))
             .collect();
         Host {
             inner: Arc::new(Inner {
-                entries,
-                accept: Mutex::new(None),
-                endpoint: None,
-                lock: Mutex::new(None),
+                entries: Mutex::new(entries),
+                off: Some(why.to_string()),
+                run: None,
             }),
         }
     }
 
-    /// The host of this process's environment: Naru's home, the dev
-    /// manifests, never on a throwaway db against the real home.
-    pub async fn from_env(http_port: u16, core_version: &str) -> Host {
-        let specs = super::manifest::dev_specs();
-        if specs.is_empty() {
-            return Host::disabled();
-        }
-        // Matters once discovery (3023) can find real installed plugins; with
-        // only dev manifests the home check in `dev_specs` already holds.
+    /// The host of this process's environment: Naru's home, the discovered
+    /// plugins, never on a throwaway db against the real home.
+    pub async fn from_env(http_port: u16, core_version: &str, store: Arc<Mutex<Store>>) -> Host {
+        let sources = Sources::from_env();
         if crate::core::runner::sandboxed_here(&crate::core::runner::runs_dir()) {
             let why = "plugin host off: a throwaway NARU_DB with the real NARU_HOME \
                        (set NARU_HOME too)";
             eprintln!("naru: {why}");
-            return Host::without_machinery(&specs, Some(why));
+            let plugins = pair_with_standings(&store, sources.discover()).unwrap_or_default();
+            return Host::off(plugins, why);
         }
-        Host::start(&super::naru_home(), http_port, core_version, specs).await
+        Host::start(sources, http_port, core_version, store).await
     }
 
     pub async fn start(
-        home: &Path,
+        sources: Sources,
         http_port: u16,
         core_version: &str,
-        plugins: Vec<PluginSpec>,
+        store: Arc<Mutex<Store>>,
     ) -> Host {
-        Host::start_with(home, http_port, core_version, plugins, Timing::default()).await
+        Host::start_with(sources, http_port, core_version, store, Timing::default()).await
     }
 
     /// Takes the one-host-per-home lock, reaps the previous run's orphans,
-    /// binds the socket and starts a supervisor for every valid plugin. When
-    /// the host cannot come up every plugin reports `unavailable`.
+    /// binds the socket and starts a supervisor for every plugin that may
+    /// run. The lock is taken even when none does: a rescan or an approval
+    /// reaches the serve through it. When the host cannot come up every
+    /// plugin reports `unavailable`.
     pub async fn start_with(
-        home: &Path,
+        sources: Sources,
         http_port: u16,
         core_version: &str,
-        plugins: Vec<PluginSpec>,
+        store: Arc<Mutex<Store>>,
         timing: Timing,
     ) -> Host {
-        if !plugins.iter().any(|p| p.verdict == Verdict::Ready) {
-            return Host::without_machinery(&plugins, None);
-        }
-        let (lock, listener, endpoint) = match bring_up(home, http_port, &plugins) {
+        let plugins = match pair_with_standings(&store, sources.discover()) {
+            Ok(p) => p,
+            Err(e) => {
+                let why = format!("plugin host off: cannot read approvals: {e}");
+                eprintln!("naru: {why}");
+                return Host::off(Vec::new(), &why);
+            }
+        };
+        let specs: Vec<&PluginSpec> = plugins.iter().map(|(s, _)| s).collect();
+        let (lock, listener, endpoint) = match bring_up(&sources.home, http_port, &specs) {
             Ok(x) => x,
             Err(why) => {
                 let why = format!("plugin host off: {why}");
                 eprintln!("naru: {why}");
-                return Host::without_machinery(&plugins, Some(&why));
+                return Host::off(plugins, &why);
             }
         };
         let shared = Arc::new(Shared {
-            home: home.to_path_buf(),
+            home: sources.home.clone(),
             core_version: core_version.to_string(),
             timing,
-            endpoint: endpoint.clone(),
-            granted: CAPABILITIES.iter().map(|c| c.to_string()).collect(),
+            endpoint,
+            store,
             tokens: Mutex::new(HashMap::new()),
         });
-        let mut entries = Vec::new();
-        for spec in plugins {
-            let ready = spec.verdict == Verdict::Ready;
-            let (ctl_tx, ctl_rx) = mpsc::unbounded_channel();
-            let (status, err) = verdict_status(&spec.verdict, Status::Starting);
-            let entry = Arc::new(Entry {
-                spec,
-                live: Mutex::new(Live {
-                    status,
-                    pid: None,
-                    retry_at: None,
-                    last_error: err,
-                }),
-                ctl: ready.then_some(ctl_tx),
-                session: Mutex::new(None),
-                task: Mutex::new(None),
-            });
-            if ready {
-                let task = tokio::spawn(supervise(shared.clone(), entry.clone(), ctl_rx));
-                *entry.task.lock().unwrap() = Some(task);
-            }
-            entries.push(entry);
-        }
-        let accept = tokio::spawn(accept_loop(listener, shared));
+        let entries: Vec<Arc<Entry>> = plugins
+            .into_iter()
+            .map(|(spec, standing)| {
+                let e = Entry::new(spec, standing, None);
+                if e.gate() == Gate::Run {
+                    start_supervisor(&shared, &e);
+                }
+                e
+            })
+            .collect();
+        let accept = tokio::spawn(accept_loop(listener, shared.clone()));
         Host {
             inner: Arc::new(Inner {
-                entries,
-                accept: Mutex::new(Some(accept)),
-                endpoint: Some(endpoint),
-                lock: Mutex::new(Some(lock)),
+                entries: Mutex::new(entries),
+                off: None,
+                run: Some(Running {
+                    shared,
+                    sources,
+                    accept: Mutex::new(Some(accept)),
+                    lock: Mutex::new(Some(lock)),
+                    ops: tokio::sync::Mutex::new(()),
+                }),
             }),
         }
     }
 
+    fn entry(&self, id: &str) -> Option<Arc<Entry>> {
+        let entries = self.inner.entries.lock().unwrap();
+        entries.iter().find(|e| e.spec.id == id).cloned()
+    }
+
     pub fn statuses(&self) -> Vec<PluginStatus> {
-        self.inner
-            .entries
-            .iter()
-            .map(|e| {
-                let l = e.live.lock().unwrap();
-                PluginStatus {
-                    id: e.spec.id.clone(),
-                    version: e.spec.version.clone(),
-                    status: l.status,
-                    pid: l.pid,
-                    retry_in_ms: l
-                        .retry_at
-                        .map(|t| t.saturating_duration_since(Instant::now()).as_millis() as u64),
-                    last_error: l.last_error.clone(),
-                }
-            })
-            .collect()
+        let entries = self.inner.entries.lock().unwrap().clone();
+        entries.iter().map(|e| e.status()).collect()
     }
 
     /// Restarts plugin `id` now (backoff and give-up are reset).
     pub fn restart(&self, id: &str) -> Restart {
-        let Some(e) = self.inner.entries.iter().find(|e| e.spec.id == id) else {
+        let Some(e) = self.entry(id) else {
             return Restart::NotFound;
         };
-        match &e.ctl {
-            Some(ctl) => {
-                let _ = ctl.send(Ctl::Restart);
-                Restart::Restarting
-            }
-            None => {
-                let l = e.live.lock().unwrap();
-                let status = serde_json::to_value(l.status)
-                    .ok()
-                    .and_then(|v| v.as_str().map(str::to_string))
-                    .unwrap_or_default();
-                Restart::NotRunnable(match &l.last_error {
-                    Some(why) => format!("plugin {id:?} cannot run ({status}): {why}"),
-                    None => format!("plugin {id:?} cannot run ({status})"),
-                })
-            }
+        if let Some(sup) = e.sup.lock().unwrap().as_ref() {
+            let _ = sup.ctl.send(Ctl::Restart);
+            return Restart::Restarting;
         }
+        let l = e.live.lock().unwrap();
+        let status = serde_json::to_value(l.status)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_default();
+        Restart::NotRunnable(match &l.last_error {
+            Some(why) => format!("plugin {id:?} cannot run ({status}): {why}"),
+            None => format!("plugin {id:?} cannot run ({status})"),
+        })
     }
 
     /// Core to plugin request. Answered `unavailable` when the plugin is not
@@ -404,7 +479,7 @@ impl Host {
         params: Value,
         timeout: Duration,
     ) -> Result<Value, ErrBody> {
-        let Some(e) = self.inner.entries.iter().find(|e| e.spec.id == id) else {
+        let Some(e) = self.entry(id) else {
             return Err(ErrBody::new("not_found", format!("no plugin {id:?}")));
         };
         let down = || ErrBody::new("unavailable", format!("plugin {id} is not running"));
@@ -421,27 +496,195 @@ impl Host {
         rx.await.map_err(|_| down())?
     }
 
+    fn running(&self) -> Result<&Running, Error> {
+        self.inner.run.as_ref().ok_or_else(|| {
+            Error::Conflict(
+                self.inner
+                    .off
+                    .clone()
+                    .unwrap_or_else(|| "the plugin host is off".into()),
+            )
+        })
+    }
+
+    /// Looks `id` up and runs `change` on the store, then moves the process
+    /// to match the new standing (`stop_reason` is what a stopped plugin is
+    /// told). Returns the plugin's status.
+    async fn change(
+        &self,
+        id: &str,
+        stop_reason: &str,
+        change: impl FnOnce(&mut Store, &PluginSpec) -> Result<(), Error>,
+    ) -> Result<PluginStatus, Error> {
+        let run = self.running()?;
+        let _ops = run.ops.lock().await;
+        let e = self
+            .entry(id)
+            .ok_or_else(|| Error::NotFound(format!("plugin {id:?}")))?;
+        let standing = {
+            let mut store = run.shared.store.lock().unwrap();
+            change(&mut store, &e.spec)?;
+            plugin_standing(&store, id)?
+        };
+        settle(&run.shared, &e, standing, stop_reason).await;
+        Ok(e.status())
+    }
+
+    /// Stores the approval of `id`'s manifest permissions (the union with
+    /// what was approved) and starts it if that lets it run.
+    pub async fn approve(&self, id: &str) -> Result<PluginStatus, Error> {
+        self.change(id, "revoked", |s, spec| {
+            approval::approve(s, spec).map(drop)
+        })
+        .await
+    }
+
+    /// Deletes the approval and stops the plugin (`shutdown` reason `revoked`).
+    pub async fn revoke(&self, id: &str) -> Result<PluginStatus, Error> {
+        self.change(id, "revoked", approval::revoke).await
+    }
+
+    /// Switches the plugin off and stops it (reason `disabled`).
+    pub async fn disable(&self, id: &str) -> Result<PluginStatus, Error> {
+        self.change(id, "disabled", |s, spec| {
+            approval::set_disabled(s, spec, true)
+        })
+        .await
+    }
+
+    /// Switches the plugin on; it starts if it is approved.
+    pub async fn enable(&self, id: &str) -> Result<PluginStatus, Error> {
+        self.change(id, "disabled", |s, spec| {
+            approval::set_disabled(s, spec, false)
+        })
+        .await
+    }
+
+    /// Discovers again. New plugins appear; removed ones are stopped (the
+    /// clean sequence) and dropped; a changed manifest is re-evaluated: it
+    /// restarts when it may still run (clearing `failed`) and stops when it
+    /// now asks for more than was approved. An unchanged one is left alone.
+    pub async fn rescan(&self) -> Result<Vec<PluginStatus>, Error> {
+        let run = self.running()?;
+        let _ops = run.ops.lock().await;
+        let found = pair_with_standings(&run.shared.store, run.sources.discover())?;
+        let old = self.inner.entries.lock().unwrap().clone();
+        let mut next: Vec<Arc<Entry>> = Vec::new();
+        for (spec, standing) in found {
+            // A second spec with an id already placed (`Invalid`, duplicate)
+            // never takes over or stops the entry that holds it.
+            let placed = next.iter().any(|n| n.spec.id == spec.id);
+            match old
+                .iter()
+                .find(|e| e.spec.id == spec.id)
+                .filter(|_| !placed)
+            {
+                Some(e) if e.spec == spec => {
+                    settle(&run.shared, e, standing, "revoked").await;
+                    next.push(e.clone());
+                }
+                prev => {
+                    let fresh = Entry::new(spec, standing.clone(), None);
+                    let may_run = fresh.gate() == Gate::Run;
+                    if let Some(prev) = prev {
+                        stop_supervisor(prev, if may_run { "restart" } else { "revoked" }).await;
+                    }
+                    settle(&run.shared, &fresh, standing, "revoked").await;
+                    next.push(fresh);
+                }
+            }
+        }
+        for gone in old
+            .iter()
+            .filter(|e| !next.iter().any(|n| n.spec.id == e.spec.id))
+        {
+            stop_supervisor(gone, "revoked").await;
+        }
+        *self.inner.entries.lock().unwrap() = next.clone();
+        Ok(next.iter().map(|e| e.status()).collect())
+    }
+
     /// The clean sequence for every plugin (`shutdown` frame, wait, TERM,
     /// wait, KILL), then the socket goes. Safe to call twice.
     pub async fn shutdown(&self) {
-        for e in &self.inner.entries {
-            if let Some(ctl) = &e.ctl {
-                let _ = ctl.send(Ctl::Shutdown("serve_exit".into()));
+        let Some(run) = &self.inner.run else {
+            return;
+        };
+        let entries = self.inner.entries.lock().unwrap().clone();
+        let mut tasks = Vec::new();
+        for e in &entries {
+            if let Some(sup) = e.sup.lock().unwrap().take() {
+                let _ = sup.ctl.send(Ctl::Shutdown("serve_exit".into()));
+                tasks.push(sup.task);
             }
         }
-        for e in &self.inner.entries {
-            let task = e.task.lock().unwrap().take();
-            if let Some(t) = task {
-                let _ = t.await;
-            }
+        for t in tasks {
+            let _ = t.await;
         }
-        if let Some(a) = self.inner.accept.lock().unwrap().take() {
+        if let Some(a) = run.accept.lock().unwrap().take() {
             a.abort();
         }
-        if let Some(ep) = &self.inner.endpoint {
-            let _ = std::fs::remove_file(&ep.0);
+        let _ = std::fs::remove_file(&run.shared.endpoint.0);
+        run.lock.lock().unwrap().take();
+    }
+}
+
+fn plugin_standing(store: &Store, id: &str) -> Result<Standing, Error> {
+    Ok(approval::standings(store)?.remove(id).unwrap_or_default())
+}
+
+/// Each spec with what the database says about it.
+fn pair_with_standings(
+    store: &Mutex<Store>,
+    specs: Vec<PluginSpec>,
+) -> Result<Vec<(PluginSpec, Standing)>, Error> {
+    let all = approval::standings(&store.lock().unwrap())?;
+    Ok(specs
+        .into_iter()
+        .map(|s| {
+            let st = all.get(&s.id).cloned().unwrap_or_default();
+            (s, st)
+        })
+        .collect())
+}
+
+/// Starts `e`'s supervisor (it was not running).
+fn start_supervisor(shared: &Arc<Shared>, e: &Arc<Entry>) {
+    e.revoked.store(false, Ordering::SeqCst);
+    let (ctl_tx, ctl_rx) = mpsc::unbounded_channel();
+    let task = tokio::spawn(supervise(shared.clone(), e.clone(), ctl_rx));
+    *e.sup.lock().unwrap() = Some(Supervisor { ctl: ctl_tx, task });
+}
+
+/// Stops `e`'s supervisor by the clean sequence, telling the plugin `reason`.
+async fn stop_supervisor(e: &Arc<Entry>, reason: &str) {
+    let sup = e.sup.lock().unwrap().take();
+    if let Some(sup) = sup {
+        e.revoked.store(true, Ordering::SeqCst);
+        let _ = sup.ctl.send(Ctl::Shutdown(reason.to_string()));
+        let _ = sup.task.await;
+    }
+}
+
+/// Makes `e` match `standing`: starts it when it may now run and is not
+/// running, stops it (telling it `stop_reason`) when it may not, and reports
+/// the gate's status when it is not running.
+async fn settle(shared: &Arc<Shared>, e: &Arc<Entry>, standing: Standing, stop_reason: &str) {
+    *e.standing.lock().unwrap() = standing;
+    let gate = e.gate();
+    let running = e.sup.lock().unwrap().is_some();
+    match (gate == Gate::Run, running) {
+        (true, false) => {
+            e.set(Status::Starting, None, None, None);
+            e.live.lock().unwrap().last_error = None;
+            start_supervisor(shared, e);
         }
-        self.inner.lock.lock().unwrap().take();
+        (false, true) => {
+            stop_supervisor(e, stop_reason).await;
+            e.set_idle(&gate);
+        }
+        (false, false) => e.set_idle(&gate),
+        (true, true) => {}
     }
 }
 
@@ -450,7 +693,7 @@ impl Host {
 fn bring_up(
     home: &Path,
     http_port: u16,
-    plugins: &[PluginSpec],
+    plugins: &[&PluginSpec],
 ) -> Result<(File, Local, Endpoint), String> {
     let run = home.join("run");
     std::fs::create_dir_all(run.join("plugins")).map_err(|e| format!("{}: {e}", run.display()))?;
@@ -483,7 +726,7 @@ fn bring_up(
     )
     .and_then(|()| lock.flush())
     .map_err(|e| format!("{}: {e}", lock_path.display()))?;
-    for spec in plugins {
+    for spec in plugins.iter().filter(|s| s.verdict == Verdict::Ready) {
         reap_stale(home, spec);
     }
     let endpoint = super::transport::endpoint_for(home);
@@ -622,14 +865,8 @@ async fn accept_loop(mut listener: Local, sh: Arc<Shared>) {
             Ok(mut stream) => {
                 let sh = sh.clone();
                 tokio::spawn(async move {
-                    let accepted = handshake(
-                        &mut stream,
-                        &sh.tokens,
-                        &sh.core_version,
-                        &sh.granted,
-                        sh.timing.hello,
-                    )
-                    .await;
+                    let accepted =
+                        handshake(&mut stream, &sh.tokens, &sh.core_version, sh.timing.hello).await;
                     if let Some(tx) = accepted {
                         let _ = tx.send(Ok(stream));
                     }
@@ -649,7 +886,6 @@ async fn handshake<S, C>(
     stream: &mut S,
     tokens: &Tokens<C>,
     core_version: &str,
-    granted: &[String],
     hello_timeout: Duration,
 ) -> Option<oneshot::Sender<Result<C, String>>>
 where
@@ -665,10 +901,10 @@ where
     else {
         return None;
     };
-    let (tx, expected) = {
+    let (tx, expected, granted) = {
         let mut map = tokens.lock().unwrap();
         let slot = map.get_mut(&token)?;
-        (slot.tx.take()?, slot.plugin.clone())
+        (slot.tx.take()?, slot.plugin.clone(), slot.granted.clone())
     };
     let refusal = if !PROTOCOL_MAJORS.contains(&proto) {
         Some(format!(
@@ -693,7 +929,7 @@ where
     let welcome = Message::Welcome {
         proto: PROTOCOL_MAJORS[0],
         core: core_version.to_string(),
-        granted: granted.to_vec(),
+        granted,
         max_frame: codec::MAX_FRAME as u32,
     };
     match codec::write_message(stream, &welcome).await {
@@ -858,6 +1094,7 @@ async fn run_once(
         token.clone(),
         Slot {
             plugin: spec.id.clone(),
+            granted: spec.permissions.clone(),
             tx: Some(tx),
         },
     );
@@ -915,7 +1152,9 @@ async fn run_once(
         let cx = Arc::new(SessionCx {
             plugin: spec.id.clone(),
             core_version: sh.core_version.clone(),
-            granted: sh.granted.clone(),
+            granted: spec.permissions.clone(),
+            revoked: entry.revoked.clone(),
+            store: sh.store.clone(),
             timing: t.clone(),
             log: log.clone(),
         });
@@ -1009,6 +1248,9 @@ struct SessionCx {
     plugin: String,
     core_version: String,
     granted: Vec<String>,
+    /// The entry's `revoked` flag: set while the plugin is being stopped for good.
+    revoked: Arc<AtomicBool>,
+    store: Arc<Mutex<Store>>,
     timing: Timing,
     log: Arc<LogFile>,
 }
@@ -1018,9 +1260,69 @@ struct Pending {
     deadline: tokio::time::Instant,
 }
 
-/// The one place a plugin's method is answered. Only `core.info` exists in
-/// this task; an unknown method is `usage` (`docs/plugins.md` section 1).
-fn dispatch(cx: &SessionCx, method: &str, _params: Option<Value>) -> Result<Value, ErrBody> {
+/// Every method a plugin may call and the capability it needs (`None`: none,
+/// protocol housekeeping). The one table `dispatch` checks, `docs/plugins.md`
+/// section 4: a method that is not here does not exist, and there is no
+/// wildcard capability.
+pub(crate) const METHODS: &[(&str, Option<&str>)] = &[
+    ("core.info", None),
+    ("projects.list", Some("projects.read")),
+    ("project.get", Some("projects.read")),
+    ("tasks.list", Some("tasks.read")),
+    ("task.get", Some("tasks.read")),
+];
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectsListParams {
+    #[serde(default)]
+    include_archived: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IdParams {
+    id: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TasksListParams {
+    project: Option<i64>,
+}
+
+fn params<T: serde::de::DeserializeOwned>(method: &str, p: Option<Value>) -> Result<T, ErrBody> {
+    serde_json::from_value(p.unwrap_or_else(|| json!({})))
+        .map_err(|e| ErrBody::new("usage", format!("{method}: bad params: {e}")))
+}
+
+fn core_err(e: Error) -> ErrBody {
+    ErrBody::new(e.code(), e.to_string())
+}
+
+fn to_json<T: Serialize>(v: &T) -> Result<Value, ErrBody> {
+    serde_json::to_value(v).map_err(|e| ErrBody::new("conflict", e.to_string()))
+}
+
+/// The one place a plugin's method is answered: look the method up, check its
+/// capability against the connection's granted set (fixed at `welcome`), and
+/// only then call `core`. A read returns what its API twin returns, from the
+/// same `Store` call.
+fn dispatch(cx: &SessionCx, method: &str, p: Option<Value>) -> Result<Value, ErrBody> {
+    let Some((_, needs)) = METHODS.iter().find(|(m, _)| *m == method) else {
+        return Err(ErrBody::new("usage", format!("unknown method {method:?}")));
+    };
+    if let Some(cap) = needs
+        && (cx.revoked.load(Ordering::SeqCst) || !cx.granted.iter().any(|g| g == cap))
+    {
+        return Err(ErrBody::new(
+            "forbidden",
+            format!(
+                "{method} needs the {cap} capability, which plugin {} was not granted",
+                cx.plugin
+            ),
+        ));
+    }
     match method {
         "core.info" => Ok(json!({
             "core": cx.core_version,
@@ -1028,6 +1330,44 @@ fn dispatch(cx: &SessionCx, method: &str, _params: Option<Value>) -> Result<Valu
             "plugin": cx.plugin,
             "granted": cx.granted,
         })),
+        // As `GET /api/projects[?include_archived]`.
+        "projects.list" => {
+            let q: ProjectsListParams = params(method, p)?;
+            let store = cx.store.lock().unwrap();
+            if q.include_archived {
+                to_json(&store.list_projects_all().map_err(core_err)?)
+            } else {
+                to_json(&store.list_projects().map_err(core_err)?)
+            }
+        }
+        // As `GET /api/projects/{id}`.
+        "project.get" => {
+            let q: IdParams = params(method, p)?;
+            to_json(
+                &cx.store
+                    .lock()
+                    .unwrap()
+                    .get_project(q.id)
+                    .map_err(core_err)?,
+            )
+        }
+        // As `GET /api/tasks[?project]` (the other query filters are not offered).
+        "tasks.list" => {
+            let q: TasksListParams = params(method, p)?;
+            let store = cx.store.lock().unwrap();
+            let tasks: Vec<TaskSummary> = store
+                .list_tasks(q.project)
+                .map_err(core_err)?
+                .iter()
+                .map(TaskSummary::from)
+                .collect();
+            to_json(&tasks)
+        }
+        // As `GET /api/tasks/{id}`.
+        "task.get" => {
+            let q: IdParams = params(method, p)?;
+            to_json(&cx.store.lock().unwrap().get_task(q.id).map_err(core_err)?)
+        }
         other => Err(ErrBody::new("usage", format!("unknown method {other:?}"))),
     }
 }

@@ -3961,6 +3961,7 @@ pub fn serve(flags: ServeFlags) -> crate::core::Result<()> {
     let flags = Arc::new(flags);
     let mut store = Store::open_default()?;
     store.set_actor("web");
+    let store = Arc::new(Mutex::new(store));
     let restart_requested = Arc::new(AtomicBool::new(false));
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
     let allow_hosts: Arc<[String]> = allow_hosts.into();
@@ -3971,9 +3972,10 @@ pub fn serve(flags: ServeFlags) -> crate::core::Result<()> {
     let plugins = rt.block_on(crate::core::plugins::host::Host::from_env(
         port,
         env!("CARGO_PKG_VERSION"),
+        store.clone(),
     ));
     let state = AppState {
-        store: Arc::new(Mutex::new(store)),
+        store,
         port,
         lan,
         allow_hosts: allow_hosts.clone(),
@@ -4951,7 +4953,12 @@ fn router(state: AppState) -> Router {
         .route("/api/fs/dirs", get(list_fs_dirs).post(create_fs_dir))
         // CC Dashboard: read-only Claude Code telemetry (no Store access).
         .route("/api/plugins", get(list_plugins))
+        .route("/api/plugins/rescan", post(rescan_plugins))
         .route("/api/plugins/{id}/restart", post(restart_plugin))
+        .route("/api/plugins/{id}/approve", post(approve_plugin))
+        .route("/api/plugins/{id}/revoke", post(revoke_plugin))
+        .route("/api/plugins/{id}/disable", post(disable_plugin))
+        .route("/api/plugins/{id}/enable", post(enable_plugin))
         .route("/api/cc/usage", get(get_cc_usage))
         .route("/api/cc", get(get_cc_dashboard))
         .route("/api/cc/scorecard", get(get_cc_scorecard))
@@ -5285,19 +5292,18 @@ struct ApiError {
 
 impl From<Error> for ApiError {
     fn from(err: Error) -> ApiError {
-        let (status, code) = match &err {
-            Error::NotFound(_) => (StatusCode::NOT_FOUND, "not_found"),
-            Error::Validation(_) => (StatusCode::UNPROCESSABLE_ENTITY, "validation"),
+        let status = match &err {
+            Error::NotFound(_) => StatusCode::NOT_FOUND,
+            Error::Validation(_) => StatusCode::UNPROCESSABLE_ENTITY,
             // "Ask again later", not "your input was wrong": the thing mesa
             // depends on (a transcript file it does not own) is not there.
-            Error::Unavailable(_) => (StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
-            Error::Cycle(_) => (StatusCode::CONFLICT, "cycle"),
-            Error::Conflict(_) => (StatusCode::CONFLICT, "conflict"),
-            Error::Db(_) | Error::Io(_) => (StatusCode::INTERNAL_SERVER_ERROR, "conflict"),
+            Error::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
+            Error::Cycle(_) | Error::Conflict(_) => StatusCode::CONFLICT,
+            Error::Db(_) | Error::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
         };
         ApiError {
             status,
-            code,
+            code: err.code(),
             message: err.to_string(),
         }
     }
@@ -16356,8 +16362,9 @@ async fn preview_speech(
         .into_response())
 }
 
-/// Every plugin and its live status (naru task 3022, `docs/plugins.md`). A
-/// plain read: it grants nothing and starts nothing.
+/// Every discovered plugin, its approval state and live status (naru tasks
+/// 3022 and 3023, `docs/plugins.md`). A plain read: it grants nothing and
+/// starts nothing.
 async fn list_plugins(
     State(state): State<AppState>,
 ) -> Json<Vec<crate::core::plugins::host::PluginStatus>> {
@@ -16379,6 +16386,37 @@ async fn restart_plugin(
         Restart::NotRunnable(why) => Err(Error::Conflict(why).into()),
         Restart::Restarting => Ok(Json(json!({"restarting": id})).into_response()),
     }
+}
+
+/// The five plugin state changes share one shape: agent-grade, then the host
+/// does it (`core::plugins`) and the plugin's new record is the answer.
+macro_rules! plugin_change {
+    ($name:ident, $method:ident) => {
+        async fn $name(
+            State(state): State<AppState>,
+            ConnectInfo(addr): ConnectInfo<SocketAddr>,
+            headers: HeaderMap,
+            Path(id): Path<String>,
+        ) -> ApiResult<Response> {
+            require_agent_access(&state, &addr, &headers)?;
+            Ok(Json(state.plugins.$method(&id).await?).into_response())
+        }
+    };
+}
+
+plugin_change!(approve_plugin, approve);
+plugin_change!(revoke_plugin, revoke);
+plugin_change!(disable_plugin, disable);
+plugin_change!(enable_plugin, enable);
+
+/// Discovers plugins again (agent-grade): the list after the rescan.
+async fn rescan_plugins(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> ApiResult<Response> {
+    require_agent_access(&state, &addr, &headers)?;
+    Ok(Json(state.plugins.rescan().await?).into_response())
 }
 
 async fn restart_server(

@@ -1452,4 +1452,38 @@ run 0 "$MESA" task move "$MR" --project "$MDST" --quiet
 [ "$(jqs 'has("description")')" = "false" ] || fail "task move --quiet: compact projection"
 ok "task move: subtree moves, subtask/in_progress/unknown refused, history note, --quiet"
 
+# ---- plugins (naru task 3023): approvals with no serve running ----
+# A throwaway home with one installed plugin. No serve holds the host lock, so
+# the CLI works on the db directly and never starts anything.
+PH="$TMP/plugin-home"
+mkdir -p "$PH/plugins/demo"
+cat > "$PH/plugins/demo/naru-plugin.json" <<'JSON'
+{"id":"demo","name":"Demo","version":"1.0.0","protocol":1,"entry":["./demo"],"permissions":["tasks.read","projects.read"]}
+JSON
+mkdir -p "$PH/plugins/broken" && echo '{' > "$PH/plugins/broken/naru-plugin.json"
+run 0 env NARU_HOME="$PH" "$MESA" plugin list
+[ "$(jqs 'map(.id) | join(",")')" = "broken,demo" ] || fail "plugin list: both plugins listed, got $STDOUT"
+[ "$(jqs '.[] | select(.id=="demo") | .status')" = "needs_approval" ] || fail "plugin list: a new plugin needs approval"
+[ "$(jqs '.[] | select(.id=="demo") | .approved')" = "false" ] || fail "plugin list: approved false"
+[ "$(jqs '.[] | select(.id=="demo") | .new_permissions | join(",")')" = "projects.read,tasks.read" ] || fail "plugin list: new_permissions"
+[ "$(jqs '.[] | select(.id=="broken") | .status')" = "invalid" ] || fail "plugin list: broken manifest is invalid"
+run 1 env NARU_HOME="$PH" "$MESA" plugin approve broken
+[ "$(jqe .error.code)" = "validation" ] || fail "plugin approve invalid: validation"
+run 1 env NARU_HOME="$PH" "$MESA" plugin approve nope
+[ "$(jqe .error.code)" = "not_found" ] || fail "plugin approve unknown: not_found"
+run 0 env NARU_HOME="$PH" "$MESA" plugin approve demo
+[ "$(jqs .status)" = "not_running" ] && [ "$(jqs .approved)" = "true" ] || fail "plugin approve: approved, not running (no serve), got $STDOUT"
+run 0 env NARU_HOME="$PH" "$MESA" plugin disable demo
+[ "$(jqs .status)" = "disabled" ] || fail "plugin disable"
+run 0 env NARU_HOME="$PH" "$MESA" plugin enable demo
+run 0 env NARU_HOME="$PH" "$MESA" plugin show demo
+[ "$(jqs '.approved_permissions | join(",")')" = "projects.read,tasks.read" ] || fail "plugin show: approved_permissions"
+run 0 env NARU_HOME="$PH" "$MESA" plugin revoke demo
+[ "$(jqs .status)" = "needs_approval" ] || fail "plugin revoke: needs approval again"
+run 1 env NARU_HOME="$PH" "$MESA" plugin restart demo
+[ "$(jqe .error.code)" = "unavailable" ] || fail "plugin restart with no serve: unavailable"
+run 0 env NARU_HOME="$PH" "$MESA" plugin rescan
+[ "$(jqs length)" = "2" ] || fail "plugin rescan with no serve is the list"
+ok "plugin: list/show/approve/revoke/disable/enable/rescan with no serve, invalid and unknown refused, restart unavailable"
+
 echo "all $CHECKS checks passed"

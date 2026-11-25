@@ -249,6 +249,19 @@ raw GET "/api/projects/$PROJ/git/stage-hunks"
 [ "$STATUS" = "405" ] || fail "git stage-hunks must not answer a GET, got $STATUS"
 ok "git hunk routes: foreign Origin/Host 403, JSON required, worktree required 422, no folder 404, never a GET"
 
+# ---- Plugin state routes (naru task 3023): agent-grade, JSON, mutations only ----
+for route in plugins/demo/approve plugins/demo/revoke plugins/demo/disable plugins/demo/enable plugins/rescan; do
+  raw POST "/api/$route" -H 'Origin: http://evil.example' -H 'Content-Type: application/json' -d '{}'
+  [ "$STATUS" = "403" ] || fail "$route with a foreign Origin: expected 403, got $STATUS ($BODY)"
+  raw POST "/api/$route" -H 'Host: evil.example' -H 'Content-Type: application/json' -d '{}'
+  [ "$STATUS" = "403" ] || fail "$route with a foreign Host: expected 403, got $STATUS"
+  raw POST "/api/$route" -d 'x=1'
+  [ "$STATUS" = "415" ] || fail "$route without JSON Content-Type: expected 415, got $STATUS"
+  raw GET "/api/$route"
+  [ "$STATUS" = "405" ] || fail "$route must not answer a GET, got $STATUS"
+done
+ok "plugin state routes: foreign Origin/Host 403, JSON required, never a GET"
+
 # ---- Git commit route (naru task 2740): the same gate and ladder ----
 raw POST "/api/projects/$PROJ/git/commit" -H 'Origin: http://evil.example' -H 'Content-Type: application/json' \
   -d '{"worktree":"/x","message":"m"}'

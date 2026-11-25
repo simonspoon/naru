@@ -3,8 +3,10 @@
 //! out-of-process plugins and speaks length-prefixed MessagePack to them over
 //! one local socket. The supervisor (spawn, watch, restart) is core of this
 //! surface; what answers a plugin's request, `host::dispatch`, is the thin
-//! part and holds no business logic.
+//! part and holds no business logic. Manifests, discovery and the approval
+//! rule are `manifest` and `approval` (task 3023).
 
+pub mod approval;
 pub mod codec;
 pub mod host;
 pub mod manifest;
@@ -12,11 +14,13 @@ pub(crate) mod transport;
 
 use std::path::{Path, PathBuf};
 
+pub use approval::PluginApproval;
+
 /// The protocol majors core accepts (`docs/plugins.md`, "Versioning").
 pub const PROTOCOL_MAJORS: &[u32] = &[1];
 
-/// Every capability name of the design's section 4 table. Until 3023 lands
-/// the approval tables, `welcome` grants all of them.
+/// Every capability name of the design's section 4 table: what a manifest's
+/// `permissions` may name.
 pub const CAPABILITIES: &[&str] = &[
     "cc.read",
     "cc.assign",

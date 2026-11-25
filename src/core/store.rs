@@ -9,6 +9,7 @@ use super::board;
 use super::files;
 use super::live;
 use super::phone::PhonePrompt;
+use super::plugins::PluginApproval;
 use super::types::{
     AgentQuestion, ArchiveOutcome, Artifact, Attachment, CcAssignment, DiffStat, GitCommit,
     InboxItem, InboxKind, LibraryItem, LibraryKind, LibraryScope, LibraryVersion, LiveAction,
@@ -45,6 +46,20 @@ pub enum Error {
     Conflict(String),
     Db(rusqlite::Error),
     Io(std::io::Error),
+}
+
+impl Error {
+    /// The contract's error code (`docs/contracts.md`): what `ApiError` and the
+    /// plugin host's socket errors both report.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Error::NotFound(_) => "not_found",
+            Error::Validation(_) => "validation",
+            Error::Unavailable(_) => "unavailable",
+            Error::Cycle(_) => "cycle",
+            Error::Conflict(_) | Error::Db(_) | Error::Io(_) => "conflict",
+        }
+    }
 }
 
 impl fmt::Display for Error {
@@ -1669,6 +1684,21 @@ const MIGRATIONS: &[&str] = &[
        assigned_at TEXT NOT NULL DEFAULT (datetime('now')), \
        UNIQUE (session_id, agent_id) \
      );",
+    // Naru task 3023 (`docs/plugins.md` section 4): what the person approved
+    // for an installed plugin (`permissions` is a sorted JSON array; the row
+    // is the union of everything approved so far) and whether a plugin is
+    // switched off. A bundled plugin has no approval row. Read and written
+    // only through `Store::plugin_*`.
+    "CREATE TABLE plugin_approvals ( \
+       plugin_id TEXT PRIMARY KEY, \
+       permissions TEXT NOT NULL, \
+       version TEXT NOT NULL, \
+       approved_at TEXT NOT NULL \
+     ); \
+     CREATE TABLE plugin_state ( \
+       plugin_id TEXT PRIMARY KEY, \
+       disabled INTEGER NOT NULL \
+     );",
 ];
 
 /// Selects full task rows including the derived `blocked` flag.
@@ -1693,6 +1723,16 @@ const PRIORITY_RANK: &str = "CASE t.priority WHEN 'high' THEN 0 WHEN 'medium' TH
 /// configurable: nobody types a flag at a diagnostic, and a tunable would
 /// be a third source of truth for one concept.
 pub const STALE_CLAIM_MINUTES: u32 = 60;
+
+fn plugin_approval_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PluginApproval> {
+    let text: String = row.get(1)?;
+    Ok(PluginApproval {
+        plugin_id: row.get(0)?,
+        permissions: serde_json::from_str(&text).unwrap_or_default(),
+        version: row.get(2)?,
+        approved_at: row.get(3)?,
+    })
+}
 
 fn row_to_task(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
     let id: i64 = row.get(0)?;
@@ -13833,6 +13873,97 @@ impl Store {
         )?)
     }
 
+    // ---- plugin approvals (`plugin_approvals`, `plugin_state`, task 3023) ----
+
+    /// What was approved for plugin `id`, `None` when nothing was.
+    pub fn plugin_approval(&self, id: &str) -> Result<Option<PluginApproval>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT plugin_id, permissions, version, approved_at \
+                 FROM plugin_approvals WHERE plugin_id = ?1",
+                [id],
+                plugin_approval_row,
+            )
+            .optional()?)
+    }
+
+    /// Every approval row.
+    pub fn plugin_approvals(&self) -> Result<Vec<PluginApproval>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT plugin_id, permissions, version, approved_at \
+             FROM plugin_approvals ORDER BY plugin_id",
+        )?;
+        let rows = stmt.query_map([], plugin_approval_row)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Approves `permissions` (a plugin's manifest list) at `version`: the
+    /// stored list becomes the union of what it was and `permissions`, sorted,
+    /// so a later narrower manifest never shrinks it. Returns the row.
+    pub fn approve_plugin(
+        &mut self,
+        id: &str,
+        version: &str,
+        permissions: &[String],
+    ) -> Result<PluginApproval> {
+        let tx = self.conn.transaction()?;
+        let mut all: std::collections::BTreeSet<String> = permissions.iter().cloned().collect();
+        let stored: Option<String> = tx
+            .query_row(
+                "SELECT permissions FROM plugin_approvals WHERE plugin_id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(text) = stored {
+            all.extend(serde_json::from_str::<Vec<String>>(&text).unwrap_or_default());
+        }
+        let list = serde_json::to_string(&all).expect("a string set serialises");
+        tx.execute(
+            "INSERT INTO plugin_approvals (plugin_id, permissions, version, approved_at) \
+             VALUES (?1, ?2, ?3, datetime('now')) \
+             ON CONFLICT(plugin_id) DO UPDATE SET permissions = ?2, version = ?3, \
+               approved_at = datetime('now')",
+            (id, &list, version),
+        )?;
+        tx.commit()?;
+        self.plugin_approval(id)?
+            .ok_or_else(|| Error::Conflict(format!("plugin {id:?}: approval not stored")))
+    }
+
+    /// Deletes the approval row of `id`; whether there was one.
+    pub fn revoke_plugin(&mut self, id: &str) -> Result<bool> {
+        Ok(self
+            .conn
+            .execute("DELETE FROM plugin_approvals WHERE plugin_id = ?1", [id])?
+            > 0)
+    }
+
+    /// The ids switched off with [`Store::set_plugin_disabled`].
+    pub fn plugin_disabled_ids(&self) -> Result<Vec<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT plugin_id FROM plugin_state WHERE disabled = 1 ORDER BY plugin_id")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<String>>>()?)
+    }
+
+    /// Switches plugin `id` off or on.
+    pub fn set_plugin_disabled(&mut self, id: &str, disabled: bool) -> Result<()> {
+        if disabled {
+            self.conn.execute(
+                "INSERT INTO plugin_state (plugin_id, disabled) VALUES (?1, 1) \
+                 ON CONFLICT(plugin_id) DO UPDATE SET disabled = 1",
+                [id],
+            )?;
+        } else {
+            self.conn
+                .execute("DELETE FROM plugin_state WHERE plugin_id = ?1", [id])?;
+        }
+        Ok(())
+    }
+
     // ---- manual project assignments (`cc_session_projects`, task 2890) ----
 
     /// Upserts assignments to `project_id` in one transaction. Each is a
@@ -14796,7 +14927,7 @@ mod tests {
     fn reopen_before_fanout_migration(s: Store, path: &std::path::Path) -> Store {
         // Undo the later migration that creates a table, so it re-runs.
         s.conn
-            .execute_batch("DROP TABLE cc_session_projects")
+            .execute_batch("DROP TABLE plugin_state; DROP TABLE plugin_approvals; DROP TABLE cc_session_projects")
             .unwrap();
         s.conn
             .pragma_update(None, "user_version", FANOUT_MIGRATION as i64)
@@ -15041,7 +15172,7 @@ mod tests {
     fn reopen_before_join_migration(s: Store, path: &std::path::Path) -> Store {
         // Undo the later migration that creates a table, so it re-runs.
         s.conn
-            .execute_batch("DROP TABLE cc_session_projects")
+            .execute_batch("DROP TABLE plugin_state; DROP TABLE plugin_approvals; DROP TABLE cc_session_projects")
             .unwrap();
         s.conn
             .pragma_update(None, "user_version", JOIN_INPUTS_MIGRATION as i64)
@@ -20944,15 +21075,15 @@ mod tests {
         );
         assert_eq!(
             MIGRATIONS.len(),
-            114,
-            "a fresh db should report user_version 114"
+            115,
+            "a fresh db should report user_version 115"
         );
         let (store, _dir) = temp_store();
         let version: i64 = store
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 114);
+        assert_eq!(version, 115);
     }
 
     /// Naru task 2651: legacy loop reports stored as questions become
@@ -21101,7 +21232,7 @@ mod tests {
             store
                 .conn
                 .execute_batch(
-                    "DROP TABLE cc_session_projects; DROP TABLE phone_prompts; \
+                    "DROP TABLE plugin_state; DROP TABLE plugin_approvals; DROP TABLE cc_session_projects; DROP TABLE phone_prompts; \
                      ALTER TABLE agent_questions DROP COLUMN choices;",
                 )
                 .unwrap();
@@ -21180,7 +21311,7 @@ mod tests {
             .conn
             // Undo what later migrations added, so they re-run cleanly.
             .execute_batch(&format!(
-                "DROP TABLE cc_session_projects; DROP TABLE phone_prompts; ALTER TABLE agent_questions DROP COLUMN choices; ALTER TABLE live_results DROP COLUMN report_file; ALTER TABLE live_results DROP COLUMN artifact_id; ALTER TABLE workflow_edges DROP COLUMN kind; ALTER TABLE cc_messages DROP COLUMN cache_creation_1h_tokens; ALTER TABLE projects DROP COLUMN run_restart; ALTER TABLE projects DROP COLUMN run_dir; ALTER TABLE projects DROP COLUMN run_health; DROP TABLE live_board_clips; PRAGMA user_version = {DROP_LOOP}"
+                "DROP TABLE plugin_state; DROP TABLE plugin_approvals; DROP TABLE cc_session_projects; DROP TABLE phone_prompts; ALTER TABLE agent_questions DROP COLUMN choices; ALTER TABLE live_results DROP COLUMN report_file; ALTER TABLE live_results DROP COLUMN artifact_id; ALTER TABLE workflow_edges DROP COLUMN kind; ALTER TABLE cc_messages DROP COLUMN cache_creation_1h_tokens; ALTER TABLE projects DROP COLUMN run_restart; ALTER TABLE projects DROP COLUMN run_dir; ALTER TABLE projects DROP COLUMN run_health; DROP TABLE live_board_clips; PRAGMA user_version = {DROP_LOOP}"
             ))
             .unwrap();
         drop(store);
@@ -21237,7 +21368,7 @@ mod tests {
         store
             .conn
             .execute_batch(
-                "DROP TABLE cc_session_projects; DROP TABLE phone_prompts; ALTER TABLE live_results DROP COLUMN report_file; ALTER TABLE live_results DROP COLUMN artifact_id; DROP TABLE live_board_clips; ALTER TABLE projects DROP COLUMN run_restart; ALTER TABLE projects DROP COLUMN run_dir; ALTER TABLE projects DROP COLUMN run_health; ALTER TABLE cc_messages DROP COLUMN cache_creation_1h_tokens; DROP TABLE workflow_builtin_copies; DROP TABLE mark_skins; ALTER TABLE live_sessions DROP COLUMN listen_gen; DROP TABLE agent_questions; DROP TABLE custom_themes; DROP TABLE task_notes; ALTER TABLE live_sessions DROP COLUMN ambient_request_seq; ALTER TABLE live_sessions DROP COLUMN ambient_request; ALTER TABLE live_sessions DROP COLUMN host_seen_at; ALTER TABLE live_sessions DROP COLUMN host_ambient; ALTER TABLE live_notebook DROP COLUMN category; ALTER TABLE cc_messages DROP COLUMN cost_micro_usd; ALTER TABLE cc_sessions DROP COLUMN main_agent; ALTER TABLE live_boards DROP COLUMN pinned_at; DROP TABLE workflow_builtins; DROP TABLE workflow_revisions; DROP TABLE workflow_log; DROP TABLE workflow_gates; DROP TABLE workflow_runs; DROP TABLE workflow_edges; \
+                "DROP TABLE plugin_state; DROP TABLE plugin_approvals; DROP TABLE cc_session_projects; DROP TABLE phone_prompts; ALTER TABLE live_results DROP COLUMN report_file; ALTER TABLE live_results DROP COLUMN artifact_id; DROP TABLE live_board_clips; ALTER TABLE projects DROP COLUMN run_restart; ALTER TABLE projects DROP COLUMN run_dir; ALTER TABLE projects DROP COLUMN run_health; ALTER TABLE cc_messages DROP COLUMN cache_creation_1h_tokens; DROP TABLE workflow_builtin_copies; DROP TABLE mark_skins; ALTER TABLE live_sessions DROP COLUMN listen_gen; DROP TABLE agent_questions; DROP TABLE custom_themes; DROP TABLE task_notes; ALTER TABLE live_sessions DROP COLUMN ambient_request_seq; ALTER TABLE live_sessions DROP COLUMN ambient_request; ALTER TABLE live_sessions DROP COLUMN host_seen_at; ALTER TABLE live_sessions DROP COLUMN host_ambient; ALTER TABLE live_notebook DROP COLUMN category; ALTER TABLE cc_messages DROP COLUMN cost_micro_usd; ALTER TABLE cc_sessions DROP COLUMN main_agent; ALTER TABLE live_boards DROP COLUMN pinned_at; DROP TABLE workflow_builtins; DROP TABLE workflow_revisions; DROP TABLE workflow_log; DROP TABLE workflow_gates; DROP TABLE workflow_runs; DROP TABLE workflow_edges; \
                  DROP TABLE workflow_nodes; DROP TABLE workflows; \
                  CREATE TABLE diagrams (id INTEGER PRIMARY KEY, title TEXT); \
                  INSERT INTO diagrams (title) VALUES ('stale'); \

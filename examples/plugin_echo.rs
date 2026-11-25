@@ -1,8 +1,11 @@
 //! The test plugin of naru task 3022 (`docs/plugins.md`, "Test plugin"): never
 //! shipped, only built by `cargo test` so the host's tests have a real
 //! process to run. It connects with the `NARU_PLUGIN_*` variables, answers
-//! `ui.call` with its params, asks core for `core.info` once after the
-//! welcome, answers pings and leaves on EOF or `shutdown`.
+//! `ui.call` with its params, asks core for `core.info`, `projects.list` and
+//! `tasks.list` once after the welcome (the outcomes go to stdout, so into
+//! its log: `projects.list: ok`, `tasks.list: err forbidden: ...`; the tests
+//! grant it `projects.read` and not `tasks.read`), answers pings and leaves on
+//! EOF or `shutdown`.
 //!
 //! A `ui.call` whose `method` is `exit`, `hang` or `oversize` makes it exit
 //! with code 1, stop reading and answering for good, or write a length
@@ -58,12 +61,14 @@ async fn main() {
     if flag("crash-on-start", "ECHO_CRASH_ON_START") {
         std::process::exit(1);
     }
-    let ask = Message::Req {
-        id: 1,
-        m: "core.info".into(),
-        p: None,
-    };
-    write_message(&mut stream, &ask).await.expect("core.info");
+    for (id, m) in [(1, "core.info"), (2, "projects.list"), (3, "tasks.list")] {
+        let ask = Message::Req {
+            id,
+            m: m.into(),
+            p: None,
+        };
+        write_message(&mut stream, &ask).await.expect(m);
+    }
     loop {
         let msg = match read_message(&mut stream).await {
             Ok(Decoded::Msg(m)) => m,
@@ -81,6 +86,20 @@ async fn main() {
             Message::Res { id: 1, .. } => {
                 if let Some((_, result)) = msg.into_result() {
                     println!("core.info: {}", json!(result.unwrap_or(Value::Null)));
+                }
+            }
+            Message::Res {
+                id: id @ (2 | 3), ..
+            } => {
+                let m = if id == 2 {
+                    "projects.list"
+                } else {
+                    "tasks.list"
+                };
+                match msg.into_result() {
+                    Some((_, Ok(_))) => println!("{m}: ok"),
+                    Some((_, Err(e))) => println!("{m}: err {}: {}", e.code, e.message),
+                    None => {}
                 }
             }
             Message::Req { id, m, p } if m == "ui.call" => {

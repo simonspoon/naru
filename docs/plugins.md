@@ -1,8 +1,9 @@
 # Plugins (design, naru task 3021)
 
 The design for splitting Naru into a small core plus out-of-process plugins.
-**Built so far: task 3022** (host, protocol, `naru plugin list|restart`, the
-echo test plugin; see "Built in 3022" at the end). Sections 2, 4 and 5 and the
+**Built so far: tasks 3022 and 3023** (host, protocol, the manifest, discovery,
+approvals and the per-call permission check, `naru plugin`, the echo test
+plugin; see "Built in 3022" and "Built in 3023" at the end). Section 5 and the
 rest of section 8 are still design only. The implementation tasks cite this
 page and it wins over their text: 3022 (host + protocol), 3023 (manifest +
 permissions), 3024 (UI extension points), 3025 (CC Dashboard split). Line
@@ -789,3 +790,94 @@ truth:
   takes the arguments `crash-on-start` and `bad-proto` (the environment
   variables `ECHO_CRASH_ON_START` and `ECHO_BAD_PROTO` do the same), so a test
   needs no process-wide environment.
+
+## Built in 3023
+
+Code: `src/core/plugins/manifest.rs` (every rule of the section 2 table,
+`Sources::discover`), `approval.rs` (new: `gate`, `approve`, `revoke`,
+`set_disabled`, the types), `host.rs` (dynamic entries, the method table and
+`dispatch`), the plugin routes in `src/api.rs`, `naru plugin` in `src/cli.rs`,
+`Store::plugin_*` and the migration in `src/core/store.rs`
+(`MIGRATIONS` index 114, resulting `user_version` 115: `plugin_approvals` and
+`plugin_state`), and the echo plugin. No ts-rs type changed.
+
+What exists: the manifest rules, with `invalid` / `incompatible` verdicts and a
+reason; discovery (bundled list, `<home>/plugins/<id>/`, symlinks followed,
+`NARU_PLUGIN_DEV_MANIFESTS` as extra paths for a non-real home only, validated
+and approved like any installed plugin; an installed plugin with a bundled id
+replaces it); the approval rule exactly as section 4 words it (union on
+approve, no shrink, bundled implicit, a bundled revoke is `validation` naming
+`disable`); approve, revoke, disable, enable and rescan acting on processes;
+the capability table checked per call before any core code; `projects.list`,
+`project.get`, `tasks.list` and `task.get`; `naru plugin
+list|show|approve|revoke|restart|disable|enable|rescan`; `GET /api/plugins`
+and `POST /api/plugins/{id}/approve|revoke|disable|enable`,
+`POST /api/plugins/rescan` (all agent-grade except the GET).
+
+Additions and deviations from the text above:
+
+- **The host always takes the lock.** A serve that is not sandboxed and whose
+  lock is free takes `plugins.lock` and binds the socket even when no plugin
+  can run (3022 did not). Otherwise a serve whose plugins are all
+  `needs_approval`, or that has none yet, could not be found by `naru plugin
+  approve` or `rescan`. The sandbox guard and a lock held by another serve are
+  unchanged (host off, every plugin `unavailable`); a serve with the host off
+  answers approve, revoke, disable, enable and rescan with `conflict`.
+- **Statuses.** `disabled` and `needs_approval` join the set. `last_error`
+  carries the reason for `needs_approval` (the permissions it wants). A
+  `GET /api/plugins` record is `{id, name, version, status, pid, retry_in_ms,
+  last_error, approved (true | false | "bundled"), bundled, permissions,
+  approved_permissions, new_permissions}`. `approved` is `false` for an
+  installed plugin whose manifest asks for more than was approved, with the
+  stored list in `approved_permissions`.
+- **Checks, ordered.** `protocol` is checked right after `id`, `name` and
+  `version`, so a manifest of a future protocol is `incompatible` rather than
+  `invalid` for rules that protocol may change. The `id` must equal its
+  directory name (the dev manifests' too); a bundled manifest has no directory
+  and runs with the home as cwd. `ui` is validated lexically (relative, no
+  `..`); whether `ui.dir` exists, and symlinks inside it, are the serving task's
+  (3024). Unknown `ui` keys are ignored and `ui` is not kept on the record yet.
+  A directory under `plugins/` with no manifest, or an unreadable one, is
+  listed `invalid`; dot-directories and plain files are skipped.
+- **Compiled-in manifests** are `manifest::BUNDLED` (empty until 3025) and
+  `Sources::bundled` is the test seam.
+- **Method params.** `projects.list {include_archived?}`, `project.get {id}`,
+  `tasks.list {project?}` (the other filters of `GET /api/tasks` are not
+  offered), `task.get {id}`. Unknown or mistyped params are `usage`. They call
+  the same `Store` functions as the handlers and serialise the same types; core
+  errors map through the one `Error::code()` that `ApiError` uses too.
+  `events.subscribe` and `unsubscribe` do not exist yet (`usage`).
+- **Stop reasons.** approve and enable never stop a plugin; revoke says
+  `revoked`, disable `disabled`; a rescan says `revoked` to a plugin that was
+  removed or now asks for more than it was approved, and `restart` to one whose
+  manifest changed and may still run. A rescan leaves an unchanged manifest's
+  plugin alone, including a `failed` one.
+- **CLI with no serve.** `approve`, `revoke`, `disable`, `enable` write the
+  store directly (the same `approval::*` functions the host calls) and report
+  `not_running`; `rescan` is `list`; `restart` stays `unavailable`. With a serve
+  the request goes to its API and the answer is its record. `list` and `show`
+  read manifests and the table themselves and overlay `status`, `pid`,
+  `retry_in_ms` and `last_error` from the serve for the ids it knows.
+- **Revoke takes effect at once.** A plugin being stopped for good (revoke,
+  disable, removed or widened by a rescan) is flagged before the stop sequence
+  starts, so `dispatch` answers `forbidden` to its capability calls during the
+  up to 3 s the plugin may take to exit.
+- **An installed plugin replaces a bundled one with its id even when its
+  manifest is invalid.** The person put it there; the record shows `invalid`
+  with the reason, and there is one record per id. A second non-bundled
+  manifest with an id already seen is `invalid` (duplicate) and never stops or
+  takes over the entry that holds the id in a rescan.
+- **A changed manifest needs a rescan.** `list` and `show` read the manifest on
+  disk, while a running serve acts on its last scan: after editing a manifest
+  run `rescan` before `approve`. `naru plugin` ids that are not valid plugin
+  ids are `not_found` without any request.
+- **Echo plugin.** After the welcome it calls `core.info`, `projects.list` and
+  `tasks.list` and prints `projects.list: ok` and `tasks.list: err forbidden:
+  ...`; the tests install it with `projects.read` only.
+- **Tests.** `host_tests.rs` installs the echo plugin under a temp
+  `<home>/plugins/<id>/` with a store on a temp db: needs_approval is never
+  spawned, approve, disable, enable, revoke, persistence across a host restart,
+  rescan (new, removed, widened, narrowed) and a bundled plugin; the dispatch
+  tests count `unapproved_calls_allowed` over every table method.
+  `cli-check.sh` and `api-check.sh` cover the CLI with no serve and the
+  agent-grade gate of the new routes.

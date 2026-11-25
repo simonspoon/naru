@@ -344,7 +344,7 @@ EXAMPLES
     /// A self-disarming alarm for a supervisor's handoffs (mesa task 1512)
     #[command(subcommand)]
     Alarm(AlarmCmd),
-    /// List and restart plugins (naru task 3022, docs/plugins.md)
+    /// List, approve and manage plugins (naru tasks 3022 and 3023, docs/plugins.md)
     #[command(subcommand)]
     Plugin(PluginCmd),
     /// Rebuild and restart the server safely (naru task 2035, docs/self-deploy.md)
@@ -835,14 +835,44 @@ enum SelfDeployCmd {
 
 #[derive(Subcommand)]
 enum PluginCmd {
-    /// Every plugin and its status
+    /// Every discovered plugin, its approval and its status
     ///
-    /// Prints a JSON array of `{id, version, status, pid, retry_in_ms,
-    /// last_error}`. The manifests are read directly; the live status comes
-    /// from the running serve (`GET /api/plugins`). With no serve running every
-    /// plugin that could run is `not_running`. The CLI never starts a plugin.
-    /// Takes no `--quiet`. See docs/plugins.md.
+    /// Prints a JSON array of `{id, name, version, status, pid, retry_in_ms,
+    /// last_error, approved, bundled, permissions, approved_permissions,
+    /// new_permissions}`. `approved` is `true`, `false` or `"bundled"`;
+    /// `new_permissions` are the manifest's permissions not approved yet. The
+    /// manifests and the approval table are read directly; the live status
+    /// comes from the running serve (`GET /api/plugins`). With no serve
+    /// running a plugin that could run is `not_running` (invalid,
+    /// incompatible, disabled and needs_approval are still reported as such).
+    /// The CLI never starts a plugin. Takes no `--quiet`. See docs/plugins.md.
     List,
+    /// One plugin's record (as `list` prints it)
+    ///
+    /// `not_found` for an unknown id. Takes no `--quiet`.
+    Show {
+        /// The plugin id (its manifest `id`)
+        id: String,
+    },
+    /// Approve a plugin's manifest permissions, once
+    ///
+    /// Stores the union of what was approved before and the manifest's list;
+    /// the running serve then starts the plugin. `validation` for an invalid,
+    /// incompatible or bundled plugin, `not_found` for an unknown id. With no
+    /// serve running the approval is stored and the next serve starts it.
+    /// Takes no `--quiet`.
+    Approve {
+        /// The plugin id (its manifest `id`)
+        id: String,
+    },
+    /// Delete a plugin's approval and stop it
+    ///
+    /// A bundled plugin has no approval: that is a `validation` error that
+    /// says to use `disable`. Takes no `--quiet`.
+    Revoke {
+        /// The plugin id (its manifest `id`)
+        id: String,
+    },
     /// Restart one plugin now (the running serve does it)
     ///
     /// Resets its backoff and give-up. `unavailable` when no serve is
@@ -851,6 +881,26 @@ enum PluginCmd {
         /// The plugin id (its manifest `id`)
         id: String,
     },
+    /// Switch a plugin off (it is stopped and stays off)
+    ///
+    /// A bundled plugin can be disabled too. Takes no `--quiet`.
+    Disable {
+        /// The plugin id (its manifest `id`)
+        id: String,
+    },
+    /// Switch a plugin on again (it starts if it is approved)
+    ///
+    /// Takes no `--quiet`.
+    Enable {
+        /// The plugin id (its manifest `id`)
+        id: String,
+    },
+    /// Discover plugins again
+    ///
+    /// New plugins appear, removed ones are stopped and dropped, a changed
+    /// manifest is re-evaluated. Prints the list. With no serve running it
+    /// is `list`. Takes no `--quiet`.
+    Rescan,
 }
 
 #[derive(Subcommand)]
@@ -6592,34 +6642,132 @@ fn run_self_deploy(args: SelfDeployArgs) -> Result<()> {
     }
 }
 
+/// What a serve answered to a plugin request, as the CLI's result.
+fn serve_plugin_result(port: u16, id: &str, status: u16, body: String) -> Result<Value> {
+    let message = || {
+        serde_json::from_str::<Value>(&body)
+            .ok()
+            .and_then(|v| v["error"]["message"].as_str().map(str::to_string))
+            .unwrap_or_else(|| body.clone())
+    };
+    match status {
+        200 => Ok(serde_json::from_str::<Value>(&body).unwrap_or(Value::Null)),
+        404 => Err(Error::NotFound(format!("plugin {id:?}"))),
+        409 => Err(Error::Conflict(message())),
+        422 => Err(Error::Validation(message())),
+        _ => Err(Error::Unavailable(format!(
+            "serve on port {port} answered {status}: {body}"
+        ))),
+    }
+}
+
+/// The record of every discovered plugin: manifests and approvals read
+/// directly, the live fields overlaid from the serve when there is one.
+fn plugin_records(port: Option<u16>) -> Result<Vec<Value>> {
+    use crate::core::plugins::{approval, host::PluginStatus, manifest::Sources};
+    let specs = Sources::from_env().discover();
+    let standings = approval::standings(&Store::open_default()?)?;
+    let mut records: Vec<Value> = specs
+        .iter()
+        .map(|s| {
+            json!(PluginStatus::not_running(
+                s,
+                &standings.get(&s.id).cloned().unwrap_or_default()
+            ))
+        })
+        .collect();
+    if let Some(port) = port {
+        let (status, body) = crate::core::plugins::serve_request("GET", port, "/api/plugins")
+            .map_err(|e| Error::Unavailable(format!("serve on port {port}: {e}")))?;
+        let live = serve_plugin_result(port, "", status, body)?;
+        for r in &mut records {
+            let Some(l) = live
+                .as_array()
+                .and_then(|a| a.iter().find(|l| l["id"] == r["id"]))
+            else {
+                continue;
+            };
+            for k in ["status", "pid", "retry_in_ms", "last_error"] {
+                r[k] = l[k].clone();
+            }
+        }
+    }
+    Ok(records)
+}
+
+/// approve, revoke, disable or enable with no serve holding the host: the
+/// same core functions the host calls, on the store; nothing is started.
+fn plugin_change_direct(id: &str, action: &str) -> Result<Value> {
+    use crate::core::plugins::{approval, host::PluginStatus, manifest::Sources};
+    let spec = Sources::from_env()
+        .discover()
+        .into_iter()
+        .find(|s| s.id == id)
+        .ok_or_else(|| Error::NotFound(format!("plugin {id:?}")))?;
+    let mut store = Store::open_default()?;
+    match action {
+        "approve" => approval::approve(&mut store, &spec).map(drop)?,
+        "revoke" => approval::revoke(&mut store, &spec)?,
+        "disable" => approval::set_disabled(&mut store, &spec, true)?,
+        _ => approval::set_disabled(&mut store, &spec, false)?,
+    }
+    let standing = approval::standings(&store)?.remove(id).unwrap_or_default();
+    Ok(json!(PluginStatus::not_running(&spec, &standing)))
+}
+
 fn run_plugin(cmd: PluginCmd) -> Result<()> {
-    use crate::core::plugins::{self, host::PluginStatus};
+    use crate::core::plugins;
     let port = plugins::running_serve_port(&plugins::naru_home());
+    // An id that is not a plugin id names no plugin, and must not reach a URL.
+    let known = |id: &str| -> Result<()> {
+        if plugins::manifest::valid_id(id) {
+            Ok(())
+        } else {
+            Err(Error::NotFound(format!("plugin {id:?}")))
+        }
+    };
+    let change = |id: String, action: &str| -> Result<()> {
+        known(&id)?;
+        let record = match port {
+            Some(port) => {
+                let path = format!("/api/plugins/{id}/{action}");
+                let (status, body) = plugins::serve_request("POST", port, &path)
+                    .map_err(|e| Error::Unavailable(format!("serve on port {port}: {e}")))?;
+                serve_plugin_result(port, &id, status, body)?
+            }
+            None => plugin_change_direct(&id, action)?,
+        };
+        print_json(&record);
+        Ok(())
+    };
     match cmd {
         PluginCmd::List => {
-            let live: Value = match port {
-                Some(port) => {
-                    let (status, body) = plugins::serve_request("GET", port, "/api/plugins")
-                        .map_err(|e| Error::Unavailable(format!("serve on port {port}: {e}")))?;
-                    if status != 200 {
-                        return Err(Error::Unavailable(format!(
-                            "serve on port {port} answered {status} to /api/plugins"
-                        )));
-                    }
-                    serde_json::from_str(&body)
-                        .map_err(|e| Error::Unavailable(format!("serve on port {port}: {e}")))?
-                }
-                None => json!(
-                    plugins::manifest::dev_specs()
-                        .iter()
-                        .map(PluginStatus::not_running)
-                        .collect::<Vec<_>>()
-                ),
-            };
-            print_json(&live);
+            print_json(&json!(plugin_records(port)?));
+            Ok(())
+        }
+        PluginCmd::Show { id } => {
+            let record = plugin_records(port)?
+                .into_iter()
+                .find(|r| r["id"] == id.as_str())
+                .ok_or_else(|| Error::NotFound(format!("plugin {id:?}")))?;
+            print_json(&record);
+            Ok(())
+        }
+        PluginCmd::Approve { id } => change(id, "approve"),
+        PluginCmd::Revoke { id } => change(id, "revoke"),
+        PluginCmd::Disable { id } => change(id, "disable"),
+        PluginCmd::Enable { id } => change(id, "enable"),
+        PluginCmd::Rescan => {
+            if let Some(port) = port {
+                let (status, body) = plugins::serve_request("POST", port, "/api/plugins/rescan")
+                    .map_err(|e| Error::Unavailable(format!("serve on port {port}: {e}")))?;
+                serve_plugin_result(port, "", status, body)?;
+            }
+            print_json(&json!(plugin_records(port)?));
             Ok(())
         }
         PluginCmd::Restart { id } => {
+            known(&id)?;
             let Some(port) = port else {
                 return Err(Error::Unavailable(
                     "no serve is running here, so no plugin is: start `naru serve` first".into(),
@@ -6628,22 +6776,8 @@ fn run_plugin(cmd: PluginCmd) -> Result<()> {
             let path = format!("/api/plugins/{id}/restart");
             let (status, body) = plugins::serve_request("POST", port, &path)
                 .map_err(|e| Error::Unavailable(format!("serve on port {port}: {e}")))?;
-            match status {
-                200 => {
-                    print_json(&serde_json::from_str::<Value>(&body).unwrap_or(Value::Null));
-                    Ok(())
-                }
-                404 => Err(Error::NotFound(format!("plugin {id:?}"))),
-                409 => Err(Error::Conflict(
-                    serde_json::from_str::<Value>(&body)
-                        .ok()
-                        .and_then(|v| v["error"]["message"].as_str().map(str::to_string))
-                        .unwrap_or(body),
-                )),
-                _ => Err(Error::Unavailable(format!(
-                    "serve on port {port} answered {status}: {body}"
-                ))),
-            }
+            print_json(&serve_plugin_result(port, &id, status, body)?);
+            Ok(())
         }
     }
 }
