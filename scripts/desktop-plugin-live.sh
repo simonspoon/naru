@@ -20,9 +20,8 @@
 #     dashboard is untouched);
 #   - the web view really shows the page: its area is cropped out of a window
 #     screenshot and must hold real content (many distinct colours, not a flat
-#     fill). The shot is kept at $NARU_PLUGIN_SHOT when set;
-#   - the pane is closed again when this run opened it, so the layout is left
-#     as found.
+#     fill). The shot is kept at $NARU_PLUGIN_SHOT when set.
+# The pane is left docked (the tab's x is gpui-component's own, with no id).
 # Exits 1 on a mismatch.
 set -euo pipefail
 
@@ -68,9 +67,7 @@ echo "ok: GET /api/plugins lists cc-dashboard running"
 
 # (b) the menu lists it; choosing it docks the pane.
 wait_for 15 "nav-toggle" has nav-toggle
-opened=""
 if gone "$PAGE"; then
-  opened=1
   loki click-element "$W" --id panels-menu >/dev/null
   wait_for 15 "the plugin row in the panels menu" has panels-menu-plugin-page-cc-dashboard
   has panels-menu-main || fail "the panels menu lost its built-in rows"
@@ -138,17 +135,4 @@ if [ -n "${NARU_PLUGIN_SHOT:-}" ]; then
   echo "shot: $NARU_PLUGIN_SHOT"
 fi
 
-# (f) leave the layout as found: close the pane this run opened. The tab's x is
-# gpui-component's own (no id of ours), so it is looked for by its AX label.
-if [ -n "$opened" ]; then
-  close=$(loki find "$W" --role AXButton --label close -f json 2>/dev/null |
-    jq -r '[.[] | select((.identifier // "" | test("close-tab|dock-tab-close")) or (.title // "" | test("^Close$"; "i")))][0].identifier // empty' || true)
-  if [ -n "$close" ]; then
-    loki click-element "$W" --id "$close" >/dev/null
-    wait_for 10 "the plugin pane to close" gone "$PAGE"
-    echo "ok: the pane is closed again"
-  else
-    echo "WARN: the tab's close button is not in the accessibility tree; $PAGE was left docked" >&2
-  fi
-fi
 echo "desktop-plugin-live: PASS"
