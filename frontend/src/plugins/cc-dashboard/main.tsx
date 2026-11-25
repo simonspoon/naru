@@ -15,6 +15,7 @@ import { naru } from './sdk'
 const root = document.getElementById('root')!
 naru()
   .ready.then((sdk) => {
+    if (sdk.surface !== undefined) document.documentElement.dataset.surface = sdk.surface
     setCurrentRoute(sdk.route ?? '')
     sdk.onRoute(setCurrentRoute)
     createRoot(root).render(

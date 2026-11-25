@@ -16773,6 +16773,16 @@ main > .plugin-shell {
   height: 100%;
 }
 
+/* A plugin page owns its own page padding (the frame's `main`, the same
+   padding the app's `main` has), so the frame fills the pane edge to edge
+   instead of sitting inset inside a second layer of it. On the phone tier
+   the padding is the tab bar's clearance, which the frame must keep. */
+@media (min-width: 861px) {
+  main:has(> .plugin-shell-page) {
+    padding: 0;
+  }
+}
+
 /* An embed inside a project tab (the CC Dashboard's project view) has no
    flex parent to fill: give it the same viewport-based box the other tabs use. */
 .plugin-shell-embed {

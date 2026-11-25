@@ -151,10 +151,19 @@ function HashRedirect({ to }: { to: string }) {
 // plugin list that arrives, so a later status change never moves the landing.
 let landing: string | null = null
 
-function Landing() {
+// On the dock tiers `#/projects` is a panel verb that reveals the panel and
+// puts the hash back (`PANEL_VERBS`), so redirecting to it from `#/` would
+// loop: there the panel is revealed in place and `#/` stays.
+function Landing({ revealProjects }: { revealProjects: (() => void) | null }) {
   const { list } = usePlugins()
   landing ??= landingHash(list)
-  return landing === null ? <p className="muted">Loading…</p> : <HashRedirect to={landing} />
+  const inPlace = landing === '#/projects' && revealProjects !== null
+  useEffect(() => {
+    if (inPlace) revealProjects()
+  }, [inPlace, revealProjects])
+  if (landing === null) return <p className="muted">Loading…</p>
+  if (inPlace) return <p className="muted placeholder">Select a project.</p>
+  return <HashRedirect to={landing} />
 }
 
 // The header's right-hand plan-limit chips (mesa task 834): how much of the
@@ -337,6 +346,7 @@ function App() {
     },
     [dockReveal, setNavOff],
   )
+  const revealProjects = useCallback(() => reveal('projects'), [reveal])
   const liveDock = useMemo<LiveDock | null>(
     () =>
       docked ? { chatVisible, boardVisible, orbPanelShown, reveal, hide, setBoardFrozen } : null,
@@ -660,7 +670,7 @@ function App() {
   } else if (ccRedirect !== null) {
     page = <HashRedirect to={ccRedirect} />
   } else if (rootMatch) {
-    page = <Landing />
+    page = <Landing revealProjects={docked ? revealProjects : null} />
   } else if (liveBoardsMatch) {
     page = <LiveSessionBoardsPage liveSessionId={Number(liveBoardsMatch[1])} />
   } else if (workflowMatch) {

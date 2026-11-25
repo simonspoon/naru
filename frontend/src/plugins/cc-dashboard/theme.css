@@ -60,7 +60,7 @@
 }
 
 html {
-  background-color: var(--bg);
+  background-color: transparent;
   scrollbar-color: var(--border) transparent;
 }
 
@@ -69,12 +69,11 @@ body {
   font-family: var(--font-sans);
   font-size: 14.5px;
   color: var(--text);
-  background-color: var(--bg);
-  background-image:
-    linear-gradient(var(--grid-line) 1px, transparent 1px),
-    linear-gradient(90deg, var(--grid-line) 1px, transparent 1px);
-  background-size: 32px 32px;
-  background-attachment: fixed;
+  /* Transparent, so the frame shows what is behind it: the app's pane
+     (`.dock-group`, --panel) on the desktop tiers, the page on the phone.
+     --naru-color-scheme matches the app's, so the browser adds no opaque
+     backdrop of its own. */
+  background-color: transparent;
   line-height: 1.5;
 }
 
@@ -93,6 +92,19 @@ main {
   min-height: 0;
   overflow-y: auto;
   padding: 1rem 1.5rem 3rem;
+}
+
+/* A phone-width frame sits inside the app's own phone `main` padding (the tab
+   bar clearance included); the page's own padding is the one layer left. */
+@media (max-width: 480px) {
+  main {
+    padding: 0;
+  }
+}
+
+/* An embed sits inside a project tab, which already has the page padding. */
+html[data-surface='embed'] main {
+  padding: 0;
 }
 
 h1,
