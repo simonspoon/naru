@@ -3,10 +3,12 @@ import {
   closePanel,
   dockToNav,
   isDockPanelId,
+  isVisible,
   navDropIndex,
   PANEL_DRAG_MIME,
   panelEntries,
   panelLabel,
+  pluginPanelId,
   type DockState,
   type BasePanelId,
   type PanelId,
@@ -180,15 +182,26 @@ export function NavRail({
           </button>
         ))}
         {/* A plugin's page, one icon each (naru task 3024): its initial, dotted
-            like its nav row while it is not running. */}
+            like its nav row while it is not running. One with a dock panel
+            opens the panel instead, marked open like the panels above (naru
+            task 3033). */}
         {pluginRows.map((row) => (
           <a
             key={row.id}
-            className="nav-rail-icon nav-rail-plugin"
+            className={`nav-rail-icon nav-rail-plugin${row.panel && isVisible(state, pluginPanelId(row.id), navCollapsed) ? ' open' : ''}`}
             href={pluginHref(row.id)}
             aria-label={row.label}
             title={row.title}
             data-plugin={row.id}
+            onClick={
+              row.panel
+                ? (e) => {
+                    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
+                    e.preventDefault()
+                    onReveal(pluginPanelId(row.id))
+                  }
+                : undefined
+            }
           >
             {Array.from(row.label)[0]?.toUpperCase() ?? '?'}
             {row.dot !== null && <span className={`plugin-dot plugin-dot-${row.dot} plugin-dot-rail`} aria-hidden="true" />}

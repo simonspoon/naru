@@ -22,6 +22,7 @@ import {
   isVisible,
   openAgentPanel,
   openCustomPanel,
+  pluginPanelId,
   pluginPanels,
   revealNeedsNav,
   type AgentPanelId,
@@ -47,7 +48,7 @@ import { AmbientView } from './pages/AmbientView'
 import { TemplatesView } from './pages/TemplatesView'
 import { kbPathFromRoute } from './kbFilter'
 import { splitHashQuery } from './ccOrigin'
-import { ccRedirectHash, landingHash } from './ccRedirect'
+import { CC_PLUGIN_ID, ccRedirectHash, landingHash } from './ccRedirect'
 import { LiveSessionBoardsPage } from './pages/LiveSessionBoardsPage'
 import { usePlugins } from './pluginStore'
 import { parsePluginRoute } from './pluginRoute'
@@ -347,6 +348,7 @@ function App() {
     [dockReveal, setNavOff],
   )
   const revealProjects = useCallback(() => reveal('projects'), [reveal])
+  const openDashboard = useCallback(() => reveal(pluginPanelId(CC_PLUGIN_ID)), [reveal])
   const liveDock = useMemo<LiveDock | null>(
     () =>
       docked ? { chatVisible, boardVisible, orbPanelShown, reveal, hide, setBoardFrozen } : null,
@@ -1049,6 +1051,7 @@ function App() {
           dockZone={
             docked ? <NavZone state={dock.state} update={dock.update} locked={locked} /> : undefined
           }
+          onRevealPluginPanel={docked ? (id) => reveal(pluginPanelId(id)) : undefined}
           rail={
             docked ? (
               <NavRail state={dock.state} navCollapsed={navOff} unread={unread} onReveal={reveal} onExpand={() => setNavOff(false)} />
@@ -1175,6 +1178,7 @@ function App() {
           navHidden={navOff}
           onToggleNav={docked ? toggleNav : null}
           onNewProject={openNewProject}
+          onOpenDashboard={docked ? openDashboard : null}
         />
       )}
       {/* Hosted here, not in the sidebar, so "New project" works with the

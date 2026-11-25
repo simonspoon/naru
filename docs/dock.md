@@ -133,6 +133,14 @@ of the list. The slot body is `PluginShell` with `surface: "panel"`
 has no dock and shows the plugin's page instead. Moving the tab between groups
 reparents the iframe, which reloads it.
 
+A plugin whose nav page also has a panel (`NavRow.panel`, naru task 3033: the
+Dashboard is the first) is opened from the nav as that panel on the docked
+tiers: its sidebar row and rail icon call `revealPanel(plugin:<id>)` instead of
+following the link (a modified click still follows the `href` to the page,
+and the rail icon is marked `open` like a built-in's). The phone tier, with no
+dock, keeps the link; the Go to palette's Dashboard entry does the same. This is the pattern for turning a main page into a
+dockable panel one at a time.
+
 ## Audio panel (naru task 2676)
 
 The `audio` panel embeds naru-audio's admin UI (voice clones, samples,

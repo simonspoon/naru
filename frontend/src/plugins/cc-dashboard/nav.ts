@@ -33,10 +33,13 @@ const quiet = (p: Promise<void>) => void p.catch(() => {})
  *  is a history entry and Back returns to the previous view (`setRoute` would
  *  replace it); on the page the app hands the route back as an `onRoute`
  *  event without remounting the frame, from the embed (the project Dashboard
- *  tab) the whole app goes to the plugin's page. */
+ *  tab) the whole app goes to the plugin's page. The dock panel (naru task
+ *  3033) keeps its own route: a move inside it changes only the panel, never
+ *  the app's address. */
 export function go(route: string): void {
-  if (naru().surface === 'page') setCurrentRoute(route)
-  quiet(naru().navigate(appHash(route)))
+  const surface = naru().surface
+  if (surface === 'page' || surface === 'panel') setCurrentRoute(route)
+  if (surface !== 'panel') quiet(naru().navigate(appHash(route)))
 }
 
 /** Go to an app address (`#/projects/3/dashboard`). */

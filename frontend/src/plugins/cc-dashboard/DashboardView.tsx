@@ -113,7 +113,7 @@ export function DashboardView({ tab, projectId }: { tab: CcTab; projectId?: numb
   return (
     <div className="cc-dashboard-page">
       <div className="cc-head">
-        <h1>{scoped ? 'Dashboard' : 'CC Dashboard'}</h1>
+        <h1>Dashboard</h1>
         <select
           className="cc-window-select"
           aria-label="Timeframe"

@@ -84,7 +84,9 @@ export function statusText(status: PluginState): string {
   }
 }
 
-export type NavRow = { id: string; label: string; href: string; dot: PluginDot | null; title: string }
+/** `panel`: the plugin also has a dock panel, which the nav row opens on the
+ *  dock tiers instead of the page (naru task 3033). */
+export type NavRow = { id: string; label: string; href: string; dot: PluginDot | null; title: string; panel: boolean }
 
 function byName(a: PluginStatus, b: PluginStatus): number {
   return a.name.localeCompare(b.name) || a.id.localeCompare(b.id)
@@ -101,6 +103,7 @@ export function navRows(list: readonly PluginStatus[]): NavRow[] {
       href: pluginHash(p.id),
       dot: dotKind(p.status),
       title: p.status === 'running' ? p.name : `${p.name}: ${statusText(p.status)}`,
+      panel: p.ui?.panel != null,
     }))
 }
 

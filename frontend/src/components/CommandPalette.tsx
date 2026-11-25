@@ -80,6 +80,7 @@ function buildEntries(
   statuses: Map<number, ProjectStatus>,
   nav: { hidden: boolean; toggle: (() => void) | null },
   onNewProject: () => void,
+  onOpenDashboard: (() => void) | null,
 ): { panels: Entry[]; projects: Entry[]; commands: Entry[]; subviews: Entry[] } {
   const panel = (id: string, label: string, hash: () => string, keywords?: string): Entry => ({
     id,
@@ -89,7 +90,11 @@ function buildEntries(
     run: () => navigate(hash()),
   })
   const panels: Entry[] = [
-    panel('cc', 'CC Dashboard', () => pluginHref(CC_PLUGIN_ID), 'cc claude code telemetry'),
+    // The docked tiers open the Dashboard's dock panel (naru task 3033), the
+    // phone tier its page.
+    onOpenDashboard
+      ? { id: 'cc', label: 'Dashboard', keywords: 'cc claude code telemetry', tag: 'PANEL', run: onOpenDashboard }
+      : panel('cc', 'Dashboard', () => pluginHref(CC_PLUGIN_ID), 'cc claude code telemetry'),
     panel('inbox', 'Inbox', () => '#/inbox'),
     panel('terminal', 'Terminal', () => '#/terminal', 'shell'),
     panel('watcher', 'Agent watcher', () => '#/agent-watcher', 'agents running'),
@@ -222,6 +227,7 @@ export function CommandPalette({
   navHidden,
   onToggleNav,
   onNewProject,
+  onOpenDashboard,
 }: {
   onClose: () => void
   projects: Project[]
@@ -230,6 +236,8 @@ export function CommandPalette({
   // Null on the phone tier, which has no hide/show-sidebar command.
   onToggleNav: (() => void) | null
   onNewProject: () => void
+  // Null on the phone tier, which has no dock: the entry goes to the page.
+  onOpenDashboard: (() => void) | null
 }) {
   const keymap = useKeymap()
   const [query, setQuery] = useState('')
@@ -242,8 +250,8 @@ export function CommandPalette({
   const [opener] = useState(() => document.activeElement)
 
   const entries = useMemo(
-    () => buildEntries(projects, statuses, { hidden: navHidden, toggle: onToggleNav }, onNewProject),
-    [projects, statuses, navHidden, onToggleNav, onNewProject],
+    () => buildEntries(projects, statuses, { hidden: navHidden, toggle: onToggleNav }, onNewProject, onOpenDashboard),
+    [projects, statuses, navHidden, onToggleNav, onNewProject, onOpenDashboard],
   )
   const rows = useMemo((): Row[] => {
     if (drill) {

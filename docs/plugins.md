@@ -1010,7 +1010,8 @@ example `tasks.list`) is `usage` and never reaches core. It computes nothing
 and holds no state; core's per-call capability check is what grants or refuses.
 Manifest (embedded in the crate): id `cc-dashboard`, `entry` `["$NARU_EXE",
 "plugin-run", "cc-dashboard"]`, permissions `cc.read`, `cc.assign`,
-`projects.read`, a page with nav row, `ui.rpc_timeout_ms` **120000**: the first
+`projects.read`, a page with nav row and a panel (both titled **Dashboard**, as
+is the manifest `name`; naru task 3033), `ui.rpc_timeout_ms` **120000**: the first
 dashboard call after a long idle period syncs the transcript index under the
 store lock, which can outlast the default 10 s. The UI is served from the
 embedded bundle (`UiFiles::Embedded`), with no directory on disk.
@@ -1026,7 +1027,10 @@ decided once per page load. A running plugin page fills the pane: the app's
 frame owns its page padding. The project Dashboard
 tab embeds it (`<PluginFrame id="cc-dashboard" route="projects/<id>">`, surface
 `embed`; the embed has a fixed height, so it scrolls inside the tab). Moves inside the plugin go through `naru.navigate`, so each view is
-a history entry and Back returns to the previous one. The header's plan-limit
+a history entry and Back returns to the previous one. The dock panel
+`plugin:cc-dashboard` (surface `panel`, same `index.html`, naru task 3033) is the
+exception: it keeps its own route in the frame and never moves the app's
+address (`nav.ts::go`); only a link to an app address (a project) navigates. The header's plan-limit
 chips keep reading `/api/cc/usage`.
 
 Tests: `plugins::host_tests` (the `cc.*` methods against fixtures including

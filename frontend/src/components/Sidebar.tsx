@@ -254,6 +254,7 @@ export function Sidebar({
   orb,
   dockZone,
   rail,
+  onRevealPluginPanel,
 }: {
   activeProjectId: number | null
   // Which Inbox sub-view is open, or null when the inbox is not (mesa task
@@ -287,6 +288,9 @@ export function Sidebar({
   orb?: ReactNode
   dockZone?: ReactNode
   rail?: ReactNode
+  // Docked tiers only (naru task 3033): a plugin row whose plugin has a dock
+  // panel opens that panel instead of the page.
+  onRevealPluginPanel?: (pluginId: string) => void
 }) {
   const setCollapsed = onCollapsedChange
   // One row per plugin page listed in the nav (naru task 3024); none until the
@@ -671,6 +675,15 @@ export function Sidebar({
             href={pluginHref(row.id)}
             title={row.title}
             data-plugin={row.id}
+            onClick={
+              row.panel && onRevealPluginPanel
+                ? (e) => {
+                    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
+                    e.preventDefault()
+                    onRevealPluginPanel(row.id)
+                  }
+                : undefined
+            }
           >
             <span className="nav-item-label">{row.label}</span>
             {row.dot !== null && <span className={`plugin-dot plugin-dot-${row.dot}`} role="img" aria-label={row.title} />}

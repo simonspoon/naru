@@ -15,7 +15,7 @@ use serde_json::Value;
 
 /// The bundled manifest (`docs/plugins.md` section 2). The long rpc timeout is
 /// because the first dashboard call syncs the transcript index.
-pub const MANIFEST: &str = r#"{"id":"cc-dashboard","name":"CC Dashboard","version":"1.0.0","protocol":1,"entry":["$NARU_EXE","plugin-run","cc-dashboard"],"permissions":["cc.read","cc.assign","projects.read"],"ui":{"dir":"ui","page":{"title":"CC Dashboard","path":"index.html","nav":true},"rpc_timeout_ms":120000}}"#;
+pub const MANIFEST: &str = r#"{"id":"cc-dashboard","name":"Dashboard","version":"1.0.0","protocol":1,"entry":["$NARU_EXE","plugin-run","cc-dashboard"],"permissions":["cc.read","cc.assign","projects.read"],"ui":{"dir":"ui","page":{"title":"Dashboard","path":"index.html","nav":true},"panel":{"title":"Dashboard","path":"index.html"},"rpc_timeout_ms":120000}}"#;
 
 /// The plugin's id.
 pub const ID: &str = "cc-dashboard";

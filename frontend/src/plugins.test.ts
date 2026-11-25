@@ -57,6 +57,12 @@ describe('navRows', () => {
     expect(rows.map((r) => r.id)).toEqual(['alpha', 'zed'])
     expect(rows[0]).toMatchObject({ label: 'alpha page', href: '#/p/alpha', dot: null, title: 'alpha' })
   })
+  it('says whether the plugin has a dock panel for the row to open', () => {
+    const withPanel = plug('a', {
+      ui: { dir: 'ui', page: { title: 'A', path: 'i.html', nav: true }, panel: { title: 'A', path: 'i.html' }, rpc_timeout_ms: 1 },
+    })
+    expect(navRows([withPanel, plug('b')]).map((r) => r.panel)).toEqual([true, false])
+  })
   it('carries a dot and a tooltip once not running', () => {
     const [r] = navRows([plug('a', { status: 'backoff' })])
     expect(r.dot).toBe('restarting')
