@@ -420,8 +420,8 @@ async fn crash_restart_test() {
         if log.contains(r#""core":"9.9.9""#)
             && log.contains(r#""plugin":"echo""#)
             && log.contains("tasks.list: err forbidden")
+            && log.contains("projects.list: ok")
         {
-            assert!(log.contains("projects.list: ok"), "{log}");
             assert!(log.contains("tasks.read"), "names the capability: {log}");
             break;
         }
