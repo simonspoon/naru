@@ -2111,6 +2111,11 @@ guard — no per-route gate, identical in both serve modes — because reading a
 picture mesa already validated and wrote to disk is no more sensitive than
 rendering one.
 
+In the web app a session's boards are at `#/live/sessions/<N>/boards` (naru
+task 3025): a core page, linked from the CC Dashboard plugin's session page for
+a session that drove a live one. They used to be a Whiteboards section of that
+session page, which could not run inside the plugin's sandboxed frame.
+
 **Linking a CC session to a live session.** Nothing on `cc_sessions` points at
 `live_sessions` — the two are ingested from entirely different sources (a
 Claude Code transcript vs. Naru's own tables) and were never meant to know
@@ -2700,7 +2705,7 @@ sensitive mic may produce an empty transcription, which is dropped.
 Three values, and they are all one idea: **what the person is looking at.**
 
 `navigate`'s target is one of the app's own hash routes — `#/`, `#/live`,
-`#/inbox`, `#/cc`, `#/library`, `#/library/scripts`, `#/library/workflows`, `#/settings`, `#/terminal`, `#/projects/<id>`
+`#/inbox`, `#/cc` (redirects to the plugin at `#/p/cc-dashboard`), `#/library`, `#/library/scripts`, `#/library/workflows`, `#/settings`, `#/terminal`, `#/projects/<id>`
 and that project's `tasks/<id>`, `workflows`, `git`, `files`, `terminal`,
 `dashboard` and `settings`. The list is in `AGENT_PROMPT` so the agent knows
 what it may say; the *rule* Naru enforces is only the `#/` shape, since the

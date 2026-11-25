@@ -54,7 +54,8 @@ MESA=target/debug/mesa
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP";
       [ -n "${SERVER_PID:-}" ] && kill "$SERVER_PID" 2>/dev/null;
-      [ -n "${LAN_PID:-}" ] && kill "$LAN_PID" 2>/dev/null; true' EXIT
+      [ -n "${LAN_PID:-}" ] && kill "$LAN_PID" 2>/dev/null;
+      [ -n "${CC_PID:-}" ] && kill "$CC_PID" 2>/dev/null; true' EXIT
 export MESA_DB="$TMP/mesa.db"
 
 CHECKS=0
@@ -1253,5 +1254,99 @@ ok "--lan --allow-host: the named host is served; every other name, near miss an
 kill "$LAN_PID" 2>/dev/null || true
 wait "$LAN_PID" 2>/dev/null || true
 LAN_PID=
+
+# ---- 7. The CC Dashboard moved to the bundled plugin (naru task 3025) ----
+#
+# A serve with a throwaway NARU_HOME starts the plugin host and, with it, the
+# bundled `cc-dashboard` plugin (a separate `plugin-run cc-dashboard` process).
+# The eight dashboard routes are gone from core; `usage`, `reset` and the two
+# chat routes stay; the dashboard reads go through `POST /api/plugins/
+# cc-dashboard/rpc`, which keeps the JSON Content-Type gate and refuses a
+# method outside the plugin's allowlist.
+mkdir -p "$TMP/ccproj"
+cat > "$TMP/cc-usage.json" <<'JSON'
+{"five_hour":{"utilization":12.5,"resets_at":"2026-06-15T06:05:30+00:00"},"seven_day":{"utilization":30.0,"resets_at":"2026-06-22T01:30:00+00:00"}}
+JSON
+CC_PORT=17778
+CC_BASE="http://127.0.0.1:$CC_PORT"
+MESA_HOME="$TMP/cc-home" MESA_CC_PROJECTS_DIR="$TMP/ccproj" MESA_CC_TOKEN=t \
+  MESA_CC_USAGE_URL="file://$TMP/cc-usage.json" \
+  "$MESA" serve --port "$CC_PORT" >"$TMP/ccserve.log" 2>&1 &
+CC_PID=$!
+for _ in $(seq 1 50); do
+  curl -sf "$CC_BASE/api/projects" >/dev/null 2>&1 && break
+  sleep 0.1
+done
+curl -sf "$CC_BASE/api/projects" >/dev/null ||
+  fail "plugin-host server did not start (log: $(cat "$TMP/ccserve.log"))"
+BASE=$CC_BASE
+# The plugin is `running` before the first rpc.
+CC_UP=""
+for _ in $(seq 1 150); do
+  CC_UP=$(curl -sf "$CC_BASE/api/plugins" | jq -r '[.[] | select(.id=="cc-dashboard" and .status=="running")] | length' 2>/dev/null || true)
+  [ "$CC_UP" = "1" ] && break
+  sleep 0.2
+done
+[ "$CC_UP" = "1" ] || fail "the cc-dashboard plugin did not reach running (log: $(cat "$TMP/ccserve.log"))"
+ok "a serve with its own home starts the bundled cc-dashboard plugin (running)"
+
+# The removed routes answer exactly what an unknown /api path answers (status
+# and body), whatever that is (the SPA fallback or a 404).
+raw GET "/api/definitely-not-a-route"
+UNK_STATUS=$STATUS
+UNK_BODY=$BODY
+for route in /api/cc /api/cc/scorecard /api/cc/live /api/cc/sessions/s \
+  /api/cc/sessions/s/graph /api/cc/sessions/s/nodes/n/text /api/cc/assignments \
+  /api/projects/1/cc; do
+  raw GET "$route"
+  { [ "$STATUS" = "$UNK_STATUS" ] && [ "$BODY" = "$UNK_BODY" ]; } ||
+    fail "GET $route should be gone (answer like an unknown api path, $UNK_STATUS), got $STATUS"
+done
+raw PUT "/api/definitely-not-a-route" -H 'Content-Type: application/json' -d '{}'
+UNK_PUT=$STATUS
+raw PUT "/api/cc/assignments" -H 'Content-Type: application/json' -d '{"session_id":"s","project_id":null}'
+[ "$STATUS" = "$UNK_PUT" ] || fail "PUT /api/cc/assignments should be gone (like an unknown path, $UNK_PUT), got $STATUS ($BODY)"
+ok "the eight moved cc routes are gone (GET x7 and PUT /api/cc/assignments answer like an unknown /api path)"
+
+# The kept routes still answer.
+api 200 GET "/api/cc/usage"
+[ "$(jqb .five_hour.utilization)" = "12.5" ] || fail "/api/cc/usage: five_hour.utilization ($BODY)"
+[ "$(jqb ".seven_day.utilization | floor")" = "30" ] || fail "/api/cc/usage: seven_day.utilization ($BODY)"
+api 503 GET "/api/cc/sessions/no-such-session/chat"
+[ "$(jqb .error.code)" = "unavailable" ] || fail "cc chat of an unknown session: error.code ($BODY)"
+api 422 GET "/api/cc/sessions/not%20a%20session/chat"
+[ "$(jqb .error.code)" = "validation" ] || fail "cc chat of a malformed id: error.code ($BODY)"
+api 503 GET "/api/cc/sessions/no-such-session/subagents/a/chat"
+raw POST "/api/cc/reset" -d 'x=1'
+[ "$STATUS" = "415" ] || fail "/api/cc/reset without JSON Content-Type: expected 415, got $STATUS"
+api 200 POST "/api/cc/reset"
+ok "kept cc routes: usage shape, session and subagent chat 503/422, reset 415 without JSON and 200 with"
+
+# rpc: a round trip through the plugin.
+api 200 POST "/api/plugins/cc-dashboard/rpc" '{"method":"cc.dashboard","params":{"window":"all"},"surface":"page"}'
+[ "$(jqb .result.window)" = "all" ] || fail "rpc cc.dashboard: result.window ($BODY)"
+[ "$(jqb .result.overview.sessions)" = "0" ] || fail "rpc cc.dashboard: result.overview.sessions ($BODY)"
+api 200 POST "/api/plugins/cc-dashboard/rpc" '{"method":"cc.usage","surface":"embed"}'
+[ "$(jqb .result.five_hour.utilization)" = "12.5" ] || fail "rpc cc.usage: result ($BODY)"
+ok "rpc: cc.dashboard and cc.usage round-trip through the running plugin"
+
+# A core method the plugin's allowlist does not carry never reaches core.
+api 400 POST "/api/plugins/cc-dashboard/rpc" '{"method":"tasks.list","params":{},"surface":"page"}'
+[ "$(jqb .error.code)" = "usage" ] || fail "rpc tasks.list: error.code ($BODY)"
+# Errors of the relayed methods keep their codes.
+api 404 POST "/api/plugins/cc-dashboard/rpc" '{"method":"cc.session","params":{"id":"nope"},"surface":"page"}'
+[ "$(jqb .error.code)" = "not_found" ] || fail "rpc cc.session unknown: error.code ($BODY)"
+ok "rpc: a method outside the plugin's allowlist is refused with usage, a relayed not_found keeps its code"
+
+# The rpc route keeps the Content-Type gate.
+raw POST "/api/plugins/cc-dashboard/rpc" -d '{"method":"cc.dashboard","params":{},"surface":"page"}'
+[ "$STATUS" = "415" ] || fail "rpc without a JSON Content-Type: expected 415, got $STATUS"
+raw POST "/api/plugins/cc-dashboard/rpc" -H 'Content-Type: text/plain' -d '{"method":"cc.dashboard","params":{},"surface":"page"}'
+[ "$STATUS" = "415" ] || fail "rpc with a text/plain Content-Type: expected 415, got $STATUS"
+ok "rpc: the JSON Content-Type gate holds"
+
+kill "$CC_PID" 2>/dev/null || true
+wait "$CC_PID" 2>/dev/null || true
+CC_PID=
 
 echo "all $CHECKS checks passed"

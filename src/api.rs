@@ -4928,21 +4928,6 @@ fn router(state: AppState) -> Router {
         .route("/plugins/sdk.js", get(plugin_sdk))
         .route("/plugins/{id}/ui/{*file}", get(plugin_ui_file))
         .route("/api/cc/usage", get(get_cc_usage))
-        .route("/api/cc", get(get_cc_dashboard))
-        .route("/api/cc/scorecard", get(get_cc_scorecard))
-        // Live sessions: cheap, frequently-polled slice of the telemetry.
-        .route("/api/cc/live", get(get_cc_live))
-        // The drill-down pair: aggregate detail (the default) and the call tree.
-        .route("/api/cc/sessions/{session_id}", get(get_cc_session_detail))
-        .route(
-            "/api/cc/sessions/{session_id}/graph",
-            get(get_cc_session_graph),
-        )
-        // …and the body behind one node of that tree, read on click.
-        .route(
-            "/api/cc/sessions/{session_id}/nodes/{node_id}/text",
-            get(get_cc_node_text),
-        )
         // The same session read as a conversation, straight off the
         // transcript — the Agent sidebar's chat view (task 814).
         .route(
@@ -4960,19 +4945,6 @@ fn router(state: AppState) -> Router {
         // Model pricing), never something a read can trigger — so it is a
         // POST, on its own route, carrying `require_agent_access`.
         .route("/api/cc/reset", post(reset_cc_index))
-        // Manual project attribution of a session / one subagent run
-        // (naru task 2890). The PUT is a mutation, so it sits inside the
-        // Content-Type gate; both caches key off `cc_stamp`, which it moves.
-        .route(
-            "/api/cc/assignments",
-            get(get_cc_assignments).put(put_cc_assignment),
-        )
-        // Project-scoped CC Dashboard: same telemetry, filtered to sessions
-        // whose cwd matches this project's local_path. Reads the store only
-        // for the project's local_path (like the git tab), so the standard
-        // guard only — no agent access gate, Content-Type gate doesn't apply
-        // (read-only GET).
-        .route("/api/projects/{id}/cc", get(get_project_cc_dashboard))
         // Relaunches the server on the current `mesa` binary on disk (so a
         // rebuilt/reinstalled binary takes effect without the user manually
         // stopping and restarting `mesa serve`). Kills every in-flight
@@ -17099,47 +17071,6 @@ async fn pump_pty(mut socket: WebSocket, cmd: CommandBuilder, size: PtySize) -> 
 
 // ---- CC Dashboard (Claude Code telemetry) ----
 
-#[derive(Deserialize)]
-struct CcScorecardQuery {
-    /// `YYYY-MM-DD` or a full timestamp; a run's start, inclusive.
-    #[serde(default)]
-    since: Option<String>,
-    /// Same shape; exclusive.
-    #[serde(default)]
-    until: Option<String>,
-}
-
-/// The model scorecard (mesa task 1514): `cc::scorecard`, unfiltered by agent.
-/// A bad date is 422 `validation`.
-async fn get_cc_scorecard(
-    State(state): State<AppState>,
-    Query(q): Query<CcScorecardQuery>,
-) -> ApiResult<Response> {
-    Ok(Json(state.cc_views.scorecard(q.since, q.until).await?).into_response())
-}
-
-#[derive(Deserialize)]
-struct CcQuery {
-    /// `7d` | `30d` | `90d` | `all` | `<n>d` | `cc-5h` | `cc-7d`; defaults to
-    /// `30d`. The two `cc-*` tokens scope the dashboard to the currently-open
-    /// Claude Code subscription window (see `CcViews::dashboard`).
-    #[serde(default)]
-    window: Option<String>,
-}
-
-/// Returns the CC telemetry dashboard for the requested window. Every request
-/// first ingests new transcript lines (`cc::sync`), then serves from an
-/// in-memory cache keyed by the db-derived `cc_stamp` — persisted row counts,
-/// not file mtimes — so an ingest by another process (CLI sync, cron)
-/// invalidates it, while deleting a transcript file (which must not drop
-/// history from the view) does not.
-async fn get_cc_dashboard(
-    State(state): State<AppState>,
-    Query(q): Query<CcQuery>,
-) -> ApiResult<Response> {
-    Ok(Json(state.cc_views.dashboard(q.window).await?).into_response())
-}
-
 /// `POST /api/cc/reset` — purge the stored cc_* telemetry and re-ingest every
 /// transcript still on disk, echoing the `CcSyncReport` (`cc::reset_and_sync`,
 /// the same code path as `mesa cc reset`). The corrective counterpart to
@@ -17164,79 +17095,6 @@ async fn reset_cc_index(
     require_agent_access(&state, &addr, &headers)?;
     let report = state.cc_views.reset().await?;
     Ok(Json(report).into_response())
-}
-
-/// `GET /api/cc/assignments` — every manual project assignment.
-async fn get_cc_assignments(State(state): State<AppState>) -> ApiResult<Response> {
-    Ok(Json(state.cc_views.assignments().await?).into_response())
-}
-
-#[derive(Deserialize)]
-struct CcAssignmentBody {
-    session_id: String,
-    /// `None` / `""` = the whole session; otherwise one subagent run.
-    #[serde(default)]
-    agent_id: Option<String>,
-    /// Required, `null` removes the assignment: a missing key must not read
-    /// as a removal.
-    #[serde(deserialize_with = "Option::deserialize")]
-    project_id: Option<i64>,
-}
-
-/// `PUT /api/cc/assignments` — set (or, with a null `project_id`, remove) the
-/// assignment of one session / run; echoes the rows written or removed.
-async fn put_cc_assignment(
-    State(state): State<AppState>,
-    Json(body): Json<CcAssignmentBody>,
-) -> ApiResult<Response> {
-    let rows = state
-        .cc_views
-        .assign(&body.session_id, body.agent_id.as_deref(), body.project_id)
-        .await?;
-    Ok(Json(rows).into_response())
-}
-
-#[derive(Deserialize)]
-struct CcGraphQuery {
-    /// Cap on tool nodes; defaults to `cc::GRAPH_NODE_LIMIT`.
-    #[serde(default)]
-    limit: Option<usize>,
-}
-
-/// Returns one session's call tree (`CcSessionGraph`). Syncs first like the
-/// dashboard read, but is **not** cached: it is a single-session drill-down
-/// opened on demand, not a hot poll, and the per-session queries are indexed.
-/// An unknown/never-ingested session is `not_found` (404), never an empty
-/// graph — an empty tree is a real answer for a session that made no calls.
-async fn get_cc_session_graph(
-    State(state): State<AppState>,
-    Path(session_id): Path<String>,
-    Query(q): Query<CcGraphQuery>,
-) -> ApiResult<Response> {
-    let graph = state.cc_views.session_graph(&session_id, q.limit).await?;
-    Ok(Json(graph).into_response())
-}
-
-/// Returns one graph node's own text (`CcNodeText`) — the body the call tree
-/// only names. Syncs first and is uncached for the same reason as
-/// `get_cc_session_graph`: an on-demand drill-down, not a poll.
-///
-/// **Gate:** exactly `get_cc_session_graph`'s — the router-wide `guard` layer
-/// and nothing else. No per-route auth helper, deliberately: this returns a
-/// strict subset of what the graph beside it already exposes for the same
-/// session, so a stricter gate here would be theatre and a looser one
-/// impossible. Do not add one without moving the graph route too.
-///
-/// Every failure mode is a typed `Error` from the core, so the shared
-/// `From<Error>` mapping produces the right status without a match here:
-/// unknown node → 404 `not_found`, the bodyless `session` node → 422
-/// `validation`, a transcript deleted off disk → 503 `unavailable`.
-async fn get_cc_node_text(
-    State(state): State<AppState>,
-    Path((session_id, node_id)): Path<(String, String)>,
-) -> ApiResult<Response> {
-    let text = state.cc_views.node_text(&session_id, &node_id).await?;
-    Ok(Json(text).into_response())
 }
 
 #[derive(Deserialize)]
@@ -17317,54 +17175,6 @@ async fn get_cc_subagent_chat(
     .await
     .map_err(|e| Error::Unavailable(format!("reading the transcript failed: {e}")))??;
     Ok(Json(chat).into_response())
-}
-
-/// Returns one session's aggregate detail (`CcSessionDetail`) — the default
-/// drill-down from the sessions table. Same shape as `get_cc_session_graph`:
-/// syncs first, **not** cached (an on-demand drill-down, not a poll), unknown
-/// session is `not_found` (404). No query parameters — the aggregates are
-/// exact and unwindowed by construction.
-async fn get_cc_session_detail(
-    State(state): State<AppState>,
-    Path(session_id): Path<String>,
-) -> ApiResult<Response> {
-    Ok(Json(state.cc_views.session(&session_id).await?).into_response())
-}
-
-/// Project-scoped CC Dashboard: same `CcDashboard` shape as `get_cc_dashboard`,
-/// filtered to sessions whose `cwd` matches this project's `local_path` or
-/// any of its `previous_paths` (`cc::collect_for_project`, task 1262 — a
-/// project whose folder moved keeps the sessions it ran before the move).
-/// Mirrors `project_git_view`'s precedent of resolving the project first,
-/// so an unknown id surfaces `not_found` before
-/// any sync/collect work — but only a 2-rung empty-state ladder is needed
-/// here (unlike the git tab's 3), since this never touches the filesystem:
-/// no `local_path`, or one that matches zero sessions, both fall out of
-/// `collect_for_project` as an ordinary zero-valued dashboard, never an
-/// error.
-async fn get_project_cc_dashboard(
-    State(state): State<AppState>,
-    Path(id): Path<i64>,
-    Query(q): Query<CcQuery>,
-) -> ApiResult<Response> {
-    Ok(Json(state.cc_views.project_dashboard(id, q.window).await?).into_response())
-}
-
-#[derive(Deserialize)]
-struct CcLiveQuery {
-    /// Recency window in minutes; defaults to `cc::DEFAULT_LIVE_MINUTES`.
-    #[serde(default)]
-    minutes: Option<i64>,
-}
-
-/// Returns the currently-running sessions. Computed fresh each call (it only
-/// parses recently-modified transcripts) so the UI can poll it on a short
-/// interval; no cache. Read-only, so the Content-Type gate doesn't apply.
-async fn get_cc_live(
-    State(state): State<AppState>,
-    Query(q): Query<CcLiveQuery>,
-) -> ApiResult<Response> {
-    Ok(Json(state.cc_views.live(q.minutes).await?).into_response())
 }
 
 /// Returns live Claude Code subscription usage (plan limits + reset times),
@@ -17551,23 +17361,6 @@ mod tests {
         assert!(require_lan_page_access(&lan_peer(), &remote, 7770, &[]).is_ok());
         let dev = hdrs(Some("127.0.0.1:7770"), Some("http://localhost:5173"));
         assert!(require_lan_page_access(&loopback(), &dev, 7770, &[]).is_ok());
-    }
-
-    /// Task 2890: a PUT without `project_id` is malformed, not a removal; an
-    /// explicit null removes, and removing nothing is `not_found`.
-    #[tokio::test]
-    async fn cc_assignment_put_needs_project_id_and_empty_removal_is_not_found() {
-        assert!(
-            serde_json::from_str::<CcAssignmentBody>(r#"{"session_id":"s"}"#).is_err(),
-            "a missing project_id must not deserialize"
-        );
-        let body: CcAssignmentBody =
-            serde_json::from_str(r#"{"session_id":"s","project_id":null}"#).unwrap();
-        let (_dir, state) = test_state();
-        let err = put_cc_assignment(State(state), Json(body))
-            .await
-            .unwrap_err();
-        assert_eq!(err.status, StatusCode::NOT_FOUND);
     }
 
     // --- Files tab: GET /files and /files/content (mesa task 279) ---------

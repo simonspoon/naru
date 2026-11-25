@@ -63,8 +63,10 @@ Never install to, restart or overwrite the person's real install (`~/.local/bin/
 The code is the source of truth. The full text of these rules, with the
 reasons behind them, is `docs/contracts.md`; do not break any of them:
 
-- **One crate, three modules** — `core` (domain + storage), `cli`, `api`. Not a
-  workspace.
+- **One crate, three modules** — `core` (domain + storage), `cli`, `api`. Beside it
+  sit the plugin crates `crates/naru-plugin-client` and
+  `crates/naru-plugin-cc-dashboard` (the latter never depends on `core`;
+  `docs/plugins.md`), plus `crates/naru-desktop`.
 - **`blocked` is derived, never stored.** Computed in SQL on every read
   (`TASK_COLUMNS` in `src/core/store.rs`): true iff any dependency is not
   `done`/`cancelled`. Never add a `blocked` column or status.

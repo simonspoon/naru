@@ -1,11 +1,12 @@
 # Plugins (design, naru task 3021)
 
 The design for splitting Naru into a small core plus out-of-process plugins.
-**Built so far: tasks 3022, 3023 and 3024** (host, protocol, the manifest,
+**Built: tasks 3022, 3023, 3024 and 3025** (host, protocol, the manifest,
 discovery, approvals and the per-call permission check, `naru plugin`, the
-plugin page, panel, status shells and approval prompt, the echo test plugin;
-see "Built in 3022", "Built in 3023" and "Built in 3024" at the end). The
-rest of section 8 is still design only. The implementation tasks cite this
+plugin page, panel, status shells and approval prompt, the echo test plugin,
+and the CC Dashboard split into a bundled plugin; see "Built in 3022" to
+"Built in 3025" at the end). Of section 8 only candidate 1 (the CC Dashboard)
+is built; candidates 2 to 4 are still design only. The implementation tasks cite this
 page and it wins over their text: 3022 (host + protocol), 3023 (manifest +
 permissions), 3024 (UI extension points), 3025 (CC Dashboard split). Line
 numbers are as of commit `164f5bbc`.
@@ -128,9 +129,13 @@ Rules:
 - Core allows 64 in-flight requests per plugin in each direction; one more is
   answered `unavailable`.
 - Events: a plugin calls `events.subscribe {topics}`. Each topic needs a
-  capability (section 4). Events are best-effort and carry no history; a plugin
-  re-reads state after a reconnect. v1 topics: `cc.changed` (the `cc_stamp`
-  moved; `cc.read`).
+  capability (section 4); `events.unsubscribe {topics}` drops them. Both answer
+  `{topics}`, the subscriptions now held, and an unknown topic is `usage`.
+  Events are best-effort and carry no history; a plugin re-reads state after a
+  reconnect. v1 topics: `cc.changed` (`cc.read`), delivered as `ev
+  {topic: "cc.changed", p: {stamp}}` when a `CcViews` sync or reset in **this
+  serve** sees the `cc_stamp` move (an idle subscriber is not woken by another
+  process's ingest, which only shows at the next sync).
 - Core → plugin methods in v1: `ui.call {method, params, surface}` (a call from
   the plugin's own browser frame, section 5). Default timeout 10 s (the
   manifest's `ui.rpc_timeout_ms` raises it up to 120 s); on timeout core sends
@@ -299,7 +304,7 @@ task that splits the plugin needing them.
 | --- | --- | --- | --- |
 | (none needed) | Protocol housekeeping | `core.info`, `events.subscribe`, `events.unsubscribe` | v1 |
 | `cc.read` | Claude Code telemetry, read-only. Includes session prompts and paths. | `cc.dashboard {window}`, `cc.project_dashboard {project, window}`, `cc.scorecard {since?, until?}`, `cc.live {minutes}`, `cc.usage`, `cc.session {id}`, `cc.session_graph {id}`, `cc.node_text {session, node}`, `cc.assignments`; topic `cc.changed` | v1 |
-| `cc.assign` | Attribute a session or subagent run to a project (the one write the dashboard pages make). | `cc.assign {…}` (as `PUT /api/cc/assignments`) | v1 |
+| `cc.assign` | Attribute a session or subagent run to a project (the one write the dashboard pages make). | `cc.assign {session_id, agent_id?, project_id}` (as the removed `PUT /api/cc/assignments`; a null `project_id` removes) | v1 |
 | `projects.read` | Projects, including `local_path`. | `projects.list`, `project.get` | v1 (3023; the echo plugin's granted call) |
 | `tasks.read` | Tasks and notes. | `tasks.list`, `task.get` | v1 (3023; the echo plugin's refused call) |
 | `tasks.write` | Create, update, note, claim, delete tasks. | reserved | reserved |
@@ -609,13 +614,13 @@ Corrections:
    (`get_cc_dashboard`, `src/api.rs:16946–16985`), which moves behind the
    `cc.dashboard` method unchanged. The value of this split is proving the
    plugin system on a safe surface more than shrinking core.
-   **Prerequisite inside 3025:** that handler is not thin today. The cache
-   (`AppState.cc_cache` and the per-project one, `src/api.rs` ~96–103),
+   **Prerequisite inside 3025 (done, `core::cc_views`):** that handler was not
+   thin. The cache (`AppState.cc_cache` and the per-project one),
    `usage_window_since`, `cc_sync_api` and the `MAX_SESSION_ROWS` truncation
-   live in `api.rs`. They move into `core` first (one function per view,
-   taking the store and the window), so the HTTP handler that remains for the
-   interim, the socket method and the parity test all call the same code and
-   the host stays logic-free.
+   lived in `api.rs`. They moved into `core` first (one method per view on
+   `CcViews`), so the HTTP handlers that remained for the interim, the socket
+   methods and the parity test all called the same code and the host stayed
+   logic-free.
 4. **Something else in the app does use the dashboard UI.**
    `frontend/src/pages/ProjectTasksPage.tsx:35` imports `CCDashboardView` for
    the project Dashboard tab. That tab becomes an embed (below). **This differs
@@ -960,3 +965,103 @@ Additions and deviations from the text above:
   and the frame, but no core view mounts one until 3025), `events.subscribe`,
   bundled UI files (a bundled manifest has no directory yet; 3025 adds the
   embedded bundle to `ui_source`).
+
+## Built in 3025
+
+The CC Dashboard is split out as the bundled `cc-dashboard` plugin; the eight
+dashboard HTTP routes are gone from core.
+
+Code: `src/core/cc_views.rs` (`CcViews`: the dashboard, per-project and
+scorecard caches, the sync gate, the usage cache, the `cc_stamp` watch);
+`src/core/plugins/host.rs` (the `cc.*` methods, `events.*`, the `cc.changed`
+push); `crates/naru-plugin-client` (the wire codec, moved out of core and
+re-exported there, plus an async plugin client: connect with the
+`NARU_PLUGIN_*` variables, handle `ui.call`, call core methods);
+`crates/naru-plugin-cc-dashboard` (the plugin; it never depends on `core`);
+`src/cli.rs` (hidden `naru plugin-run <id>`, which starts the bundled plugin
+as a separate process of the same executable); `manifest::BUNDLED` (the
+bundled manifests) and `UiFiles::Embedded` in `ui.rs` (served by the same
+path rules as files on disk); `frontend/src/plugins/cc-dashboard/` (the three
+pages, its own Vite build to `frontend/dist-plugins/cc-dashboard`, embedded by
+rust-embed); `examples/plugin_cc_dashboard.rs`; `scripts/build.sh` builds both
+bundles. In `src/api.rs`, `GET /api/cc`, `/api/cc/scorecard`, `/api/cc/live`,
+`/api/cc/sessions/{id}`, `…/graph`, `…/nodes/{node}/text`, `GET`/`PUT
+/api/cc/assignments` and `GET /api/projects/{id}/cc` were removed; `/api/cc/usage`,
+`/api/cc/reset` and the two chat routes stay.
+
+Methods (capability `cc.read` unless noted; each returns what its removed HTTP
+twin returned; params are strict, an unknown or mistyped key is `usage`):
+
+| Method | Params |
+| --- | --- |
+| `cc.dashboard` | `{window?}` |
+| `cc.project_dashboard` | `{project, window?}` (unknown project `not_found`) |
+| `cc.scorecard` | `{since?, until?}` (a bad date `validation`) |
+| `cc.live` | `{minutes?}` |
+| `cc.usage` | none |
+| `cc.session` | `{id}` |
+| `cc.session_graph` | `{id, limit?}` |
+| `cc.node_text` | `{session, node}` (`not_found`, `validation` for the bodyless session node, `unavailable` for a transcript gone from disk) |
+| `cc.assignments` | none |
+| `cc.assign` (capability `cc.assign`) | `{session_id, agent_id?, project_id}`; `project_id` is required, null removes |
+| `events.subscribe`, `events.unsubscribe` (no capability; one per topic) | `{topics}`; topic `cc.changed` needs `cc.read` |
+
+`cc.changed` is pushed as `{stamp}` only when a `CcViews` sync or reset in this
+serve sees the `cc_stamp` move; a subscription starts from the current value,
+so an idle subscriber is not woken by another process's ingest. A usage
+endpoint that is unreachable is `unavailable` over the socket and the rpc
+route (503), where the removed HTTP route answered 502.
+
+The plugin. `naru plugin-run cc-dashboard` connects to the socket and answers
+`ui.call` by relaying: a method on its allowlist (the ten `cc.*` methods the
+pages use, plus `cc.assignments` and `projects.list`) is sent to core with the
+same params and core's `ok` or `err` is returned unchanged; anything else (for
+example `tasks.list`) is `usage` and never reaches core. It computes nothing
+and holds no state; core's per-call capability check is what grants or refuses.
+Manifest (embedded in the crate): id `cc-dashboard`, `entry` `["$NARU_EXE",
+"plugin-run", "cc-dashboard"]`, permissions `cc.read`, `cc.assign`,
+`projects.read`, a page with nav row, `ui.rpc_timeout_ms` **120000**: the first
+dashboard call after a long idle period syncs the transcript index under the
+store lock, which can outlast the default 10 s. The UI is served from the
+embedded bundle (`UiFiles::Embedded`), with no directory on disk.
+
+Web app. `#/cc[/tab]` redirects to `#/p/cc-dashboard[/tab]` and
+`#/cc/sessions/<id>[/timeline|/graph]` to `#/p/cc-dashboard/sessions/<id>[/timeline]`
+(session ids percent-encoded). `#/` lands on the plugin when `GET /api/plugins`
+shows it `running` or `starting`, else on `#/projects`. The project Dashboard
+tab embeds it (`<PluginFrame id="cc-dashboard" route="projects/<id>">`, surface
+`embed`). Moves inside the plugin go through `naru.navigate`, so each view is
+a history entry and Back returns to the previous one. The header's plan-limit
+chips keep reading `/api/cc/usage`.
+
+Tests: `plugins::host_tests` (the `cc.*` methods against fixtures including
+`cc_errors_and_params_follow_the_http_twins`, capability refusal, events), a
+parity test through the running plugin (`dashboard_json_diff` 0 fields for 7d
+and 30d, global and one project), vitest for `route.ts`, and the shell gates
+(`docs/gates.md`: `cc-check`, `api-check`, `cli-check`).
+
+Additions and deviations:
+
+- **(a) Three capabilities, not two.** The dashboard declares `cc.read`,
+  `cc.assign` and `projects.read`: the session page's project-assignment picker
+  lists projects (`projects.list`).
+- **(b) Whiteboards.** The session page's Whiteboards section could not run in
+  the sandboxed frame; it moved to the core page `#/live/sessions/<N>/boards`,
+  linked from the plugin.
+- **(c) Live context.** The plugin sets its context as label and detail under
+  kind `plugin`; it no longer carries a session or project id.
+- **(d) Parity.** The parity test normalises `generated_at_unix`.
+- **(e) Packaging.** Built as the recommended form: the same executable,
+  `$NARU_EXE plugin-run cc-dashboard`. The person's answer to the packaging
+  question was still open when this was written. Switching to a separate binary
+  takes little: the plugin crate is already independent of core, so it needs a
+  five-line bin target calling the same entry, plus an installed manifest and
+  `ui` directory (`entry` is just a command).
+- **(f) Windows.** There is no named-pipe client yet: `run_from_env` returns
+  `Unsupported` there. Mac and Unix are unchanged.
+- **(g) Stale reaping.** `reap_stale` matches an orphan by the executable's
+  basename, so a serve started as `mesa` and then as `naru` would not reap an
+  orphan left by the other name.
+- **Process count.** Every serve with the plugin host on now has a
+  `plugin-run cc-dashboard` child, and `naru plugin list` always holds the
+  bundled `cc-dashboard`.

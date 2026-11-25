@@ -6,7 +6,7 @@
 # desktop-live-lib.sh.
 #
 # The acceptance: the tab's totals equal what serve's project-scoped dashboard
-# (`GET /api/projects/<id>/cc`, `cc::collect_for_project`) answers for the same
+# (the plugin rpc `cc.project_dashboard`, `cc::collect_for_project`) answers for the same
 # window. The check runs everything on a throwaway home: a synthetic
 # transcript tree (NARU_CC_PROJECTS_DIR) with two sessions under project
 # Alpha's folder and one under Beta's, its OWN debug app and its OWN debug
@@ -129,7 +129,17 @@ for w in 7d all; do
     sleep 0.5
   done
   case "$got" in "$w "*) ;; *) fail "cc-generated reads '$got' 30 s after choosing $w" ;; esac
-  api=$(curl -fsS "$NARU_SERVE_URL/api/projects/$alpha/cc?window=$w")
+  # The project dashboard is served by the bundled cc-dashboard plugin (naru
+  # task 3025): the same payload through its rpc route. The home is a throwaway
+  # one, so the plugin host is on; it is given a moment to reach `running`.
+  api=""
+  for _ in $(seq 1 60); do
+    api=$(curl -fsS -H 'Content-Type: application/json' \
+      -d "{\"method\":\"cc.project_dashboard\",\"params\":{\"project\":$alpha,\"window\":\"$w\"},\"surface\":\"page\"}" \
+      "$NARU_SERVE_URL/api/plugins/cc-dashboard/rpc" | jq -c .result) && [ -n "$api" ] && [ "$api" != null ] && break
+    sleep 0.5
+  done
+  [ -n "$api" ] && [ "$api" != null ] || fail "the cc-dashboard plugin's cc.project_dashboard gave nothing"
   check() { # check <kpi> <jq expression over .overview>
     want=$(jq -r ".overview | $2" <<<"$api")
     have=$(label "cc-kpi-$1")

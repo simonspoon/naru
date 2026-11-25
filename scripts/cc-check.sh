@@ -1093,10 +1093,44 @@ RC=0
 [ "$RC" = "1" ] || fail "cc session --quiet expected exit 1 (ignored flag), got $RC"
 echo "cc session: --quiet ignored ok"
 
+# The dashboard reads are served by the bundled `cc-dashboard` plugin since
+# naru task 3025: `POST /api/plugins/cc-dashboard/rpc {method, params,
+# surface}` answers `{"result": ...}` or `{"error": {"code", "message"}}` with
+# the status mapping of docs/plugins.md (not_found 404, validation 422,
+# usage 400, unavailable 503). The plugin host only starts when the serve is
+# not sandboxed against the real home, so each serve below gets a throwaway
+# MESA_HOME and waits for the plugin to be `running` before its first call.
+#
+# rpc_status <port> <method> <params-json> [out-file]: prints the HTTP status.
+rpc_status() {
+  curl -s -o "${4:-$TMP/rpc-body}" -w '%{http_code}' -H 'Content-Type: application/json' \
+    -d "{\"method\":\"$2\",\"params\":$3,\"surface\":\"page\"}" \
+    "http://127.0.0.1:$1/api/plugins/cc-dashboard/rpc"
+}
+# rpc_result <port> <method> <params-json>: prints the `result` JSON; nonzero
+# unless the status is 200.
+rpc_result() {
+  local st
+  st=$(rpc_status "$@")
+  [ "$st" = "200" ] || { echo "rpc $2 -> $st: $(cat "$TMP/rpc-body")" >&2; return 1; }
+  python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))["result"]))' "$TMP/rpc-body"
+}
+# wait_plugin <port>: until GET /api/plugins lists cc-dashboard `running`.
+wait_plugin() {
+  local _
+  for _ in $(seq 1 150); do
+    curl -sf "http://127.0.0.1:$1/api/plugins" | python3 -c '
+import json,sys
+sys.exit(0 if any(p["id"]=="cc-dashboard" and p["status"]=="running" for p in json.load(sys.stdin)) else 1)' && return 0
+    sleep 0.2
+  done
+  return 1
+}
+
 PORT=17773
 # The server resolves `cc-5h`/`cc-7d` through the same usage fetch the CLI does,
 # so it gets the same file-backed endpoint.
-MESA_CC_TOKEN=t MESA_CC_USAGE_URL="file://$TMP/usage-5h.json" \
+MESA_HOME="$TMP/serve-home" MESA_CC_TOKEN=t MESA_CC_USAGE_URL="file://$TMP/usage-5h.json" \
   "$BIN" serve --port "$PORT" >/dev/null 2>&1 &
 SERVER_PID=$!
 for _ in $(seq 1 50); do
@@ -1104,10 +1138,11 @@ for _ in $(seq 1 50); do
   sleep 0.1
 done
 curl -sf "http://127.0.0.1:$PORT/api/projects" >/dev/null || fail "server did not start"
+wait_plugin "$PORT" || fail "the cc-dashboard plugin did not reach running"
 
 # a project whose local_path matches the synthetic session's cwd: scoped to
 # only that session, not the whole dashboard's other sessions.
-curl -sf "http://127.0.0.1:$PORT/api/projects/$SCOPED_ID/cc?window=all" | python3 -c '
+rpc_result "$PORT" cc.project_dashboard "{\"project\":$SCOPED_ID,\"window\":\"all\"}" | python3 -c '
 import json,sys
 d=json.load(sys.stdin)
 o=d["overview"]
@@ -1119,7 +1154,7 @@ print("project cc: scoped to matching session ok")
 ' || fail "project cc dashboard was not scoped to the matching session"
 
 # no local_path at all: a defined zero-valued dashboard, not an error.
-curl -sf "http://127.0.0.1:$PORT/api/projects/$NOLOC_ID/cc?window=all" | python3 -c '
+rpc_result "$PORT" cc.project_dashboard "{\"project\":$NOLOC_ID,\"window\":\"all\"}" | python3 -c '
 import json,sys
 d=json.load(sys.stdin)
 o=d["overview"]
@@ -1129,7 +1164,7 @@ print("project cc: no local_path -> empty dashboard ok")
 ' || fail "project cc dashboard without local_path was not an empty dashboard"
 
 # local_path set but matching zero sessions: same empty shape, still no error.
-curl -sf "http://127.0.0.1:$PORT/api/projects/$MISMATCH_ID/cc?window=all" | python3 -c '
+rpc_result "$PORT" cc.project_dashboard "{\"project\":$MISMATCH_ID,\"window\":\"all\"}" | python3 -c '
 import json,sys
 d=json.load(sys.stdin)
 assert d["overview"]["sessions"]==0, d["overview"]
@@ -1138,8 +1173,8 @@ print("project cc: local_path with no matching sessions -> empty dashboard ok")
 
 # Both dashboard routes take the subscription windows, global and scoped, with
 # the cutoff coming from the usage endpoint rather than the clock.
-ALLN=$(curl -sf "http://127.0.0.1:$PORT/api/cc?window=all" | python3 -c 'import json,sys;print(json.load(sys.stdin)["overview"]["sessions"])')
-curl -sf "http://127.0.0.1:$PORT/api/cc?window=cc-7d" | ALLN="$ALLN" python3 -c '
+ALLN=$(rpc_result "$PORT" cc.dashboard '{"window":"all"}' | python3 -c 'import json,sys;print(json.load(sys.stdin)["overview"]["sessions"])')
+rpc_result "$PORT" cc.dashboard '{"window":"cc-7d"}' | ALLN="$ALLN" python3 -c '
 import json,os,sys
 d=json.load(sys.stdin)
 assert d["window"]=="cc-7d", d["window"]
@@ -1150,7 +1185,7 @@ assert 0 < d["overview"]["sessions"] < int(os.environ["ALLN"]), (d["overview"], 
 print("api cc: cc-7d window ok")
 ' || fail "api cc dashboard did not honor window=cc-7d"
 
-curl -sf "http://127.0.0.1:$PORT/api/projects/$SCOPED_ID/cc?window=cc-5h" | python3 -c '
+rpc_result "$PORT" cc.project_dashboard "{\"project\":$SCOPED_ID,\"window\":\"cc-5h\"}" | python3 -c '
 import json,sys
 d=json.load(sys.stdin)
 assert d["window"]=="cc-5h", d["window"]
@@ -1162,7 +1197,7 @@ print("api project cc: cc-5h window ok")
 ' || fail "api project cc dashboard did not honor window=cc-5h"
 
 # unknown project id: 404 not_found, never a crash/500.
-STATUS=$(curl -s -o "$TMP/cc-body" -w '%{http_code}' "http://127.0.0.1:$PORT/api/projects/999999999/cc")
+STATUS=$(rpc_status "$PORT" cc.project_dashboard '{"project":999999999}' "$TMP/cc-body")
 [ "$STATUS" = "404" ] || fail "project cc: unknown project id expected 404, got $STATUS ($(cat "$TMP/cc-body"))"
 python3 -c '
 import json
@@ -1171,8 +1206,8 @@ assert d["error"]["code"]=="not_found", d
 ' || fail "project cc: unknown project id did not return error.code=not_found"
 echo "project cc: unknown project id -> 404 not_found ok"
 
-# ---- cc graph over HTTP: same payload as the CLI, plus the 404 ----
-curl -sf "http://127.0.0.1:$PORT/api/cc/sessions/a/graph" | python3 -c '
+# ---- cc graph over the plugin rpc: same payload as the CLI, plus the 404 ----
+rpc_result "$PORT" cc.session_graph '{"id":"a"}' | python3 -c '
 import json,sys
 g=json.load(sys.stdin)
 by={n["id"]:n for n in g["nodes"]}
@@ -1187,11 +1222,11 @@ assert by["tool:toolu_3"]["kind"]=="skill", by["tool:toolu_3"]
 assert by["tool:toolu_3"]["name"]=="inaros-swe:refine", by["tool:toolu_3"]
 assert g["total_tokens"]==1000, g
 print("api cc graph: payload matches the CLI ok")
-' || fail "GET /api/cc/sessions/{id}/graph did not match the CLI payload"
+' || fail "rpc cc.session_graph did not match the CLI payload"
 
 # The response node reaches HTTP identically — one `core` builder, two surfaces,
 # including the emission order the frontend`s equal-ts tie-break depends on.
-curl -sf "http://127.0.0.1:$PORT/api/cc/sessions/p/graph" | python3 -c '
+rpc_result "$PORT" cc.session_graph '{"id":"p"}' | python3 -c '
 import json,sys
 g=json.load(sys.stdin)
 assert [n["id"] for n in g["nodes"]]==["session","msg:p1","tool:pu_1","tool:pu_2","tool:pu_3"], g["nodes"]
@@ -1201,9 +1236,9 @@ assert r["target"]=="Reading the file. Then tests.", repr(r["target"])
 assert r["tokens_are_rollup"] is False and r["total_tokens"]==30, r
 assert g["omitted_responses"]==0, g
 print("api cc graph: response node ok")
-' || fail "GET /api/cc/sessions/{id}/graph did not carry the response node"
+' || fail "rpc cc.session_graph did not carry the response node"
 
-STATUS=$(curl -s -o "$TMP/graph-404" -w '%{http_code}' "http://127.0.0.1:$PORT/api/cc/sessions/no-such-session/graph")
+STATUS=$(rpc_status "$PORT" cc.session_graph '{"id":"no-such-session"}' "$TMP/graph-404")
 [ "$STATUS" = "404" ] || fail "api cc graph: unknown session expected 404, got $STATUS ($(cat "$TMP/graph-404"))"
 python3 -c '
 import json
@@ -1212,9 +1247,9 @@ assert d["error"]["code"]=="not_found", d
 ' || fail "api cc graph: unknown session did not return error.code=not_found"
 echo "api cc graph: unknown session -> 404 not_found ok"
 
-# ---- cc session over HTTP: byte-identical to the CLI, plus the 404 ----
-curl -sf "http://127.0.0.1:$PORT/api/cc/sessions/a" >"$TMP/detail-http" \
-  || fail "GET /api/cc/sessions/{id} failed"
+# ---- cc session over the plugin rpc: byte-identical to the CLI, plus the 404 ----
+rpc_result "$PORT" cc.session '{"id":"a"}' >"$TMP/detail-http" \
+  || fail "rpc cc.session failed"
 "$BIN" cc session a >"$TMP/detail-cli" || fail "cc session a exited nonzero"
 python3 -c '
 import json
@@ -1225,9 +1260,9 @@ assert h["total_tokens"]==1000 and h["tool_calls"]==4, h
 assert len(h["agents"])==h["agent_runs"]==1, h
 assert len(h["activity"])==60, len(h["activity"])
 print("api cc session: payload matches the CLI ok")
-' || fail "GET /api/cc/sessions/{id} did not match the CLI payload"
+' || fail "rpc cc.session did not match the CLI payload"
 
-STATUS=$(curl -s -o "$TMP/detail-404" -w '%{http_code}' "http://127.0.0.1:$PORT/api/cc/sessions/no-such-session")
+STATUS=$(rpc_status "$PORT" cc.session '{"id":"no-such-session"}' "$TMP/detail-404")
 [ "$STATUS" = "404" ] || fail "api cc session: unknown session expected 404, got $STATUS ($(cat "$TMP/detail-404"))"
 python3 -c '
 import json
@@ -1236,9 +1271,9 @@ assert d["error"]["code"]=="not_found", d
 ' || fail "api cc session: unknown session did not return error.code=not_found"
 echo "api cc session: unknown session -> 404 not_found ok"
 
-# ---- cc text over HTTP: same payload as the CLI, plus the three statuses ----
-curl -sf "http://127.0.0.1:$PORT/api/cc/sessions/tx/nodes/tool:tt_1/text" >"$TMP/text-http" \
-  || fail "GET /api/cc/sessions/{id}/nodes/{node}/text failed"
+# ---- cc text over the plugin rpc: same payload as the CLI, plus the three statuses ----
+rpc_result "$PORT" cc.node_text '{"session":"tx","node":"tool:tt_1"}' >"$TMP/text-http" \
+  || fail "rpc cc.node_text failed"
 "$BIN" cc text tx tool:tt_1 >"$TMP/text-cli" || fail "cc text tx tool:tt_1 exited nonzero"
 python3 -c '
 import json
@@ -1247,11 +1282,11 @@ h=json.load(open("'"$TMP"'/text-http")); c=json.load(open("'"$TMP"'/text-cli"))
 assert h==c, (h,c)
 assert json.loads(h["text"])["command"].endswith("BASH-TAIL"), h["text"][-60:]
 print("api cc text: payload matches the CLI ok")
-' || fail "GET /api/cc/sessions/{id}/nodes/{node}/text did not match the CLI payload"
+' || fail "rpc cc.node_text did not match the CLI payload"
 
 # The three error codes map to three distinct statuses, the same split the CLI
 # reports as one exit code with three `error.code` values.
-STATUS=$(curl -s -o "$TMP/text-http-404" -w '%{http_code}' "http://127.0.0.1:$PORT/api/cc/sessions/tx/nodes/tool:no-such-call/text")
+STATUS=$(rpc_status "$PORT" cc.node_text '{"session":"tx","node":"tool:no-such-call"}' "$TMP/text-http-404")
 [ "$STATUS" = "404" ] || fail "api cc text: unknown node expected 404, got $STATUS ($(cat "$TMP/text-http-404"))"
 python3 -c '
 import json
@@ -1259,7 +1294,7 @@ d=json.load(open("'"$TMP"'/text-http-404"))
 assert d["error"]["code"]=="not_found", d
 ' || fail "api cc text: unknown node did not return error.code=not_found"
 
-STATUS=$(curl -s -o "$TMP/text-http-422" -w '%{http_code}' "http://127.0.0.1:$PORT/api/cc/sessions/tx/nodes/session/text")
+STATUS=$(rpc_status "$PORT" cc.node_text '{"session":"tx","node":"session"}' "$TMP/text-http-422")
 [ "$STATUS" = "422" ] || fail "api cc text: session node expected 422, got $STATUS ($(cat "$TMP/text-http-422"))"
 python3 -c '
 import json
@@ -1267,7 +1302,7 @@ d=json.load(open("'"$TMP"'/text-http-422"))
 assert d["error"]["code"]=="validation", d
 ' || fail "api cc text: session node did not return error.code=validation"
 
-STATUS=$(curl -s -o "$TMP/text-http-503" -w '%{http_code}' "http://127.0.0.1:$PORT/api/cc/sessions/a/nodes/tool:toolu_2/text")
+STATUS=$(rpc_status "$PORT" cc.node_text '{"session":"a","node":"tool:toolu_2"}' "$TMP/text-http-503")
 [ "$STATUS" = "503" ] || fail "api cc text: deleted transcript expected 503, got $STATUS ($(cat "$TMP/text-http-503"))"
 python3 -c '
 import json
@@ -1276,7 +1311,7 @@ assert d["error"]["code"]=="unavailable", d
 ' || fail "api cc text: deleted transcript did not return error.code=unavailable"
 echo "api cc text: 404 / 422 / 503 split ok"
 
-# ---- cc chat over HTTP: same payload as the CLI, plus its two statuses ----
+# ---- cc chat over the plugin rpc: same payload as the CLI, plus its two statuses ----
 curl -sf "http://127.0.0.1:$PORT/api/cc/sessions/cx/chat" >"$TMP/chat-http" \
   || fail "GET /api/cc/sessions/{id}/chat failed"
 python3 -c '
@@ -1378,10 +1413,10 @@ wait "$SERVER_PID" 2>/dev/null || true
 unset SERVER_PID
 
 # A server whose usage endpoint is unreachable answers the subscription windows
-# `502 unavailable` — the API half of the CLI's exit-1 split above, and the
+# `503 unavailable` (rpc) — the API half of the CLI's exit-1 split above, and the
 # reason the dashboard shows an error rather than some other span's numbers.
 PORT2=17774
-MESA_CC_TOKEN=t MESA_CC_USAGE_URL="file://$TMP/nope.json" \
+MESA_HOME="$TMP/serve-home2" MESA_CC_TOKEN=t MESA_CC_USAGE_URL="file://$TMP/nope.json" \
   "$BIN" serve --port "$PORT2" >/dev/null 2>&1 &
 SERVER_PID=$!
 for _ in $(seq 1 50); do
@@ -1389,19 +1424,20 @@ for _ in $(seq 1 50); do
   sleep 0.1
 done
 curl -sf "http://127.0.0.1:$PORT2/api/projects" >/dev/null || fail "second server did not start"
-STATUS=$(curl -s -o "$TMP/cc-win-body" -w '%{http_code}' "http://127.0.0.1:$PORT2/api/cc?window=cc-5h")
-[ "$STATUS" = "502" ] || fail "api cc window=cc-5h with an unreachable usage endpoint expected 502, got $STATUS ($(cat "$TMP/cc-win-body"))"
+wait_plugin "$PORT2" || fail "the cc-dashboard plugin did not reach running on the second server"
+STATUS=$(rpc_status "$PORT2" cc.dashboard '{"window":"cc-5h"}' "$TMP/cc-win-body")
+[ "$STATUS" = "503" ] || fail "rpc cc.dashboard window=cc-5h with an unreachable usage endpoint expected 503, got $STATUS ($(cat "$TMP/cc-win-body"))"
 python3 -c '
 import json
 d=json.load(open("'"$TMP"'/cc-win-body"))
 assert d["error"]["code"]=="unavailable", d
 ' || fail "api cc window=cc-5h did not return error.code=unavailable"
 # An ordinary window on the same server is untouched by the dead endpoint.
-curl -sf "http://127.0.0.1:$PORT2/api/cc?window=all" | python3 -c '
+rpc_result "$PORT2" cc.dashboard '{"window":"all"}' | python3 -c '
 import json,sys
 assert json.load(sys.stdin)["window"]=="all"
 ' || fail "api cc window=all broke when the usage endpoint was unreachable"
-echo "api cc: subscription window -> 502 unavailable ok"
+echo "api cc: subscription window -> 503 unavailable (rpc) ok"
 
 kill "$SERVER_PID" 2>/dev/null || true
 wait "$SERVER_PID" 2>/dev/null || true

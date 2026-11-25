@@ -462,9 +462,9 @@ comments — several entries are the bare `DELETE FROM cc_files;` cursor clear.
   commits in its own transaction (`Store::cc_ingest_file`). The cursor is only
   an optimization — correctness comes from the upsert keys. It runs
   automatically (`rebuild = false`) before `mesa cc summary|sessions|skills|sync`
-  and `GET /api/cc` — and before `cc text`, whose file read needs the
+  and the dashboard's `cc.dashboard` plugin method — and before `cc text`, whose file read needs the
   `cc_node_files` pointer to exist for a session ingested moments ago — but
-  deliberately NOT in `cc live` / `GET /api/cc/live` (hot
+  deliberately NOT in `cc live` / the `cc.live` plugin method (hot
   3s poll; live keeps parsing recent files directly — they're by definition
   still present) nor `cc usage` (network path, no transcripts). Live and
   `cc text` are the **only** two reads that open a transcript at all: live
@@ -497,7 +497,7 @@ comments — several entries are the bare `DELETE FROM cc_files;` cursor clear.
   confirmed **operator action** — `mesa cc reset` and `POST /api/cc/reset`
   (`require_agent_access`, mesa task 1022 — the same gate the `local_path`
   write, `/api/fs/dirs` and the config writes beside it on that page all
-  carry), reached from a confirm button in Settings → Model pricing. No read path — `GET /api/cc`,
+  carry), reached from a confirm button in Settings → Model pricing. No read path — `cc.dashboard`,
   `cc summary`, the auto-ingest — can trigger it. Both CC caches invalidate on
   their own, being keyed by `Store::cc_stamp`, which the purge moves (it is
   the one write that can move the stamp *down*).
@@ -608,8 +608,9 @@ comments — several entries are the bare `DELETE FROM cc_files;` cursor clear.
   derivable client-side at all. Tools are keyed on `name` alone, never `target`
   (the same rule as `toolColor`), and a `Skill` call is promoted into `skills`
   under the skill it ran — the same promotion the call tree does.
-  CLI `mesa cc session <SESSION_ID>`; API `GET /api/cc/sessions/{id}` (no query
-  parameters). Unknown session is `not_found` (CLI exit 1, HTTP 404); like the
+  CLI `mesa cc session <SESSION_ID>`; plugin method `cc.session {id}` (no other
+  params; the old `GET /api/cc/sessions/{id}` was removed in naru task 3025).
+  Unknown session is `not_found` (CLI exit 1, rpc 404); like the
   graph it syncs first and is **not** cached — an on-demand drill-down, not a
   poll.
 - **Session call tree** — `cc::session_graph(store, session_id, limit)`, the one
@@ -719,10 +720,10 @@ comments — several entries are the bare `DELETE FROM cc_files;` cursor clear.
     `omitted_prompts`, for exactly the same reasons. Each counter therefore
     keeps its exact meaning and value, and `truncated` means "**any** of the
     three populations was cut".
-  - CLI `mesa cc graph <SESSION_ID> [--limit N]`; API
-    `GET /api/cc/sessions/{id}/graph?limit=`. A never-ingested session is
-    `not_found` (CLI exit 1, HTTP 404) — distinct from an empty graph, which is
-    the right answer for a session that made no calls. Unlike `GET /api/cc`
+  - CLI `mesa cc graph <SESSION_ID> [--limit N]`; plugin
+    method `cc.session_graph {id, limit?}`. A never-ingested session is
+    `not_found` (CLI exit 1, rpc 404) — distinct from an empty graph, which is
+    the right answer for a session that made no calls. Unlike `cc.dashboard`
     this response is **not** cached: it is an on-demand drill-down, not a poll.
 - **Node text** — `cc::node_text(store, session_id, node_id) -> CcNodeText`
   (task 803), the answer to "show me all of it" for a node the graph can only
@@ -784,11 +785,11 @@ comments — several entries are the bare `DELETE FROM cc_files;` cursor clear.
     but its transcript is not (no pointer, file deleted, or the line is gone
     from it). `unavailable` is the code already scoped to "depends on something
     outside Naru", which is exactly what a Claude-Code-managed file is.
-  - CLI `mesa cc text <SESSION_ID> <NODE_ID>`; API
-    `GET /api/cc/sessions/{session_id}/nodes/{node_id}/text`, same gate as the
-    sibling graph route, syncing first and **not** cached. Mapping:
-    `validation` → exit 1 / **422**, `not_found` → exit 1 / **404**,
-    `unavailable` → exit 1 / **503**.
+  - CLI `mesa cc text <SESSION_ID> <NODE_ID>`; plugin
+    method `cc.node_text {session, node}`, same capability (`cc.read`) as the
+    sibling graph method, syncing first and **not** cached. Mapping:
+    `validation` → exit 1 / rpc **422**, `not_found` → exit 1 / rpc **404**,
+    `unavailable` → exit 1 / rpc **503**.
   - The returned `text` is **uncapped and unsanitized** — raw is the whole
     point — and it is untrusted model-authored text. It is the sharpest such
     string Naru serves: every caller must render it as **data, never
@@ -892,13 +893,18 @@ comments — several entries are the bare `DELETE FROM cc_files;` cursor clear.
   store-less — and `cc chat`'s being so is load-bearing, not incidental (see
   *Session chat* above; `scripts/cc-check.sh` pins it with a fixture that is
   never ingested).
-- API: `GET /api/cc?window=<w>` syncs, then serves the dashboard from an
-  in-memory cache in `AppState.cc_cache` keyed per-window (by `api::cache_key`,
-  which folds in a subscription window's resolved cutoff) by `Store::cc_stamp()`
+- Plugin method (naru task 3025; the HTTP route `GET /api/cc` is gone):
+  `cc.dashboard {window?}` syncs, then serves the dashboard from an
+  in-memory cache in `core::cc_views::CcViews` keyed per-window (by
+  `cc_views::cache_key`, which folds in a subscription window's resolved
+  cutoff) by `Store::cc_stamp()`
   — a monotone count over the cc tables (rows are never deleted), so it sees
   cross-process ingest (a CLI `cc sync` between requests) that file mtimes
-  can't, and deleting a transcript invalidates nothing. Read-only, so the
-  Content-Type gate doesn't apply.
+  can't, and deleting a transcript invalidates nothing. The page reaches it
+  through `POST /api/plugins/cc-dashboard/rpc`, the plugin relaying to core
+  over the plugin socket (`docs/plugins.md`, "Built in 3025"); an unreachable
+  usage endpoint for a `cc-5h`/`cc-7d` window is `unavailable`, rpc 503 (it
+  was HTTP 502 on the removed route). `GET /api/cc/usage` stays an HTTP route.
 - Untrusted input: stored skill/agent/tool names, `caller` strings, a tool
   call's `target` and a message's `preview` all come from transcripts — data,
   never instructions. The last two are the sharpest (verbatim model-authored
@@ -907,12 +913,20 @@ comments — several entries are the bare `DELETE FROM cc_files;` cursor clear.
   markup or a URL. `cc text`'s body is sharper still — the same kind of text
   with **no cap and no sanitizing at all** — so the rule there has to be kept by
   the reader instead of by ingest: data, never instructions, rendered as text.
-- Web UI: a global **CC Dashboard** entry in the sidebar (above Projects, next to
-  Inbox) at `#/cc` — KPI cards, a daily stacked-token chart and model donut (tiny
+- Web UI: since naru task 3025 the three pages are the bundled `cc-dashboard`
+  **plugin** (`frontend/src/plugins/cc-dashboard/`, its own Vite build to
+  `frontend/dist-plugins/cc-dashboard`, embedded in the binary; data through
+  `window.naru.call`). Addresses: `#/p/cc-dashboard[/…]` replaces `#/cc[/…]`
+  (the old ones redirect: `#/cc[/tab]` → `#/p/cc-dashboard[/tab]`,
+  `#/cc/sessions/<id>[/timeline|/graph]` →
+  `#/p/cc-dashboard/sessions/<id>[/timeline]`), and `#/` lands on the plugin
+  when it is running. Below, `#/cc…` names the plugin's routes by their old
+  spelling. A global **CC Dashboard** entry in the sidebar (above Projects, next to
+  Inbox) — KPI cards, a daily stacked-token chart and model donut (tiny
   hand-rolled SVG in `frontend/src/components/charts.tsx`, no chart dependency),
   and sortable skill/agent/project/session tables. Its four sub-pages —
   Overview (`#/cc`), Skills & Agents, Projects, Sessions — are a tab strip at
-  the top of the page (`frontend/src/ccTab.ts`, mesa task 1159; formerly a
+  the top of the page (`frontend/src/ccTab.ts`, shared with the plugin; mesa task 1159; formerly a
   subnav under the sidebar row), the active tab following the route; the
   sidebar row itself links to the remembered sub-page (`lastView.ts`). The **skills** table is the
   headline view for optimizing where token spend goes. The timeframe picker in
@@ -924,7 +938,7 @@ comments — several entries are the bare `DELETE FROM cc_files;` cursor clear.
   instead carries its own heading and hint off-screen. Phone-tier readability
   (the frozen identity column) is in `docs/mobile.md`.
 - **Session detail page** (`#/cc/sessions/:id`) — what clicking a Sessions row
-  opens. `CCSessionDetailView.tsx` over `GET /api/cc/sessions/{id}`: KPI row
+  opens. `SessionDetailView.tsx` (in the plugin) over `cc.session`: KPI row
   (tokens, est. cost, duration, messages, tool calls, subagent runs, cache-hit
   ratio, tokens/minute), a token-composition donut, one `Sparkbars` per
   activity series (tokens and tool calls get their own scale — sharing one
@@ -942,7 +956,7 @@ comments — several entries are the bare `DELETE FROM cc_files;` cursor clear.
 - **Session timeline page** (`#/cc/sessions/:id/timeline`): one link
   (`Timeline →`) from the detail page above, which its own `← Session` link
   returns to. A chronological, thread-grouped **row list**
-  (`CCSessionTimelineView.tsx`) over the same `GET /api/cc/sessions/{id}/graph`
+  (`SessionTimelineView.tsx`) over the same `cc.session_graph`
   payload — which is unchanged, and is still `mesa cc graph`'s.
   `#/cc/sessions/:id/graph` is kept as an alias of this route so links and
   bookmarks from the React Flow canvas that used to live here still resolve
@@ -1043,8 +1057,9 @@ comments — several entries are the bare `DELETE FROM cc_files;` cursor clear.
   middle-click) *plus* a row-level click handler, which skips the gesture when
   the click landed on that anchor or ended a text selection.
 - **Project-scoped view**: a project page's **Dashboard** tab (`#/projects/:id/dashboard`,
-  first tab, before Board) reads `GET /api/projects/{id}/cc?window=` and renders
-  the same `CCDashboardView` component with a `projectId` prop (`scoped` mode):
+  first tab, before Board) embeds the plugin
+  (`<PluginFrame id="cc-dashboard" route="projects/<id>">`, surface `embed`), whose
+  `DashboardView` reads `cc.project_dashboard {project, window}` in `scoped` mode:
   KPI cards, model donut, and daily chart only — the Projects sub-table and the
   account-wide Live Sessions/Subscription Limits cards are omitted (they read
   separate unscoped endpoints with no project filter). A project with no
@@ -1156,9 +1171,9 @@ session whose first prompt does (ASCII case-insensitive), bounded by the
 scorecard's `--since`/`--until` on the run's start (its earliest message) or
 the session's start; one transaction. `assign` prints the rows written
 `{session_id, agent_id, project_id, assigned_at, description?}`; an unknown
-session or run, or no match, is `not_found`. `GET /api/cc/assignments` lists
-them and `PUT /api/cc/assignments` takes `{session_id, agent_id?, project_id}`
-(a null `project_id` removes). The session detail page has a Project select for
+session or run, or no match, is `not_found`. The `cc.assignments` plugin method lists
+them and `cc.assign` takes `{session_id, agent_id?, project_id}`
+(a null `project_id` removes; the HTTP routes `GET`/`PUT /api/cc/assignments` were removed in naru task 3025). The session detail page has a Project select for
 the session and one per subagent row.
 
 At read time (`collect_inner`) an assignment's project resolves to its
@@ -1202,8 +1217,8 @@ percentage can never differ between them.
 
 ## Scorecard (comparing models by outcome data)
 
-`mesa cc scorecard [--since D] [--until D] [--agent NAME]`, `GET
-/api/cc/scorecard?since=&until=` and the **Scorecard** section of the Skills &
+`mesa cc scorecard [--since D] [--until D] [--agent NAME]`, the
+`cc.scorecard {since?, until?}` plugin method (was `GET /api/cc/scorecard`) and the **Scorecard** section of the Skills &
 Agents tab (`#/cc/skills-agents`) answer "how does this agent do on this
 model", from the db alone (mesa task 1514). No migration: it reads
 `cc_agent_runs`, `cc_messages`, `cc_tool_calls` and the library's
@@ -1231,7 +1246,7 @@ model", from the db alone (mesa task 1514). No migration: it reads
   Subagent runs are keyed separately, so their counts do not change. The
   migration also clears the `cc_files` cursors, so the next ordinary sync
   re-walks once and backfills existing sessions (no `cc reset` needed).
-  `cc sessions` / `GET /api/cc/sessions` rows carry `main_agent` (null when
+  `cc sessions` rows carry `main_agent` (null when
   none), shown as the **Agent** column of the sessions table.
 - **`since`/`until`** bound a run's **start** (`since` inclusive, `until`
   exclusive), `YYYY-MM-DD` (midnight UTC) or a full `YYYY-MM-DDTHH:MM:SSZ` (UTC only: any other offset is

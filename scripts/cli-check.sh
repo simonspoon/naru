@@ -1462,7 +1462,7 @@ cat > "$PH/plugins/demo/naru-plugin.json" <<'JSON'
 JSON
 mkdir -p "$PH/plugins/broken" && echo '{' > "$PH/plugins/broken/naru-plugin.json"
 run 0 env NARU_HOME="$PH" "$MESA" plugin list
-[ "$(jqs 'map(.id) | join(",")')" = "broken,demo" ] || fail "plugin list: both plugins listed, got $STDOUT"
+[ "$(jqs 'map(.id) | join(",")')" = "cc-dashboard,broken,demo" ] || fail "plugin list: the bundled cc-dashboard and both installed plugins listed, got $STDOUT"
 [ "$(jqs '.[] | select(.id=="demo") | .status')" = "needs_approval" ] || fail "plugin list: a new plugin needs approval"
 [ "$(jqs '.[] | select(.id=="demo") | .approved')" = "false" ] || fail "plugin list: approved false"
 [ "$(jqs '.[] | select(.id=="demo") | .new_permissions | join(",")')" = "projects.read,tasks.read" ] || fail "plugin list: new_permissions"
@@ -1483,7 +1483,7 @@ run 0 env NARU_HOME="$PH" "$MESA" plugin revoke demo
 run 1 env NARU_HOME="$PH" "$MESA" plugin restart demo
 [ "$(jqe .error.code)" = "unavailable" ] || fail "plugin restart with no serve: unavailable"
 run 0 env NARU_HOME="$PH" "$MESA" plugin rescan
-[ "$(jqs length)" = "2" ] || fail "plugin rescan with no serve is the list"
+[ "$(jqs length)" = "3" ] || fail "plugin rescan with no serve is the list (bundled cc-dashboard + 2)"
 ok "plugin: list/show/approve/revoke/disable/enable/rescan with no serve, invalid and unknown refused, restart unavailable"
 
 echo "all $CHECKS checks passed"
