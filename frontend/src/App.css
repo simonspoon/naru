@@ -16773,13 +16773,16 @@ main > .plugin-shell {
   height: 100%;
 }
 
-/* A plugin page owns its own page padding (the frame's `main`, the same
-   padding the app's `main` has), so the frame fills the pane edge to edge
-   instead of sitting inset inside a second layer of it. On the phone tier
-   the padding is the tab bar's clearance, which the frame must keep. */
-@media (min-width: 861px) {
-  main:has(> .plugin-shell-page) {
-    padding: 0;
+/* A running plugin page owns its own page padding (the frame's `main`), so the
+   frame fills the pane edge to edge instead of sitting inset inside a second
+   layer of it. The status shells (no frame) keep the app's padding. On the
+   phone tier the bottom padding is the tab bar's clearance, which stays. */
+main:has(> .plugin-shell-page[data-state='frame']) {
+  padding: 0;
+}
+@media (max-width: 600px) {
+  main:has(> .plugin-shell-page[data-state='frame']) {
+    padding: 0 0 var(--phone-tabbar-reserve);
   }
 }
 

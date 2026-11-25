@@ -94,11 +94,11 @@ main {
   padding: 1rem 1.5rem 3rem;
 }
 
-/* A phone-width frame sits inside the app's own phone `main` padding (the tab
-   bar clearance included); the page's own padding is the one layer left. */
-@media (max-width: 480px) {
+/* A narrow frame (a phone, or a narrow pane) keeps the app's phone-tier side
+   padding; the app's own `main` has none around a running plugin page. */
+@media (max-width: 600px) {
   main {
-    padding: 0;
+    padding: 0.75rem 0.75rem 1rem;
   }
 }
 
