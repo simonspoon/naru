@@ -17,9 +17,20 @@ pub const MANIFEST_FILE: &str = "naru-plugin.json";
 /// `entry[0]` of a bundled manifest that means "this very executable".
 pub const NARU_EXE: &str = "$NARU_EXE";
 
-/// Manifests compiled into the binary, as JSON text. None exist until the
-/// CC Dashboard split (task 3025).
-pub const BUNDLED: &[&str] = &[];
+/// Manifests compiled into the binary, as JSON text: the first-party plugins
+/// (task 3025). Each runs as `naru plugin-run <id>`, a separate process of
+/// this executable, and serves its UI from files embedded in it
+/// ([`bundled_ui_file`]).
+pub const BUNDLED: &[&str] = &[naru_plugin_cc_dashboard::MANIFEST];
+
+/// One embedded UI file of the bundled plugin `id`: the lookup for its
+/// `/plugins/<id>/ui/...` route. `None` when `id` is not bundled.
+pub fn bundled_ui_lookup(id: &str) -> Option<super::ui::EmbeddedLookup> {
+    match id {
+        naru_plugin_cc_dashboard::ID => Some(naru_plugin_cc_dashboard::ui_file),
+        _ => None,
+    }
+}
 
 /// What reading one manifest decided, before any process exists.
 #[derive(Debug, Clone, PartialEq)]

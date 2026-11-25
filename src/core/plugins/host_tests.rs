@@ -277,32 +277,38 @@ async fn unrunnable_plugins_report_why_and_nothing_is_spawned() {
 
 // ---- real processes ----------------------------------------------------------------------
 
-/// The echo example's path, built here first: a plain `cargo test` builds
+/// An example's path, built here first: a plain `cargo test` builds
 /// examples, but `cargo test <filter>` does not (task 3027).
-fn echo_exe() -> PathBuf {
-    static BUILT: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-    BUILT.get_or_init(|| {
+fn example_exe(name: &str) -> PathBuf {
+    static BUILT: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let mut built = BUILT.lock().unwrap_or_else(|e| e.into_inner());
+    if !built.iter().any(|b| b == name) {
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
         let ok = std::process::Command::new(cargo)
-            .args(["build", "--example", "plugin_echo"])
+            .args(["build", "--example", name])
             .current_dir(env!("CARGO_MANIFEST_DIR"))
             .status()
             .is_ok_and(|s| s.success());
-        assert!(ok, "`cargo build --example plugin_echo` failed");
-    });
+        assert!(ok, "`cargo build --example {name}` failed");
+        built.push(name.to_string());
+    }
     let exe = std::env::current_exe().unwrap();
     let p = exe
         .parent()
         .and_then(Path::parent)
         .unwrap()
         .join("examples")
-        .join("plugin_echo");
+        .join(name);
     assert!(
         p.exists(),
-        "the echo plugin is not built at {}: run `cargo build --example plugin_echo`",
+        "the {name} plugin is not built at {}: run `cargo build --example {name}`",
         p.display()
     );
     p
+}
+
+fn echo_exe() -> PathBuf {
+    example_exe("plugin_echo")
 }
 
 /// Installs the echo plugin as `id` with `perms`; `args` go after the exe.
@@ -344,6 +350,13 @@ async fn wait_for(
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+}
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
 }
 
 async fn ui_call(host: &Host, method: &str, params: Value) -> Result<Value, ErrBody> {
@@ -1042,7 +1055,9 @@ async fn ui_source_and_log_tail_follow_the_manifest() {
     .await;
 
     let src = host.ui_source("echo").unwrap();
-    assert_eq!(src.root, home.join("plugins/echo").join("ui"));
+    assert!(
+        matches!(&src.files, crate::core::plugins::ui::UiFiles::Dir(d) if *d == home.join("plugins/echo").join("ui"))
+    );
     assert_eq!(src.rpc_timeout, Duration::from_secs(3));
     assert!(host.ui_source("nobody").is_none());
 
@@ -1335,4 +1350,201 @@ async fn a_subscriber_gets_one_ev_when_the_cc_stamp_moves() {
     );
     drop(client);
     let _ = task.await;
+}
+
+// ---- the CC Dashboard plugin, as a real process (task 3025) -------------------------------------
+
+/// Installs the real plugin code (the example binary) as `cc-dashboard` with
+/// `perms`, replacing the bundled one (an installed id wins), and approves it.
+fn install_cc_dashboard(home: &Path, store: &Arc<Mutex<Store>>, perms: &[&str]) {
+    let exe = example_exe("plugin_cc_dashboard");
+    install(home, "cc-dashboard", 1, &[exe.to_str().unwrap()], perms);
+    approve_in(store, "cc-dashboard", perms);
+}
+
+async fn cc_call(host: &Host, method: &str, params: Value) -> Result<Value, ErrBody> {
+    host.call(
+        "cc-dashboard",
+        "ui.call",
+        json!({"method": method, "params": params, "surface": "page"}),
+        Duration::from_secs(20),
+    )
+    .await
+}
+
+/// How many leaf fields differ between two JSON values (a missing key or a
+/// different array length counts each leaf under it as one).
+fn field_diff(a: &Value, b: &Value, path: &str, out: &mut Vec<String>) {
+    match (a, b) {
+        (Value::Object(x), Value::Object(y)) => {
+            for k in x.keys().chain(y.keys().filter(|k| !x.contains_key(*k))) {
+                let p = format!("{path}/{k}");
+                match (x.get(k), y.get(k)) {
+                    (Some(l), Some(r)) => field_diff(l, r, &p, out),
+                    _ => out.push(p),
+                }
+            }
+        }
+        (Value::Array(x), Value::Array(y)) => {
+            for i in 0..x.len().max(y.len()) {
+                let p = format!("{path}[{i}]");
+                match (x.get(i), y.get(i)) {
+                    (Some(l), Some(r)) => field_diff(l, r, &p, out),
+                    _ => out.push(p),
+                }
+            }
+        }
+        _ if a == b => {}
+        _ => out.push(path.to_string()),
+    }
+}
+
+async fn cc_host(
+    f: &crate::core::cc_views::test_support::RecentFixture,
+    perms: &[&str],
+) -> (tempfile::TempDir, Host) {
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path().join("home");
+    install_cc_dashboard(&home, &f.store, perms);
+    let host = Host::start(sources(&home), 1, "9.9.9", f.store.clone(), f.views.clone()).await;
+    running_pid(&host, "cc-dashboard").await;
+    (t, host)
+}
+
+/// Acceptance `dashboard_json_diff = 0 fields`, through the real plugin
+/// process. LOUD: `generated_at_unix` is a wall-clock stamp that the cached
+/// view and the direct computation take at different instants, so it is the
+/// one field normalised: it must lie in [before, after + 1] of the call (so it
+/// is still checked), and is then set equal before the field diff.
+#[tokio::test]
+async fn cc_dashboard_through_the_plugin_equals_the_direct_computation_except_the_generated_at_stamp()
+ {
+    use crate::core::cc;
+    let f = recent_fixture();
+    let (_t, host) = cc_host(&f, &["cc.read", "cc.assign", "projects.read"]).await;
+    let widget = [WIDGET_CWD];
+    let mut sessions_by_window = Vec::new();
+    let mut total_diff = 0;
+    for window in ["7d", "30d"] {
+        for project in [false, true] {
+            let (method, params) = if project {
+                (
+                    "cc.project_dashboard",
+                    json!({"project": f.project_id, "window": window}),
+                )
+            } else {
+                ("cc.dashboard", json!({"window": window}))
+            };
+            let before = now_secs();
+            let mut got = cc_call(&host, method, params).await.unwrap();
+            let after = now_secs();
+            let want = {
+                let store = f.store.lock().unwrap();
+                let mut dash = if project {
+                    cc::collect_for_project(&store, window, &widget).unwrap()
+                } else {
+                    cc::collect(&store, window).unwrap()
+                };
+                dash.sessions.truncate(cc::MAX_SESSION_ROWS);
+                let mut v = serde_json::to_value(&dash).unwrap();
+                let stamp = got["generated_at_unix"].as_i64().unwrap();
+                assert!(
+                    (before - 1..=after + 1).contains(&stamp),
+                    "{method} {window}: stamp {stamp} outside [{before}, {after}]"
+                );
+                v["generated_at_unix"] = got["generated_at_unix"].clone();
+                v
+            };
+            got["generated_at_unix"] = want["generated_at_unix"].clone();
+            let mut diffs = Vec::new();
+            field_diff(&got, &want, "", &mut diffs);
+            println!(
+                "dashboard_json_diff {method} {window}: {} fields",
+                diffs.len()
+            );
+            assert!(diffs.is_empty(), "{method} {window} differs at {diffs:?}");
+            total_diff += diffs.len();
+            if !project {
+                sessions_by_window.push(got["sessions"].as_array().unwrap().len());
+            }
+        }
+    }
+    println!("dashboard_json_diff total: {total_diff} fields");
+    // Non-empty and different: 7d sees one session, 30d two.
+    assert_eq!(sessions_by_window, vec![1, 2]);
+}
+
+#[tokio::test]
+async fn cc_dashboard_plugin_refuses_methods_outside_its_allowlist_before_core() {
+    let f = recent_fixture();
+    let (_t, host) = cc_host(&f, &["cc.read", "cc.assign", "projects.read"]).await;
+    for m in ["tasks.list", "project.get", "cc.reset", "core.info", ""] {
+        let e = cc_call(&host, m, json!({})).await.unwrap_err();
+        assert_eq!(e.code, "usage", "{m}: {e:?}");
+        assert!(e.message.contains("not available"), "{m}: {}", e.message);
+    }
+    // A malformed ui.call (no method) is refused the same way.
+    let e = host
+        .call(
+            "cc-dashboard",
+            "ui.call",
+            json!({"params": {}}),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "usage");
+    // The refusals came from the plugin, not core: core would have said
+    // `forbidden` (tasks.list, project.get are not granted) or its own unknown
+    // method text, never the plugin's wording asserted above. An allowed
+    // method still works afterwards.
+    cc_call(&host, "projects.list", json!({})).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_cc_read_only_plugin_gets_forbidden_for_assign_and_still_reads() {
+    let f = recent_fixture();
+    let (_t, host) = cc_host(&f, &["cc.read"]).await;
+    let e = cc_call(
+        &host,
+        "cc.assign",
+        json!({"session_id": "recent", "agent_id": null, "project_id": null}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(e.code, "forbidden");
+    assert!(e.message.contains("cc.assign"), "{}", e.message);
+    let d = cc_call(&host, "cc.dashboard", json!({"window": "7d"}))
+        .await
+        .unwrap();
+    assert_eq!(d["sessions"].as_array().unwrap().len(), 1);
+    // projects.read was not granted either.
+    let e = cc_call(&host, "projects.list", json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "forbidden");
+}
+
+#[test]
+fn the_bundled_cc_dashboard_manifest_is_valid_and_asks_for_exactly_its_three_capabilities() {
+    let home = tempfile::tempdir().unwrap();
+    let found = Sources {
+        home: home.path().to_path_buf(),
+        bundled: crate::core::plugins::manifest::BUNDLED
+            .iter()
+            .map(|t| t.to_string())
+            .collect(),
+        ..Sources::default()
+    }
+    .discover();
+    let s = found.iter().find(|s| s.id == "cc-dashboard").unwrap();
+    assert_eq!(s.verdict, Verdict::Ready);
+    assert!(s.bundled);
+    assert_eq!(s.permissions, vec!["cc.assign", "cc.read", "projects.read"]);
+    assert_eq!(s.entry, vec!["$NARU_EXE", "plugin-run", "cc-dashboard"]);
+    assert_eq!(s.dir, home.path());
+    let ui = s.ui.as_ref().unwrap();
+    assert_eq!(ui.rpc_timeout_ms, 120_000);
+    assert_eq!(ui.page.as_ref().unwrap().path, "index.html");
+    assert!(ui.page.as_ref().unwrap().nav);
 }

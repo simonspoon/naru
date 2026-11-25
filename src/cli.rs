@@ -399,6 +399,15 @@ EXAMPLES
     /// Naru's home directory.
     #[command(name = "__job", subcommand, hide = true)]
     Job(JobCmd),
+    /// Runs the bundled plugin `<id>` as a process (naru task 3025); started
+    /// by the plugin host from a bundled manifest's `$NARU_EXE plugin-run
+    /// <id>` entry, not by hand. It never opens the db: the plugin reaches
+    /// Naru only through the plugin socket named by `NARU_PLUGIN_*`.
+    #[command(name = "plugin-run", hide = true)]
+    PluginRun {
+        /// A bundled plugin's id (`cc-dashboard`).
+        id: String,
+    },
     /// Send a message to the person's phone through the external `vox` CLI
     ///
     /// `--open <route>` adds a Telegram button that opens Naru's `/open/<route>`
@@ -6153,6 +6162,9 @@ pub fn run() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if let Command::PluginRun { id } = &cli.command {
+        return run_bundled_plugin(id);
+    }
     match execute(cli.command) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
@@ -6162,8 +6174,32 @@ pub fn run() -> ExitCode {
     }
 }
 
+/// `naru plugin-run <id>`: the bundled plugin's process. Before any `Store`:
+/// an unknown id is a usage error (exit 2), a plugin that fails to connect or
+/// loses its socket badly exits 1 with the reason on stderr.
+fn run_bundled_plugin(id: &str) -> ExitCode {
+    match id {
+        naru_plugin_cc_dashboard::ID => match naru_plugin_cc_dashboard::run() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("naru plugin-run {id}: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        _ => {
+            let payload = json!({"error": {
+                "code": "usage",
+                "message": format!("no bundled plugin {id:?} (bundled: cc-dashboard)"),
+            }});
+            eprintln!("{payload}");
+            ExitCode::from(2)
+        }
+    }
+}
+
 fn execute(command: Command) -> Result<()> {
     match command {
+        Command::PluginRun { .. } => unreachable!("handled in run() before any Store"),
         Command::Project(cmd) => run_project(cmd),
         Command::Task(cmd) => run_task(cmd),
         Command::Workflow(cmd) => run_workflow_cmd(cmd),

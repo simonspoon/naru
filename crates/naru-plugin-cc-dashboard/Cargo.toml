@@ -1,0 +1,15 @@
+[package]
+name = "naru-plugin-cc-dashboard"
+version = "1.0.0"
+edition = "2024"
+description = "Naru's first-party CC Dashboard plugin: relays the UI's calls to core"
+license = "MIT"
+publish = false
+
+# Never depends on naru's `core`: it computes nothing and reaches Naru only
+# through the plugin socket (naru-plugin-client).
+[dependencies]
+naru-plugin-client = { path = "../naru-plugin-client" }
+rust-embed = "8"
+serde_json = "1.0.150"
+tokio = { version = "1", features = ["rt", "macros"] }

@@ -307,8 +307,8 @@ type Tokens<C> = Mutex<HashMap<String, Slot<C>>>;
 /// What the UI routes need to know about one plugin ([`Host::ui_source`]).
 #[derive(Debug, Clone)]
 pub struct UiSource {
-    /// `<plugin dir>/<ui.dir>`, not yet checked to exist.
-    pub root: PathBuf,
+    /// `<plugin dir>/<ui.dir>`, or the bundled plugin's embedded files.
+    pub files: super::ui::UiFiles,
     pub rpc_timeout: Duration,
 }
 
@@ -503,8 +503,13 @@ impl Host {
     pub fn ui_source(&self, id: &str) -> Option<UiSource> {
         let e = self.entry(id)?;
         let ui = e.spec.ui.as_ref()?;
+        // A bundled plugin has no directory: its files are in the binary.
+        let files = match super::manifest::bundled_ui_lookup(id).filter(|_| e.spec.bundled) {
+            Some(lookup) => super::ui::UiFiles::Embedded(lookup),
+            None => super::ui::UiFiles::Dir(e.spec.dir.join(&ui.dir)),
+        };
         Some(UiSource {
-            root: e.spec.dir.join(&ui.dir),
+            files,
             rpc_timeout: Duration::from_millis(u64::from(ui.rpc_timeout_ms)),
         })
     }

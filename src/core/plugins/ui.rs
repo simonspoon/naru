@@ -18,6 +18,45 @@ pub struct Asset {
     pub etag: String,
 }
 
+/// Where a plugin's UI files are read from: its `ui.dir` on disk, or, for a
+/// bundled plugin, files embedded in the binary. Both go through the same
+/// rules (`..`, absolute paths and a missing file or directory are `None`)
+/// and yield the same [`Asset`], so the route's headers do not differ.
+/// Reads one embedded file by its `/`-separated path.
+pub type EmbeddedLookup = fn(&str) -> Option<Vec<u8>>;
+
+#[derive(Debug, Clone)]
+pub enum UiFiles {
+    /// `<plugin dir>/<ui.dir>`, not yet checked to exist.
+    Dir(std::path::PathBuf),
+    /// A bundled plugin's embedded files, looked up by `/`-separated path.
+    Embedded(EmbeddedLookup),
+}
+
+impl UiFiles {
+    pub fn read(&self, rel: &str) -> Option<Asset> {
+        match self {
+            UiFiles::Dir(root) => read_asset(root, rel),
+            UiFiles::Embedded(lookup) => {
+                if rel.is_empty()
+                    || rel.contains(['\0', '\\'])
+                    || rel
+                        .split('/')
+                        .any(|p| p.is_empty() || p == "." || p == "..")
+                {
+                    return None;
+                }
+                let bytes = lookup(rel)?;
+                Some(Asset {
+                    mime: mime_for(rel),
+                    etag: etag_of(&bytes),
+                    bytes,
+                })
+            }
+        }
+    }
+}
+
 /// A file larger than this is not served (a UI is static code and media).
 const MAX_ASSET: u64 = 32 * 1024 * 1024;
 
@@ -169,6 +208,35 @@ mod tests {
         assert!(read_asset(&root, "out.txt").is_none());
         assert!(read_asset(&root, "outdir/secret.txt").is_none());
         assert!(read_asset(&root, "in.html").is_some());
+    }
+
+    #[test]
+    fn embedded_files_follow_the_same_rules_as_disk_ones() {
+        fn lookup(rel: &str) -> Option<Vec<u8>> {
+            (rel == "index.html" || rel == "assets/a.js").then(|| rel.as_bytes().to_vec())
+        }
+        let ui = UiFiles::Embedded(lookup);
+        let a = ui.read("index.html").unwrap();
+        assert_eq!(
+            (a.mime, a.etag.clone()),
+            ("text/html; charset=utf-8", etag_of(b"index.html"))
+        );
+        assert_eq!(
+            ui.read("assets/a.js").unwrap().mime,
+            "text/javascript; charset=utf-8"
+        );
+        for bad in [
+            "",
+            "/index.html",
+            "../index.html",
+            "assets/../index.html",
+            "a\\b",
+            "x\0y",
+            "nope.html",
+            "assets",
+        ] {
+            assert!(ui.read(bad).is_none(), "{bad:?}");
+        }
     }
 
     #[test]

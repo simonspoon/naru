@@ -65,7 +65,7 @@ fi
 
 # rust-embed's macro requires the folder to exist at compile time, but the
 # pinned order compiles (cargo test) before the frontend is built.
-mkdir -p frontend/dist
+mkdir -p frontend/dist frontend/dist-plugins/cc-dashboard
 
 if [ "$verify" -eq 1 ]; then
   types_snapshot=$(mktemp -d)
@@ -114,7 +114,9 @@ npm --prefix frontend run build
 # fresh and the stale dist stays embedded. Drop this crate's release artifacts so
 # the next build is forced to recompile src/api.rs and re-read frontend/dist.
 # (Only naru's own units are removed; cached dependencies keep the rebuild cheap.)
-cargo clean --release -p naru
+# The CC Dashboard plugin crate embeds frontend/dist-plugins/cc-dashboard the
+# same way, so it is cleaned with it.
+cargo clean --release -p naru -p naru-plugin-cc-dashboard
 cargo build --release
 
 echo "ok: target/release/naru target/release/mesa"

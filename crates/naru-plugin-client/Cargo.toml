@@ -1,0 +1,17 @@
+[package]
+name = "naru-plugin-client"
+version = "0.1.0"
+edition = "2024"
+description = "The wire codec and a small async client for Naru plugins (docs/plugins.md)"
+license = "MIT"
+publish = false
+
+# Never depends on naru's `core`: a plugin reaches Naru only through the socket.
+[dependencies]
+rmp-serde = "1.3.1"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.150"
+tokio = { version = "1", features = ["rt", "net", "sync", "macros", "time", "io-util"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }

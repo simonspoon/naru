@@ -5047,6 +5047,8 @@ dependencies = [
  "directories",
  "futures-util",
  "getrandom 0.4.2",
+ "naru-plugin-cc-dashboard",
+ "naru-plugin-client",
  "notify",
  "portable-pty",
  "regex",
@@ -5097,6 +5099,26 @@ dependencies = [
  "tokio",
  "tungstenite",
  "ureq",
+]
+
+[[package]]
+name = "naru-plugin-cc-dashboard"
+version = "1.0.0"
+dependencies = [
+ "naru-plugin-client",
+ "rust-embed",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "naru-plugin-client"
+version = "0.1.0"
+dependencies = [
+ "rmp-serde",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

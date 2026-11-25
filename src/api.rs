@@ -16404,7 +16404,7 @@ async fn rescan_plugins(
 
 /// What `GET /plugins/<id>/ui/<file>` answers (naru task 3024,
 /// `docs/plugins.md` section 5): the file, read by core from the plugin's
-/// `ui.dir` through `plugins::ui::read_asset` (the one path chokepoint), under
+/// `ui.dir` through `plugins::ui::UiFiles::read` (the one path chokepoint, or the bundled plugin's embedded files), under
 /// the section 5 CSP. Any status is served (an `invalid` manifest keeps no
 /// `ui`, so it is a 404 like an unknown id); a plugin with no `ui`, an unsafe path or a missing file is 404.
 async fn plugin_ui_file(
@@ -16427,9 +16427,9 @@ async fn plugin_ui_file(
         Some("https") => "https",
         _ => "http",
     };
-    let root = src.root;
+    let files = src.files;
     let rel = file.clone();
-    let asset = tokio::task::spawn_blocking(move || ui::read_asset(&root, &rel))
+    let asset = tokio::task::spawn_blocking(move || files.read(&rel))
         .await
         .ok()
         .flatten()
