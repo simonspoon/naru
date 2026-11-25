@@ -1468,7 +1468,8 @@ export function deleteInboxItem(id: number): Promise<InboxItem> {
  * The Live page's one read: the current conversation, if any, and the turns
  * after `after`. The cursor is exclusive, so a poll that asks for what it has
  * already seen answers with an empty array — the transcript is accumulated by
- * the page (`liveTurns.ts`), not re-sent every two seconds.
+ * the page (`liveTurns.ts`), not re-sent every two seconds. No cursor starts
+ * at the session's last two agent segments (naru task 3032), not turn 0.
  */
 export function getLive(after?: number): Promise<LiveState> {
   const qs = after !== undefined ? `?after=${after}` : ''

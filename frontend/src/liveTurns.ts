@@ -102,7 +102,22 @@ export function transcriptFor(
   incoming: readonly LiveTurn[],
 ): { turns: LiveTurn[]; fresh: boolean } {
   const fresh = arriving !== shown
-  return { turns: mergeTurns(fresh ? [] : held, incoming), fresh }
+  return { turns: lastSegments(mergeTurns(fresh ? [] : held, incoming)), fresh }
+}
+
+/**
+ * The transcript cut to its last two agent segments (naru task 3032): the
+ * turns of the current agent and the one it took over from. A segment is a
+ * run of turns sharing `agent_id`, and a handoff starts a new one. The server
+ * starts a fresh page at the same place (`Store::live_window_cursor`); this
+ * keeps a page left open across handoffs from growing without end.
+ */
+export function lastSegments(turns: LiveTurn[]): LiveTurn[] {
+  let seams = 0
+  for (let i = turns.length - 1; i > 0; i--) {
+    if (turns[i].agent_id !== turns[i - 1].agent_id && ++seams === 2) return turns.slice(i)
+  }
+  return turns
 }
 
 /**

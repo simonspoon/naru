@@ -10262,6 +10262,36 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// The exclusive cursor a freshly-opened live page reads from (naru task
+    /// 3032): the id just before the first turn of the session's last two
+    /// agent segments, so the page holds the current agent and the one it
+    /// took over from, never the whole session. A segment is a run of turns
+    /// sharing `agent_id` (a handoff starts a new one). `None` when the
+    /// session has at most two segments — read it from the beginning.
+    pub fn live_window_cursor(&self, session_id: i64) -> Result<Option<i64>> {
+        // The id of the newest turn whose agent is not `agent`, among turns
+        // before `before`; `IS NOT` so a null agent is a segment of its own.
+        let seam = |agent: Option<String>, before: i64| -> Result<Option<(i64, Option<String>)>> {
+            Ok(self
+                .conn
+                .query_row(
+                    "SELECT id, agent_id FROM live_turns \
+                     WHERE session_id = ?1 AND id < ?2 AND agent_id IS NOT ?3 \
+                     ORDER BY id DESC LIMIT 1",
+                    (session_id, before, agent),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?)
+        };
+        let Some(last) = self.last_live_turns(session_id, 1)?.pop() else {
+            return Ok(None);
+        };
+        let Some((prev, prev_agent)) = seam(last.agent_id, last.id)? else {
+            return Ok(None);
+        };
+        Ok(seam(prev_agent, prev)?.map(|(id, _)| id))
+    }
+
     /// A session's newest `n` turns, in chronological order — the tail
     /// `live::handoff_prompt` hands a successor (mesa task 1150). One query
     /// from the end, so a long transcript — the very case a handoff exists
@@ -20944,6 +20974,43 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    /// A fresh page's cursor covers only the last two agent segments (naru
+    /// task 3032); a null agent is a segment of its own.
+    #[test]
+    fn live_window_cursor_starts_at_the_last_two_agent_segments() {
+        let (mut store, _dir) = temp_store();
+        let session = store.start_live_session(None).unwrap();
+        assert_eq!(store.live_window_cursor(session.id).unwrap(), None);
+        let say = |store: &mut Store| {
+            store
+                .add_live_turn(session.id, LiveRole::User, "line", None, None)
+                .unwrap()
+                .id
+        };
+        let unbound = say(&mut store);
+        assert_eq!(store.live_window_cursor(session.id).unwrap(), None);
+        store.bind_live_agent(session.id, Some("run:a")).unwrap();
+        say(&mut store);
+        // Two segments: the whole session.
+        assert_eq!(store.live_window_cursor(session.id).unwrap(), None);
+        store.bind_live_agent(session.id, Some("run:b")).unwrap();
+        say(&mut store);
+        assert_eq!(store.live_window_cursor(session.id).unwrap(), Some(unbound));
+        store.bind_live_agent(session.id, Some("run:c")).unwrap();
+        let c = say(&mut store);
+        say(&mut store);
+        let window = store.live_window_cursor(session.id).unwrap();
+        let shown = store.list_live_turns(session.id, window, 100).unwrap();
+        assert_eq!(
+            shown
+                .iter()
+                .map(|t| t.agent_id.as_deref())
+                .collect::<Vec<_>>(),
+            vec![Some("run:b"), Some("run:c"), Some("run:c")]
+        );
+        assert_eq!(shown[1].id, c);
     }
 
     /// The tail a handoff reads: the newest `n`, oldest first, and never

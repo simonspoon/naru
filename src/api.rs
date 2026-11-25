@@ -7051,7 +7051,8 @@ const LIVE_TURNS_LIMIT: i64 = 500;
 #[derive(Deserialize)]
 struct LiveQuery {
     /// Exclusive id cursor — the last turn this page already has. Absent means
-    /// "from the beginning", which is what a freshly-opened page sends.
+    /// "from the start of the last two agent segments"
+    /// (`Store::live_window_cursor`), which is what a freshly-opened page sends.
     #[serde(default)]
     after: Option<i64>,
 }
@@ -7275,7 +7276,13 @@ async fn get_live(
             }
             mine
         };
-        let turns = store.list_live_turns(session.id, q.after, LIVE_TURNS_LIMIT)?;
+        // A page with no cursor yet starts at the last two agent segments
+        // (naru task 3032), not turn 0 of a long session.
+        let after = match q.after {
+            Some(after) => Some(after),
+            None => store.live_window_cursor(session.id)?,
+        };
+        let turns = store.list_live_turns(session.id, after, LIVE_TURNS_LIMIT)?;
         // The whole board history, bodiless (mesa task 1071) — every board
         // this conversation pushed, in the order the panel steps through
         // them, read in the same lock scope as the turns so one poll is one

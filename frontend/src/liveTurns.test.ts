@@ -4,6 +4,7 @@ import {
   advanceCursor,
   isNaruRole,
   landStamps,
+  lastSegments,
   mergeTurns,
   navigateTarget,
   nextUnplayed,
@@ -108,6 +109,27 @@ describe('transcriptFor', () => {
     // The idle page polls `{session: null, turns: []}` for as long as nobody
     // presses Go live; each of those must not read as a new conversation.
     expect(transcriptFor([], null, null, []).fresh).toBe(false)
+  })
+
+  it('drops the segment a handoff leaves two agents back', () => {
+    const held = [turn(1, { agent_id: 'run:a' }), turn(2, { agent_id: 'run:b' })]
+    const { turns } = transcriptFor(held, 5, 5, [turn(3, { agent_id: 'run:c' })])
+    expect(turns.map((t) => t.id)).toEqual([2, 3])
+  })
+})
+
+describe('lastSegments', () => {
+  it('keeps the current agent and the one before it', () => {
+    const ts = [
+      turn(1, { agent_id: null }),
+      turn(2, { agent_id: 'run:a' }),
+      turn(3, { agent_id: 'run:b' }),
+      turn(4, { agent_id: 'run:b' }),
+      turn(5, { agent_id: 'run:c' }),
+    ]
+    expect(lastSegments(ts).map((t) => t.id)).toEqual([3, 4, 5])
+    expect(lastSegments(ts.slice(0, 2)).map((t) => t.id)).toEqual([1, 2])
+    expect(lastSegments([])).toEqual([])
   })
 })
 
