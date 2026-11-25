@@ -223,7 +223,19 @@ async fn unrunnable_plugins_report_why_and_no_host_machinery_starts() {
 
 // ---- real processes ----------------------------------------------------------------------
 
+/// The echo example's path, built here first: a plain `cargo test` builds
+/// examples, but `cargo test <filter>` does not (task 3027).
 fn echo_exe() -> PathBuf {
+    static BUILT: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    BUILT.get_or_init(|| {
+        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        let ok = std::process::Command::new(cargo)
+            .args(["build", "--example", "plugin_echo"])
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .status()
+            .is_ok_and(|s| s.success());
+        assert!(ok, "`cargo build --example plugin_echo` failed");
+    });
     let exe = std::env::current_exe().unwrap();
     let p = exe
         .parent()
@@ -233,8 +245,7 @@ fn echo_exe() -> PathBuf {
         .join("plugin_echo");
     assert!(
         p.exists(),
-        "the echo plugin is not built at {}: `cargo test` builds examples, \
-         or run `cargo build --example plugin_echo`",
+        "the echo plugin is not built at {}: run `cargo build --example plugin_echo`",
         p.display()
     );
     p

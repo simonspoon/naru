@@ -730,8 +730,9 @@ manifest and a trivial page and panel. It is never bundled in a release build.
 
 Code: `src/core/plugins/` (`codec.rs`, `transport.rs`, `manifest.rs`,
 `host.rs`), the two `/api/plugins` routes in `src/api.rs`, `naru plugin` in
-`src/cli.rs`, and `examples/plugin_echo.rs` (built by `cargo test`, never
-shipped). What exists: the framing and message kinds of section 1, the
+`src/cli.rs`, and `examples/plugin_echo.rs` (the host tests build it with
+`cargo build --example plugin_echo`, since a filtered `cargo test` skips
+examples; never shipped). What exists: the framing and message kinds of section 1, the
 handshake and `core.info` (the only plugin-to-core method), the whole
 lifecycle of section 3 (spawn, 5 s hello, ping, backoff, give-up, clean
 shutdown, pid files, logs), the transport seam of section 6 and the paths of
