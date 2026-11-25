@@ -23,16 +23,16 @@ jobs:
       # rust-embed's macro requires frontend/dist to exist at compile time
       # (see scripts/build.sh); an empty stand-in is enough for check/test/clippy.
       - name: Stub frontend/dist
-        run: mkdir -p frontend/dist
+        run: mkdir -p frontend/dist frontend/dist-plugins/cc-dashboard
 
       - name: Check
         run: cargo check --all-targets
 
       - name: Test
-        run: cargo test --all-targets
+        run: cargo test --all-targets -p naru -p naru-plugin-client -p naru-plugin-cc-dashboard
 
       - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --all-targets -p naru -p naru-plugin-client -p naru-plugin-cc-dashboard -- -D warnings
 
   fmt:
     runs-on: ubuntu-latest

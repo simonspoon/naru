@@ -1013,7 +1013,7 @@ endpoint that is unreachable is `unavailable` over the socket and the rpc
 route (503), where the removed HTTP route answered 502.
 
 The plugin. `naru plugin-run cc-dashboard` connects to the socket and answers
-`ui.call` by relaying: a method on its allowlist (the ten `cc.*` methods the
+`ui.call` by relaying: a method on its allowlist (the nine `cc.*` methods the
 pages use, plus `cc.assignments` and `projects.list`) is sent to core with the
 same params and core's `ok` or `err` is returned unchanged; anything else (for
 example `tasks.list`) is `usage` and never reaches core. It computes nothing

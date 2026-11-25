@@ -463,7 +463,7 @@ print("live (active) ok")
 ' || fail "live active shape"
 
 
-# ---- Project-scoped CC Dashboard: GET /api/projects/{id}/cc (mesa task 273) ----
+# ---- Project-scoped CC Dashboard: rpc cc.project_dashboard (mesa task 273; naru task 3025) ----
 # A fresh project + real directory (local_path canonicalizes via
 # std::fs::canonicalize, so it must actually exist) with its own synthetic
 # session, added and checked only now, after every prior assertion above, so

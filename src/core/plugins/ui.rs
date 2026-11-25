@@ -18,13 +18,13 @@ pub struct Asset {
     pub etag: String,
 }
 
+/// Reads one embedded file by its `/`-separated path.
+pub type EmbeddedLookup = fn(&str) -> Option<Vec<u8>>;
+
 /// Where a plugin's UI files are read from: its `ui.dir` on disk, or, for a
 /// bundled plugin, files embedded in the binary. Both go through the same
 /// rules (`..`, absolute paths and a missing file or directory are `None`)
 /// and yield the same [`Asset`], so the route's headers do not differ.
-/// Reads one embedded file by its `/`-separated path.
-pub type EmbeddedLookup = fn(&str) -> Option<Vec<u8>>;
-
 #[derive(Debug, Clone)]
 pub enum UiFiles {
     /// `<plugin dir>/<ui.dir>`, not yet checked to exist.

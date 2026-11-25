@@ -566,7 +566,7 @@ comments — several entries are the bare `DELETE FROM cc_files;` cursor clear.
     a loop earns a `429` from the endpoint, reported as `unavailable` like any
     other failure. Ask for them when you want them, not on a timer.
   - Nothing open, or an endpoint that cannot be reached, is **`unavailable`**
-    (exit 1 / 502) — Naru never substitutes a cutoff and labels some other span
+    (exit 1 / rpc 503) — Naru never substitutes a cutoff and labels some other span
     as this session. `collect(store, "cc-5h")` — the cutoff-less entry point —
     is a `validation` error for the same reason.
   - The cutoff is still one Unix second, merely not a midnight: everything

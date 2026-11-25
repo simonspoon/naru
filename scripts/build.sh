@@ -75,7 +75,7 @@ else
   check_types_clean "uncommitted edits to generated types"
 fi
 
-cargo test
+cargo test -p naru -p naru-plugin-client -p naru-plugin-cc-dashboard
 
 if [ "$verify" -eq 1 ]; then
   # -r also reports a file present on only one side, i.e. an export that adds

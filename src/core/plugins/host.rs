@@ -1447,8 +1447,8 @@ struct CcNodeParams {
     node: String,
 }
 
-/// The body of `PUT /api/cc/assignments` (`CcAssignmentBody` in `api.rs`),
-/// kept in step with it: `project_id` is required and may be null (null
+/// The params of `cc.assign` (the body the removed `PUT /api/cc/assignments`
+/// took): `project_id` is required and may be null (null
 /// removes), so a missing key never reads as a removal.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

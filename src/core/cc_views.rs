@@ -41,7 +41,7 @@ const SCORECARD_CACHE_CAP: usize = 16;
 
 /// What a view that reads the live usage endpoint can fail with: a core
 /// [`Error`], or the endpoint itself being unreachable / reporting no open
-/// window. The HTTP surface answers the second as 502 `unavailable` (a
+/// window. `/api/cc/usage` answers the second as 502 `unavailable` (a
 /// dependency mesa does not own misbehaved), where `Error::Unavailable` is 503.
 #[derive(Debug)]
 pub enum CcViewError {

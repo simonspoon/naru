@@ -86,8 +86,118 @@ pub fn run() -> Result<(), String> {
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
-    let out = rt.block_on(naru_plugin_client::run_from_env("1.0.0", relay));
+    let out = rt.block_on(naru_plugin_client::run_from_env(
+        env!("CARGO_PKG_VERSION"),
+        relay,
+    ));
     // Handler tasks and the writer are already aborted; do not wait on anything else.
     rt.shutdown_background();
     out.map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use naru_plugin_client::client::Env;
+    use naru_plugin_client::codec::{Decoded, Message, read_message, write_message};
+    use serde_json::json;
+
+    #[test]
+    fn manifest_version_is_the_crate_version() {
+        let m: Value = serde_json::from_str(MANIFEST).unwrap();
+        assert_eq!(m["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(m["id"], ID);
+    }
+
+    #[test]
+    fn ui_file_refuses_unsafe_paths() {
+        for bad in [
+            "",
+            "..",
+            "../index.html",
+            "assets/../index.html",
+            "/index.html",
+            "./index.html",
+            "a//b",
+            "assets\\app.js",
+            "index.html\0",
+        ] {
+            assert!(ui_file(bad).is_none(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn allowed_is_exactly_the_eleven_methods() {
+        assert_eq!(
+            ALLOWED,
+            [
+                "cc.dashboard",
+                "cc.project_dashboard",
+                "cc.scorecard",
+                "cc.live",
+                "cc.usage",
+                "cc.session",
+                "cc.session_graph",
+                "cc.node_text",
+                "cc.assignments",
+                "cc.assign",
+                "projects.list",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn ui_call_forwards_nested_nulls_intact_and_refuses_others() {
+        let (mine, mut c) = tokio::io::duplex(1 << 16);
+        let env = Env {
+            socket: String::new(),
+            token: "t".into(),
+            id: ID.into(),
+        };
+        let h =
+            tokio::spawn(
+                async move { naru_plugin_client::serve_stream(mine, &env, "1", relay).await },
+            );
+        let Decoded::Msg(Message::Hello { .. }) = read_message(&mut c).await.unwrap() else {
+            panic!("no hello")
+        };
+        let welcome = Message::Welcome {
+            proto: 1,
+            core: "x".into(),
+            granted: vec![],
+            max_frame: 1 << 20,
+        };
+        write_message(&mut c, &welcome).await.unwrap();
+
+        let params = json!({"session_id": "s", "agent_id": null, "project_id": null});
+        let call = |id, method: &str| Message::Req {
+            id,
+            m: "ui.call".into(),
+            p: Some(json!({"method": method, "params": params})),
+        };
+        write_message(&mut c, &call(1, "cc.session")).await.unwrap();
+        let Decoded::Msg(Message::Req { id, m, p }) = read_message(&mut c).await.unwrap() else {
+            panic!("no forwarded req")
+        };
+        assert_eq!((m.as_str(), p.as_ref()), ("cc.session", Some(&params)));
+        write_message(&mut c, &Message::res_ok(id, json!({"ok": 1})))
+            .await
+            .unwrap();
+        let Decoded::Msg(reply) = read_message(&mut c).await.unwrap() else {
+            panic!("no reply")
+        };
+        assert_eq!(reply.into_result().unwrap(), (1, Ok(json!({"ok": 1}))));
+
+        // A method off the list never reaches core.
+        write_message(&mut c, &call(2, "tasks.delete"))
+            .await
+            .unwrap();
+        let Decoded::Msg(reply) = read_message(&mut c).await.unwrap() else {
+            panic!("no reply")
+        };
+        let (rid, r) = reply.into_result().unwrap();
+        assert_eq!((rid, r.unwrap_err().code.as_str()), (2, "usage"));
+        drop(c);
+        let _ = h.await;
+    }
 }

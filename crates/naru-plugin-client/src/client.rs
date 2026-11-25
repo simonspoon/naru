@@ -129,6 +129,9 @@ where
         .map_err(|e| ClientError::Handshake(e.to_string()))?;
     match read_message(&mut stream).await {
         Ok(Decoded::Msg(Message::Welcome { .. })) => {}
+        Ok(Decoded::Msg(Message::Res { err: Some(e), .. })) => {
+            return Err(ClientError::Handshake(format!("{}: {}", e.code, e.message)));
+        }
         other => return Err(ClientError::Handshake(format!("{other:?}"))),
     }
 
@@ -136,8 +139,25 @@ where
     let (tx, mut rx) = mpsc::unbounded_channel::<Message>();
     let writer = tokio::spawn(async move {
         while let Some(m) = rx.recv().await {
-            if write_message(&mut wr, &m).await.is_err() {
-                break;
+            match write_message(&mut wr, &m).await {
+                Ok(()) => {}
+                // The stream is gone: nothing more can be sent.
+                Err(CodecError::Io(_)) => break,
+                // Nothing was written (a frame over the limit, an encode
+                // failure): a reply becomes an error reply so its caller does
+                // not wait out the timeout; anything else is dropped.
+                Err(e) => {
+                    if let Message::Res { id, .. } = m {
+                        let text = match e {
+                            CodecError::BadLength(_) => "reply exceeds the frame limit".to_string(),
+                            e => e.to_string(),
+                        };
+                        let err = Message::res_err(id, ErrBody::new("unavailable", text));
+                        if write_message(&mut wr, &err).await.is_err() {
+                            break;
+                        }
+                    }
+                }
             }
         }
     });
@@ -243,6 +263,8 @@ mod tests {
                 if m == "ui.call" {
                     // Ask core, relay its answer.
                     core.call("cc.usage", Some(p)).await
+                } else if m == "big" {
+                    Ok(json!("x".repeat(crate::codec::MAX_FRAME + 1)))
                 } else {
                     Err(ErrBody::new("usage", "no"))
                 }
@@ -351,5 +373,45 @@ mod tests {
             .expect("exits on EOF")
             .unwrap();
         assert!(out.is_ok());
+    }
+
+    #[tokio::test]
+    async fn oversize_reply_becomes_an_error_and_the_writer_survives() {
+        let (mut c, h) = start().await;
+        let req = |id, m: &str| Message::Req {
+            id,
+            m: m.into(),
+            p: None,
+        };
+        write_message(&mut c, &req(1, "big")).await.unwrap();
+        let (id, r) = next(&mut c).await.into_result().unwrap();
+        let e = r.unwrap_err();
+        assert_eq!(
+            (id, e.code.as_str(), e.message.as_str()),
+            (1, "unavailable", "reply exceeds the frame limit")
+        );
+        // The writer still works: a pong and a later reply both arrive.
+        write_message(&mut c, &Message::Ping { n: 9 })
+            .await
+            .unwrap();
+        assert_eq!(next(&mut c).await, Message::Pong { n: 9 });
+        write_message(&mut c, &req(2, "other")).await.unwrap();
+        let (id, r) = next(&mut c).await.into_result().unwrap();
+        assert_eq!((id, r.unwrap_err().code.as_str()), (2, "usage"));
+        drop(c);
+        let _ = h.await;
+    }
+
+    #[tokio::test]
+    async fn refused_hello_prints_code_and_message() {
+        let (mine, mut core_side) = tokio::io::duplex(1 << 16);
+        let h = tokio::spawn(async move {
+            serve_stream(mine, &env(), "0.1.0", |_, _, _| async { Ok(Value::Null) }).await
+        });
+        let _ = read_message(&mut core_side).await.unwrap();
+        let refuse = Message::res_err(0, ErrBody::new("forbidden", "bad token"));
+        write_message(&mut core_side, &refuse).await.unwrap();
+        let e = h.await.unwrap().unwrap_err();
+        assert_eq!(e.to_string(), "handshake failed: forbidden: bad token");
     }
 }

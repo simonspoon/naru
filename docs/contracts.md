@@ -6,8 +6,10 @@ The full text behind CLAUDE.md's short summaries, moved out of CLAUDE.md (naru t
 
 The code is the source of truth. These are the invariants you must not break:
 
-- **One crate, three modules** — `core` (domain + storage), `cli`, `api`. Not a
-  workspace; deliberate for a single-user tool.
+- **One crate, three modules** — `core` (domain + storage), `cli`, `api`;
+  deliberate for a single-user tool. Beside it sit the plugin crates
+  `crates/naru-plugin-client` and `crates/naru-plugin-cc-dashboard`
+  (`docs/plugins.md`) and `crates/naru-desktop`.
 - **`blocked` is derived, never stored.** Computed in SQL on every read
   (`TASK_COLUMNS` in `src/core/store.rs`): true iff any dependency is not
   `done`/`cancelled`. Never add a `blocked` column or status.

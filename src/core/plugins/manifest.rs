@@ -20,7 +20,7 @@ pub const NARU_EXE: &str = "$NARU_EXE";
 /// Manifests compiled into the binary, as JSON text: the first-party plugins
 /// (task 3025). Each runs as `naru plugin-run <id>`, a separate process of
 /// this executable, and serves its UI from files embedded in it
-/// ([`bundled_ui_file`]).
+/// ([`bundled_ui_lookup`]).
 pub const BUNDLED: &[&str] = &[naru_plugin_cc_dashboard::MANIFEST];
 
 /// One embedded UI file of the bundled plugin `id`: the lookup for its
