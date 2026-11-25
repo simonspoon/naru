@@ -11,6 +11,7 @@ pub mod codec;
 pub mod host;
 pub mod manifest;
 pub(crate) mod transport;
+pub mod ui;
 
 use std::path::{Path, PathBuf};
 

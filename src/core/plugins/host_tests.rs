@@ -140,6 +140,7 @@ fn reap_stale_kills_only_a_pid_whose_command_still_matches() {
         entry: vec!["sleep".into(), arg.into()],
         permissions: vec![],
         bundled: false,
+        ui: None,
         verdict: Verdict::Ready,
     };
     let mut ours = spawn("31");
@@ -983,5 +984,50 @@ async fn a_duplicate_id_in_a_rescan_leaves_the_running_plugin_alone() {
     assert_eq!(running_pid(&host, "first").await, pid);
     host.rescan().await.unwrap();
     assert_eq!(running_pid(&host, "first").await, pid);
+    host.shutdown().await;
+}
+
+// ---- ui routes' host side (task 3024) ---------------------------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ui_source_and_log_tail_follow_the_manifest() {
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path().join("home");
+    install_echo(&home, "echo", &["projects.read"], &[]);
+    // Give the manifest a ui section with a 3 s rpc timeout.
+    let manifest = home.join("plugins/echo").join(MANIFEST_FILE);
+    let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&manifest).unwrap()).unwrap();
+    v["ui"] = json!({"dir": "ui", "rpc_timeout_ms": 3000});
+    std::fs::write(&manifest, v.to_string()).unwrap();
+    let store = store_in(t.path());
+    approve_in(&store, "echo", &["projects.read"]);
+    let host = Host::start_with(sources(&home), 7771, "9.9.9", store, Timing::default()).await;
+    wait_for(&host, "echo", Duration::from_secs(8), "running", |s| {
+        s.status == Status::Running
+    })
+    .await;
+
+    let src = host.ui_source("echo").unwrap();
+    assert_eq!(src.root, home.join("plugins/echo").join("ui"));
+    assert_eq!(src.rpc_timeout, Duration::from_secs(3));
+    assert!(host.ui_source("nobody").is_none());
+
+    // The rpc path the route takes: ui.call with {method, params, surface}.
+    let out = host
+        .call(
+            "echo",
+            "ui.call",
+            json!({"method": "echo", "params": {"hello": "world"}, "surface": "page"}),
+            src.rpc_timeout,
+        )
+        .await
+        .unwrap();
+    assert_eq!(out, json!({"hello": "world"}));
+
+    // The host's own lines are in the tail, and `n` bounds it.
+    let log = host.log_tail("echo", 200).unwrap();
+    assert!(log.contains("[host]") && log.contains("running"), "{log}");
+    assert_eq!(host.log_tail("echo", 1).unwrap().lines().count(), 1);
+    assert!(host.log_tail("nobody", 5).is_none());
     host.shutdown().await;
 }

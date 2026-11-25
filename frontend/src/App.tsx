@@ -4,6 +4,8 @@ import './App.css'
 import { getCcUsage, getGitStatus, getNaruVersion, getTask, listInbox, listProjects, listTasks } from './api'
 import { AgentSidebar } from './components/AgentSidebar'
 import { CustomPanel } from './components/CustomPanel'
+import { PluginDockSync } from './components/PluginDockSync'
+import { PluginPage, PluginShell } from './components/PluginShell'
 import { AudioAdminPanel } from './components/AudioAdminPanel'
 import { ProjectsPanel } from './components/ProjectsPanel'
 import { CommandPalette } from './components/CommandPalette'
@@ -20,6 +22,7 @@ import {
   isVisible,
   openAgentPanel,
   openCustomPanel,
+  pluginPanels,
   revealNeedsNav,
   type AgentPanelId,
   type PanelId,
@@ -48,6 +51,7 @@ import { KbView } from './pages/KbView'
 import { AmbientView } from './pages/AmbientView'
 import { TemplatesView } from './pages/TemplatesView'
 import { kbPathFromRoute } from './kbFilter'
+import { parsePluginRoute } from './pluginRoute'
 import { LiveHub, type LiveDock } from './components/LiveHub'
 import { ProjectTasksPage } from './pages/ProjectTasksPage'
 import { legacyScriptsRedirect, libraryRouteFromPath } from './libraryTab'
@@ -544,6 +548,9 @@ function App() {
   const ambientMatch = /^\/ambient$/.exec(path)
   // Hidden UI-template gallery (naru task 1932): by address only, no nav entry.
   const templatesMatch = /^\/templates$/.exec(path)
+  // A plugin's page (naru task 3024, docs/plugins.md section 5): #/p/<id> and
+  // #/p/<id>/<rest>, `rest` going to the frame as `naru.route`.
+  const pluginMatch = parsePluginRoute(path)
   const terminalActive = terminalMatch !== null
   // CC Dashboard is the default landing view: the root path (#/ or empty) shows
   // the overview, and the brand link points back here. The three sub-pages
@@ -651,6 +658,8 @@ function App() {
     page = <AmbientView />
   } else if (templatesMatch) {
     page = <TemplatesView />
+  } else if (pluginMatch) {
+    page = <PluginPage id={pluginMatch.id} rest={pluginMatch.rest} />
   } else if (projectsPanelMatch && !docked) {
     page = <ProjectsPanel active projects={allProjects ?? []} activeProjectId={null} />
   } else if (agentWatcherMatch && !docked) {
@@ -963,6 +972,7 @@ function App() {
         {/* The right cluster (mesa task 857): the live conversation's controls
             sit beside the plan-limit chips, on every page. */}
         {docked && <DockBar dock={dock} locked={locked} />}
+        {docked && <PluginDockSync setStore={dock.setStore} />}
         <div className="header-right">
           {!docked && (
           <button
@@ -1044,6 +1054,7 @@ function App() {
           terminalActive={terminalActive}
           agentWatcherActive={agentWatcherMatch !== null}
           ccTab={ccTab}
+          pluginId={pluginMatch?.id ?? null}
           version={navVersion}
           unread={unread}
           collapsed={navOff}
@@ -1132,6 +1143,10 @@ function App() {
         {docked &&
           customPanels(dock.state).map((id) =>
             createPortal(<CustomPanel panelKey={id.slice('panel:'.length)} onClose={() => hide(id)} />, hostFor(id), id),
+          )}
+        {docked &&
+          pluginPanels(dock.state).map((id) =>
+            createPortal(<PluginShell id={id.slice('plugin:'.length)} surface="panel" />, hostFor(id), id),
           )}
         {docked &&
           createPortal(<WorkflowsPanel projectId={activeProjectId} />, hostFor('workflows'))}

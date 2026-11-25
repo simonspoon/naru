@@ -4959,6 +4959,10 @@ fn router(state: AppState) -> Router {
         .route("/api/plugins/{id}/revoke", post(revoke_plugin))
         .route("/api/plugins/{id}/disable", post(disable_plugin))
         .route("/api/plugins/{id}/enable", post(enable_plugin))
+        .route("/api/plugins/{id}/rpc", post(plugin_rpc))
+        .route("/api/plugins/{id}/log", get(plugin_log))
+        .route("/plugins/sdk.js", get(plugin_sdk))
+        .route("/plugins/{id}/ui/{*file}", get(plugin_ui_file))
         .route("/api/cc/usage", get(get_cc_usage))
         .route("/api/cc", get(get_cc_dashboard))
         .route("/api/cc/scorecard", get(get_cc_scorecard))
@@ -16417,6 +16421,178 @@ async fn rescan_plugins(
 ) -> ApiResult<Response> {
     require_agent_access(&state, &addr, &headers)?;
     Ok(Json(state.plugins.rescan().await?).into_response())
+}
+
+/// What `GET /plugins/<id>/ui/<file>` answers (naru task 3024,
+/// `docs/plugins.md` section 5): the file, read by core from the plugin's
+/// `ui.dir` through `plugins::ui::read_asset` (the one path chokepoint), under
+/// the section 5 CSP. Any status is served (an `invalid` manifest keeps no
+/// `ui`, so it is a 404 like an unknown id); a plugin with no `ui`, an unsafe path or a missing file is 404.
+async fn plugin_ui_file(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, file)): Path<(String, String)>,
+) -> ApiResult<Response> {
+    use crate::core::plugins::ui;
+    let missing = || Error::NotFound(format!("plugin file {id}/{file}"));
+    let src = state.plugins.ui_source(&id).ok_or_else(missing)?;
+    let host = headers
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .filter(|h| ui::host_is_csp_safe(h))
+        .ok_or_else(|| Error::Validation("a usable Host header is required".into()))?;
+    let scheme = match headers
+        .get("x-forwarded-proto")
+        .and_then(|h| h.to_str().ok())
+    {
+        Some("https") => "https",
+        _ => "http",
+    };
+    let root = src.root;
+    let rel = file.clone();
+    let asset = tokio::task::spawn_blocking(move || ui::read_asset(&root, &rel))
+        .await
+        .ok()
+        .flatten()
+        .ok_or_else(missing)?;
+    let not_modified = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|h| h.to_str().ok())
+        .is_some_and(|v| ui::etag_matches(v, &asset.etag));
+    let common = [
+        (header::ETAG, asset.etag.clone()),
+        (header::CACHE_CONTROL, "no-cache".to_string()),
+        (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*".to_string()),
+        (header::CONTENT_SECURITY_POLICY, ui::csp(scheme, host, &id)),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+    ];
+    if not_modified {
+        return Ok((StatusCode::NOT_MODIFIED, common).into_response());
+    }
+    Ok((
+        StatusCode::OK,
+        common,
+        [(header::CONTENT_TYPE, asset.mime.to_string())],
+        asset.bytes,
+    )
+        .into_response())
+}
+
+/// The frame SDK (`window.naru`), served to every plugin page as the CSP's
+/// `<sdk>` source: public static code with the same cache and CORS headers as
+/// the plugin files.
+async fn plugin_sdk(headers: HeaderMap) -> Response {
+    const SDK: &str = include_str!("core/plugins/sdk.js");
+    let etag = crate::core::plugins::ui::etag_of(SDK.as_bytes());
+    let common = [
+        (header::ETAG, etag.clone()),
+        (header::CACHE_CONTROL, "no-cache".to_string()),
+        (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*".to_string()),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+    ];
+    let fresh = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|h| h.to_str().ok())
+        .is_some_and(|v| crate::core::plugins::ui::etag_matches(v, &etag));
+    if fresh {
+        return (StatusCode::NOT_MODIFIED, common).into_response();
+    }
+    (
+        StatusCode::OK,
+        common,
+        [(
+            header::CONTENT_TYPE,
+            "text/javascript; charset=utf-8".to_string(),
+        )],
+        SDK,
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+struct PluginRpcBody {
+    method: String,
+    #[serde(default)]
+    params: serde_json::Value,
+    surface: String,
+}
+
+/// A frame's `naru.call`: forwarded to the plugin as `ui.call {method,
+/// params, surface}` with the manifest's `rpc_timeout_ms`. Not agent-grade (it
+/// grants nothing beyond the plugin's approved set); the JSON Content-Type
+/// gate covers it as every mutation. The plugin's own error code passes
+/// through; a plugin with no `ui` section is `not_found`.
+async fn plugin_rpc(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Result<Json<PluginRpcBody>, JsonRejection>,
+) -> ApiResult<Response> {
+    let Json(body) = body?;
+    if !matches!(body.surface.as_str(), "page" | "panel" | "embed") {
+        return Err(Error::Validation(format!(
+            "surface must be page, panel or embed, not {:?}",
+            body.surface
+        ))
+        .into());
+    }
+    if body.method.is_empty() {
+        return Err(Error::Validation("method must not be empty".into()).into());
+    }
+    let src = state
+        .plugins
+        .ui_source(&id)
+        .ok_or_else(|| Error::NotFound(format!("plugin {id:?} with a ui")))?;
+    let params = json!({
+        "method": body.method,
+        "params": body.params,
+        "surface": body.surface,
+    });
+    match state
+        .plugins
+        .call(&id, "ui.call", params, src.rpc_timeout)
+        .await
+    {
+        Ok(result) => Ok(Json(json!({"result": result})).into_response()),
+        Err(e) => {
+            let status = match e.code.as_str() {
+                "not_found" => StatusCode::NOT_FOUND,
+                "validation" => StatusCode::UNPROCESSABLE_ENTITY,
+                "usage" => StatusCode::BAD_REQUEST,
+                "forbidden" => StatusCode::FORBIDDEN,
+                "conflict" | "cycle" => StatusCode::CONFLICT,
+                "unavailable" => StatusCode::SERVICE_UNAVAILABLE,
+                _ => StatusCode::INTERNAL_SERVER_ERROR,
+            };
+            let body = json!({"error": {"code": e.code, "message": e.message}});
+            Ok((status, Json(body)).into_response())
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct PluginLogQuery {
+    tail: Option<usize>,
+}
+
+/// The tail of a plugin's log (agent-grade): `{id, log}`, 200 lines by
+/// default, at most 2000.
+async fn plugin_log(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(q): Query<PluginLogQuery>,
+) -> ApiResult<Response> {
+    require_agent_access(&state, &addr, &headers)?;
+    let n = q.tail.unwrap_or(200).clamp(1, 2000);
+    let host = state.plugins.clone();
+    let tail_id = id.clone();
+    let log = tokio::task::spawn_blocking(move || host.log_tail(&tail_id, n))
+        .await
+        .ok()
+        .flatten()
+        .ok_or_else(|| Error::NotFound(format!("plugin {id:?}")))?;
+    Ok(Json(json!({"id": id, "log": log})).into_response())
 }
 
 async fn restart_server(
@@ -32465,5 +32641,207 @@ echo "backgrounded · deadbeef (idle — send a prompt to start)"
         .await
         .unwrap();
         assert_eq!(git_lines(&root), [".M base.txt"]);
+    }
+
+    // ---- plugin UI routes (naru task 3024) ----
+
+    /// A state whose host lists one `ui` plugin (`echo`, not running) whose
+    /// ui dir is `<tmp>/echo/ui` holding `index.html`.
+    fn plugin_ui_state() -> (tempfile::TempDir, AppState) {
+        use crate::core::plugins::manifest::{PluginSpec, PluginUi, Verdict};
+        let (db, mut state) = test_state();
+        let ui_dir = db.path().join("echo").join("ui");
+        std::fs::create_dir_all(&ui_dir).unwrap();
+        std::fs::write(ui_dir.join("index.html"), "<p>hi</p>").unwrap();
+        std::fs::write(db.path().join("echo").join("secret.txt"), "s").unwrap();
+        let spec = |id: &str, ui: bool, verdict: Verdict| PluginSpec {
+            id: id.into(),
+            name: id.into(),
+            version: "1.0.0".into(),
+            dir: db.path().join(id),
+            entry: vec!["./x".into()],
+            permissions: vec![],
+            bundled: false,
+            ui: ui.then(|| PluginUi {
+                dir: "ui".into(),
+                page: None,
+                panel: None,
+                rpc_timeout_ms: 1000,
+            }),
+            verdict,
+        };
+        state.plugins = crate::core::plugins::host::Host::off_with(vec![
+            spec("echo", true, Verdict::Ready),
+            spec("plain", false, Verdict::Ready),
+        ]);
+        (db, state)
+    }
+
+    async fn ui_get(state: &AppState, id: &str, file: &str, h: HeaderMap) -> Response {
+        match plugin_ui_file(
+            State(state.clone()),
+            h,
+            Path((id.to_string(), file.to_string())),
+        )
+        .await
+        {
+            Ok(r) => r,
+            Err(e) => e.into_response(),
+        }
+    }
+
+    #[tokio::test]
+    async fn plugin_ui_file_headers_etag_and_304() {
+        let (_db, state) = plugin_ui_state();
+        let resp = ui_get(
+            &state,
+            "echo",
+            "index.html",
+            hdrs(Some("localhost:7771"), None),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let h = resp.headers().clone();
+        assert_eq!(
+            h[header::CONTENT_SECURITY_POLICY],
+            crate::core::plugins::ui::csp("http", "localhost:7771", "echo").as_str()
+        );
+        assert_eq!(h[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
+        assert_eq!(h[header::CACHE_CONTROL], "no-cache");
+        assert_eq!(h[header::CONTENT_TYPE], "text/html; charset=utf-8");
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(&bytes[..], b"<p>hi</p>");
+        let etag = h[header::ETAG].to_str().unwrap().to_string();
+
+        let mut cond = hdrs(Some("localhost:7771"), None);
+        cond.insert(header::IF_NONE_MATCH, etag.parse().unwrap());
+        let resp = ui_get(&state, "echo", "index.html", cond).await;
+        assert_eq!(resp.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(resp.headers()[header::ETAG].to_str().unwrap(), etag);
+        assert!(resp.headers().contains_key(header::CONTENT_SECURITY_POLICY));
+
+        // The scheme follows a front end that says https.
+        let mut https = hdrs(Some("naru.example"), None);
+        https.insert("x-forwarded-proto", "https".parse().unwrap());
+        let resp = ui_get(&state, "echo", "index.html", https).await;
+        let csp = resp.headers()[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap();
+        assert!(csp.contains(
+            "script-src https://naru.example/plugins/echo/ui/ https://naru.example/plugins/sdk.js;"
+        ));
+    }
+
+    #[tokio::test]
+    async fn plugin_ui_file_refusals() {
+        let (_db, state) = plugin_ui_state();
+        let h = || hdrs(Some("localhost:7771"), None);
+        for (id, file) in [
+            ("echo", "../secret.txt"),
+            ("echo", "missing.html"),
+            ("echo", ""),
+            ("plain", "index.html"), // no ui section
+            ("nobody", "index.html"),
+        ] {
+            let r = ui_get(&state, id, file, h()).await;
+            assert_eq!(r.status(), StatusCode::NOT_FOUND, "{id}/{file}");
+        }
+        // A Host that could add a CSP directive is refused.
+        let r = ui_get(
+            &state,
+            "echo",
+            "index.html",
+            hdrs(Some("a; script-src *"), None),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    #[tokio::test]
+    async fn plugin_sdk_headers_and_304() {
+        let resp = plugin_sdk(HeaderMap::new()).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let h = resp.headers().clone();
+        assert_eq!(h[header::CONTENT_TYPE], "text/javascript; charset=utf-8");
+        assert_eq!(h[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
+        assert_eq!(h[header::CACHE_CONTROL], "no-cache");
+        let mut cond = HeaderMap::new();
+        cond.insert(header::IF_NONE_MATCH, h[header::ETAG].clone());
+        assert_eq!(plugin_sdk(cond).await.status(), StatusCode::NOT_MODIFIED);
+    }
+
+    async fn rpc(state: &AppState, id: &str, body: &str) -> (StatusCode, serde_json::Value) {
+        let parsed: Result<Json<PluginRpcBody>, JsonRejection> =
+            serde_json::from_str(body).map(Json).map_err(|_| {
+                JsonRejection::from(axum::extract::rejection::MissingJsonContentType::default())
+            });
+        let resp = match plugin_rpc(State(state.clone()), Path(id.to_string()), parsed).await {
+            Ok(r) => r,
+            Err(e) => e.into_response(),
+        };
+        let status = resp.status();
+        (status, json_body(resp).await)
+    }
+
+    #[tokio::test]
+    async fn plugin_rpc_errors() {
+        let (_db, state) = plugin_ui_state();
+        let ok = r#"{"method":"echo","params":{"a":1},"surface":"page"}"#;
+        // Not running: unavailable, 503.
+        let (st, b) = rpc(&state, "echo", ok).await;
+        assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(b["error"]["code"], "unavailable");
+        // No ui section and an unknown id: not_found.
+        for id in ["plain", "nobody"] {
+            let (st, b) = rpc(&state, id, ok).await;
+            assert_eq!(
+                (st, b["error"]["code"].as_str()),
+                (StatusCode::NOT_FOUND, Some("not_found"))
+            );
+        }
+        // A bad surface, an empty method and a malformed body: validation.
+        for body in [
+            r#"{"method":"echo","surface":"frame"}"#,
+            r#"{"method":"","surface":"page"}"#,
+            r#"{"surface":"page"}"#,
+        ] {
+            let (st, b) = rpc(&state, "echo", body).await;
+            assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+            assert_eq!(b["error"]["code"], "validation");
+        }
+    }
+
+    #[tokio::test]
+    async fn plugin_log_route() {
+        let (_db, state) = plugin_ui_state();
+        let r = |id: &str, tail: Option<usize>| {
+            let state = state.clone();
+            let id = id.to_string();
+            async move {
+                let h = hdrs(Some(&format!("localhost:{}", state.port)), None);
+                match plugin_log(
+                    State(state),
+                    ConnectInfo(loopback()),
+                    h,
+                    Path(id),
+                    Query(PluginLogQuery { tail }),
+                )
+                .await
+                {
+                    Ok(r) => r,
+                    Err(e) => e.into_response(),
+                }
+            }
+        };
+        let resp = r("nobody", None).await;
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        // No log file yet (or none this test made): a string, never an error.
+        let resp = r("echo", Some(5)).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let b = json_body(resp).await;
+        assert_eq!(b["id"], "echo");
+        assert!(b["log"].is_string());
     }
 }

@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -46,7 +47,9 @@ import {
   todoCountFor,
   visibleRows,
 } from '../projectTree'
-import { ccHref, projectHref } from '../lastView'
+import { ccHref, pluginHref, projectHref } from '../lastView'
+import { navRows } from '../plugins'
+import { usePlugins } from '../pluginStore'
 import type { GitStatus } from '../types/GitStatus'
 import type { Project } from '../types/Project'
 import type { CcTab } from '../ccTab'
@@ -247,6 +250,7 @@ export function Sidebar({
   terminalActive,
   agentWatcherActive,
   ccTab,
+  pluginId,
   version,
   unread,
   collapsed,
@@ -267,6 +271,8 @@ export function Sidebar({
   terminalActive: boolean
   agentWatcherActive: boolean
   ccTab: CcTab | null
+  // The plugin whose page is open (naru task 3024), or null: highlights its row.
+  pluginId: string | null
   version: number
   // Count of UNREAD inbox items, for the Inbox badge (mesa task 831). Fetched
   // in `App.tsx` and shared with the phone tab bar's own badge so the two can
@@ -288,6 +294,10 @@ export function Sidebar({
   rail?: ReactNode
 }) {
   const setCollapsed = onCollapsedChange
+  // One row per plugin page listed in the nav (naru task 3024); none until the
+  // plugin list answers, and a failed list never costs the nav anything.
+  const { list: pluginList } = usePlugins()
+  const pluginRows = useMemo(() => (pluginList === null ? [] : navRows(pluginList)), [pluginList])
   // Guards the one-shot deep-link reveal below (task 668).
   const revealedRef = useRef(false)
   // One fetch, archived included (arch.md §"Spec 502" §4) — partitioned below
@@ -661,6 +671,21 @@ export function Sidebar({
         <a className={`nav-item${kbActive ? ' active' : ''}`} href="#/kb">
           <span className="nav-item-label">Knowledge base</span>
         </a>
+        {/* Plugin pages (naru task 3024, docs/plugins.md section 5): after the
+            built-in rows, in manifest-name order; a plugin that is not
+            running keeps its row with a status dot. */}
+        {pluginRows.map((row) => (
+          <a
+            key={row.id}
+            className={`nav-item nav-plugin${pluginId === row.id ? ' active' : ''}`}
+            href={pluginHref(row.id)}
+            title={row.title}
+            data-plugin={row.id}
+          >
+            <span className="nav-item-label">{row.label}</span>
+            {row.dot !== null && <span className={`plugin-dot plugin-dot-${row.dot}`} role="img" aria-label={row.title} />}
+          </a>
+        ))}
         <button
           type="button"
           className="nav-item nav-section"

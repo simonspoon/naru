@@ -3,6 +3,12 @@ import { collectLeafIds } from './lib/paneTree'
 import {
   activateTab,
   agentPanelId,
+  applyPluginPanels,
+  applyPluginPanelsToStore,
+  isPluginPanelId,
+  pluginPanelId,
+  pluginPanels,
+  type PluginPanelInfo,
   agentPanels,
   customPanelId,
   customPanels,
@@ -578,5 +584,100 @@ describe('custom panel tabs (naru task 2613)', () => {
     consistent(back)
     expect(customPanels(back)).toEqual([])
     expect(isVisible(back, 'agents')).toBe(true)
+  })
+})
+
+describe('plugin panel tabs (naru task 3024)', () => {
+  const p = pluginPanelId('echo')
+  const infos: PluginPanelInfo[] = [{ id: p, label: 'Echo' }]
+  it('is a dock id only with a well-formed plugin id', () => {
+    expect(isPluginPanelId(p)).toBe(true)
+    expect(isDockPanelId(p)).toBe(true)
+    for (const bad of ['plugin:', 'plugin:X', 'plugin:1a', 'plugin:a', 'plugin:a b', 'plugin:../x']) {
+      expect(isPluginPanelId(bad)).toBe(false)
+      expect(isDockPanelId(bad)).toBe(false)
+    }
+  })
+  it('is labelled by the manifest title, by its id before the list answers', () => {
+    expect(panelLabel(p, talk())).toBe('echo')
+    const s = applyPluginPanels(talk(), infos)
+    expect(panelLabel(p, s)).toBe('Echo')
+  })
+  it('is in the reopen menu after the built-ins, until docked', () => {
+    const s = talk()
+    expect(closedPanels(s)).not.toContain(p)
+    expect(closedPanels(s, infos)).toEqual([...closedPanels(s), p])
+    const opened = revealPanel(s, p)
+    consistent(opened)
+    expect(isVisible(opened, p)).toBe(true)
+    expect(pluginPanels(opened)).toEqual([p])
+    expect(closedPanels(opened, infos)).not.toContain(p)
+  })
+  it('remembers its last spot on close and is put back there', () => {
+    let s = revealPanel(talk(), p)
+    s = dockToNav(s, p)
+    s = closePanel(s, p)
+    expect(s.lastSpot[p]).toEqual({ nav: true })
+    expect(closedPanels(s, infos)).toContain(p)
+    expect(inNav(revealPanel(s, p), p)).toBe(true)
+  })
+  it('survives a reload: parse keeps the tab, the nav entry and the last spot', () => {
+    let s = revealPanel(talk(), p)
+    const q = pluginPanelId('other')
+    s = dockToNav(revealPanel(s, q), q)
+    s = closePanel(dockToNav(s, p), p)
+    const back = parseState(JSON.parse(JSON.stringify(s)))!
+    consistent(back)
+    expect(inNav(back, q)).toBe(true)
+    expect(back.lastSpot[p]).toEqual({ nav: true })
+    const docked = parseState(JSON.parse(JSON.stringify(revealPanel(talk(), p))))!
+    expect(isVisible(docked, p)).toBe(true)
+  })
+  it('parse drops a malformed plugin id', () => {
+    const raw = JSON.parse(JSON.stringify(revealPanel(talk(), p)))
+    const g = Object.values(raw.groups as Record<string, { tabs: string[] }>).find((x) => x.tabs.includes(p))!
+    g.tabs.push('plugin:Bad Id')
+    const back = parseState(raw)!
+    expect(pluginPanels(back)).toEqual([p])
+  })
+  it('a gone plugin drops its tab, last spot and label; a live one stays', () => {
+    const q = pluginPanelId('gone')
+    let s = revealPanel(revealPanel(talk(), p), q)
+    s = closePanel(dockToNav(s, q), q)
+    s = revealPanel(dockToNav(s, q), q)
+    const next = applyPluginPanels(s, infos)
+    consistent(next)
+    expect(pluginPanels(next)).toEqual([p])
+    expect(next.lastSpot[q]).toBeUndefined()
+    expect(isVisible(next, p)).toBe(true)
+    expect(isVisible(applyPluginPanels(s, []), p)).toBe(false)
+  })
+  it('an invalid plugin (listed, no panel) keeps its tab and label; an absent one drops', () => {
+    const q = pluginPanelId('broken')
+    let s = applyPluginPanels(revealPanel(revealPanel(talk(), p), q), [...infos, { id: q, label: 'Broken' }])
+    s = closePanel(dockToNav(s, q), q)
+    s = revealPanel(s, q)
+    const kept = applyPluginPanels(s, infos, [p, q])
+    expect(pluginPanels(kept)).toContain(q)
+    expect(panelLabel(q, kept)).toBe('Broken')
+    expect(kept.lastSpot[q]).toBeDefined()
+    const dropped = applyPluginPanels(s, infos, [p])
+    expect(pluginPanels(dropped)).toEqual([p])
+    expect(dropped.labels?.[q]).toBeUndefined()
+  })
+  it('is the same object when nothing changes, so it can run on every poll', () => {
+    const once = applyPluginPanels(revealPanel(talk(), p), infos)
+    expect(applyPluginPanels(once, infos)).toBe(once)
+    const store = applyPluginPanelsToStore(defaultStore(), infos)
+    expect(applyPluginPanelsToStore(store, infos)).toBe(store)
+  })
+  it('cleans every saved layout, not only the active one', () => {
+    const base = defaultStore()
+    const withTab = {
+      ...base,
+      layouts: base.layouts.map((l, i) => (i === 1 ? { ...l, state: revealPanel(l.state, p) } : l)),
+    }
+    const cleaned = applyPluginPanelsToStore(withTab, [])
+    for (const l of cleaned.layouts) expect(pluginPanels(l.state)).toEqual([])
   })
 })

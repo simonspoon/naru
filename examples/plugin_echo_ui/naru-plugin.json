@@ -1,0 +1,13 @@
+{
+  "id": "echo",
+  "name": "Echo",
+  "version": "1.0.0",
+  "protocol": 1,
+  "entry": ["./plugin_echo"],
+  "permissions": ["projects.read"],
+  "ui": {
+    "dir": "ui",
+    "page": {"title": "Echo", "path": "index.html", "nav": true},
+    "panel": {"title": "Echo panel", "path": "panel.html"}
+  }
+}

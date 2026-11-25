@@ -28,6 +28,8 @@ import {
 import { axisPos, computeDropEdge, getNodeAtPath, MIN_PANE_PX } from '../lib/paneTree'
 import { beginPanelDrag, endPanelDrag, usePanelDrag } from '../lib/panelDrag'
 import { DockSlot } from './DockSlot'
+import { dockPanelEntries } from '../plugins'
+import { usePlugins } from '../pluginStore'
 import type { Update, useDockStore } from '../useDockStore'
 
 // What the pointer is over while a panel is dragged: the group and the spot.
@@ -53,6 +55,13 @@ const SPOT_LABEL: Record<DropSpot, string> = {
   top: 'Split top',
   bottom: 'Split bottom',
   center: 'Stack as tab',
+}
+
+/** The installed plugins' dock panels, from the shared plugin list (naru task
+ *  3024); none until the first answer. */
+function usePluginPanels() {
+  const { list } = usePlugins()
+  return useMemo(() => (list === null ? [] : dockPanelEntries(list)), [list])
 }
 
 function DockGroupView({ id, ratio, ctx }: { id: string; ratio: number; ctx: Ctx }) {
@@ -218,6 +227,7 @@ export function DockLayout({
   locked: ReadonlySet<PanelId>
 }) {
   const dragging = usePanelDrag()
+  const plugins = usePluginPanels()
   const [over, setOver] = useState<Over>(null)
   // View-only, never dock state: the arrangement underneath is untouched, so
   // leaving zen restores it exactly. A group that has since gone (closed, a
@@ -306,9 +316,9 @@ export function DockLayout({
       <div className="dock dock-empty">
         <p className="muted">Every panel is closed.</p>
         <div className="dock-empty-list">
-          {PANEL_IDS.map((p) => (
+          {[...PANEL_IDS, ...plugins.map((p) => p.id)].map((p) => (
             <button key={p} type="button" onClick={() => update((s) => revealPanel(s, p))}>
-              Open {panelLabel(p)}
+              Open {panelLabel(p, state)}
             </button>
           ))}
         </div>
@@ -346,7 +356,8 @@ export function DockBar({
   const layoutMenuRef = useRef<HTMLDivElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const current = activeLayout(store)
-  const closed = useMemo(() => closedPanels(state), [state])
+  const plugins = usePluginPanels()
+  const closed = useMemo(() => closedPanels(state, plugins), [state, plugins])
   // Unsent ink pins the board in place, so the arrangement may not change
   // under it: no switching, saving or resetting while it is held.
   const frozen = locked.size > 0
@@ -587,7 +598,7 @@ export function DockBar({
                 tabIndex={0}
                 className="dock-menu-row"
                 draggable
-                title={`Open ${panelLabel(p)}, or drag it where you want it`}
+                title={`Open ${panelLabel(p, state)}, or drag it where you want it`}
                 onDragStart={(e) => {
                   beginPanelDrag(e, p)
                   // Hide, never unmount: this row is the drag source.
@@ -613,7 +624,7 @@ export function DockBar({
                 <span className="dock-grip" aria-hidden="true">
                   ⠿
                 </span>
-                {panelLabel(p)}
+                {panelLabel(p, state)}
               </div>
             ))}
           </div>

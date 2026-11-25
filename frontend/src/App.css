@@ -17714,3 +17714,100 @@ button.projects-panel-caret:hover {
   color: var(--muted);
   cursor: pointer;
 }
+
+/* Plugins (naru task 3024, docs/plugins.md section 5): the sandboxed frame
+   fills its page or dock host; every other state is a quiet card, the custom
+   panel prompt's shape. */
+.plugin-shell {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+main > .plugin-shell {
+  height: 100%;
+}
+
+.plugin-frame {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  border: 0;
+}
+
+.plugin-shell-note {
+  margin: auto;
+  max-width: 28rem;
+  padding: 1rem 1.25rem;
+  background: var(--surface-raised);
+  border: 1px solid transparent;
+  border-radius: var(--r-md);
+  box-shadow: var(--ring);
+}
+
+.plugin-shell-note p,
+.plugin-shell-note h2 {
+  margin: 0 0 0.5rem;
+  overflow-wrap: anywhere;
+}
+
+.plugin-shell-actions {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+
+.plugin-shell-log {
+  max-height: 16rem;
+  margin: 0.75rem 0 0;
+  padding: 0.5rem;
+  overflow: auto;
+  background: var(--panel);
+  border-radius: var(--r-md);
+  font-size: 0.75rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.plugin-approval-list {
+  margin: 0.5rem 0 0;
+  padding-left: 1.2rem;
+}
+
+.plugin-perm.high-impact,
+.plugin-perm-flag {
+  color: var(--amber);
+}
+
+.plugin-perm-flag {
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+/* A plugin's status dot, in the nav row and on the collapsed rail's icon. */
+.plugin-dot {
+  flex: none;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.plugin-dot-restarting,
+.plugin-dot-approval {
+  background: var(--amber);
+}
+
+.plugin-dot-error {
+  background: var(--red);
+}
+
+.plugin-dot-rail {
+  position: absolute;
+  right: -3px;
+  top: -3px;
+  width: 6px;
+  height: 6px;
+}

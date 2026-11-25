@@ -1,0 +1,4 @@
+body { font: 13px/1.4 system-ui, sans-serif; margin: 12px; background: var(--naru-bg, #060a10); color: var(--naru-fg, #d8dee9); }
+button { margin-right: 6px; }
+pre { background: rgba(127, 127, 127, 0.15); padding: 6px; overflow: auto; }
+dt { font-weight: 600; margin-top: 8px; }

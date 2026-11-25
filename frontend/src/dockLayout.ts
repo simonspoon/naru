@@ -29,6 +29,7 @@ import {
   type PaneNode,
   type SplitNode,
 } from './lib/paneTree'
+import { PLUGIN_ID } from './pluginRoute'
 
 export type BasePanelId = 'main' | 'chat' | 'board' | 'agents' | 'terminal' | 'workflows' | 'watcher' | 'audio' | 'projects'
 
@@ -46,7 +47,20 @@ export type AgentPanelId = `agent:${string}`
  *  no spot, and `parseState` drops it, so a reload starts without it. */
 export type CustomPanelId = `panel:${string}`
 
-export type PanelId = BasePanelId | AgentPanelId | CustomPanelId
+/** A plugin's dock panel (naru task 3024, docs/plugins.md section 5):
+ *  `plugin:<manifest id>`, titled by the manifest's `ui.panel.title`. Unlike an
+ *  agent tab or a custom panel it is NOT transient: it names a stable installed
+ *  thing, so it is in the panels menu, remembers its last spot and survives a
+ *  reload. `PANEL_IDS` stays the fixed built-in list; the menu takes the
+ *  plugin panels from `GET /api/plugins` (`PluginPanelInfo`), and
+ *  `applyPluginPanels` drops a tab whose plugin is gone once that list has
+ *  answered (never before: on load the list has not arrived). */
+export type PluginPanelId = `plugin:${string}`
+
+/** One installed plugin's panel, as the plugin list reports it. */
+export type PluginPanelInfo = { id: PluginPanelId; label: string }
+
+export type PanelId = BasePanelId | AgentPanelId | CustomPanelId | PluginPanelId
 
 export const PANEL_IDS: readonly BasePanelId[] = ['main', 'chat', 'board', 'agents', 'terminal', 'workflows', 'watcher', 'audio', 'projects']
 
@@ -66,6 +80,9 @@ const LABELS: Record<BasePanelId, string> = {
 export function panelLabel(id: PanelId, state?: DockState): string {
   if (isAgentPanelId(id)) return state?.labels?.[id] ?? 'Agent'
   if (isCustomPanelId(id)) return state?.labels?.[id] ?? 'Panel'
+  // The manifest title once the plugin list has answered (`applyPluginPanels`
+  // writes it into `labels`); the id until then.
+  if (isPluginPanelId(id)) return state?.labels?.[id] ?? id.slice('plugin:'.length)
   return LABELS[id]
 }
 
@@ -82,14 +99,29 @@ export function isCustomPanelId(value: unknown): value is CustomPanelId {
   return typeof value === 'string' && value.startsWith('panel:') && value.length > 'panel:'.length
 }
 
+export function isPluginPanelId(value: unknown): value is PluginPanelId {
+  return typeof value === 'string' && value.startsWith('plugin:') && PLUGIN_ID.test(value.slice('plugin:'.length))
+}
+
 /** A tab that exists only while open: an agent tab or a custom panel. */
 export function isTransientPanelId(value: unknown): value is AgentPanelId | CustomPanelId {
   return isAgentPanelId(value) || isCustomPanelId(value)
 }
 
-/** Anything a tab may be dragged as: a fixed panel, an agent tab or a custom panel. */
+/** Anything a tab may be dragged as: a fixed panel, an agent tab, a custom
+ *  panel or a plugin's panel. */
 export function isDockPanelId(value: unknown): value is PanelId {
-  return isPanelId(value) || isAgentPanelId(value) || isCustomPanelId(value)
+  return isPanelId(value) || isAgentPanelId(value) || isCustomPanelId(value) || isPluginPanelId(value)
+}
+
+/** What a saved layout may hold: a fixed panel or a plugin's panel (the other
+ *  two families are transient). */
+function isSavedPanelId(value: unknown): value is BasePanelId | PluginPanelId {
+  return isPanelId(value) || isPluginPanelId(value)
+}
+
+export function pluginPanelId(pluginId: string): PluginPanelId {
+  return `plugin:${pluginId}`
 }
 
 export function customPanelId(itemKey: string): CustomPanelId {
@@ -119,7 +151,7 @@ export type DockState = {
   nav: PanelId[]
   lastSpot: Partial<Record<PanelId, LastSpot>>
   /** Each open agent tab's label, set when it was opened (naru task 2313). */
-  labels?: Partial<Record<AgentPanelId | CustomPanelId, string>>
+  labels?: Partial<Record<AgentPanelId | CustomPanelId | PluginPanelId, string>>
 }
 
 // --- Building blocks ---------------------------------------------------
@@ -172,9 +204,11 @@ export function isVisible(state: DockState, panel: PanelId, navCollapsed = false
   return g !== null && state.groups[g].active === panel
 }
 
-/** Panels docked nowhere: what the reopen menu lists. */
-export function closedPanels(state: DockState): PanelId[] {
-  return PANEL_IDS.filter((p) => groupOf(state, p) === null && !inNav(state, p))
+/** Panels docked nowhere: what the reopen menu lists. The built-ins, then the
+ *  installed plugins' panels (`plugins`, from `GET /api/plugins`). */
+export function closedPanels(state: DockState, plugins: readonly PluginPanelInfo[] = []): PanelId[] {
+  const all: PanelId[] = [...PANEL_IDS, ...plugins.map((p) => p.id)]
+  return all.filter((p) => groupOf(state, p) === null && !inNav(state, p))
 }
 
 export type PanelEntry = { id: BasePanelId; label: string; where: 'nav' | 'dock' | 'closed'; open: boolean }
@@ -385,6 +419,79 @@ export function customPanels(state: DockState): CustomPanelId[] {
   return out
 }
 
+/** The plugin panel tabs docked anywhere, in no particular order. */
+export function pluginPanels(state: DockState): PluginPanelId[] {
+  const out: PluginPanelId[] = []
+  for (const g of Object.values(state.groups)) for (const t of g.tabs) if (isPluginPanelId(t)) out.push(t)
+  for (const p of state.nav) if (isPluginPanelId(p)) out.push(p)
+  return out
+}
+
+/**
+ * Brings the layout in line with the installed plugins, once `GET /api/plugins`
+ * has answered: a docked or remembered `plugin:<id>` whose plugin is gone is
+ * dropped (tab, nav entry, last spot), and each live plugin's panel title is
+ * written into `labels` for `panelLabel`. Returns the same object when nothing
+ * changes, so it can run on every poll.
+ */
+export function applyPluginPanels(
+  state: DockState,
+  plugins: readonly PluginPanelInfo[],
+  // Every plugin the list names, with or without a panel: an invalid plugin
+  // has no `ui` but is not gone, and keeps its tab for when it is fixed.
+  present: readonly string[] = plugins.map((p) => p.id),
+): DockState {
+  const live = new Map<string, string>(plugins.map((p) => [p.id, p.label]))
+  const kept = new Set<string>(present)
+  let next = state
+  for (const p of pluginPanels(state)) {
+    if (kept.has(p)) continue
+    const without = withoutPanel(next, p)
+    next = { ...without, tree: normalize(without.tree) }
+  }
+  const lastSpot = { ...next.lastSpot }
+  let spotsChanged = false
+  for (const k of Object.keys(lastSpot)) {
+    if (isPluginPanelId(k) && !kept.has(k)) {
+      delete lastSpot[k]
+      spotsChanged = true
+    }
+  }
+  const labels = { ...next.labels }
+  let labelsChanged = false
+  for (const k of Object.keys(labels) as (keyof typeof labels)[]) {
+    if (isPluginPanelId(k) && !kept.has(k)) {
+      delete labels[k]
+      labelsChanged = true
+    }
+  }
+  for (const [id, label] of live) {
+    if (labels[id as PluginPanelId] !== label) {
+      labels[id as PluginPanelId] = label
+      labelsChanged = true
+    }
+  }
+  if (!spotsChanged && !labelsChanged) return next
+  return { ...next, ...(spotsChanged ? { lastSpot } : {}), ...(labelsChanged ? { labels } : {}) }
+}
+
+/** `applyPluginPanels` across every saved layout, so a layout switched to later
+ *  is already clean. The same store object when nothing changes. */
+export function applyPluginPanelsToStore(
+  store: DockStore,
+  plugins: readonly PluginPanelInfo[],
+  present?: readonly string[],
+): DockStore {
+  let changed = false
+  const layouts = store.layouts.map((l) => {
+    const state = applyPluginPanels(l.state, plugins, present)
+    if (state === l.state) return l
+    changed = true
+    return { ...l, state }
+  })
+  return changed ? { ...store, layouts } : store
+}
+
 /** The agent tabs docked anywhere, in no particular order. */
 export function agentPanels(state: DockState): AgentPanelId[] {
   const out: AgentPanelId[] = []
@@ -559,13 +666,13 @@ export function parseState(raw0: unknown): DockState | null {
   const seen = new Set<PanelId>()
   for (const [gid, g] of Object.entries(raw.groups)) {
     if (!isObj(g) || !Array.isArray(g.tabs)) return null
-    const tabs = g.tabs.filter(isPanelId)
+    const tabs = g.tabs.filter(isSavedPanelId)
     for (const t of tabs) {
       if (seen.has(t)) return null
       seen.add(t)
     }
     if (tabs.length === 0) continue
-    groups[gid] = { tabs, active: isPanelId(g.active) && tabs.includes(g.active) ? g.active : tabs[0] }
+    groups[gid] = { tabs, active: isSavedPanelId(g.active) && tabs.includes(g.active) ? g.active : tabs[0] }
   }
   const leaves = collectLeafIds(tree0)
   if (new Set(leaves).size !== leaves.length) return null
@@ -580,7 +687,7 @@ export function parseState(raw0: unknown): DockState | null {
   const nav: PanelId[] = []
   if (Array.isArray(raw.nav)) {
     for (const p of raw.nav) {
-      if (!isPanelId(p) || nav.includes(p)) continue
+      if (!isSavedPanelId(p) || nav.includes(p)) continue
       if (seen.has(p)) return null
       nav.push(p)
     }
@@ -592,7 +699,7 @@ export function parseState(raw0: unknown): DockState | null {
   const lastSpot: DockState['lastSpot'] = {}
   if (isObj(raw.lastSpot)) {
     for (const [p, s] of Object.entries(raw.lastSpot)) {
-      if (!isPanelId(p) || !isObj(s)) continue
+      if (!isSavedPanelId(p) || !isObj(s)) continue
       if (s.nav === true) {
         lastSpot[p] = { nav: true }
         continue

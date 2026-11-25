@@ -5,7 +5,9 @@
 
 use std::path::{Component, Path, PathBuf};
 
+use serde::Serialize;
 use serde_json::Value;
+use ts_rs::TS;
 
 use super::{CAPABILITIES, PROTOCOL_MAJORS};
 
@@ -29,6 +31,38 @@ pub enum Verdict {
     Incompatible(String),
 }
 
+/// A manifest's `ui.page`: the plugin's page at `#/p/<id>`.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[ts(export, export_to = "../frontend/src/types/")]
+pub struct PluginUiPage {
+    pub title: String,
+    /// A file under `ui.dir`.
+    pub path: String,
+    /// Whether the nav lists the page (default true).
+    pub nav: bool,
+}
+
+/// A manifest's `ui.panel`: the plugin's dock panel `plugin:<id>`.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[ts(export, export_to = "../frontend/src/types/")]
+pub struct PluginUiPanel {
+    pub title: String,
+    /// A file under `ui.dir`.
+    pub path: String,
+}
+
+/// A manifest's `ui` section (`docs/plugins.md` sections 2 and 5).
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[ts(export, export_to = "../frontend/src/types/")]
+pub struct PluginUi {
+    /// The directory of static files, relative to the plugin directory.
+    pub dir: String,
+    pub page: Option<PluginUiPage>,
+    pub panel: Option<PluginUiPanel>,
+    /// How long a `ui.call` may take: 1000 to 120000, default 10000.
+    pub rpc_timeout_ms: u32,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct PluginSpec {
     pub id: String,
@@ -41,6 +75,8 @@ pub struct PluginSpec {
     /// The manifest's capabilities, sorted and without duplicates.
     pub permissions: Vec<String>,
     pub bundled: bool,
+    /// The manifest's `ui` section; `None` means the plugin has no UI.
+    pub ui: Option<PluginUi>,
     pub verdict: Verdict,
 }
 
@@ -98,18 +134,25 @@ fn string_field<'a>(v: &'a Value, key: &str, at: &str) -> Result<&'a str, String
 }
 
 /// `ui.page` or `ui.panel`: `{title, path}` (and `nav` for the page).
-fn check_surface(ui: &Value, key: &str, with_nav: bool) -> Result<(), String> {
+/// Returns the surface's `(title, path)`, `None` when the manifest has none.
+fn check_surface(
+    ui: &Value,
+    key: &str,
+    with_nav: bool,
+) -> Result<Option<(String, String)>, String> {
     let Some(s) = ui.get(key) else {
-        return Ok(());
+        return Ok(None);
     };
     if !s.is_object() {
         return Err(format!("`ui.{key}` must be an object (at most one)"));
     }
     let at = format!("ui.{key}.");
-    if string_field(s, "title", &at)?.is_empty() {
+    let title = string_field(s, "title", &at)?;
+    if title.is_empty() {
         return Err(format!("`ui.{key}.title` must not be empty"));
     }
-    if !stays_inside(string_field(s, "path", &at)?) {
+    let path = string_field(s, "path", &at)?;
+    if !stays_inside(path) {
         return Err(format!(
             "`ui.{key}.path` must be a relative path inside `ui.dir`"
         ));
@@ -117,24 +160,41 @@ fn check_surface(ui: &Value, key: &str, with_nav: bool) -> Result<(), String> {
     if with_nav && s.get("nav").is_some_and(|n| !n.is_boolean()) {
         return Err("`ui.page.nav` must be true or false".into());
     }
-    Ok(())
+    Ok(Some((title.to_string(), path.to_string())))
 }
 
-fn check_ui(ui: &Value) -> Result<(), String> {
+fn check_ui(ui: &Value) -> Result<PluginUi, String> {
     if !ui.is_object() {
         return Err("`ui` must be an object".into());
     }
-    if !stays_inside(string_field(ui, "dir", "ui.")?) {
+    let dir = string_field(ui, "dir", "ui.")?;
+    if !stays_inside(dir) {
         return Err("`ui.dir` must be a relative path inside the plugin directory".into());
     }
-    check_surface(ui, "page", true)?;
-    check_surface(ui, "panel", false)?;
+    let page = check_surface(ui, "page", true)?.map(|(title, path)| PluginUiPage {
+        title,
+        path,
+        nav: ui["page"]
+            .get("nav")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+    });
+    let panel =
+        check_surface(ui, "panel", false)?.map(|(title, path)| PluginUiPanel { title, path });
     if let Some(t) = ui.get("rpc_timeout_ms")
         && !t.as_u64().is_some_and(|t| (1000..=120_000).contains(&t))
     {
         return Err("`ui.rpc_timeout_ms` must be an integer from 1000 to 120000".into());
     }
-    Ok(())
+    Ok(PluginUi {
+        dir: dir.to_string(),
+        page,
+        panel,
+        rpc_timeout_ms: ui
+            .get("rpc_timeout_ms")
+            .and_then(Value::as_u64)
+            .map_or(10_000, |t| t as u32),
+    })
 }
 
 /// Applies every rule of the section 2 table to `v`, filling `spec` as the
@@ -205,7 +265,7 @@ fn check(v: &Value, spec: &mut PluginSpec, dir_name: Option<&str>) -> Result<Ver
     spec.permissions.sort();
     spec.permissions.dedup();
     if let Some(ui) = v.get("ui") {
-        check_ui(ui)?;
+        spec.ui = Some(check_ui(ui)?);
     }
     Ok(Verdict::Ready)
 }
@@ -224,6 +284,7 @@ fn parse(text: &str, dir: PathBuf, dir_name: Option<&str>, bundled: bool) -> Plu
         entry: vec![],
         permissions: vec![],
         bundled,
+        ui: None,
         verdict: Verdict::Ready,
     };
     spec.verdict = match serde_json::from_str::<Value>(text) {

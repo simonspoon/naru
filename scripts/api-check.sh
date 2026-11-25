@@ -262,6 +262,29 @@ for route in plugins/demo/approve plugins/demo/revoke plugins/demo/disable plugi
 done
 ok "plugin state routes: foreign Origin/Host 403, JSON required, never a GET"
 
+# ---- Plugin UI routes (naru task 3024): sdk.js public, rpc JSON-gated, log agent-grade ----
+raw GET "/plugins/sdk.js"
+[ "$STATUS" = "200" ] || fail "/plugins/sdk.js: expected 200, got $STATUS"
+curl -s -D "$TMP/hdr" -o /dev/null "$BASE/plugins/sdk.js"
+grep -qi '^access-control-allow-origin: \*' "$TMP/hdr" || fail "/plugins/sdk.js: no Access-Control-Allow-Origin: *"
+raw GET "/plugins/sdk.js" -H 'Host: evil.example'
+[ "$STATUS" = "403" ] || fail "/plugins/sdk.js with a foreign Host: expected 403, got $STATUS"
+raw GET "/plugins/nobody/ui/index.html"
+[ "$STATUS" = "404" ] || fail "an unknown plugin's file: expected 404, got $STATUS"
+raw POST "/api/plugins/demo/rpc" -d 'x=1'
+[ "$STATUS" = "415" ] || fail "plugin rpc without JSON Content-Type: expected 415, got $STATUS"
+raw POST "/api/plugins/demo/rpc" -H 'Content-Type: application/json' -d '{"method":"m","surface":"page"}'
+[ "$STATUS" = "404" ] || fail "plugin rpc is not agent-grade: an unknown plugin should reach the handler (404), got $STATUS ($BODY)"
+[ "$(jqb .error.code)" = "not_found" ] || fail "plugin rpc unknown id: error.code ($BODY)"
+raw GET "/api/plugins/demo/rpc"
+[ "$STATUS" = "405" ] || fail "plugin rpc must not answer a GET, got $STATUS"
+raw GET "/api/plugins/demo/log" -H 'Origin: http://evil.example'
+[ "$STATUS" = "403" ] || fail "plugin log with a foreign Origin: expected 403, got $STATUS ($BODY)"
+raw GET "/api/plugins/demo/log" -H 'Host: evil.example'
+[ "$STATUS" = "403" ] || fail "plugin log with a foreign Host: expected 403, got $STATUS"
+api 404 GET "/api/plugins/demo/log?tail=5"
+ok "plugin UI routes: sdk.js 200 + CORS, rpc JSON required and not agent-grade, log agent-grade, unknown plugin 404"
+
 # ---- Git commit route (naru task 2740): the same gate and ladder ----
 raw POST "/api/projects/$PROJ/git/commit" -H 'Origin: http://evil.example' -H 'Content-Type: application/json' \
   -d '{"worktree":"/x","message":"m"}'
@@ -1157,6 +1180,16 @@ raw POST "/api/tasks" -H "Host: evil.example" -H 'Content-Type: application/json
   -d "{\"project_id\":$PROJ,\"description\":\"lan create\"}"
 [ "$STATUS" = "201" ] || fail "LAN mode: a JSON POST from any Host must work, got $STATUS ($BODY)"
 ok "--lan: a JSON mutating request from any Host is accepted"
+
+raw GET "/plugins/sdk.js" -H "Host: evil.example"
+[ "$STATUS" = "200" ] || fail "--lan: /plugins/sdk.js from any Host: expected 200, got $STATUS"
+raw POST "/api/plugins/demo/rpc" -H "Host: evil.example" -d 'x=1'
+[ "$STATUS" = "415" ] || fail "--lan: plugin rpc without JSON Content-Type: expected 415, got $STATUS"
+raw POST "/api/plugins/demo/rpc" -H "Host: evil.example" -H 'Content-Type: application/json' -d '{"method":"m","surface":"page"}'
+[ "$STATUS" = "404" ] || fail "--lan: plugin rpc from any Host reaches the handler (404), got $STATUS"
+raw GET "/api/plugins/demo/log" -H "Host: evil.example"
+[ "$STATUS" = "403" ] || fail "--lan: plugin log keeps the agent gate (DNS Host 403), got $STATUS"
+ok "--lan: sdk.js and rpc open to any Host, JSON gate still on, log keeps the agent gate"
 
 # The speak route does NOT follow the Host allowlist off: it carries the
 # stronger agent gate, so under --lan a DNS-name Host is still refused while

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   closePanel,
   dockToNav,
@@ -11,7 +11,9 @@ import {
   type BasePanelId,
   type PanelId,
 } from '../dockLayout'
-import { ccHref } from '../lastView'
+import { ccHref, pluginHref } from '../lastView'
+import { navRows } from '../plugins'
+import { usePlugins } from '../pluginStore'
 import * as dockHosts from '../lib/dockHosts'
 import { beginPanelDrag, endPanelDrag, usePanelDrag } from '../lib/panelDrag'
 import type { Update } from '../useDockStore'
@@ -146,6 +148,8 @@ export function NavRail({
   onReveal: (p: PanelId) => void
   onExpand: () => void
 }) {
+  const { list: pluginList } = usePlugins()
+  const pluginRows = useMemo(() => (pluginList === null ? [] : navRows(pluginList)), [pluginList])
   return (
     <>
       <button
@@ -177,6 +181,21 @@ export function NavRail({
           >
             {RAIL_GLYPH[e.id]}
           </button>
+        ))}
+        {/* A plugin's page, one icon each (naru task 3024): its initial, dotted
+            like its nav row while it is not running. */}
+        {pluginRows.map((row) => (
+          <a
+            key={row.id}
+            className="nav-rail-icon nav-rail-plugin"
+            href={pluginHref(row.id)}
+            aria-label={row.label}
+            title={row.title}
+            data-plugin={row.id}
+          >
+            {Array.from(row.label)[0]?.toUpperCase() ?? '?'}
+            {row.dot !== null && <span className={`plugin-dot plugin-dot-${row.dot} plugin-dot-rail`} aria-hidden="true" />}
+          </a>
         ))}
       </div>
     </>

@@ -114,6 +114,25 @@ any panel; the host is `dock-host-panel`. The body is `CustomPanel`
 see [`custom-panels.md`](custom-panels.md). Moving the tab between groups
 reparents the iframe, which reloads it.
 
+## Plugin panel tabs (naru task 3024)
+
+A plugin with a `ui.panel` gets the panel `plugin:<id>` (`plugin:cc-dashboard`),
+titled by the manifest's `ui.panel.title` (`docs/plugins.md` section 5). Unlike
+`agent:` and `panel:` it is **not** transient: it names a stable installed
+thing, so it is listed in the `⋯` menu and the "every panel is closed" list
+after the built-ins (`closedPanels(state, plugins)`), a close remembers its
+spot (`lastSpot`), and `parseState` keeps it, so it survives a reload. `PANEL_IDS`
+stays the fixed built-in list and the rail's panel buttons are built-ins only (its page icons do include plugin pages). The entries come
+from the shared plugin list (`pluginStore.ts`, one poller of `GET /api/plugins`);
+`PluginDockSync` runs `applyPluginPanelsToStore` on every answer, which drops a
+tab, nav entry and last spot whose plugin is gone from **every** saved layout and
+writes each panel title into `labels` (the label is the plugin id until then). It
+does nothing before the first answer, so a saved tab is never dropped for want
+of the list. The slot body is `PluginShell` with `surface: "panel"`
+(`components/PluginShell.tsx`), portalled into `dock-host-plugin`; the phone tier
+has no dock and shows the plugin's page instead. Moving the tab between groups
+reparents the iframe, which reloads it.
+
 ## Audio panel (naru task 2676)
 
 The `audio` panel embeds naru-audio's admin UI (voice clones, samples,

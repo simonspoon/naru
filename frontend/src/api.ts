@@ -12,6 +12,7 @@ import type { RunJob, RunShown } from './runEvents'
 import { parseWatchLine, type FilesWatchEvent } from './filesWatch'
 import { finishNdjson, parseEvent, splitNdjson } from './scriptRun'
 
+import type { PluginStatus } from './types/PluginStatus'
 import type { ImportResolution } from './libraryImport'
 import type { KbNoteInfo, KbUsage } from './kbFront'
 
@@ -2917,4 +2918,37 @@ export function askKb(
   question: string,
 ): Promise<{ answer: string; sources: { path: string; title: string }[] }> {
   return request('/api/kb/ask', jsonInit('POST', { question }))
+}
+
+// --- Plugins (naru task 3024, docs/plugins.md) -------------------------------
+
+/** Every discovered plugin with its approval state and live status. */
+export function listPlugins(): Promise<PluginStatus[]> {
+  return request('/api/plugins')
+}
+
+/** One `ui.call` from a plugin's frame. The plugin id is the caller's, never
+ *  read from the frame's message. A down plugin is an `unavailable` error. */
+export function pluginRpc(
+  id: string,
+  method: string,
+  params: unknown,
+  surface: 'page' | 'panel' | 'embed',
+): Promise<{ result: unknown }> {
+  return request(`/api/plugins/${encodeURIComponent(id)}/rpc`, jsonInit('POST', { method, params, surface }))
+}
+
+/** Allow: stores the manifest's permissions as approved (agent-grade). */
+export function approvePlugin(id: string): Promise<PluginStatus> {
+  return request(`/api/plugins/${encodeURIComponent(id)}/approve`, jsonInit('POST', {}))
+}
+
+/** Restart now, resetting the backoff and the give-up (agent-grade). */
+export function restartPlugin(id: string): Promise<{ restarting: string }> {
+  return request(`/api/plugins/${encodeURIComponent(id)}/restart`, jsonInit('POST', {}))
+}
+
+/** The tail of the plugin's log (agent-grade). */
+export function getPluginLog(id: string, tail = 200): Promise<{ id: string; log: string }> {
+  return request(`/api/plugins/${encodeURIComponent(id)}/log?tail=${tail}`)
 }

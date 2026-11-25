@@ -1,0 +1,23 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Echo panel</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<h3>Echo panel</h3>
+<dl>
+  <dt>surface</dt><dd id="surface">?</dd>
+  <dt>route</dt><dd id="route">?</dd>
+  <dt>theme variables</dt><dd id="theme">none</dd>
+  <dt>call result</dt><dd><pre id="result">pending</pre></dd>
+  <dt>fetch('/api/projects')</dt><dd id="fetch">pending</dd>
+</dl>
+<button id="call">call again</button>
+<button id="crash">crash plugin</button>
+<button id="setroute">setRoute deep/link</button>
+<script src="/plugins/sdk.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>

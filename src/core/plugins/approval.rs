@@ -178,6 +178,7 @@ mod tests {
             entry: vec!["x".into()],
             permissions: perms.iter().map(|p| p.to_string()).collect(),
             bundled,
+            ui: None,
             verdict: Verdict::Ready,
         }
     }
@@ -319,6 +320,7 @@ mod tests {
         };
         assert_eq!(gate(&s, &st), Gate::Disabled);
         let bad = PluginSpec {
+            ui: None,
             verdict: Verdict::Invalid("x".into()),
             ..s
         };

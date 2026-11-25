@@ -5,9 +5,10 @@
  *
  * The vocabulary is deliberately not open: it is the app's own page
  * inventory, and nothing else. Eight of these are `ProjectTab` values from
- * `frontend/src/lastView.ts` — the tabs a project page has — and the other
- * two are the global pages that have something in focus (the inbox and the
- * scripts page). A page mesa does not have is therefore not expressible,
+ * `frontend/src/lastView.ts` — the tabs a project page has — two are the
+ * global pages that have something in focus (the inbox and the scripts
+ * page), and `plugin` is a plugin's page or panel, with the plugin id as the
+ * context's id (naru task 3024). A page mesa does not have is therefore not expressible,
  * which is the point: the agent reads this to talk about what is on screen,
  * and a free-form string would let a page invent a vocabulary nobody else in
  * mesa understands. Adding a page means adding a value here, deliberately,
@@ -25,4 +26,4 @@
  * The kind is the *page*; [`LiveContext`]'s other three fields are what is in
  * focus on it.
  */
-export type LiveContextKind = "artifacts" | "board" | "dashboard" | "files" | "git" | "inbox" | "scripts" | "settings" | "terminal" | "workflows";
+export type LiveContextKind = "artifacts" | "board" | "dashboard" | "files" | "git" | "inbox" | "plugin" | "scripts" | "settings" | "terminal" | "workflows";

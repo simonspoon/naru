@@ -4,6 +4,8 @@ import {
   ccTabFromPath,
   getLastCcTab,
   getLastProjectTab,
+  pluginHref,
+  rememberPluginView,
   projectHref,
   projectTabFromPath,
   projectViewFromPath,
@@ -153,5 +155,23 @@ describe('hrefs', () => {
     expect(ccHref()).toBe('#/cc')
     rememberView('/cc/sessions/abc/timeline')
     expect(ccHref()).toBe('#/cc/sessions')
+  })
+})
+
+describe('plugin pages', () => {
+  it('links to the bare page until a route was recorded, then to it', () => {
+    expect(pluginHref('echo')).toBe('#/p/echo')
+    rememberPluginView('echo', 'sessions/ab')
+    expect(pluginHref('echo')).toBe('#/p/echo/sessions/ab')
+    expect(pluginHref('other')).toBe('#/p/other')
+    rememberPluginView('echo', '')
+    expect(pluginHref('echo')).toBe('#/p/echo')
+  })
+
+  it('reads a corrupt map as nothing recorded', () => {
+    for (const bad of ['', 'wat', '[]', '{"echo":5}']) {
+      localStorage.setItem('naru-last-plugin-routes', bad)
+      expect(pluginHref('echo')).toBe('#/p/echo')
+    }
   })
 })

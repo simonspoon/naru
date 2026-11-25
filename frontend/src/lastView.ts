@@ -13,6 +13,7 @@
 //   Back, task-panel link, phone tab bar) still renders the Board.
 
 import { CC_TABS, ccTabHref, type CcTab } from './ccTab'
+import { pluginHash } from './pluginRoute'
 
 export type { CcTab }
 export type ProjectTab =
@@ -142,4 +143,37 @@ export function projectHref(projectId: number): string {
 
 export function ccHref(): string {
   return ccTabHref(getLastCcTab())
+}
+
+// A plugin's page (naru task 3024, docs/plugins.md section 5) is recorded like
+// the other routes, but by `PluginPage` and only while its plugin is `running`:
+// whether the id names a live plugin is not knowable from the path alone.
+const PLUGIN_KEY = 'naru-last-plugin-routes'
+
+function readPluginRoutes(): Record<string, string> {
+  const out: Record<string, string> = {}
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(localStorage.getItem(PLUGIN_KEY) ?? '')
+  } catch {
+    return out
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return out
+  for (const [id, rest] of Object.entries(parsed as Record<string, unknown>)) {
+    if (typeof rest === 'string') out[id] = rest
+  }
+  return out
+}
+
+/** Record the part after `#/p/<id>/` the plugin's page is on. */
+export function rememberPluginView(id: string, rest: string): void {
+  const routes = readPluginRoutes()
+  if (routes[id] === rest) return
+  routes[id] = rest
+  localStorage.setItem(PLUGIN_KEY, JSON.stringify(routes))
+}
+
+/** The link to a plugin's page: where it was last left. */
+export function pluginHref(id: string): string {
+  return pluginHash(id, readPluginRoutes()[id] ?? '')
 }

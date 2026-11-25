@@ -22,11 +22,12 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
+use ts_rs::TS;
 
 use super::PROTOCOL_MAJORS;
 use super::approval::{self, Approved, Gate, Standing};
 use super::codec::{self, CodecError, Decoded, ErrBody, Message};
-use super::manifest::{PluginSpec, Sources, Verdict};
+use super::manifest::{PluginSpec, PluginUi, Sources, Verdict};
 use super::transport::{Endpoint, Local, Transport};
 use crate::core::store::{Error, Store};
 use crate::core::types::TaskSummary;
@@ -79,8 +80,9 @@ impl Default for Timing {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../frontend/src/types/", rename = "PluginState")]
 pub enum Status {
     Invalid,
     Incompatible,
@@ -98,18 +100,25 @@ pub enum Status {
 }
 
 /// One plugin as `GET /api/plugins` and `naru plugin list` report it.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, TS)]
+#[ts(export, export_to = "../frontend/src/types/")]
 pub struct PluginStatus {
     pub id: String,
     pub name: String,
     pub version: String,
     pub status: Status,
     pub pid: Option<u32>,
+    #[ts(type = "number | null")]
     pub retry_in_ms: Option<u64>,
     pub last_error: Option<String>,
     /// `true`, `false` or `"bundled"`.
+    #[ts(type = "boolean | \"bundled\"")]
     pub approved: Approved,
     pub bundled: bool,
+    /// The manifest's entry command (the approval prompt shows it).
+    pub entry: Vec<String>,
+    /// The manifest's page and panel declarations; `null` with no UI.
+    pub ui: Option<PluginUi>,
     /// What the manifest asks for.
     pub permissions: Vec<String>,
     /// What was approved (never shrinks).
@@ -133,6 +142,8 @@ impl PluginStatus {
             last_error,
             approved: approval::approved(spec, standing),
             bundled: spec.bundled,
+            entry: spec.entry.clone(),
+            ui: spec.ui.clone(),
             permissions: spec.permissions.clone(),
             approved_permissions: standing
                 .approval
@@ -291,6 +302,14 @@ struct Slot<C> {
 
 type Tokens<C> = Mutex<HashMap<String, Slot<C>>>;
 
+/// What the UI routes need to know about one plugin ([`Host::ui_source`]).
+#[derive(Debug, Clone)]
+pub struct UiSource {
+    /// `<plugin dir>/<ui.dir>`, not yet checked to exist.
+    pub root: PathBuf,
+    pub rpc_timeout: Duration,
+}
+
 /// What [`Host::restart`] did.
 #[derive(Debug, PartialEq)]
 pub enum Restart {
@@ -351,6 +370,18 @@ impl Host {
                 run: None,
             }),
         }
+    }
+
+    /// A host that is off with these plugins listed (route tests).
+    #[cfg(test)]
+    pub(crate) fn off_with(specs: Vec<PluginSpec>) -> Host {
+        Host::off(
+            specs
+                .into_iter()
+                .map(|s| (s, Standing::default()))
+                .collect(),
+            "test host",
+        )
     }
 
     /// The host of this process's environment: Naru's home, the discovered
@@ -447,6 +478,32 @@ impl Host {
     pub fn statuses(&self) -> Vec<PluginStatus> {
         let entries = self.inner.entries.lock().unwrap().clone();
         entries.iter().map(|e| e.status()).collect()
+    }
+
+    /// Where plugin `id`'s UI files are and how long its rpc may take, for
+    /// the serving routes. `None` for an unknown id or one with no `ui`.
+    pub fn ui_source(&self, id: &str) -> Option<UiSource> {
+        let e = self.entry(id)?;
+        let ui = e.spec.ui.as_ref()?;
+        Some(UiSource {
+            root: e.spec.dir.join(&ui.dir),
+            rpc_timeout: Duration::from_millis(u64::from(ui.rpc_timeout_ms)),
+        })
+    }
+
+    /// The last `n` lines of plugin `id`'s log (`<home>/logs/plugins/<id>.log`);
+    /// empty before the first write, `None` for an unknown id.
+    pub fn log_tail(&self, id: &str, n: usize) -> Option<String> {
+        self.entry(id)?;
+        let home = match &self.inner.run {
+            Some(run) => run.shared.home.clone(),
+            None => super::naru_home(),
+        };
+        let path = home.join("logs").join("plugins").join(format!("{id}.log"));
+        let text = std::fs::read(&path)
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .unwrap_or_default();
+        Some(super::ui::tail_lines(&text, n))
     }
 
     /// Restarts plugin `id` now (backoff and give-up are reset).
