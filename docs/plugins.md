@@ -1028,9 +1028,14 @@ embedded bundle (`UiFiles::Embedded`), with no directory on disk.
 Web app. `#/cc[/tab]` redirects to `#/p/cc-dashboard[/tab]` and
 `#/cc/sessions/<id>[/timeline|/graph]` to `#/p/cc-dashboard/sessions/<id>[/timeline]`
 (session ids percent-encoded). `#/` lands on the plugin when `GET /api/plugins`
-shows it `running` or `starting`, else on `#/projects`. The project Dashboard
+shows it `running` or `starting`, else on `#/projects`; on the dock tiers,
+where `#/projects` is a panel verb that puts the hash back, `#/` stays and the
+Projects panel is revealed in place (a redirect there looped). The landing is
+decided once per page load. A running plugin page fills the pane: the app's
+`main` drops its padding around the frame (the status shells keep it) and the
+frame owns its page padding. The project Dashboard
 tab embeds it (`<PluginFrame id="cc-dashboard" route="projects/<id>">`, surface
-`embed`). Moves inside the plugin go through `naru.navigate`, so each view is
+`embed`; the embed has a fixed height, so it scrolls inside the tab). Moves inside the plugin go through `naru.navigate`, so each view is
 a history entry and Back returns to the previous one. The header's plan-limit
 chips keep reading `/api/cc/usage`.
 
