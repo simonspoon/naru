@@ -101,13 +101,13 @@ pub use types::{
     WorkflowStepStatus, WorkflowTrigger, WorkflowType, WorkflowTypeField, WorkflowView,
     is_valid_artifact_content_type, task_name,
 };
-// What the desktop app's project search panel holds (task 2924).
+// A project file search's result (task 2924).
 pub use types::ProjectFileSearch;
-// What the desktop app's Projects panel reads (task 2977).
+// A project's task counts (task 2977).
 pub use types::ProjectCounts;
-// What the desktop app's Agents cards read off a session (task 2982).
+// A session's child shells and subagents (task 2982).
 pub use types::{AgentChild, AgentChildKind, AgentChildState};
-// What the desktop app's Library hooks and bundle import read (task 2964).
+// The Library's hook and bundle-import records (task 2964).
 pub use types::{
     LibraryBundleItem, LibraryHookDefault, LibraryHookRegistration, LibraryHookStatus,
     LibraryImportRow, LibraryImportStatus, LibraryOrphanHook,

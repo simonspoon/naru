@@ -27,9 +27,9 @@ if ! vm_exists "$vm"; then
 fi
 
 # 2. Boot headless. Apple allows two macOS guests at once. The display is the
-# host's screen size in points (1728x1117, NARU_VM_DISPLAY overrides), so the
-# desktop live tests get their 1440x900 window (task 3006; at the image's
-# 1024x768 board cards land below the fold). tart applies it at boot only.
+# host's screen size in points (1728x1117, NARU_VM_DISPLAY overrides), so
+# loki-driven apps get a roomy screen (task 3006; the image's 1024x768 is
+# cramped). tart applies it at boot only.
 display="${NARU_VM_DISPLAY:-1728x1117}"
 if [ "$(tart get "$vm" --format json | jq -r .Display)" != "$display" ]; then
   if vm_running "$vm"; then

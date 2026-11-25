@@ -37,7 +37,7 @@ grant() { # <client path> : a path-type client, its code requirement as the csre
       VALUES ('$service', '$1', 1, 2, 4, 1, X'$blob', 0);"
   done
   # Automation (AppleEvents) is per target app and lives in the user's
-  # TCC.db: osascript over ssh driving Finder (the live tests' screen bounds)
+  # TCC.db: osascript over ssh driving Finder (screen bounds)
   # and System Events (window size and position, keystrokes); task 3006. A
   # row needs the target's requirement too (indirect_object_code_identity),
   # as the one macOS writes when Allow is clicked, or tccd prompts anyway.

@@ -193,7 +193,7 @@ a real row's is.
 That split is the whole point:
 
 - **Editing a built-in forks it.** The API's `POST /api/library/builtins/{id}/fork`
-  (and the desktop app's edit) go through `core::library::fork_builtin` (the
+  goes through `core::library::fork_builtin` (the
   built-in lookup, the `find_library_fork` conflict, then `Store::create_library_item` with
   `builtin_id: Some(id)`, task 2911) — a real db row appears, carrying the new body, and
   from then on Naru **never updates it on its own**. A Naru upgrade that

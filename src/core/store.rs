@@ -3967,8 +3967,8 @@ impl Store {
 
     /// SQLite's `PRAGMA data_version`: a number that changes whenever
     /// **another** connection commits to this db, and never for this
-    /// connection's own writes. The native app polls it to learn that the
-    /// CLI, the server or an agent changed something (naru task 2892).
+    /// connection's own writes: a way to learn that the CLI, the server or
+    /// an agent changed something (naru task 2892).
     pub fn data_version(&self) -> Result<i64> {
         Ok(self
             .conn

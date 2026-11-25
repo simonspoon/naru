@@ -1381,8 +1381,7 @@ pub fn update_item(store: &mut Store, id: i64, patch: LibraryPatch) -> StoreResu
 /// unshadowed built-in does): the id must name a real built-in (`not_found`
 /// otherwise) with no existing fork (`conflict` — a built-in forks at most
 /// once). `export_command` defaults to the built-in's own. The one
-/// implementation behind `POST /api/library/builtins/{id}/fork` and the
-/// desktop app's edit of a built-in.
+/// implementation behind `POST /api/library/builtins/{id}/fork`.
 pub fn fork_builtin(
     store: &mut Store,
     builtin_id: &str,

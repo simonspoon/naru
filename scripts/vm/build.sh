@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Build the Naru server and Naru Desktop from one commit for the test VMs
+# Build the Naru server from one commit for the test VMs
 # (naru task 3005, docs/vm.md): a detached git worktree of the commit outside
 # the repo, its target/ warmed from the main checkout's, the frontend built,
-# `naru` (release, frontend embedded) and `Naru Desktop.app` packaged. The
+# `naru` (release, frontend embedded). The
 # result lands in $NARU_VM_DIR/builds/<sha> and is reused on the next call for
 # the same commit. Prints the build dir on the last line of stdout.
 set -euo pipefail
@@ -17,13 +17,12 @@ here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
 sha="$(git -C "$repo" rev-parse --verify "${1:-HEAD}^{commit}")" || die "unknown commit: ${1:-HEAD}"
 out="$vm_dir/builds/$sha"
-if [ -x "$out/naru" ] && [ -d "$out/Naru Desktop.app" ]; then
+if [ -x "$out/naru" ]; then
   echo "vm: build of $sha already in $out" >&2
   echo "$out"; exit 0
 fi
 
 src="$vm_dir/src/$sha"
-app_src="$src/target/release/Naru Desktop.app"
 lock="$vm_dir/builds/$sha.lock"
 mkdir -p "$vm_dir/src" "$vm_dir/builds"
 # One builder per commit: a second waits for the first, then takes its result.
@@ -34,14 +33,11 @@ for _ in $(seq 1800); do
 done
 [ -d "$lock" ] && echo $$ >"$lock/pid" || die "could not take $lock"
 cleanup() {
-  # desktop-app.sh registers the bundle with the host's LaunchServices.
-  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister \
-    -u "$app_src" >/dev/null 2>&1 || true
   git -C "$repo" worktree remove --force "$src" >/dev/null 2>&1 || true
   rm -rf "${lock:?}"
 }
 trap cleanup EXIT
-if [ -x "$out/naru" ] && [ -d "$out/Naru Desktop.app" ]; then
+if [ -x "$out/naru" ]; then
   echo "vm: build of $sha already in $out" >&2
   echo "$out"; exit 0
 fi
@@ -63,13 +59,11 @@ fi
 rm -rf "${src:?}/frontend/dist"
 npm --prefix "$src/frontend" run build >&2
 (cd "$src" && cargo build --release --bin naru) >&2
-(cd "$src" && scripts/desktop-app.sh) >&2
 
 tmp="$out.tmp"
 rm -rf "${tmp:?}"
 mkdir -p "$tmp"
 cp "$src/target/release/naru" "$tmp/naru"
-ditto "$app_src" "$tmp/Naru Desktop.app"
 echo "$sha" >"$tmp/COMMIT"
 rm -rf "${out:?}"
 mv "$tmp" "$out"

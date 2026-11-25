@@ -56,7 +56,7 @@ the surface you touched. What each gate asserts, and its extra env, is in
 
 ## Dev sandbox
 
-Never install to, restart or overwrite the person's real install (`~/.local/bin/naru`, launchd `com.naru.serve` :7777, `com.naru.audio` :7870, `/Applications/Naru.app`) except via `scripts/self-deploy.sh`. Use `scripts/dev-env.sh` (serve :7771, state `~/.naru-dev`) for QA. Ports, paths, ids and the guard hook: `docs/dev-env.md`. Desktop (loki) live checks run in the Tart VMs by default (`scripts/vm/live.sh --commit <sha> <test>...`), the host dev env only as the fallback: `docs/vm.md`.
+Never install to, restart or overwrite the person's real install (`~/.local/bin/naru`, launchd `com.naru.serve` :7777, `com.naru.audio` :7870, `/Applications/Naru.app`) except via `scripts/self-deploy.sh`. Use `scripts/dev-env.sh` (serve :7771, state `~/.naru-dev`) for QA. Ports, paths, ids and the guard hook: `docs/dev-env.md`.
 
 ## Architecture
 
@@ -66,7 +66,7 @@ reasons behind them, is `docs/contracts.md`; do not break any of them:
 - **One crate, three modules** — `core` (domain + storage), `cli`, `api`. Beside it
   sit the plugin crates `crates/naru-plugin-client` and
   `crates/naru-plugin-cc-dashboard` (the latter never depends on `core`;
-  `docs/plugins.md`), plus `crates/naru-desktop`.
+  `docs/plugins.md`).
 - **`blocked` is derived, never stored.** Computed in SQL on every read
   (`TASK_COLUMNS` in `src/core/store.rs`): true iff any dependency is not
   `done`/`cancelled`. Never add a `blocked` column or status.
@@ -211,7 +211,6 @@ Each doc is authoritative. The longer summaries that used to sit here are in
 | Style guide | `docs/style-guide.md` |
 | Artifacts | `docs/artifacts.md` |
 | Custom panels | `docs/custom-panels.md` |
-| Native desktop app (`crates/naru-desktop`; a debug build never opens the real data) | `docs/desktop.md` |
 | Test VMs (Tart macOS guests loki drives over ssh) | `docs/vm.md` |
 
 ## Untrusted input

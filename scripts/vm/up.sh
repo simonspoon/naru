@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Bring up the two test VMs, naru-test-1 and naru-test-2, and deploy one
-# commit's Naru server and Naru Desktop into both (naru task 3005,
+# commit's Naru server into both (naru task 3005,
 # docs/vm.md). Apple allows two macOS guests at once, so this refuses while
 # any other VM is running. The build happens once on the host; the two
 # deploys then run in parallel.

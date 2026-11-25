@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tear the two test VMs down (naru task 3005, docs/vm.md): shut naru-test-1
-# and naru-test-2 down, which ends their Naru server and app with them.
+# and naru-test-2 down, which ends their Naru server with them.
 # --delete also removes the clones (the next up.sh makes fresh ones from the
 # base VM in seconds); the base VM and the host's build cache are kept.
 set -euo pipefail
