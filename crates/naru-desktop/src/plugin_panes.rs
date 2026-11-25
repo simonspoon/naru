@@ -818,10 +818,13 @@ impl Main {
                     }
                 }
             }
-            let (Some(view), Some(plugin)) = (pane.view.as_mut(), plugin.as_ref()) else {
+            let Some(view) = pane.view.as_mut() else {
                 continue;
             };
+            // `want` implies the plugin is listed; one that left the list
+            // still falls through to the hide below.
             if want
+                && let Some(plugin) = plugin.as_ref()
                 && pane.loaded != Some(plugin.pid)
                 && let (Some(base), Some(path)) =
                     (base.as_deref(), plugins::surface_path(plugin, face))

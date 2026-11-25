@@ -708,3 +708,32 @@ fn a_saved_plugin_pane_is_rebuilt_on_relaunch(cx: &mut TestAppContext) {
             .contains("/plugins/cc-dashboard/ui/index.html#k=")
     );
 }
+
+#[gpui::test]
+fn a_plugin_that_leaves_the_list_hides_its_view(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let (db, path) = (tmp.path().join("naru.db"), tmp.path().join("layout.json"));
+    seed(&db);
+    save_layout(&path);
+    let stub = Stub::start();
+    let views: Views = Rc::default();
+    let shell = open(cx, &db, &path, &stub, &views);
+    shell.ready(cx);
+    shell.choose(cx, "plugin-page-cc-dashboard");
+    shell.loaded(cx, &views, 0);
+    shell.wait(cx, "shown", |_, _| {
+        views.borrow()[0].visible() == Some(true)
+    });
+
+    // Uninstalled: a call finds it down, which asks for the list at once.
+    stub.with(|s| {
+        s.plugins.retain(|p| p["id"] != "cc-dashboard");
+        s.rpc_error = Some((503, "unavailable".into(), "gone".into()));
+    });
+    let key = views.borrow()[0].key();
+    views.borrow()[0].send(json!({"naru": 2, "k": key, "id": 1, "method": "cc.dashboard"}));
+    shell.wait(cx, "hidden", |_, _| {
+        views.borrow()[0].visible() == Some(false)
+    });
+    assert!(!shell.pane(cx, "plugin-page:cc-dashboard").unwrap().visible);
+}
