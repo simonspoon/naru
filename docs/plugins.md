@@ -1,10 +1,12 @@
 # Plugins (design, naru task 3021)
 
 The design for splitting Naru into a small core plus out-of-process plugins.
-**Nothing here is built yet.** The implementation tasks cite this page and it
-wins over their text: 3022 (host + protocol), 3023 (manifest + permissions),
-3024 (UI extension points), 3025 (CC Dashboard split). Line numbers are as of
-commit `164f5bbc`.
+**Built so far: task 3022** (host, protocol, `naru plugin list|restart`, the
+echo test plugin; see "Built in 3022" at the end). Sections 2, 4 and 5 and the
+rest of section 8 are still design only. The implementation tasks cite this
+page and it wins over their text: 3022 (host + protocol), 3023 (manifest +
+permissions), 3024 (UI extension points), 3025 (CC Dashboard split). Line
+numbers are as of commit `164f5bbc`.
 
 Out of scope: the native desktop app (`crates/naru-desktop`) and the Mac app,
 which keep working unchanged (see "Native desktop app" under section 8), and
@@ -723,3 +725,66 @@ Task 3022 adds `echo`: a test-only binary that answers `ui.call` with its
 params, calls one method it is granted and one it is not, and can be told to
 exit, hang or send an oversized frame. Tasks 3023 and 3024 extend it with a
 manifest and a trivial page and panel. It is never bundled in a release build.
+
+## Built in 3022
+
+Code: `src/core/plugins/` (`codec.rs`, `transport.rs`, `manifest.rs`,
+`host.rs`), the two `/api/plugins` routes in `src/api.rs`, `naru plugin` in
+`src/cli.rs`, and `examples/plugin_echo.rs` (built by `cargo test`, never
+shipped). What exists: the framing and message kinds of section 1, the
+handshake and `core.info` (the only plugin-to-core method), the whole
+lifecycle of section 3 (spawn, 5 s hello, ping, backoff, give-up, clean
+shutdown, pid files, logs), the transport seam of section 6 and the paths of
+section 7. Every timing is one `Timing` struct with the design's values as its
+default. `granted` in `welcome` is every capability name of the section 4
+table; there is no capability check yet.
+
+Additions and deviations from the text above, so the later tasks start from the
+truth:
+
+- **The lock file carries `{"pid":…,"port":…}`.** The host that holds
+  `<home>/run/plugins.lock` writes its pid and the serve's HTTP port there. That
+  is how `naru plugin list|restart` finds the serve: the dev serve has no
+  `serve.port` in its config, so the config port would be wrong for :7771. The
+  CLI reads the lock with a shared non-blocking lock: while it is held there is
+  a host and the file names it. A serve with no plugin that can run takes no
+  lock and binds no socket.
+- **Plugin list.** `NARU_PLUGIN_DEV_MANIFESTS` (colon-separated manifest paths),
+  honoured only when the home is not the real one. Only `id`, `version`,
+  `protocol` and `entry` are read; `id` must also be a safe file name
+  (`[a-z][a-z0-9-]*`, at most 32) because it names the log and pid file; a second
+  manifest with the same id is `invalid`.
+- **Statuses.** Besides the section 3 set a host that could not come up (lock
+  held by another serve, sandbox guard, socket not bindable) reports every
+  plugin `unavailable` with the reason in `last_error`. `GET /api/plugins` is
+  `[{id, version, status, pid, retry_in_ms, last_error}]`; it is not
+  agent-grade, `POST /api/plugins/{id}/restart` is.
+- **Windows.** `PipeTransport` is written (first instance only,
+  `reject_remote_clients`) but the current-user ACL is not: that is the one
+  `unsafe` Win32 item and is a follow-up (task 3026). The Windows items are the
+  `cfg(windows)` ones in `transport.rs` and have not been compiled on a
+  Windows host.
+- **Not in 3022:** `GET /api/plugins/{id}/log` (the log file is on disk),
+  `events.subscribe`, the capability check, approvals, the UI routes and
+  `POST /api/plugins/{id}/rpc`. The echo plugin does not call an ungranted
+  method yet: nothing is ungranted until 3023.
+- **Signal stop.** `naru serve` has no SIGINT/SIGTERM handler (a graceful
+  shutdown could hang on open websockets), so a signal stop skips the clean
+  sequence. It relies on the plugin exiting within 1 s of socket EOF plus the
+  pid-file reap at the next start (a recorded pid is killed only when its
+  whitespace-split command line is the manifest entry: same program, same
+  arguments). `/api/restart` and a listener error do run the clean sequence
+  and release the host lock before the re-exec.
+- **Restart route.** `POST /api/plugins/{id}/restart`: unknown id `not_found`,
+  a plugin that cannot run (invalid, incompatible, host off) `conflict` with the
+  status and reason, else `{"restarting": id}`.
+- **Protocol errors.** A plugin that reuses a request id while it is still in
+  flight breaks "one `res` per `req`", so it is a protocol error and counts as
+  a crash. A crash's `last_error` names the child's exit status when the child
+  has exited (the socket closing a moment earlier does not decide the reason).
+- **Tests.** `crash_restart_test` (in `host_tests.rs`) runs the echo plugin
+  through SIGKILL, `exit`, `hang` (killed by missed pings), `oversize` and a
+  clean shutdown, and asserts no process of it is left. The echo plugin also
+  takes the arguments `crash-on-start` and `bad-proto` (the environment
+  variables `ECHO_CRASH_ON_START` and `ECHO_BAD_PROTO` do the same), so a test
+  needs no process-wide environment.

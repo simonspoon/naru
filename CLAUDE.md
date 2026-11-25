@@ -204,6 +204,7 @@ Each doc is authoritative. The longer summaries that used to sit here are in
 | Project notebooks | `docs/project-memory.md` |
 | Themes | `docs/themes.md` |
 | Mark skins | `docs/mark-skins.md` |
+| Plugins | `docs/plugins.md` |
 | Dev env | `docs/dev-env.md` |
 | Style guide | `docs/style-guide.md` |
 | Artifacts | `docs/artifacts.md` |

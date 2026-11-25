@@ -34,7 +34,7 @@ fn vox_bin() -> String {
 /// Whether `NARU_HOME` (or `MESA_HOME`) is set to somewhere other than the
 /// account's real naru home (`~/.naru`, `~/.mesa`): a dev environment, a
 /// sandbox or a temp home. Unset means the real install.
-fn sandboxed_home() -> bool {
+pub(crate) fn sandboxed_home() -> bool {
     let Some(base) = directories::BaseDirs::new() else {
         return crate::core::env::var("HOME").is_some_and(|d| !d.is_empty());
     };

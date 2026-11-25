@@ -335,6 +335,9 @@ struct AppState {
     /// A restart therefore owns nothing, which is exactly what
     /// `Store::reconcile_script_runs` relies on to close the rows left behind.
     script_runs: Arc<script_runs::Registry>,
+    /// The plugin host (naru task 3022, `docs/plugins.md`): started inside the
+    /// runtime by `serve`, a no-op host in tests.
+    plugins: crate::core::plugins::host::Host,
 }
 
 /// How often the queue-watcher (`watch_queue`) checks every project for
@@ -3961,6 +3964,14 @@ pub fn serve(flags: ServeFlags) -> crate::core::Result<()> {
     let restart_requested = Arc::new(AtomicBool::new(false));
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
     let allow_hosts: Arc<[String]> = allow_hosts.into();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    // The plugin host runs on this runtime: its tasks live as long as it does.
+    let plugins = rt.block_on(crate::core::plugins::host::Host::from_env(
+        port,
+        env!("CARGO_PKG_VERSION"),
+    ));
     let state = AppState {
         store: Arc::new(Mutex::new(store)),
         port,
@@ -4007,6 +4018,7 @@ pub fn serve(flags: ServeFlags) -> crate::core::Result<()> {
         run_landings: Arc::new(Mutex::new(RunLandings::default())),
         todo_spawn_failed: Arc::new(Mutex::new(HashMap::new())),
         script_runs: Arc::new(script_runs::Registry::new()),
+        plugins,
     };
     // A detached run is pumped by a thread of *this* process and tracked in
     // memory, so at start-up no `running` row can be ours. Close the ones this
@@ -4073,10 +4085,8 @@ pub fn serve(flags: ServeFlags) -> crate::core::Result<()> {
         Err(e) => eprintln!("naru: could not reconcile agent runs: {e}"),
     }
     let host = if lan { "0.0.0.0" } else { "127.0.0.1" };
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()?;
-    rt.block_on(async {
+    let plugins = state.plugins.clone();
+    let served = rt.block_on(async {
         {
             let on = |f: fn(&ServeFlags) -> bool| f(&state.serve_flags);
             eprintln!(
@@ -4237,7 +4247,13 @@ pub fn serve(flags: ServeFlags) -> crate::core::Result<()> {
         }
         served?;
         Ok::<(), crate::core::Error>(())
-    })?;
+    });
+    // The two exits that return here (`/api/restart` and a listener error) end
+    // the plugins by the clean sequence before the process re-execs or goes.
+    // A signal stop (SIGINT/SIGTERM, no handler by design) never gets here: the
+    // plugins exit on socket EOF and the next start reaps by pid file.
+    rt.block_on(plugins.shutdown());
+    served?;
     // `axum::serve` only returns once the listener (and thus the port) is
     // released — either on error (propagated above) or because
     // `restart_server` fired the graceful-shutdown signal. Only the latter
@@ -4934,6 +4950,8 @@ fn router(state: AppState) -> Router {
         // Content-Type gate; the POST is inside it like every other mutation.
         .route("/api/fs/dirs", get(list_fs_dirs).post(create_fs_dir))
         // CC Dashboard: read-only Claude Code telemetry (no Store access).
+        .route("/api/plugins", get(list_plugins))
+        .route("/api/plugins/{id}/restart", post(restart_plugin))
         .route("/api/cc/usage", get(get_cc_usage))
         .route("/api/cc", get(get_cc_dashboard))
         .route("/api/cc/scorecard", get(get_cc_scorecard))
@@ -16338,6 +16356,31 @@ async fn preview_speech(
         .into_response())
 }
 
+/// Every plugin and its live status (naru task 3022, `docs/plugins.md`). A
+/// plain read: it grants nothing and starts nothing.
+async fn list_plugins(
+    State(state): State<AppState>,
+) -> Json<Vec<crate::core::plugins::host::PluginStatus>> {
+    Json(state.plugins.statuses())
+}
+
+/// Restarts one plugin now, resetting its backoff and give-up. Agent-grade:
+/// it kills and respawns a process.
+async fn restart_plugin(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> ApiResult<Response> {
+    require_agent_access(&state, &addr, &headers)?;
+    use crate::core::plugins::host::Restart;
+    match state.plugins.restart(&id) {
+        Restart::NotFound => Err(Error::NotFound(format!("plugin {id:?}")).into()),
+        Restart::NotRunnable(why) => Err(Error::Conflict(why).into()),
+        Restart::Restarting => Ok(Json(json!({"restarting": id})).into_response()),
+    }
+}
+
 async fn restart_server(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
@@ -17684,6 +17727,7 @@ mod tests {
             run_landings: Arc::new(Mutex::new(RunLandings::default())),
             todo_spawn_failed: Arc::new(Mutex::new(HashMap::new())),
             script_runs: Arc::new(script_runs::Registry::new()),
+            plugins: crate::core::plugins::host::Host::disabled(),
         };
         (dir, state)
     }

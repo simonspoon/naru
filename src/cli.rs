@@ -344,6 +344,9 @@ EXAMPLES
     /// A self-disarming alarm for a supervisor's handoffs (mesa task 1512)
     #[command(subcommand)]
     Alarm(AlarmCmd),
+    /// List and restart plugins (naru task 3022, docs/plugins.md)
+    #[command(subcommand)]
+    Plugin(PluginCmd),
     /// Rebuild and restart the server safely (naru task 2035, docs/self-deploy.md)
     ///
     /// Runs scripts/self-deploy.sh: build into a temp dir and check it, back
@@ -827,6 +830,26 @@ enum SelfDeployCmd {
         /// Seconds until the flag clears itself (on only)
         #[arg(long, default_value_t = 3600)]
         ttl: u64,
+    },
+}
+
+#[derive(Subcommand)]
+enum PluginCmd {
+    /// Every plugin and its status
+    ///
+    /// Prints a JSON array of `{id, version, status, pid, retry_in_ms,
+    /// last_error}`. The manifests are read directly; the live status comes
+    /// from the running serve (`GET /api/plugins`). With no serve running every
+    /// plugin that could run is `not_running`. The CLI never starts a plugin.
+    /// Takes no `--quiet`. See docs/plugins.md.
+    List,
+    /// Restart one plugin now (the running serve does it)
+    ///
+    /// Resets its backoff and give-up. `unavailable` when no serve is
+    /// running, `not_found` for an unknown id. Takes no `--quiet`.
+    Restart {
+        /// The plugin id (its manifest `id`)
+        id: String,
     },
 }
 
@@ -6161,6 +6184,7 @@ fn execute(command: Command) -> Result<()> {
             Ok(())
         }
         Command::Alarm(cmd) => run_alarm(cmd),
+        Command::Plugin(cmd) => run_plugin(cmd),
         Command::SelfDeploy(args) => run_self_deploy(args),
         Command::Queue(cmd) => run_queue(cmd),
         Command::Ask(args) => run_ask(args),
@@ -6563,6 +6587,62 @@ fn run_self_deploy(args: SelfDeployArgs) -> Result<()> {
                 Ok(())
             } else {
                 std::process::exit(status.code().unwrap_or(1));
+            }
+        }
+    }
+}
+
+fn run_plugin(cmd: PluginCmd) -> Result<()> {
+    use crate::core::plugins::{self, host::PluginStatus};
+    let port = plugins::running_serve_port(&plugins::naru_home());
+    match cmd {
+        PluginCmd::List => {
+            let live: Value = match port {
+                Some(port) => {
+                    let (status, body) = plugins::serve_request("GET", port, "/api/plugins")
+                        .map_err(|e| Error::Unavailable(format!("serve on port {port}: {e}")))?;
+                    if status != 200 {
+                        return Err(Error::Unavailable(format!(
+                            "serve on port {port} answered {status} to /api/plugins"
+                        )));
+                    }
+                    serde_json::from_str(&body)
+                        .map_err(|e| Error::Unavailable(format!("serve on port {port}: {e}")))?
+                }
+                None => json!(
+                    plugins::manifest::dev_specs()
+                        .iter()
+                        .map(PluginStatus::not_running)
+                        .collect::<Vec<_>>()
+                ),
+            };
+            print_json(&live);
+            Ok(())
+        }
+        PluginCmd::Restart { id } => {
+            let Some(port) = port else {
+                return Err(Error::Unavailable(
+                    "no serve is running here, so no plugin is: start `naru serve` first".into(),
+                ));
+            };
+            let path = format!("/api/plugins/{id}/restart");
+            let (status, body) = plugins::serve_request("POST", port, &path)
+                .map_err(|e| Error::Unavailable(format!("serve on port {port}: {e}")))?;
+            match status {
+                200 => {
+                    print_json(&serde_json::from_str::<Value>(&body).unwrap_or(Value::Null));
+                    Ok(())
+                }
+                404 => Err(Error::NotFound(format!("plugin {id:?}"))),
+                409 => Err(Error::Conflict(
+                    serde_json::from_str::<Value>(&body)
+                        .ok()
+                        .and_then(|v| v["error"]["message"].as_str().map(str::to_string))
+                        .unwrap_or(body),
+                )),
+                _ => Err(Error::Unavailable(format!(
+                    "serve on port {port} answered {status}: {body}"
+                ))),
             }
         }
     }

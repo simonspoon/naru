@@ -452,7 +452,7 @@ fn real_home() -> Option<PathBuf> {
 }
 
 /// [`sandboxed_against_real_runs`] over this process's environment.
-fn sandboxed_here(runs: &Path) -> bool {
+pub(crate) fn sandboxed_here(runs: &Path) -> bool {
     let db = crate::core::env::var("DB");
     if db.as_deref().is_none_or(str::is_empty) {
         return false;
