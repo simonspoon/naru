@@ -26,6 +26,14 @@ export type CcRoute =
 
 const OVERVIEW: CcRoute = { page: 'tab', tab: 'overview' }
 
+function decode(s: string): string {
+  try {
+    return decodeURIComponent(s)
+  } catch {
+    return s
+  }
+}
+
 export function parseRoute(route: string): CcRoute {
   const { path, query } = splitHashQuery(route.replace(/^\/+/, ''))
   const origin = ccOriginFromHash(`?${query}`)
@@ -33,9 +41,9 @@ export function parseRoute(route: string): CcRoute {
   if (seg.length === 0) return OVERVIEW
   if (seg[0] === 'sessions') {
     if (seg.length === 1) return { page: 'tab', tab: 'sessions' }
-    if (seg.length === 2) return { page: 'session', sessionId: seg[1], origin }
+    if (seg.length === 2) return { page: 'session', sessionId: decode(seg[1]), origin }
     if (seg.length === 3 && (seg[2] === 'timeline' || seg[2] === 'graph')) {
-      return { page: 'timeline', sessionId: seg[1], origin }
+      return { page: 'timeline', sessionId: decode(seg[1]), origin }
     }
     return OVERVIEW
   }
@@ -55,10 +63,12 @@ export function parseRoute(route: string): CcRoute {
 const suffix = (origin: CcOrigin) => (origin === null ? '' : `?project=${origin}`)
 
 export const tabRoute = (tab: CcTab): string => (tab === 'overview' ? '' : tab)
+// The id is encoded here (an id with `?`, `#` or `/` would split the route) and
+// decoded again by `parseRoute`.
 export const sessionRoute = (id: string, origin: CcOrigin): string =>
-  `sessions/${id}${suffix(origin)}`
+  `sessions/${encodeURIComponent(id)}${suffix(origin)}`
 export const timelineRoute = (id: string, origin: CcOrigin): string =>
-  `sessions/${id}/timeline${suffix(origin)}`
+  `sessions/${encodeURIComponent(id)}/timeline${suffix(origin)}`
 export const projectRoute = (projectId: number): string => `projects/${projectId}`
 
 /** The app address of one of this plugin's routes, for `naru.navigate`. */

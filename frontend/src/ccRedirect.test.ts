@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ccRedirectHash, landingHash } from './ccRedirect'
-import { appHash } from './plugins/cc-dashboard/route'
+import { appHash, sessionRoute, timelineRoute } from './plugins/cc-dashboard/route'
 import type { PluginStatus } from './types/PluginStatus'
 
 const plug = (status: string, id = 'cc-dashboard') => ({ id, status }) as unknown as PluginStatus
@@ -21,7 +21,11 @@ describe('ccRedirectHash', () => {
     expect(ccRedirectHash('/cc/sessions/abc?project=x')).toBe('#/p/cc-dashboard/sessions/abc')
   })
   it('re-encodes the session id once', () => {
-    expect(ccRedirectHash('/cc/sessions/a%20b')).toBe(appHash('sessions/a b'))
+    expect(ccRedirectHash('/cc/sessions/a%20b')).toBe(appHash('sessions/a%20b'))
+    expect(ccRedirectHash('/cc/sessions/a%2Fb%3Fc%23d')).toBe(appHash(sessionRoute('a/b?c#d', null)))
+    expect(ccRedirectHash('/cc/sessions/a%2Fb%3Fc%23d/graph?project=2')).toBe(
+      appHash(timelineRoute('a/b?c#d', 2)),
+    )
   })
   it('leaves other addresses alone', () => {
     expect(ccRedirectHash('/')).toBeNull()

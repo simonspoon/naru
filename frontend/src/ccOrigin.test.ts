@@ -1,11 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import {
-  ccBackLink,
-  ccOriginFromHash,
-  ccSessionHref,
-  ccTimelineHref,
-  splitHashQuery,
-} from './ccOrigin'
+import { ccBackLabel, ccOriginFromHash, splitHashQuery } from './ccOrigin'
 
 describe('splitHashQuery', () => {
   it('returns a query-less path unchanged', () => {
@@ -49,45 +43,16 @@ describe('ccOriginFromHash', () => {
   })
 })
 
-describe('ccSessionHref', () => {
-  it('links to the bare detail route with no origin', () => {
-    expect(ccSessionHref('s-1', null)).toBe('#/cc/sessions/s-1')
+describe('ccBackLabel', () => {
+  it('labels the way back to the global Sessions table with no origin', () => {
+    expect(ccBackLabel(null, 'mesa')).toBe('← Sessions')
   })
 
-  it('appends the origin when the table is project-scoped', () => {
-    expect(ccSessionHref('s-1', 3)).toBe('#/cc/sessions/s-1?project=3')
-  })
-
-  it('encodes the session id', () => {
-    expect(ccSessionHref('a/b c', 3)).toBe('#/cc/sessions/a%2Fb%20c?project=3')
-  })
-})
-
-describe('ccTimelineHref', () => {
-  it('forwards the origin one drill-down further in', () => {
-    expect(ccTimelineHref('s-1', 3)).toBe('#/cc/sessions/s-1/timeline?project=3')
-    expect(ccTimelineHref('s-1', null)).toBe('#/cc/sessions/s-1/timeline')
-  })
-})
-
-describe('ccBackLink', () => {
-  it('goes back to the global Sessions table with no origin', () => {
-    expect(ccBackLink(null, 'mesa')).toEqual({ href: '#/cc/sessions', label: '← Sessions' })
-  })
-
-  it('goes back to the project dashboard it came from', () => {
-    expect(ccBackLink(3, 'mesa')).toEqual({
-      href: '#/projects/3/dashboard',
-      label: '← mesa dashboard',
-    })
+  it('labels the project dashboard it came from', () => {
+    expect(ccBackLabel(3, 'mesa')).toBe('← mesa dashboard')
   })
 
   it('labels the project dashboard without a name until the detail lands', () => {
-    expect(ccBackLink(3, null)).toEqual({ href: '#/projects/3/dashboard', label: '← Dashboard' })
-  })
-
-  it('round-trips a row href through the origin parser', () => {
-    const href = ccSessionHref('s-1', 3)
-    expect(ccBackLink(ccOriginFromHash(href.slice(1)), 'mesa').href).toBe('#/projects/3/dashboard')
+    expect(ccBackLabel(3, null)).toBe('← Dashboard')
   })
 })

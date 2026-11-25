@@ -35,35 +35,13 @@ export function ccOriginFromHash(hash: string): CcOrigin {
   return raw !== null && /^[1-9][0-9]*$/.test(raw) ? Number(raw) : null
 }
 
-function suffix(origin: CcOrigin): string {
-  return origin === null ? '' : `?project=${origin}`
-}
-
-/** The Sessions table's row link — the session detail page, carrying the
- *  origin the table itself was rendered for. */
-export function ccSessionHref(sessionId: string, origin: CcOrigin): string {
-  return `#/cc/sessions/${encodeURIComponent(sessionId)}${suffix(origin)}`
-}
-
-/** The detail page's link one drill-down further in, forwarding the origin so
- *  the whole chain back out stays intact. */
-export function ccTimelineHref(sessionId: string, origin: CcOrigin): string {
-  return `#/cc/sessions/${encodeURIComponent(sessionId)}/timeline${suffix(origin)}`
-}
-
-/** The detail page's back link: out to the project dashboard it was reached
- *  from, else out to the global Sessions table.
+/** The detail page's back-link label: out to the project dashboard it was
+ *  reached from, else out to the global Sessions table.
  *
  *  `projectName` is the detail payload's own `project` — transcript text, so
  *  it is rendered as a text child and may not have landed yet, which is what
  *  the nameless label covers. */
-export function ccBackLink(
-  origin: CcOrigin,
-  projectName: string | null,
-): { href: string; label: string } {
-  if (origin === null) return { href: '#/cc/sessions', label: '← Sessions' }
-  return {
-    href: `#/projects/${origin}/dashboard`,
-    label: projectName ? `← ${projectName} dashboard` : '← Dashboard',
-  }
+export function ccBackLabel(origin: CcOrigin, projectName: string | null): string {
+  if (origin === null) return '← Sessions'
+  return projectName ? `← ${projectName} dashboard` : '← Dashboard'
 }

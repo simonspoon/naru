@@ -23,10 +23,10 @@ export function ccRedirectHash(hash: string): string | null {
   const tab = seg[1]
   if (seg.length === 1) return pluginHash(CC_PLUGIN_ID)
   if (tab === 'sessions' && seg.length === 3) {
-    return pluginHash(CC_PLUGIN_ID, `sessions/${decode(seg[2])}${q}`)
+    return pluginHash(CC_PLUGIN_ID, `sessions/${encodeURIComponent(decode(seg[2]))}${q}`)
   }
   if (tab === 'sessions' && seg.length === 4 && (seg[3] === 'timeline' || seg[3] === 'graph')) {
-    return pluginHash(CC_PLUGIN_ID, `sessions/${decode(seg[2])}/timeline${q}`)
+    return pluginHash(CC_PLUGIN_ID, `sessions/${encodeURIComponent(decode(seg[2]))}/timeline${q}`)
   }
   if (seg.length === 2 && TABS.includes(tab)) return pluginHash(CC_PLUGIN_ID, tab)
   // Anything else under /cc was the overview before (the old matcher ignored it

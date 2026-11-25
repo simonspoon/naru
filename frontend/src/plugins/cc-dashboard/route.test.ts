@@ -8,6 +8,7 @@ import {
   tabRoute,
   timelineRoute,
 } from './route'
+import { decodeRoute } from '../../pluginRoute'
 
 describe('parseRoute', () => {
   it('maps the tabs', () => {
@@ -65,6 +66,18 @@ describe('formatters round-trip', () => {
     expect(parseRoute(projectRoute(9))).toEqual({ page: 'project', projectId: 9 })
     expect(parseRoute(tabRoute('overview'))).toEqual({ page: 'tab', tab: 'overview' })
     expect(parseRoute(tabRoute('projects'))).toEqual({ page: 'tab', tab: 'projects' })
+  })
+
+  it('round-trips an id with ?, # and / through the app address', () => {
+    const id = 'a/b?c#d'
+    for (const origin of [null, 4]) {
+      const hash = appHash(sessionRoute(id, origin))
+      // the app: strip `#/p/cc-dashboard/`, then decodeRoute
+      const rest = decodeRoute(hash.slice('#/p/cc-dashboard/'.length))
+      expect(parseRoute(rest)).toEqual({ page: 'session', sessionId: id, origin })
+      const t = decodeRoute(appHash(timelineRoute(id, origin)).slice('#/p/cc-dashboard/'.length))
+      expect(parseRoute(t)).toEqual({ page: 'timeline', sessionId: id, origin })
+    }
   })
 
   it('encodes the origin in the app address and parses it back decoded', () => {

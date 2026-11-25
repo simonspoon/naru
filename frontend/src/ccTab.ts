@@ -21,9 +21,3 @@ const LABELS: Record<CcTab, string> = {
 export function ccTabLabel(tab: CcTab): string {
   return LABELS[tab]
 }
-
-/** The route a tab lives on. `overview` emits the bare `#/cc`, so the first
- *  tab's link is the one every existing link to the dashboard already uses. */
-export function ccTabHref(tab: CcTab): string {
-  return tab === 'overview' ? '#/cc' : `#/cc/${tab}`
-}

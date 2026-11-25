@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { CC_TABS, ccTabHref, ccTabLabel } from './ccTab'
+import { CC_TABS, ccTabLabel } from './ccTab'
 
 describe('strip', () => {
   it('lists the four tabs in order, overview first', () => {
@@ -13,12 +13,5 @@ describe('strip', () => {
       'Projects',
       'Sessions',
     ])
-  })
-
-  it('links the first tab to the bare route and the rest to their segment', () => {
-    expect(ccTabHref('overview')).toBe('#/cc')
-    expect(ccTabHref('skills-agents')).toBe('#/cc/skills-agents')
-    expect(ccTabHref('projects')).toBe('#/cc/projects')
-    expect(ccTabHref('sessions')).toBe('#/cc/sessions')
   })
 })

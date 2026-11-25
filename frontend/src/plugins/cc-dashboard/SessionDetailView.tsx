@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { getCcSessionDetail, listProjects, putCcAssignment } from './data'
 import { AUTO, assignableProjects, assignmentValue, parseAssignmentValue } from '../../ccAssign'
-import { ccBackLink, type CcOrigin } from '../../ccOrigin'
+import { ccBackLabel, type CcOrigin } from '../../ccOrigin'
 import { Donut, Sparkbars } from '../../components/charts'
 import { DataTable, Kpi } from '../../components/ccTable'
 import { PageLink } from './PageLink'
@@ -85,7 +85,7 @@ export function SessionDetailView({
     null,
   )
 
-  const back = ccBackLink(origin, data?.project ?? null)
+  const back = ccBackLabel(origin, data?.project ?? null)
 
   return (
     <div className="cc-dashboard-page">
@@ -94,7 +94,7 @@ export function SessionDetailView({
             1234): the project dashboard whose Sessions table linked here, or
             the global one. The origin is in the route, so a reload keeps it. */}
         <PageLink className="cc-graph-back" to={backTarget(origin)}>
-          {back.label}
+          {back}
         </PageLink>
         <h1>Session {sessionId.split('-')[0]}</h1>
         {data && (

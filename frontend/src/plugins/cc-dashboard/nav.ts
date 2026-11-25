@@ -2,9 +2,9 @@ import { useSyncExternalStore } from 'react'
 import { appHash, type NavTarget } from './route'
 import { naru } from './sdk'
 
-// The frame's current route, as a tiny external store: `naru.setRoute` tells
-// the page but fires no event back, so the views read it from here. Set once
-// from `naru.route` and on every `onRoute` event (back button, a link).
+// The frame's current route, as a tiny external store the views read from.
+// Set once from `naru.route`, on every `onRoute` event (back button, a link)
+// and at once by `go`.
 
 let current = ''
 const listeners = new Set<() => void>()
@@ -29,16 +29,14 @@ export function useRoute(): string {
 
 const quiet = (p: Promise<void>) => void p.catch(() => {})
 
-/** Go to one of this plugin's routes. On the page surface that is the
- *  frame's own address; from the embed (the project Dashboard tab) the whole
- *  app goes to the plugin's page. */
+/** Go to one of this plugin's routes. A navigation sets the app's hash, so it
+ *  is a history entry and Back returns to the previous view (`setRoute` would
+ *  replace it); on the page the app hands the route back as an `onRoute`
+ *  event without remounting the frame, from the embed (the project Dashboard
+ *  tab) the whole app goes to the plugin's page. */
 export function go(route: string): void {
-  if (naru().surface === 'page') {
-    setCurrentRoute(route)
-    quiet(naru().setRoute(route))
-  } else {
-    quiet(naru().navigate(appHash(route)))
-  }
+  if (naru().surface === 'page') setCurrentRoute(route)
+  quiet(naru().navigate(appHash(route)))
 }
 
 /** Go to an app address (`#/projects/3/dashboard`). */
