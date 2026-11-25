@@ -3935,12 +3935,15 @@ pub fn serve(flags: ServeFlags) -> crate::core::Result<()> {
         .enable_all()
         .build()?;
     // The plugin host runs on this runtime: its tasks live as long as it does.
+    // One `CcViews` for the routes and the plugin host: shared caches, sync
+    // gate and stamp.
+    let cc_views = crate::core::cc_views::CcViews::new(store.clone());
     let plugins = rt.block_on(crate::core::plugins::host::Host::from_env(
         port,
         env!("CARGO_PKG_VERSION"),
         store.clone(),
+        cc_views.clone(),
     ));
-    let cc_views = crate::core::cc_views::CcViews::new(store.clone());
     let state = AppState {
         store,
         port,

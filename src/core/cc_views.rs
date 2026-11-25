@@ -134,12 +134,17 @@ pub struct CcViews {
     /// True while a background (serve-stale) refresh is in flight, so repeated
     /// polls spawn at most one refresh task.
     usage_refreshing: Arc<AtomicBool>,
+    /// The last `cc_stamp` any view saw. The plugin host's `cc.changed`
+    /// subscribers wait on it; best-effort, no history.
+    stamp: Arc<tokio::sync::watch::Sender<i64>>,
 }
 
 impl CcViews {
     pub fn new(store: Arc<Mutex<Store>>) -> Self {
+        let first = store.lock().unwrap().cc_stamp().unwrap_or(0);
         CcViews {
             store,
+            stamp: Arc::new(tokio::sync::watch::channel(first).0),
             cc_cache: Arc::new(Mutex::new(HashMap::new())),
             project_cc_cache: Arc::new(Mutex::new(HashMap::new())),
             cc_sync: Arc::new(Mutex::new(())),
@@ -150,16 +155,36 @@ impl CcViews {
         }
     }
 
+    /// A receiver for the last seen `cc_stamp`; it is marked seen at the
+    /// current value, so only later moves wake it.
+    pub fn stamp_changes(&self) -> tokio::sync::watch::Receiver<i64> {
+        self.stamp.subscribe()
+    }
+
+    /// Publishes `stamp` if it moved.
+    fn note_stamp(&self, stamp: i64) {
+        self.stamp.send_if_modified(|seen| {
+            let moved = *seen != stamp;
+            *seen = stamp;
+            moved
+        });
+    }
+
     /// Ingests new transcript lines off the async workers without holding the
-    /// store lock across the ingest (`cc::sync_shared` locks it per file).
+    /// store lock across the ingest (`cc::sync_shared` locks it per file),
+    /// then publishes the `cc_stamp` it left.
     async fn sync(&self) -> Result<()> {
         let store = self.store.clone();
         let gate = self.cc_sync.clone();
-        blocking(move || {
+        let stamp = blocking(move || {
             let _one_at_a_time = gate.lock().unwrap_or_else(|e| e.into_inner());
-            cc::sync_shared(&store, false).map(|_| ())
+            cc::sync_shared(&store, false)?;
+            let stamp = store.lock().unwrap().cc_stamp()?;
+            Ok(stamp)
         })
-        .await
+        .await?;
+        self.note_stamp(stamp);
+        Ok(())
     }
 
     /// Purges the stored cc_* telemetry and re-ingests every transcript still
@@ -170,12 +195,15 @@ impl CcViews {
     pub async fn reset(&self) -> Result<CcSyncReport> {
         let store = self.store.clone();
         let gate = self.cc_sync.clone();
-        blocking(move || {
+        let (report, stamp) = blocking(move || {
             let _one_at_a_time = gate.lock().unwrap_or_else(|e| e.into_inner());
             let mut store = store.lock().unwrap();
-            cc::reset_and_sync(&mut store)
+            let report = cc::reset_and_sync(&mut store)?;
+            Ok((report, store.cc_stamp()?))
         })
-        .await
+        .await?;
+        self.note_stamp(stamp);
+        Ok(report)
     }
 
     /// The CC telemetry dashboard for `window` (default `30d`; `7d` | `30d` |
@@ -485,6 +513,124 @@ impl CcViews {
             .ok_or_else(|| {
                 CcViewError::Upstream(format!("no open {window} usage window to report on"))
             })
+    }
+}
+
+/// Fixtures shared with the plugin host's tests (`docs/plugins.md` section 8):
+/// a store holding sessions dated relative to now, so the 7d and 30d windows
+/// are non-empty and differ.
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+    use crate::core::attachments::ENV_LOCK;
+    use crate::core::store::{
+        CcFileBatch, CcFileCursor, CcMessageRow, CcSessionUpsert, CcToolCallRow,
+    };
+
+    /// The cwd of the in-window session and of the fixture's project.
+    pub(crate) const WIDGET_CWD: &str = "/home/me/work/widget";
+
+    /// One session of a message (`output` tokens) and a tool call at `ts`, in
+    /// `cwd`. Callers give sessions distinct `output` so no ranking in a
+    /// dashboard ties (ties order by hash iteration).
+    pub(crate) fn seed_session(store: &mut Store, id: &str, cwd: &str, ts: i64, output: i64) {
+        let msg = CcMessageRow {
+            message_id: None,
+            cost_micro_usd: None,
+            uuid: format!("{id}-u1"),
+            session_id: id.into(),
+            agent_id: None,
+            ts,
+            model: "claude-opus-4-8".into(),
+            input_tokens: 100,
+            output_tokens: output,
+            cache_read_tokens: 0,
+            cache_creation_tokens: 0,
+            cache_creation_1h_tokens: None,
+            skill: None,
+            agent: None,
+            preview: None,
+        };
+        let call = CcToolCallRow {
+            tool_use_id: format!("{id}-tu"),
+            message_uuid: format!("{id}-u1"),
+            session_id: id.into(),
+            agent_id: None,
+            name: "Bash".into(),
+            caller: None,
+            ts,
+            target: Some("echo hi".into()),
+        };
+        store
+            .cc_ingest_file(
+                &format!("/t/{id}.jsonl"),
+                &CcFileCursor {
+                    mtime: 1,
+                    size: 1,
+                    byte_offset: 1,
+                },
+                &CcFileBatch {
+                    sessions: vec![CcSessionUpsert {
+                        session_id: id.into(),
+                        cwd: Some(cwd.into()),
+                        git_branch: Some("main".into()),
+                        entrypoint: Some("cli".into()),
+                        used_subagent: false,
+                        start_ts: Some(ts),
+                        end_ts: Some(ts + 10),
+                        main_agent: None,
+                    }],
+                    agent_runs: Vec::new(),
+                    messages: vec![msg],
+                    tool_calls: vec![call],
+                    tool_errors: Vec::new(),
+                    prompts: Vec::new(),
+                    node_files: Vec::new(),
+                },
+            )
+            .unwrap();
+    }
+
+    /// `recent` (a day old, inside [`WIDGET_CWD`]) and `older` (ten days old,
+    /// elsewhere): the 7d window holds one session, 30d both.
+    pub(crate) fn seed_recent_sessions(store: &mut Store) {
+        let now = unix_secs();
+        seed_session(store, "recent", WIDGET_CWD, now - 86_400, 50);
+        seed_session(store, "older", "/home/me/other", now - 10 * 86_400, 80);
+    }
+
+    /// The store, [`CcViews`] over it and a project over [`WIDGET_CWD`], with
+    /// the transcript dir pointed at an empty temp dir. Holds `ENV_LOCK` for
+    /// its life.
+    pub(crate) struct RecentFixture {
+        _env: std::sync::MutexGuard<'static, ()>,
+        pub(crate) dir: tempfile::TempDir,
+        pub(crate) store: Arc<Mutex<Store>>,
+        pub(crate) views: CcViews,
+        pub(crate) project_id: i64,
+    }
+
+    pub(crate) fn recent_fixture() -> RecentFixture {
+        let env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        // SAFETY: ENV_LOCK is held for the fixture's life.
+        unsafe {
+            std::env::set_var("MESA_CC_PROJECTS_DIR", dir.path().join("projects"));
+            std::env::set_var("MESA_CC_LEDGER", "/nonexistent/headless.jsonl");
+        }
+        let mut store = Store::open(&dir.path().join("t.db")).unwrap();
+        seed_recent_sessions(&mut store);
+        let project = store
+            .create_project("widget", None, None, Some(WIDGET_CWD), None)
+            .unwrap();
+        let store = Arc::new(Mutex::new(store));
+        RecentFixture {
+            _env: env,
+            dir,
+            views: CcViews::new(store.clone()),
+            store,
+            project_id: project.id,
+        }
     }
 }
 

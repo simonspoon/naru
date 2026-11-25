@@ -238,7 +238,7 @@ async fn unrunnable_plugins_report_why_and_nothing_is_spawned() {
         .unwrap()
         .set_plugin_disabled("off", true)
         .unwrap();
-    let host = Host::start(sources(&home), 1, "9.9.9", store).await;
+    let host = Host::start(sources(&home), 1, "9.9.9", store.clone(), cc(&store)).await;
     let st: HashMap<String, PluginStatus> = host
         .statuses()
         .into_iter()
@@ -371,7 +371,15 @@ async fn crash_restart_test() {
     install_echo(&home, "echo", &["projects.read"], &[]);
     let store = store_in(t.path());
     approve_in(&store, "echo", &["projects.read"]);
-    let host = Host::start_with(sources(&home), 7771, "9.9.9", store.clone(), timing).await;
+    let host = Host::start_with(
+        sources(&home),
+        7771,
+        "9.9.9",
+        store.clone(),
+        cc(&store),
+        timing,
+    )
+    .await;
     let run = |h: Host, other_than: Option<u32>| async move {
         wait_for(&h, "echo", Duration::from_secs(8), "running", |s| {
             s.status == Status::Running && s.pid != other_than
@@ -414,6 +422,7 @@ async fn crash_restart_test() {
         7772,
         "9.9.9",
         store.clone(),
+        cc(&store),
         Timing::default(),
     )
     .await;
@@ -512,7 +521,8 @@ async fn a_plugin_that_keeps_crashing_ends_failed_and_a_bad_hello_counts_as_a_cr
         sources(&home),
         7771,
         "9.9.9",
-        store,
+        store.clone(),
+        cc(&store),
         // The design's real backoff: 0.5 + 1 + 2 + 4 s before the fifth crash.
         Timing::default(),
     )
@@ -624,7 +634,7 @@ async fn approve_starts_it_revoke_and_disable_stop_it_and_enable_starts_it_again
     let home = t.path().join("home");
     install_echo(&home, "echo", &["projects.read"], &[]);
     let store = store_in(t.path());
-    let host = Host::start(sources(&home), 7771, "9.9.9", store.clone()).await;
+    let host = Host::start(sources(&home), 7771, "9.9.9", store.clone(), cc(&store)).await;
 
     // Never started before approval: no pid, no pid file, no log, and the
     // grace period a plugin needs to connect passes with nothing happening.
@@ -692,13 +702,15 @@ async fn an_approval_survives_a_host_restart_on_the_same_db() {
     let t = tempfile::tempdir().unwrap();
     let home = t.path().join("home");
     install_echo(&home, "echo", &[], &[]);
-    let host = Host::start(sources(&home), 7771, "9.9.9", store_in(t.path())).await;
+    let store = store_in(t.path());
+    let host = Host::start(sources(&home), 7771, "9.9.9", store.clone(), cc(&store)).await;
     host.approve("echo").await.unwrap();
     let pid = running_pid(&host, "echo").await;
     host.shutdown().await;
     gone(pid).await;
     // A new serve: new Store on the same file, no approve call.
-    let host = Host::start(sources(&home), 7771, "9.9.9", store_in(t.path())).await;
+    let store = store_in(t.path());
+    let host = Host::start(sources(&home), 7771, "9.9.9", store.clone(), cc(&store)).await;
     assert_ne!(running_pid(&host, "echo").await, pid);
     host.shutdown().await;
 }
@@ -710,7 +722,7 @@ async fn rescan_adds_removes_and_reevaluates_a_changed_manifest() {
     install_echo(&home, "first", &[], &[]);
     let store = store_in(t.path());
     approve_in(&store, "first", &[]);
-    let host = Host::start(sources(&home), 7771, "9.9.9", store.clone()).await;
+    let host = Host::start(sources(&home), 7771, "9.9.9", store.clone(), cc(&store)).await;
     let first = running_pid(&host, "first").await;
 
     // A new plugin appears, approved beforehand so it runs.
@@ -777,7 +789,7 @@ async fn a_bundled_plugin_runs_unapproved_cannot_be_revoked_but_can_be_disabled(
         bundled: vec![text],
         ..sources(&home)
     };
-    let host = Host::start(sources, 7771, "9.9.9", store.clone()).await;
+    let host = Host::start(sources, 7771, "9.9.9", store.clone(), cc(&store)).await;
     let pid = running_pid(&host, "bundled-echo").await;
     let st = status_of(&host, "bundled-echo").unwrap();
     assert_eq!((st.approved, st.bundled), (Approved::Bundled, true));
@@ -821,10 +833,24 @@ fn cx(store: Arc<Mutex<Store>>, granted: &[&str], dir: &Path) -> SessionCx {
         core_version: "9.9.9".into(),
         granted: granted.iter().map(|g| g.to_string()).collect(),
         revoked: Arc::new(AtomicBool::new(false)),
+        cc_views: cc(&store),
         store,
         timing: Timing::default(),
         log: Arc::new(LogFile::new(dir.join("p.log"), 1000)),
     }
+}
+
+fn cc(store: &Arc<Mutex<Store>>) -> CcViews {
+    CcViews::new(store.clone())
+}
+
+/// `super::dispatch` is async; these tests are plain `#[test]`s.
+fn dispatch(cx: &SessionCx, method: &str, p: Option<Value>) -> Result<Value, ErrBody> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(super::dispatch(cx, method, p))
 }
 
 #[test]
@@ -869,7 +895,7 @@ fn nothing_the_plugin_was_not_granted_is_allowed() {
     );
     for m in [
         "",
-        "cc.dashboard",
+        "cc.nothing",
         "tasks.delete",
         "events.subscribe",
         "projects.list ",
@@ -973,7 +999,7 @@ async fn a_duplicate_id_in_a_rescan_leaves_the_running_plugin_alone() {
         dev: vec![dup],
         ..sources(&home)
     };
-    let host = Host::start(srcs, 7771, "9.9.9", store).await;
+    let host = Host::start(srcs, 7771, "9.9.9", store.clone(), cc(&store)).await;
     let pid = running_pid(&host, "first").await;
     let list = host.rescan().await.unwrap();
     assert_eq!(list.iter().filter(|s| s.id == "first").count(), 2);
@@ -1001,7 +1027,15 @@ async fn ui_source_and_log_tail_follow_the_manifest() {
     std::fs::write(&manifest, v.to_string()).unwrap();
     let store = store_in(t.path());
     approve_in(&store, "echo", &["projects.read"]);
-    let host = Host::start_with(sources(&home), 7771, "9.9.9", store, Timing::default()).await;
+    let host = Host::start_with(
+        sources(&home),
+        7771,
+        "9.9.9",
+        store.clone(),
+        cc(&store),
+        Timing::default(),
+    )
+    .await;
     wait_for(&host, "echo", Duration::from_secs(8), "running", |s| {
         s.status == Status::Running
     })
@@ -1030,4 +1064,275 @@ async fn ui_source_and_log_tail_follow_the_manifest() {
     assert_eq!(host.log_tail("echo", 1).unwrap().lines().count(), 1);
     assert!(host.log_tail("nobody", 5).is_none());
     host.shutdown().await;
+}
+
+// ---- cc.* methods and the cc.changed event (task 3025 S2) -------------------------------
+
+use crate::core::cc_views::test_support::{WIDGET_CWD, recent_fixture, seed_session};
+
+fn cc_cx(f: &crate::core::cc_views::test_support::RecentFixture, granted: &[&str]) -> SessionCx {
+    SessionCx {
+        cc_views: f.views.clone(),
+        ..cx(f.store.clone(), granted, f.dir.path())
+    }
+}
+
+#[test]
+fn cc_methods_are_in_the_table_under_the_right_capability() {
+    let cap = |m: &str| METHODS.iter().find(|(n, _)| *n == m).map(|(_, c)| *c);
+    let reads = [
+        "cc.dashboard",
+        "cc.project_dashboard",
+        "cc.scorecard",
+        "cc.live",
+        "cc.usage",
+        "cc.session",
+        "cc.session_graph",
+        "cc.node_text",
+        "cc.assignments",
+    ];
+    for m in reads {
+        assert_eq!(cap(m), Some(Some("cc.read")), "{m}");
+    }
+    assert_eq!(cap("cc.assign"), Some(Some("cc.assign")));
+    assert_eq!(cap("events.subscribe"), Some(None));
+    assert_eq!(cap("events.unsubscribe"), Some(None));
+}
+
+#[test]
+fn a_plugin_granted_only_cc_read_cannot_assign_and_one_granted_nothing_can_do_nothing() {
+    let f = recent_fixture();
+    let reader = cc_cx(&f, &["cc.read"]);
+    let e = dispatch(
+        &reader,
+        "cc.assign",
+        Some(json!({"session_id": "recent", "project_id": null})),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, "forbidden");
+    assert!(e.message.contains("cc.assign"), "{}", e.message);
+    assert!(dispatch(&reader, "cc.assignments", None).is_ok());
+
+    let none = cc_cx(&f, &[]);
+    for (m, cap) in METHODS.iter().filter(|(m, _)| m.starts_with("cc.")) {
+        let e = dispatch(&none, m, Some(json!({}))).unwrap_err();
+        assert_eq!(e.code, "forbidden", "{m}");
+        assert!(e.message.contains(cap.unwrap()), "{m}: {}", e.message);
+    }
+    let mut subs = HashSet::new();
+    let e = events_call(
+        &none,
+        &mut subs,
+        "events.subscribe",
+        Some(json!({"topics": ["cc.changed"]})),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, "forbidden");
+    assert!(e.message.contains("cc.read"), "{}", e.message);
+    assert!(subs.is_empty());
+    // An unknown topic is `usage`, and one bad topic applies none of the batch.
+    let ok = cc_cx(&f, &["cc.read"]);
+    for topics in [json!(["nope"]), json!(["cc.changed", "nope"])] {
+        let e = events_call(
+            &ok,
+            &mut subs,
+            "events.subscribe",
+            Some(json!({ "topics": topics })),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, "usage");
+        assert!(subs.is_empty());
+    }
+    let held = events_call(
+        &ok,
+        &mut subs,
+        "events.subscribe",
+        Some(json!({"topics": ["cc.changed"]})),
+    )
+    .unwrap();
+    assert_eq!(held, json!({"topics": ["cc.changed"]}));
+    let held = events_call(
+        &ok,
+        &mut subs,
+        "events.unsubscribe",
+        Some(json!({"topics": ["cc.changed"]})),
+    )
+    .unwrap();
+    assert_eq!(held, json!({"topics": []}));
+}
+
+/// The pre-split computation: collect straight off the store, truncated.
+fn direct(store: &Arc<Mutex<Store>>, window: &str, paths: Option<&[&str]>) -> Value {
+    let store = store.lock().unwrap();
+    let mut dash = match paths {
+        Some(p) => crate::core::cc::collect_for_project(&store, window, p).unwrap(),
+        None => crate::core::cc::collect(&store, window).unwrap(),
+    };
+    dash.sessions.truncate(crate::core::cc::MAX_SESSION_ROWS);
+    sans_clock(serde_json::to_value(&dash).unwrap())
+}
+
+/// A dashboard minus the second it was computed in, which two calls can straddle.
+fn sans_clock(mut dash: Value) -> Value {
+    dash.as_object_mut().unwrap().remove("generated_at_unix");
+    dash
+}
+
+#[test]
+fn dashboards_through_dispatch_equal_the_direct_computation() {
+    let f = recent_fixture();
+    let c = cc_cx(&f, &["cc.read"]);
+    let mut counts = Vec::new();
+    for window in ["7d", "30d"] {
+        let got =
+            sans_clock(dispatch(&c, "cc.dashboard", Some(json!({"window": window}))).unwrap());
+        assert_eq!(got, direct(&f.store, window, None), "{window}");
+        counts.push(got["sessions"].as_array().unwrap().len());
+        let got = sans_clock(
+            dispatch(
+                &c,
+                "cc.project_dashboard",
+                Some(json!({"project": f.project_id, "window": window})),
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            got,
+            direct(&f.store, window, Some(&[WIDGET_CWD])),
+            "{window}"
+        );
+        assert_eq!(
+            got["sessions"].as_array().unwrap().len(),
+            1,
+            "project {window}"
+        );
+    }
+    // Not vacuous: 7d holds the recent session, 30d also the older one.
+    assert_eq!(counts, vec![1, 2]);
+    // The default window is 30d, as over HTTP.
+    let got = sans_clock(dispatch(&c, "cc.dashboard", None).unwrap());
+    assert_eq!(got, direct(&f.store, "30d", None));
+}
+
+#[test]
+fn cc_errors_and_params_follow_the_http_twins() {
+    let f = recent_fixture();
+    let c = cc_cx(&f, &["cc.read", "cc.assign"]);
+    let code = |m: &str, p: Value| dispatch(&c, m, Some(p)).unwrap_err().code;
+    assert_eq!(code("cc.session", json!({"id": "nope"})), "not_found");
+    assert_eq!(code("cc.session_graph", json!({"id": "nope"})), "not_found");
+    assert_eq!(
+        code("cc.project_dashboard", json!({"project": 99999})),
+        "not_found"
+    );
+    // Mistyped, missing and unknown params are `usage`.
+    assert_eq!(code("cc.dashboard", json!({"window": 7})), "usage");
+    assert_eq!(code("cc.dashboard", json!({"windows": "7d"})), "usage");
+    assert_eq!(code("cc.project_dashboard", json!({})), "usage");
+    assert_eq!(code("cc.session", json!({})), "usage");
+    assert_eq!(code("cc.node_text", json!({"session": "recent"})), "usage");
+    assert_eq!(code("cc.live", json!({"minutes": "x"})), "usage");
+    assert_eq!(code("cc.assignments", json!({"x": 1})), "usage");
+    // `project_id` is required: a missing key is `usage`, never a removal.
+    assert_eq!(code("cc.assign", json!({"session_id": "recent"})), "usage");
+    assert_eq!(
+        code(
+            "cc.assign",
+            json!({"session_id": "recent", "project_id": 1, "x": 1})
+        ),
+        "usage"
+    );
+    // A null removes: nothing assigned is `not_found`; after setting, a row comes back.
+    assert_eq!(
+        code(
+            "cc.assign",
+            json!({"session_id": "recent", "project_id": null})
+        ),
+        "not_found"
+    );
+    let set = dispatch(
+        &c,
+        "cc.assign",
+        Some(json!({"session_id": "recent", "project_id": f.project_id})),
+    )
+    .unwrap();
+    assert_eq!(set.as_array().unwrap().len(), 1);
+    assert_eq!(dispatch(&c, "cc.assignments", None).unwrap(), set);
+    let removed = dispatch(
+        &c,
+        "cc.assign",
+        Some(json!({"session_id": "recent", "agent_id": null, "project_id": null})),
+    )
+    .unwrap();
+    assert_eq!(removed, set);
+}
+
+/// True when nothing arrives for a moment.
+async fn no_frame(client: &mut tokio::io::DuplexStream) -> bool {
+    tokio::time::timeout(Duration::from_millis(300), codec::read_message(client))
+        .await
+        .is_err()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_subscriber_gets_one_ev_when_the_cc_stamp_moves() {
+    let f = recent_fixture();
+    let c = Arc::new(cc_cx(&f, &["cc.read"]));
+    let (mut client, server) = tokio::io::duplex(1 << 16);
+    let (_cmd_tx, cmd_rx) = mpsc::channel(4);
+    let task = tokio::spawn(session(server, cmd_rx, c));
+    let req = |id, m: &str, topics: Value| Message::Req {
+        id,
+        m: m.into(),
+        p: Some(json!({ "topics": topics })),
+    };
+    // A move before subscribing is not delivered afterwards.
+    seed_session(&mut f.store.lock().unwrap(), "early", WIDGET_CWD, 5, 20);
+    f.views.dashboard(Some("7d".into())).await.unwrap();
+    codec::write_message(
+        &mut client,
+        &req(1, "events.subscribe", json!(["cc.changed"])),
+    )
+    .await
+    .unwrap();
+    let Ok(Decoded::Msg(res)) = codec::read_message(&mut client).await else {
+        panic!("no res")
+    };
+    let (id, result) = res.into_result().unwrap();
+    assert_eq!(
+        (id, result.unwrap()),
+        (1, json!({"topics": ["cc.changed"]}))
+    );
+    f.views.dashboard(Some("7d".into())).await.unwrap();
+    assert!(no_frame(&mut client).await, "an unmoved stamp sent an ev");
+
+    seed_session(&mut f.store.lock().unwrap(), "late", WIDGET_CWD, 6, 21);
+    f.views.dashboard(Some("7d".into())).await.unwrap();
+    let want = f.store.lock().unwrap().cc_stamp().unwrap();
+    let Ok(Decoded::Msg(Message::Ev { topic, p })) = codec::read_message(&mut client).await else {
+        panic!("no ev")
+    };
+    assert_eq!((topic.as_str(), p), ("cc.changed", json!({"stamp": want})));
+    // Seen again with no further move: no second ev.
+    f.views.dashboard(Some("7d".into())).await.unwrap();
+    assert!(no_frame(&mut client).await, "a second ev for one move");
+
+    // Unsubscribed, a move is not delivered.
+    codec::write_message(
+        &mut client,
+        &req(2, "events.unsubscribe", json!(["cc.changed"])),
+    )
+    .await
+    .unwrap();
+    let Ok(Decoded::Msg(_)) = codec::read_message(&mut client).await else {
+        panic!("no res")
+    };
+    seed_session(&mut f.store.lock().unwrap(), "later", WIDGET_CWD, 7, 22);
+    f.views.dashboard(Some("7d".into())).await.unwrap();
+    assert!(
+        no_frame(&mut client).await,
+        "an unsubscribed session got an ev"
+    );
+    drop(client);
+    let _ = task.await;
 }

@@ -29,6 +29,7 @@ use super::approval::{self, Approved, Gate, Standing};
 use super::codec::{self, CodecError, Decoded, ErrBody, Message};
 use super::manifest::{PluginSpec, PluginUi, Sources, Verdict};
 use super::transport::{Endpoint, Local, Transport};
+use crate::core::cc_views::CcViews;
 use crate::core::store::{Error, Store};
 use crate::core::types::TaskSummary;
 
@@ -287,6 +288,7 @@ struct Shared {
     timing: Timing,
     endpoint: Endpoint,
     store: Arc<Mutex<Store>>,
+    cc_views: CcViews,
     tokens: Tokens<Conn>,
 }
 
@@ -386,7 +388,12 @@ impl Host {
 
     /// The host of this process's environment: Naru's home, the discovered
     /// plugins, never on a throwaway db against the real home.
-    pub async fn from_env(http_port: u16, core_version: &str, store: Arc<Mutex<Store>>) -> Host {
+    pub async fn from_env(
+        http_port: u16,
+        core_version: &str,
+        store: Arc<Mutex<Store>>,
+        cc_views: CcViews,
+    ) -> Host {
         let sources = Sources::from_env();
         if crate::core::runner::sandboxed_here(&crate::core::runner::runs_dir()) {
             let why = "plugin host off: a throwaway NARU_DB with the real NARU_HOME \
@@ -395,7 +402,7 @@ impl Host {
             let plugins = pair_with_standings(&store, sources.discover()).unwrap_or_default();
             return Host::off(plugins, why);
         }
-        Host::start(sources, http_port, core_version, store).await
+        Host::start(sources, http_port, core_version, store, cc_views).await
     }
 
     pub async fn start(
@@ -403,8 +410,17 @@ impl Host {
         http_port: u16,
         core_version: &str,
         store: Arc<Mutex<Store>>,
+        cc_views: CcViews,
     ) -> Host {
-        Host::start_with(sources, http_port, core_version, store, Timing::default()).await
+        Host::start_with(
+            sources,
+            http_port,
+            core_version,
+            store,
+            cc_views,
+            Timing::default(),
+        )
+        .await
     }
 
     /// Takes the one-host-per-home lock, reaps the previous run's orphans,
@@ -417,6 +433,7 @@ impl Host {
         http_port: u16,
         core_version: &str,
         store: Arc<Mutex<Store>>,
+        cc_views: CcViews,
         timing: Timing,
     ) -> Host {
         let plugins = match pair_with_standings(&store, sources.discover()) {
@@ -442,6 +459,7 @@ impl Host {
             timing,
             endpoint,
             store,
+            cc_views,
             tokens: Mutex::new(HashMap::new()),
         });
         let entries: Vec<Arc<Entry>> = plugins
@@ -1212,6 +1230,7 @@ async fn run_once(
             granted: spec.permissions.clone(),
             revoked: entry.revoked.clone(),
             store: sh.store.clone(),
+            cc_views: sh.cc_views.clone(),
             timing: t.clone(),
             log: log.clone(),
         });
@@ -1308,6 +1327,7 @@ struct SessionCx {
     /// The entry's `revoked` flag: set while the plugin is being stopped for good.
     revoked: Arc<AtomicBool>,
     store: Arc<Mutex<Store>>,
+    cc_views: CcViews,
     timing: Timing,
     log: Arc<LogFile>,
 }
@@ -1327,7 +1347,25 @@ pub(crate) const METHODS: &[(&str, Option<&str>)] = &[
     ("project.get", Some("projects.read")),
     ("tasks.list", Some("tasks.read")),
     ("task.get", Some("tasks.read")),
+    ("cc.dashboard", Some("cc.read")),
+    ("cc.project_dashboard", Some("cc.read")),
+    ("cc.scorecard", Some("cc.read")),
+    ("cc.live", Some("cc.read")),
+    ("cc.usage", Some("cc.read")),
+    ("cc.session", Some("cc.read")),
+    ("cc.session_graph", Some("cc.read")),
+    ("cc.node_text", Some("cc.read")),
+    ("cc.assignments", Some("cc.read")),
+    ("cc.assign", Some("cc.assign")),
+    ("events.subscribe", None),
+    ("events.unsubscribe", None),
 ];
+
+/// Every event topic a plugin may subscribe to and the capability it needs.
+/// Core sends no other topic (`docs/plugins.md` section 1).
+pub(crate) const TOPICS: &[(&str, &str)] = &[("cc.changed", "cc.read")];
+
+const CC_CHANGED: &str = "cc.changed";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1353,6 +1391,76 @@ fn params<T: serde::de::DeserializeOwned>(method: &str, p: Option<Value>) -> Res
         .map_err(|e| ErrBody::new("usage", format!("{method}: bad params: {e}")))
 }
 
+/// No parameters: an unknown key is `usage`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NoParams {}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CcWindowParams {
+    window: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CcProjectParams {
+    project: i64,
+    window: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CcScorecardParams {
+    since: Option<String>,
+    until: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CcLiveParams {
+    minutes: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CcSessionParams {
+    id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CcGraphParams {
+    id: String,
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CcNodeParams {
+    session: String,
+    node: String,
+}
+
+/// The body of `PUT /api/cc/assignments` (`CcAssignmentBody` in `api.rs`),
+/// kept in step with it: `project_id` is required and may be null (null
+/// removes), so a missing key never reads as a removal.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CcAssignParams {
+    session_id: String,
+    #[serde(default)]
+    agent_id: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    project_id: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EventsParams {
+    topics: Vec<String>,
+}
+
 fn core_err(e: Error) -> ErrBody {
     ErrBody::new(e.code(), e.to_string())
 }
@@ -1365,20 +1473,12 @@ fn to_json<T: Serialize>(v: &T) -> Result<Value, ErrBody> {
 /// capability against the connection's granted set (fixed at `welcome`), and
 /// only then call `core`. A read returns what its API twin returns, from the
 /// same `Store` call.
-fn dispatch(cx: &SessionCx, method: &str, p: Option<Value>) -> Result<Value, ErrBody> {
+async fn dispatch(cx: &SessionCx, method: &str, p: Option<Value>) -> Result<Value, ErrBody> {
     let Some((_, needs)) = METHODS.iter().find(|(m, _)| *m == method) else {
         return Err(ErrBody::new("usage", format!("unknown method {method:?}")));
     };
-    if let Some(cap) = needs
-        && (cx.revoked.load(Ordering::SeqCst) || !cx.granted.iter().any(|g| g == cap))
-    {
-        return Err(ErrBody::new(
-            "forbidden",
-            format!(
-                "{method} needs the {cap} capability, which plugin {} was not granted",
-                cx.plugin
-            ),
-        ));
+    if let Some(cap) = needs {
+        check_cap(cx, method, cap)?;
     }
     match method {
         "core.info" => Ok(json!({
@@ -1425,8 +1525,123 @@ fn dispatch(cx: &SessionCx, method: &str, p: Option<Value>) -> Result<Value, Err
             let q: IdParams = params(method, p)?;
             to_json(&cx.store.lock().unwrap().get_task(q.id).map_err(core_err)?)
         }
+        // The `cc.*` arms decode, call the shared `CcViews` (the very code the
+        // `/api/cc` routes run) and encode.
+        "cc.dashboard" => {
+            let q: CcWindowParams = params(method, p)?;
+            to_json(&cx.cc_views.dashboard(q.window).await.map_err(cc_err)?)
+        }
+        "cc.project_dashboard" => {
+            let q: CcProjectParams = params(method, p)?;
+            to_json(
+                &cx.cc_views
+                    .project_dashboard(q.project, q.window)
+                    .await
+                    .map_err(cc_err)?,
+            )
+        }
+        "cc.scorecard" => {
+            let q: CcScorecardParams = params(method, p)?;
+            to_json(
+                &cx.cc_views
+                    .scorecard(q.since, q.until)
+                    .await
+                    .map_err(core_err)?,
+            )
+        }
+        "cc.live" => {
+            let q: CcLiveParams = params(method, p)?;
+            to_json(&cx.cc_views.live(q.minutes).await.map_err(core_err)?)
+        }
+        "cc.usage" => {
+            let _: NoParams = params(method, p)?;
+            to_json(&cx.cc_views.usage().await.map_err(cc_err)?)
+        }
+        "cc.session" => {
+            let q: CcSessionParams = params(method, p)?;
+            to_json(&cx.cc_views.session(&q.id).await.map_err(core_err)?)
+        }
+        "cc.session_graph" => {
+            let q: CcGraphParams = params(method, p)?;
+            to_json(
+                &cx.cc_views
+                    .session_graph(&q.id, q.limit)
+                    .await
+                    .map_err(core_err)?,
+            )
+        }
+        "cc.node_text" => {
+            let q: CcNodeParams = params(method, p)?;
+            to_json(
+                &cx.cc_views
+                    .node_text(&q.session, &q.node)
+                    .await
+                    .map_err(core_err)?,
+            )
+        }
+        "cc.assignments" => {
+            let _: NoParams = params(method, p)?;
+            to_json(&cx.cc_views.assignments().await.map_err(core_err)?)
+        }
+        "cc.assign" => {
+            let q: CcAssignParams = params(method, p)?;
+            to_json(
+                &cx.cc_views
+                    .assign(&q.session_id, q.agent_id.as_deref(), q.project_id)
+                    .await
+                    .map_err(core_err)?,
+            )
+        }
+        // Subscriptions are per connection: `session()` answers them itself.
         other => Err(ErrBody::new("usage", format!("unknown method {other:?}"))),
     }
+}
+
+fn cc_err(e: crate::core::cc_views::CcViewError) -> ErrBody {
+    core_err(e.into_error())
+}
+
+/// The capability gate: refused once the plugin is being stopped for good, or
+/// when `cap` is not in the set fixed at `welcome`.
+fn check_cap(cx: &SessionCx, what: &str, cap: &str) -> Result<(), ErrBody> {
+    if cx.revoked.load(Ordering::SeqCst) || !cx.granted.iter().any(|g| g == cap) {
+        return Err(ErrBody::new(
+            "forbidden",
+            format!(
+                "{what} needs the {cap} capability, which plugin {} was not granted",
+                cx.plugin
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// `events.subscribe` / `events.unsubscribe`: no capability for the method,
+/// one per topic. Every topic is checked before any is applied. Returns the
+/// subscriptions now held.
+fn events_call(
+    cx: &SessionCx,
+    subs: &mut HashSet<String>,
+    method: &str,
+    p: Option<Value>,
+) -> Result<Value, ErrBody> {
+    let q: EventsParams = params(method, p)?;
+    for topic in &q.topics {
+        let Some((_, cap)) = TOPICS.iter().find(|(t, _)| t == topic) else {
+            return Err(ErrBody::new("usage", format!("unknown topic {topic:?}")));
+        };
+        check_cap(cx, &format!("topic {topic}"), cap)?;
+    }
+    for topic in q.topics {
+        if method == "events.subscribe" {
+            subs.insert(topic);
+        } else {
+            subs.remove(&topic);
+        }
+    }
+    let mut held: Vec<&String> = subs.iter().collect();
+    held.sort();
+    Ok(json!({ "topics": held }))
 }
 
 async fn send<W: AsyncWrite + Unpin>(w: &mut W, m: &Message, t: Duration) -> Result<(), String> {
@@ -1461,6 +1676,8 @@ where
     let mut inbound: HashMap<u64, tokio::task::AbortHandle> = HashMap::new();
     let mut pending: HashMap<u64, Pending> = HashMap::new();
     let mut warned: HashSet<String> = HashSet::new();
+    let mut subs: HashSet<String> = HashSet::new();
+    let mut stamp_rx = cx.cc_views.stamp_changes();
     let (mut next_id, mut ping_n, mut silent) = (1u64, 0u64, 0u32);
     let mut seen = true;
     let mut tick =
@@ -1501,10 +1718,23 @@ where
                             if let Err(e) = send(&mut wr, &Message::res_err(id, err), t.write).await {
                                 break e;
                             }
+                        } else if m == "events.subscribe" || m == "events.unsubscribe" {
+                            let had = subs.contains(CC_CHANGED);
+                            let reply = match events_call(&cx, &mut subs, &m, p) {
+                                Ok(v) => Message::res_ok(id, v),
+                                Err(e) => Message::res_err(id, e),
+                            };
+                            // Only moves after a new subscription are delivered.
+                            if !had && subs.contains(CC_CHANGED) {
+                                stamp_rx.borrow_and_update();
+                            }
+                            if let Err(e) = send(&mut wr, &reply, t.write).await {
+                                break e;
+                            }
                         } else {
                             let (cx2, done) = (cx.clone(), done_tx.clone());
                             let task = tokio::spawn(async move {
-                                let _ = done.send((id, dispatch(&cx2, &m, p)));
+                                let _ = done.send((id, dispatch(&cx2, &m, p).await));
                             });
                             inbound.insert(id, task.abort_handle());
                         }
@@ -1536,6 +1766,17 @@ where
                     | Message::Welcome { .. }
                     | Message::Ev { .. }
                     | Message::Shutdown { .. } => {}
+                }
+            }
+            moved = stamp_rx.changed(), if subs.contains(CC_CHANGED) => {
+                if moved.is_err() {
+                    subs.remove(CC_CHANGED);
+                    continue;
+                }
+                let stamp = *stamp_rx.borrow_and_update();
+                let ev = Message::Ev { topic: CC_CHANGED.to_string(), p: json!({ "stamp": stamp }) };
+                if let Err(e) = send(&mut wr, &ev, t.write).await {
+                    break e;
                 }
             }
             cmd = cmd_rx.recv() => match cmd {
