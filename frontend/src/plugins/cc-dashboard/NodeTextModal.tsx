@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
-import { ApiError, getCcNodeText } from '../api'
-import { formatTokens, shortModel } from '../sessionGraph'
-import type { CcGraphNode } from '../types/CcGraphNode'
-import type { CcNodeText } from '../types/CcNodeText'
+import { getCcNodeText } from './data'
+import { formatTokens, shortModel } from '../../sessionGraph'
+import type { CcGraphNode } from '../../types/CcGraphNode'
+import type { CcNodeText } from '../../types/CcNodeText'
 
 // One timeline row's **full, uncapped** body (mesa task 803), over
 // `GET /api/cc/sessions/{id}/nodes/{node}/text`.
@@ -18,7 +18,7 @@ import type { CcNodeText } from '../types/CcNodeText'
 // row has been opened, so a session's few hundred rows cost nothing until one
 // is asked for.
 
-export function CcNodeTextModal({
+export function NodeTextModal({
   sessionId,
   node,
   onClose,
@@ -86,7 +86,7 @@ function CcNodeTextPanel({
       })
       .catch((e: unknown) => {
         if (!live) return
-        const code = e instanceof ApiError ? e.code : 'error'
+        const code = (e as { code?: string } | null)?.code ?? 'error'
         const message = e instanceof Error ? e.message : String(e)
         setError({ code, message })
       })

@@ -1,14 +1,16 @@
 import { useCallback, useMemo, useState } from 'react'
-import { getCcSessionGraph } from '../api'
-import { ccSessionHref, type CcOrigin } from '../ccOrigin'
-import { CcNodeTextModal } from '../components/CcNodeTextModal'
-import { PROMPT_COLOR, RESPONSE_COLOR, formatTokens, shortModel, toolColor } from '../sessionGraph'
-import { filterRows, nodeTextTarget, threadOptions, timelineRows } from '../sessionTimeline'
-import type { TimelineRow } from '../sessionTimeline'
-import type { CcGraphNode } from '../types/CcGraphNode'
-import type { CcGraphNodeKind } from '../types/CcGraphNodeKind'
-import { useLiveContext } from '../liveContext'
-import { useFetch } from '../useFetch'
+import { getCcSessionGraph } from './data'
+import type { CcOrigin } from '../../ccOrigin'
+import { NodeTextModal } from './NodeTextModal'
+import { PageLink } from './PageLink'
+import { sessionRoute } from './route'
+import { PROMPT_COLOR, RESPONSE_COLOR, formatTokens, shortModel, toolColor } from '../../sessionGraph'
+import { filterRows, nodeTextTarget, threadOptions, timelineRows } from '../../sessionTimeline'
+import type { TimelineRow } from '../../sessionTimeline'
+import type { CcGraphNode } from '../../types/CcGraphNode'
+import type { CcGraphNodeKind } from '../../types/CcGraphNodeKind'
+import { useViewContext } from './context'
+import { useFetch } from '../../useFetch'
 
 // One session as a chronological, thread-grouped list (`#/cc/sessions/:id/timeline`,
 // and the older `/graph` URL, which still lands here). Reached from the
@@ -42,7 +44,7 @@ const ROW_LIMIT = 5000
 const ALL_THREADS = ''
 const MAIN_THREAD = 'main'
 
-export function CCSessionTimelineView({
+export function SessionTimelineView({
   sessionId,
   origin,
 }: {
@@ -58,14 +60,12 @@ export function CCSessionTimelineView({
   // page reports, one drill-down deeper, which is what `detail` says. Which row
   // is open is deliberately not reported: a transcript node is the *agent's*
   // own text, not a thing on screen to be asked about by name.
-  useLiveContext({
-    kind: 'dashboard',
-    id: sessionId,
-    label: data?.project
+  useViewContext(
+    data?.project
       ? `${data.project} session ${sessionId.split('-')[0]}`
       : `session ${sessionId.split('-')[0]}`,
-    detail: 'timeline',
-  })
+    'timeline',
+  )
 
   const [query, setQuery] = useState('')
   const [kinds, setKinds] = useState<CcGraphNodeKind[]>(ALL_KINDS)
@@ -97,9 +97,12 @@ export function CCSessionTimelineView({
         {/* Back one step, to this session's detail page — the drill-down this
             timeline is reached from — not all the way out to the sessions
             table. */}
-        <a className="cc-graph-back" href={ccSessionHref(sessionId, origin)}>
+        <PageLink
+          className="cc-graph-back"
+          to={{ route: sessionRoute(sessionId, origin) }}
+        >
           ← Session
-        </a>
+        </PageLink>
         <h1>Session {sessionId.split('-')[0]}</h1>
         {data && (
           <div className="cc-graph-meta">
@@ -213,7 +216,7 @@ export function CCSessionTimelineView({
       {/* Mounted only once a row is opened, which is what makes the full-text
           read lazy — a few hundred rows cost nothing until one is asked for. */}
       {openNode && (
-        <CcNodeTextModal sessionId={sessionId} node={openNode} onClose={closeNode} />
+        <NodeTextModal sessionId={sessionId} node={openNode} onClose={closeNode} />
       )}
     </div>
   )

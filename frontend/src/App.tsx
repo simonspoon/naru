@@ -34,16 +34,11 @@ import { DoneToasts } from './components/DoneToasts'
 import { PhoneTabBar } from './components/PhoneTabBar'
 import { PtyPool } from './components/PtyPool'
 import { AmbientBadge, Sidebar } from './components/Sidebar'
-import { ccOriginFromHash, splitHashQuery } from './ccOrigin'
 import { inboxFilterFor } from './inboxFilter'
 import { unreadCount } from './inboxRead'
 import { chordLabel, matchesShortcut, shortestChord, type Keymap } from './keymap'
 import { useKeymap } from './keymapStore'
 import { rememberView } from './lastView'
-import { CCDashboardView } from './pages/CCDashboardView'
-import type { CcTab } from './ccTab'
-import { CCSessionDetailView } from './pages/CCSessionDetailView'
-import { CCSessionTimelineView } from './pages/CCSessionTimelineView'
 import { AgentWatcherView } from './pages/AgentWatcherView'
 import { InboxView } from './pages/InboxView'
 import { LibraryView } from './pages/LibraryView'
@@ -51,6 +46,10 @@ import { KbView } from './pages/KbView'
 import { AmbientView } from './pages/AmbientView'
 import { TemplatesView } from './pages/TemplatesView'
 import { kbPathFromRoute } from './kbFilter'
+import { splitHashQuery } from './ccOrigin'
+import { ccRedirectHash, landingHash } from './ccRedirect'
+import { LiveSessionBoardsPage } from './pages/LiveSessionBoardsPage'
+import { usePlugins } from './pluginStore'
 import { parsePluginRoute } from './pluginRoute'
 import { LiveHub, type LiveDock } from './components/LiveHub'
 import { ProjectTasksPage } from './pages/ProjectTasksPage'
@@ -100,8 +99,8 @@ import { useVisualViewportHeightVar } from './visualViewport'
 // opens the conversation panel — a right-hand sidebar since task 887,
 // portalled into the `.live-slot` below — and puts the hash back.
 //
-// Every project-tab and #/cc route is *recorded* browser-local as the last
-// view (`lastView.ts`), so the nav's project and CC Dashboard links reopen it.
+// Every project-tab route is *recorded* browser-local as the last
+// view (`lastView.ts`), so the nav's project links reopen it.
 // Links only, apart from the retired `#/scripts` addresses (`HashRedirect`,
 // mesa task 1676), so these routes stay refresh- and back-stable.
 function useHashPath(): string {
@@ -145,6 +144,17 @@ function HashRedirect({ to }: { to: string }) {
     window.location.replace(to)
   }, [to])
   return <p className="muted">Loading…</p>
+}
+
+// `#/` (naru task 3025): the CC Dashboard plugin's page when it is up, the
+// projects panel when it is not. Decided once per page load, from the first
+// plugin list that arrives, so a later status change never moves the landing.
+let landing: string | null = null
+
+function Landing() {
+  const { list } = usePlugins()
+  landing ??= landingHash(list)
+  return landing === null ? <p className="muted">Loading…</p> : <HashRedirect to={landing} />
 }
 
 // The header's right-hand plan-limit chips (mesa task 834): how much of the
@@ -218,11 +228,9 @@ function isPanelVerb(hash: string): boolean {
 
 function App() {
   const hash = useHashPath()
-  // A CC session drill-down carries the dashboard it was reached from as a
-  // `?project=<id>` suffix (mesa task 1234). Split it off here, before any
-  // route pattern below runs: a `[^/]+` id segment would otherwise swallow it.
+  // A query (`?project=<id>`) is split off before any route pattern runs: a
+  // `[^/]+` id segment would otherwise swallow it.
   const { path } = splitHashQuery(hash)
-  const ccOrigin = ccOriginFromHash(hash)
   // Bumped after project create/rename/delete so the sidebar refetches.
   const [navVersion, setNavVersion] = useState(0)
   const [paletteOpen, setPaletteOpen] = useState(false)
@@ -552,33 +560,13 @@ function App() {
   // #/p/<id>/<rest>, `rest` going to the frame as `naru.route`.
   const pluginMatch = parsePluginRoute(path)
   const terminalActive = terminalMatch !== null
-  // CC Dashboard is the default landing view: the root path (#/ or empty) shows
-  // the overview, and the brand link points back here. The three sub-pages
-  // (#/cc/skills-agents, #/cc/projects, #/cc/sessions) carry the table views;
-  // capture group 1 is the active sub-page, undefined for the overview.
-  const ccMatch = /^\/(?:cc(?:\/(skills-agents|projects|sessions))?)?$/.exec(path)
-  // One session, drilled into from the Sessions table: the aggregate detail
-  // page by default, its timeline one link further in. Session ids are UUIDs,
-  // but the segment is matched loosely and decoded rather than pattern-matched,
-  // so an id shape change upstream can't silently 404 here.
-  //
-  // `/graph` is the timeline's old URL, kept as an alias so existing links and
-  // bookmarks from the React Flow canvas era still land somewhere (mesa task
-  // 691).
-  //
-  // The two patterns cannot swallow each other: the id segment is `[^/]+`, so
-  // a trailing suffix can never be part of it and the detail pattern anchors
-  // its end right after the id. Keep it that way — a `.+` there would make the
-  // order of these two matches load-bearing.
-  const ccDetailMatch = /^\/cc\/sessions\/([^/]+)$/.exec(path)
-  const ccTimelineMatch = /^\/cc\/sessions\/([^/]+)\/(?:graph|timeline)$/.exec(path)
-  // Both are drill-downs *of* the Sessions tab, so the nav keeps highlighting
-  // Sessions while either is open.
-  const ccTab = ccMatch
-    ? ((ccMatch[1] ?? 'overview') as CcTab)
-    : ccDetailMatch || ccTimelineMatch
-      ? ('sessions' as CcTab)
-      : null
+  // The CC Dashboard now lives in the `cc-dashboard` plugin: the retired
+  // `#/cc…` addresses redirect, and the root decides its landing (`Landing`).
+  const ccRedirect = ccRedirectHash(hash)
+  const rootMatch = path === '/'
+  // The whiteboards a live session pushed (naru task 3025), moved out of the
+  // CC session detail because they need the app's live routes.
+  const liveBoardsMatch = /^\/live\/sessions\/(\d+)\/boards$/.exec(path)
   const workflowMatch = /^\/projects\/(\d+)\/workflows\/(\d+)$/.exec(path)
   const workflowListMatch = /^\/projects\/(\d+)\/workflows$/.exec(path)
   const gitMatch = /^\/projects\/(\d+)\/git$/.exec(path)
@@ -669,23 +657,12 @@ function App() {
     // Global inbox: lives above projects, so it renders on its own (no project
     // frame) and carries no active project in the nav.
     page = <InboxView filter={inboxFilter!} />
-  } else if (ccTimelineMatch) {
-    // Checked before `ccMatch` for readability only — every one of these
-    // patterns is disjoint (`ccMatch` anchors the end right after `sessions`).
-    page = (
-      <CCSessionTimelineView
-        sessionId={decodeURIComponent(ccTimelineMatch[1])}
-        origin={ccOrigin}
-      />
-    )
-  } else if (ccDetailMatch) {
-    page = (
-      <CCSessionDetailView sessionId={decodeURIComponent(ccDetailMatch[1])} origin={ccOrigin} />
-    )
-  } else if (ccMatch) {
-    // CC Dashboard: global telemetry view, also above projects. `ccTab` is
-    // non-null whenever ccMatch is.
-    page = <CCDashboardView tab={ccTab!} />
+  } else if (ccRedirect !== null) {
+    page = <HashRedirect to={ccRedirect} />
+  } else if (rootMatch) {
+    page = <Landing />
+  } else if (liveBoardsMatch) {
+    page = <LiveSessionBoardsPage liveSessionId={Number(liveBoardsMatch[1])} />
   } else if (workflowMatch) {
     // Single board: in-place workflow view inside the project page frame.
     page = (
@@ -1053,7 +1030,6 @@ function App() {
           libraryActive={libraryRoute !== null}
           terminalActive={terminalActive}
           agentWatcherActive={agentWatcherMatch !== null}
-          ccTab={ccTab}
           pluginId={pluginMatch?.id ?? null}
           version={navVersion}
           unread={unread}

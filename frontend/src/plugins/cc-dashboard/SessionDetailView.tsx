@@ -1,18 +1,13 @@
 import { useState } from 'react'
-import {
-  getCcSessionDetail,
-  getLiveSessionBoardHistory,
-  listProjects,
-  liveTurnInkUrl,
-  putCcAssignment,
-} from '../api'
-import { AUTO, assignableProjects, assignmentValue, parseAssignmentValue } from '../ccAssign'
-import { ccBackLink, ccTimelineHref, type CcOrigin } from '../ccOrigin'
-import { Donut, Sparkbars } from '../components/charts'
-import { DataTable, Kpi } from '../components/ccTable'
-import { BoardBody } from '../components/LiveBoardPanel'
-import { boardTitle, clampBoardIndex, stepBoard } from '../liveBoard'
-import { shortModel } from '../sessionGraph'
+import { getCcSessionDetail, listProjects, putCcAssignment } from './data'
+import { AUTO, assignableProjects, assignmentValue, parseAssignmentValue } from '../../ccAssign'
+import { ccBackLink, type CcOrigin } from '../../ccOrigin'
+import { Donut, Sparkbars } from '../../components/charts'
+import { DataTable, Kpi } from '../../components/ccTable'
+import { PageLink } from './PageLink'
+import { backTarget, timelineRoute } from './route'
+import { naru } from './sdk'
+import { shortModel } from '../../sessionGraph'
 import {
   TIMELINE,
   type TimelineRect,
@@ -41,13 +36,12 @@ import {
   tokensPerMinute,
   topTools,
   waitingLabelPlacement,
-} from '../sessionDetail'
-import type { CcSessionDetail } from '../types/CcSessionDetail'
-import type { CcSessionThreadStat } from '../types/CcSessionThreadStat'
-import type { LiveBoardHistoryEntry } from '../types/LiveBoardHistoryEntry'
-import type { Project } from '../types/Project'
-import { useLiveContext } from '../liveContext'
-import { useFetch } from '../useFetch'
+} from '../../sessionDetail'
+import type { CcSessionDetail } from '../../types/CcSessionDetail'
+import type { CcSessionThreadStat } from '../../types/CcSessionThreadStat'
+import type { Project } from '../../types/Project'
+import { useViewContext } from './context'
+import { useFetch } from '../../useFetch'
 
 // One session's detail page (`#/cc/sessions/:id`) — the DEFAULT drill-down from
 // the Sessions table. KPIs, a token-composition donut, an activity series over
@@ -69,7 +63,7 @@ const TOP_TOOLS = 12
 const stamp = (iso: string | null) => (iso ? iso.replace('T', ' ').slice(0, 16) : '—')
 const clock = (iso: string | null) => (iso ? iso.replace('T', ' ').slice(11, 16) : '')
 
-export function CCSessionDetailView({
+export function SessionDetailView({
   sessionId,
   origin,
 }: {
@@ -84,14 +78,12 @@ export function CCSessionDetailView({
   // What the person is looking at (mesa task 888). The whole session id is the
   // identity; the label is what the heading says out loud — the project it ran
   // in, once that has landed, and the short id nobody would read a UUID for.
-  useLiveContext({
-    kind: 'dashboard',
-    id: sessionId,
-    label: data?.project
+  useViewContext(
+    data?.project
       ? `${data.project} session ${sessionId.split('-')[0]}`
       : `session ${sessionId.split('-')[0]}`,
-    detail: null,
-  })
+    null,
+  )
 
   const back = ccBackLink(origin, data?.project ?? null)
 
@@ -101,9 +93,9 @@ export function CCSessionDetailView({
         {/* Back out to wherever this session was drilled into from (mesa task
             1234): the project dashboard whose Sessions table linked here, or
             the global one. The origin is in the route, so a reload keeps it. */}
-        <a className="cc-graph-back" href={back.href}>
+        <PageLink className="cc-graph-back" to={backTarget(origin)}>
           {back.label}
-        </a>
+        </PageLink>
         <h1>Session {sessionId.split('-')[0]}</h1>
         {data && (
           <div className="cc-graph-meta">
@@ -114,9 +106,12 @@ export function CCSessionDetailView({
             </span>
           </div>
         )}
-        <a className="cc-graph-back cc-detail-graphlink" href={ccTimelineHref(sessionId, origin)}>
+        <PageLink
+          className="cc-graph-back cc-detail-graphlink"
+          to={{ route: timelineRoute(sessionId, origin) }}
+        >
           Timeline →
-        </a>
+        </PageLink>
       </header>
 
       {error && <p className="error">{error}</p>}
@@ -429,9 +424,10 @@ function Body({
           <dd>{stamp(d.end)}</dd>
         </dl>
         <p className="muted cc-hint">
-          Costs are estimates from a static price table. <a href={ccTimelineHref(d.session_id, origin)}>
+          Costs are estimates from a static price table.{' '}
+          <PageLink to={{ route: timelineRoute(d.session_id, origin) }}>
             Open the timeline →
-          </a>
+          </PageLink>
         </p>
       </section>
     </>
@@ -574,105 +570,21 @@ function TimelineByAgent({ d }: { d: CcSessionDetail }) {
 }
 
 /**
- * The whiteboards a `naru live` conversation this session drove pushed
- * (mesa task 1448, `docs/live.md` "Looking up a past session's
- * whiteboards") — browsed exactly as the live panel browses a running
- * conversation's, through the same `BoardBody`, since the render route
- * answers identically whether the session is live or has ended. Only
- * rendered by the caller when `live_session_id` names one at all.
+ * The whiteboards a `naru live` conversation this session drove pushed. The
+ * boards render in the app (they need its live routes, which a sandboxed frame
+ * cannot reach), so this panel only points there.
  */
 function Whiteboards({ liveSessionId }: { liveSessionId: number }) {
-  const { data, error } = useFetch(
-    () => getLiveSessionBoardHistory(liveSessionId),
-    `cc-live-boards:${liveSessionId}`,
-  )
-  const [index, setIndex] = useState<number | null>(null)
-
+  const hash = `#/live/sessions/${liveSessionId}/boards`
   return (
     <section className="cc-panel">
       <h2>Whiteboards</h2>
-      {error && <p className="error">{error}</p>}
-      {!data && !error && <p className="muted">Loading…</p>}
-      {data && data.length === 0 && (
-        <p className="muted">
-          Live session #{liveSessionId} pushed no whiteboards.
-        </p>
-      )}
-      {data && data.length > 0 && (
-        <WhiteboardHistory liveSessionId={liveSessionId} boards={data} index={index} onStep={setIndex} />
-      )}
+      <p className="cc-hint">
+        <button type="button" onClick={() => void naru().navigate(hash)}>
+          Open live session #{liveSessionId} whiteboards
+        </button>
+      </p>
     </section>
-  )
-}
-
-function WhiteboardHistory({
-  liveSessionId,
-  boards,
-  index,
-  onStep,
-}: {
-  liveSessionId: number
-  boards: LiveBoardHistoryEntry[]
-  index: number | null
-  onStep: (index: number) => void
-}) {
-  const at = clampBoardIndex(index, boards.length) ?? boards.length - 1
-  const board = boards[at]
-
-  return (
-    <>
-      <div className="cc-hint">
-        <p className="muted">
-          Live session #{liveSessionId} — {boards.length === 1 ? '1 whiteboard' : `${boards.length} whiteboards`}
-        </p>
-        <div className="cc-board-nav">
-          <button
-            type="button"
-            disabled={stepBoard(at, -1, boards.length) === at}
-            onClick={() => onStep(stepBoard(at, -1, boards.length) ?? at)}
-          >
-            ← Older
-          </button>
-          <span className="muted">
-            {at + 1} of {boards.length} — {boardTitle(board)} — {board.created_at.replace('T', ' ').slice(0, 16)}
-          </span>
-          <button
-            type="button"
-            disabled={stepBoard(at, 1, boards.length) === at}
-            onClick={() => onStep(stepBoard(at, 1, boards.length) ?? at)}
-          >
-            Newer →
-          </button>
-        </div>
-      </div>
-      <div className="live-board-stage cc-board-stage">
-        <BoardBody board={board} />
-      </div>
-      {board.ink.length > 0 && (
-        <div className="cc-board-ink">
-          <p className="muted cc-hint">
-            The person's ink on this board, in order:
-          </p>
-          <div className="cc-board-ink-row">
-            {board.ink.map((ink) =>
-              ink.available ? (
-                <img
-                  key={ink.turn_id}
-                  className="cc-board-ink-thumb"
-                  src={liveTurnInkUrl(ink.turn_id)}
-                  alt={`ink from turn ${ink.turn_id}`}
-                />
-              ) : (
-                <span key={ink.turn_id} className="muted cc-board-ink-gone">
-                  ink from {ink.created_at.replace('T', ' ').slice(0, 16)} is no longer kept
-                  (older than 30 days)
-                </span>
-              ),
-            )}
-          </div>
-        </div>
-      )}
-    </>
   )
 }
 

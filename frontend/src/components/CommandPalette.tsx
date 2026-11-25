@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ccHref, projectHref } from '../lastView'
+import { CC_PLUGIN_ID } from '../ccRedirect'
+import { pluginHref, projectHref } from '../lastView'
 import { chordLabel, type KeymapAction } from '../keymap'
 import { useKeymap } from '../keymapStore'
 import {
@@ -88,7 +89,7 @@ function buildEntries(
     run: () => navigate(hash()),
   })
   const panels: Entry[] = [
-    panel('cc', 'CC Dashboard', ccHref, 'cc claude code telemetry'),
+    panel('cc', 'CC Dashboard', () => pluginHref(CC_PLUGIN_ID), 'cc claude code telemetry'),
     panel('inbox', 'Inbox', () => '#/inbox'),
     panel('terminal', 'Terminal', () => '#/terminal', 'shell'),
     panel('watcher', 'Agent watcher', () => '#/agent-watcher', 'agents running'),

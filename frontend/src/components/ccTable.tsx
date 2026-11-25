@@ -21,6 +21,7 @@ export function DataTable<T>({
   empty,
   rowKey,
   rowHref,
+  onNavigate,
 }: {
   rows: T[]
   cols: Col<T>[]
@@ -34,6 +35,10 @@ export function DataTable<T>({
   // and the whole row additionally navigates on click, which is what a table
   // of clickable rows is expected to do.
   rowHref?: (r: T) => string
+  // Where a drill-down goes when the host has no `location.hash` to set (the
+  // CC Dashboard plugin frame): given the row's href, it takes over both the
+  // row click and the first cell's `<a>`. Absent, navigation is the hash.
+  onNavigate?: (href: string) => void
 }) {
   const [key, setKey] = useState(initialKey)
   const [dir, setDir] = useState<'asc' | 'desc'>(initialDir)
@@ -106,14 +111,31 @@ export function DataTable<T>({
                         // reacting to either would hijack the gesture.
                         if ((e.target as HTMLElement).closest('a')) return
                         if (window.getSelection()?.toString()) return
-                        window.location.hash = href
+                        if (onNavigate) onNavigate(href)
+                        else window.location.hash = href
                       }
                     : undefined
                 }
               >
                 {cols.map((c, i) => (
                   <td key={c.key} className={c.numeric ? 'num' : ''}>
-                    {href && i === 0 ? <a href={href}>{c.render(r)}</a> : c.render(r)}
+                    {href && i === 0 ? (
+                      <a
+                        href={href}
+                        onClick={
+                          onNavigate
+                            ? (e) => {
+                                e.preventDefault()
+                                onNavigate(href)
+                              }
+                            : undefined
+                        }
+                      >
+                        {c.render(r)}
+                      </a>
+                    ) : (
+                      c.render(r)
+                    )}
                   </td>
                 ))}
               </tr>

@@ -1,8 +1,10 @@
 import { useState } from 'react'
-import { getCcDashboard, getCcLive, getCcScorecard, getCcUsage, getProjectCcDashboard } from '../api'
-import { Donut, DivergingBars, Sparkbars, type Slice } from '../components/charts'
-import { DataTable, Kpi } from '../components/ccTable'
-import { ccSessionHref, type CcOrigin } from '../ccOrigin'
+import { getCcDashboard, getCcLive, getCcScorecard, getCcUsage, getProjectCcDashboard } from './data'
+import { Donut, DivergingBars, Sparkbars, type Slice } from '../../components/charts'
+import { DataTable, Kpi } from '../../components/ccTable'
+import type { CcOrigin } from '../../ccOrigin'
+import { go } from './nav'
+import { sessionRoute, tabRoute } from './route'
 import {
   changeDate,
   fmtModelChange,
@@ -12,20 +14,20 @@ import {
   fmtWall,
   scorecardRowKey,
   sortedChanges,
-} from '../ccScorecard'
-import { CC_TABS, ccTabHref, ccTabLabel, type CcTab } from '../ccTab'
-import { boardCountBadge } from '../liveBoard'
-import { shortModel } from '../sessionGraph'
+} from '../../ccScorecard'
+import { CC_TABS, ccTabLabel, type CcTab } from '../../ccTab'
+import { boardCountBadge } from '../../liveBoard'
+import { shortModel } from '../../sessionGraph'
 // Formatters and the token palette live in the unit-tested module and are
 // shared with the session detail page — two copies of `fmtTok` is exactly the
 // drift the `shortModel` note below warns about.
-import { TOK, fmtInt, fmtPct, fmtTok, fmtUsd } from '../sessionDetail'
-import type { CcDashboard } from '../types/CcDashboard'
-import type { CcLiveSession } from '../types/CcLiveSession'
-import type { CcUsageWindow } from '../types/CcUsageWindow'
-import { useLiveContext } from '../liveContext'
-import { useFetch } from '../useFetch'
-import { usagePct, usageSeverity } from '../usageMeter'
+import { TOK, fmtInt, fmtPct, fmtTok, fmtUsd } from '../../sessionDetail'
+import type { CcDashboard } from '../../types/CcDashboard'
+import type { CcLiveSession } from '../../types/CcLiveSession'
+import type { CcUsageWindow } from '../../types/CcUsageWindow'
+import { useViewContext } from './context'
+import { useFetch } from '../../useFetch'
+import { usagePct, usageSeverity } from '../../usageMeter'
 
 // CC Dashboard: telemetry over Claude Code's own session transcripts — sessions,
 // token usage, models, skills, agents, and estimated cost. Read-only; it reads
@@ -92,7 +94,7 @@ const modelLabel = (m: string) => shortModel(m) ?? m
  * reached via its own `#/cc/sessions` route — renders inline underneath the
  * KPIs/charts on that one page instead of behind a tab.
  */
-export function CCDashboardView({ tab, projectId }: { tab: CcTab; projectId?: number }) {
+export function DashboardView({ tab, projectId }: { tab: CcTab; projectId?: number }) {
   const [window, setWindow] = useState('30d')
   const scoped = projectId != null
   const { data, error } = useFetch(
@@ -104,12 +106,9 @@ export function CCDashboardView({ tab, projectId }: { tab: CcTab; projectId?: nu
   // dashboard, and — on the project-scoped copy — which project it is scoped
   // to. Nothing here reads the project's *name*, so only its id is reported;
   // the tab is the sayable half.
-  useLiveContext({
-    kind: 'dashboard',
-    id: scoped ? String(projectId) : null,
-    label: null,
-    detail: tab,
-  })
+  // `naru.setContext` carries a label and a detail only, so the project id
+  // the old context reported is not sent.
+  useViewContext(null, tab)
 
   return (
     <div className="cc-dashboard-page">
@@ -138,8 +137,7 @@ export function CCDashboardView({ tab, projectId }: { tab: CcTab; projectId?: nu
               key={t}
               className={t === tab ? 'active' : ''}
               onClick={() => {
-                // `window` is the timeframe state above, so reach the global.
-                if (t !== tab) globalThis.location.hash = ccTabHref(t)
+                if (t !== tab) go(tabRoute(t))
               }}
             >
               {ccTabLabel(t)}
@@ -648,7 +646,8 @@ function SessionsPanel({ data, origin }: { data: CcDashboard; origin: CcOrigin }
       <DataTable
         rows={data.sessions}
         rowKey={(s) => s.session_id}
-        rowHref={(s) => ccSessionHref(s.session_id, origin)}
+        rowHref={(s) => sessionRoute(s.session_id, origin)}
+        onNavigate={go}
         initialKey="start"
         empty="No sessions in this window."
         cols={[

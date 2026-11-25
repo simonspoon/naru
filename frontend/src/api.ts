@@ -7,7 +7,6 @@
 // call, `libraryHooks.test.ts`) and the script-run stream's NDJSON line
 // cutting (`scriptRun.test.ts`).
 import { hookPath, unregisterHookQuery, type HookRef } from './libraryHooks'
-import { scorecardQuery } from './ccScorecard'
 import type { RunJob, RunShown } from './runEvents'
 import { parseWatchLine, type FilesWatchEvent } from './filesWatch'
 import { finishNdjson, parseEvent, splitNdjson } from './scriptRun'
@@ -23,15 +22,8 @@ import type { AgentSession } from './types/AgentSession'
 import type { Artifact } from './types/Artifact'
 import type { ArtifactSummary } from './types/ArtifactSummary'
 import type { Attachment } from './types/Attachment'
-import type { CcAssignment } from './types/CcAssignment'
-import type { CcDashboard } from './types/CcDashboard'
 import type { AgentOrbit } from './types/AgentOrbit'
-import type { CcLive } from './types/CcLive'
-import type { CcScorecard } from './types/CcScorecard'
-import type { CcNodeText } from './types/CcNodeText'
 import type { CcSessionChat } from './types/CcSessionChat'
-import type { CcSessionDetail } from './types/CcSessionDetail'
-import type { CcSessionGraph } from './types/CcSessionGraph'
 import type { CcUsage } from './types/CcUsage'
 import type { ConfigCommand } from './types/ConfigCommand'
 import type { ConfigKeymap } from './types/ConfigKeymap'
@@ -1723,60 +1715,6 @@ export function liveSpeakUrl(id: number): string {
 
 // ---- CC Dashboard (Claude Code telemetry) ----
 
-/** Model scorecard; blank bounds are omitted (mesa task 1514). */
-export function getCcScorecard(since: string, until: string): Promise<CcScorecard> {
-  return request(`/api/cc/scorecard${scorecardQuery(since, until)}`)
-}
-
-/** Claude Code telemetry for a window (`7d` | `30d` | `90d` | `all`). */
-export function getCcDashboard(window: string): Promise<CcDashboard> {
-  return request(`/api/cc?window=${encodeURIComponent(window)}`)
-}
-
-/**
- * Claude Code telemetry scoped to one project's sessions (cwd == local_path).
- * Same shape as getCcDashboard; never errors on an unmatched/unset local_path
- * (empty/zero dashboard instead) — only an unknown project id 404s.
- */
-export function getProjectCcDashboard(
-  projectId: number,
-  window: string,
-): Promise<CcDashboard> {
-  return request(
-    `/api/projects/${projectId}/cc?window=${encodeURIComponent(window)}`,
-  )
-}
-
-/** Currently-running Claude Code sessions over the last `minutes`. */
-export function getCcLive(minutes: number): Promise<CcLive> {
-  return request(`/api/cc/live?minutes=${minutes}`)
-}
-
-/**
- * One session's call tree (nodes + edges). 404s for a session that was never
- * ingested — an empty graph is a real answer for a session that made no calls,
- * so the two are kept distinct.
- */
-export function getCcSessionGraph(sessionId: string, limit?: number): Promise<CcSessionGraph> {
-  const q = limit === undefined ? '' : `?limit=${limit}`
-  return request(`/api/cc/sessions/${encodeURIComponent(sessionId)}/graph${q}`)
-}
-
-/**
- * The body behind one node of that call tree — a prompt's or response's prose,
- * or a tool call's / subagent spawn's full input. Read on demand, never part
- * of the graph payload: bodies are not stored in the db, so this one route
- * goes back to the transcript on disk. Hence a third failure mode beyond 404
- * (unknown node) and 422 (the `session` node has no text of its own): 503
- * `unavailable` when Claude Code has since deleted the transcript. `format`
- * says how to render `text` — `json` for tool/agent inputs, `text` for prose.
- */
-export function getCcNodeText(sessionId: string, nodeId: string): Promise<CcNodeText> {
-  return request(
-    `/api/cc/sessions/${encodeURIComponent(sessionId)}/nodes/${encodeURIComponent(nodeId)}/text`,
-  )
-}
-
 /**
  * One session's conversation — the Agent sidebar's chat view (task 814): its
  * main-thread prompts, replies and tool calls, oldest first, with full
@@ -1809,32 +1747,6 @@ export function getCcSubagentChat(
   const q = limit === undefined ? '' : `?limit=${limit}`
   return request(
     `/api/cc/sessions/${encodeURIComponent(sessionId)}/subagents/${encodeURIComponent(agentId)}/chat${q}`,
-  )
-}
-
-/**
- * One session's aggregate detail — the default drill-down. Aggregated
- * server-side over every persisted row (the graph payload caps its nodes and
- * repeats one message's usage across siblings, so none of this is derivable
- * from it). 404s for a session that was never ingested.
- */
-export function getCcSessionDetail(sessionId: string): Promise<CcSessionDetail> {
-  return request(`/api/cc/sessions/${encodeURIComponent(sessionId)}`)
-}
-
-/**
- * Assigns one session (`agentId` null) or one of its subagent runs to a
- * project by hand, or with a null `projectId` removes that assignment (naru
- * task 2890). Answers the rows written or removed.
- */
-export function putCcAssignment(
-  sessionId: string,
-  agentId: string | null,
-  projectId: number | null,
-): Promise<CcAssignment[]> {
-  return request(
-    '/api/cc/assignments',
-    jsonInit('PUT', { session_id: sessionId, agent_id: agentId, project_id: projectId }),
   )
 }
 

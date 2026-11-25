@@ -1,8 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import {
-  ccHref,
-  ccTabFromPath,
-  getLastCcTab,
   getLastProjectTab,
   pluginHref,
   rememberPluginView,
@@ -56,40 +53,10 @@ describe('projectViewFromPath', () => {
   })
 })
 
-describe('ccTabFromPath', () => {
-  it('maps each cc route to its sub-tab', () => {
-    expect(ccTabFromPath('/cc')).toBe('overview')
-    expect(ccTabFromPath('/cc/skills-agents')).toBe('skills-agents')
-    expect(ccTabFromPath('/cc/projects')).toBe('projects')
-    expect(ccTabFromPath('/cc/sessions')).toBe('sessions')
-  })
-
-  it('treats the session drill-downs as the Sessions tab', () => {
-    const id = 'e5d7a1c2-0000-4000-8000-abcdef123456'
-    expect(ccTabFromPath(`/cc/sessions/${id}`)).toBe('sessions')
-    expect(ccTabFromPath(`/cc/sessions/${id}/timeline`)).toBe('sessions')
-    expect(ccTabFromPath(`/cc/sessions/${id}/graph`)).toBe('sessions')
-  })
-
-  it('still reads the tab off a drill-down carrying an origin', () => {
-    const id = 'e5d7a1c2-0000-4000-8000-abcdef123456'
-    expect(ccTabFromPath(`/cc/sessions/${id}?project=3`)).toBe('sessions')
-    expect(ccTabFromPath(`/cc/sessions/${id}/timeline?project=3`)).toBe('sessions')
-  })
-
-  it('is null for anything that is not a cc route, root included', () => {
-    for (const p of ['/', '/inbox', '/settings', '/terminal', '/projects/7']) {
-      expect(ccTabFromPath(p)).toBeNull()
-    }
-  })
-})
-
 describe('rememberView', () => {
-  it('records the project tab and leaves the cc memory alone', () => {
-    rememberView('/cc/sessions')
+  it('records the project tab', () => {
     rememberView('/projects/7/files')
     expect(getLastProjectTab(7)).toBe('files')
-    expect(getLastCcTab()).toBe('sessions')
   })
 
   it('keeps one tab per project', () => {
@@ -112,21 +79,16 @@ describe('rememberView', () => {
     expect(localStorage.getItem('mesa-last-project-tab')).toBeNull()
   })
 
-  it('records nothing for non-project, non-cc routes', () => {
+  it('records nothing for non-project routes', () => {
     rememberView('/projects/7/git')
-    rememberView('/cc/projects')
     for (const p of ['/inbox', '/settings', '/terminal', '/']) rememberView(p)
     expect(getLastProjectTab(7)).toBe('git')
-    expect(getLastCcTab()).toBe('projects')
   })
 })
 
 describe('stored value', () => {
-  it('falls back to board/overview when absent, unknown or corrupt', () => {
+  it('falls back to board when absent, unknown or corrupt', () => {
     expect(getLastProjectTab(7)).toBe('board')
-    expect(getLastCcTab()).toBe('overview')
-    localStorage.setItem('mesa-last-cc-tab', '{"nope":1}')
-    expect(getLastCcTab()).toBe('overview')
     for (const bad of ['', 'wat', 'null', '[]', '"files"', '{"7":5}', '{"7":"wat"}']) {
       localStorage.setItem('mesa-last-project-tabs', bad)
       expect(getLastProjectTab(7)).toBe('board')
@@ -149,12 +111,6 @@ describe('hrefs', () => {
     expect(projectHref(7)).toBe('#/projects/7/files')
     rememberView('/projects/7/workflows/3')
     expect(projectHref(7)).toBe('#/projects/7/workflows')
-  })
-
-  it('emits #/cc for overview, the sub-tab otherwise', () => {
-    expect(ccHref()).toBe('#/cc')
-    rememberView('/cc/sessions/abc/timeline')
-    expect(ccHref()).toBe('#/cc/sessions')
   })
 })
 

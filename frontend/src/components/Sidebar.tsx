@@ -47,12 +47,11 @@ import {
   todoCountFor,
   visibleRows,
 } from '../projectTree'
-import { ccHref, pluginHref, projectHref } from '../lastView'
+import { pluginHref, projectHref } from '../lastView'
 import { navRows } from '../plugins'
 import { usePlugins } from '../pluginStore'
 import type { GitStatus } from '../types/GitStatus'
 import type { Project } from '../types/Project'
-import type { CcTab } from '../ccTab'
 import { isPhone } from '../phoneTier'
 import { useFetch } from '../useFetch'
 import { CreateProjectModal } from './CreateProjectModal'
@@ -81,14 +80,12 @@ function projectIdFromHash(hash: string): number | null {
 }
 
 /**
- * Persistent left nav: four top-level entries sharing one `.nav-item` style —
- * the CC Dashboard, the global Inbox, Terminal, and Projects. The CC Dashboard
- * and the Inbox are single rows — their sub-pages (Overview / Skills & Agents /
- * Projects / Sessions, and New / Read / Archived) are tabs at the top of each
- * page since mesa task 1159, no longer a subnav here; the CC row's href is the
- * *remembered* sub-page (task 694). Projects owns a subnav (the project list +
- * create form) whose row *is* the disclosure header. `ccTab` is the active CC
- * sub-page (or null when off the dashboard) and highlights the CC row.
+ * Persistent left nav: top-level entries sharing one `.nav-item` style —
+ * the global Inbox, Terminal, and Projects, then a row per plugin with a page
+ * (the CC Dashboard is one, naru task 3025). The Inbox is a single row — its
+ * sub-pages (New / Read / Archived) are tabs at the top of the page since mesa
+ * task 1159, no longer a subnav here. Projects owns a subnav (the project list +
+ * create form) whose row *is* the disclosure header.
  * `terminalActive` highlights the Terminal link the same way `inboxFilter`
  * does the Inbox — the page itself is a permanent sibling mount in `App.tsx`
  * (mesa task 396), not rendered here.
@@ -249,7 +246,6 @@ export function Sidebar({
   libraryActive,
   terminalActive,
   agentWatcherActive,
-  ccTab,
   pluginId,
   version,
   unread,
@@ -270,7 +266,6 @@ export function Sidebar({
   libraryActive: boolean
   terminalActive: boolean
   agentWatcherActive: boolean
-  ccTab: CcTab | null
   // The plugin whose page is open (naru task 3024), or null: highlights its row.
   pluginId: string | null
   version: number
@@ -639,11 +634,6 @@ export function Sidebar({
         })()}
         <AmbientBadge compact={false} active={ambientActive} />
         {dockZone}
-        {/* The href is the user's remembered CC tab (task 694); the tabs
-            themselves live on the page (mesa task 1159). */}
-        <a className={`nav-item${ccTab !== null ? ' active' : ''}`} href={ccHref()}>
-          <span className="nav-item-label">CC Dashboard</span>
-        </a>
         {/* Links to the triage queue; the Read/Archived views are tabs on the
             page (mesa task 1159). */}
         <a className={`nav-item${inboxFilter !== null ? ' active' : ''}`} href="#/inbox">

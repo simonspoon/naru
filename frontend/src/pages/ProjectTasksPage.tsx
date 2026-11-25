@@ -32,7 +32,8 @@ import { matchesShortcut, type Keymap } from '../keymap'
 import { useKeymap } from '../keymapStore'
 import { useFetch } from '../useFetch'
 import { ArtifactsView } from './ArtifactsView'
-import { CCDashboardView } from './CCDashboardView'
+import { CC_PLUGIN_ID } from '../ccRedirect'
+import { PluginShell } from '../components/PluginShell'
 import { WorkflowBuilderView } from './WorkflowBuilderView'
 import { WorkflowListView } from './WorkflowListView'
 import { FilesView } from './FilesView'
@@ -124,7 +125,7 @@ export function ProjectTasksPage({
   // $HOME (mesa task 524).
   terminal: boolean
   // Dashboard is another URL-driven view: this project's scoped CC telemetry
-  // (project-scoped CCDashboardView, overview only).
+  // (the cc-dashboard plugin embedded).
   dashboard: boolean
   // Settings is another URL-driven view: the project's own whole-project
   // controls — folder (local_path), parent project, archive/unarchive
@@ -354,7 +355,7 @@ export function ProjectTasksPage({
           />
         )
       case 'dashboard':
-        return <CCDashboardView tab="overview" projectId={projectId} />
+        return <PluginShell id={CC_PLUGIN_ID} surface="embed" route={`projects/${projectId}`} />
       case 'git':
         return <GitView projectId={projectId} />
       case 'files':

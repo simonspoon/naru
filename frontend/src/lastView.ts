@@ -1,21 +1,17 @@
-// The view the user was last on, so the left nav's project links and its "CC
-// Dashboard" link reopen that tab instead of always dumping you back on the
-// Board / the CC overview (mesa tasks 694, 695). Machine-local (localStorage),
+// The view the user was last on, so the left nav's project links reopen that
+// tab instead of always dumping you back on the Board (mesa tasks 694, 695). Machine-local (localStorage),
 // like lastFolder.ts and the workflow view state — never project or server
 // data.
 //
 // Two deliberate shapes:
 // - **A tab per project** (695), stored as one id → tab map; a project with no
-//   memory opens on the Board. The CC Dashboard stays one global sub-tab —
-//   there is only one CC Dashboard.
+//   memory opens on the Board.
 // - **Links only, never a redirect.** Nothing here writes
 //   `window.location.hash`; arriving at `#/projects/7` directly (bookmark,
 //   Back, task-panel link, phone tab bar) still renders the Board.
 
-import { CC_TABS, ccTabHref, type CcTab } from './ccTab'
 import { pluginHash } from './pluginRoute'
 
-export type { CcTab }
 export type ProjectTab =
   | 'board'
   // The user's own pane layout (mesa task 843). Remembered like any other
@@ -48,7 +44,6 @@ const PROJECT_KEY = 'mesa-last-project-tabs'
 // 694's single-string key. Not migrated (worst case: one landing on the Board
 // per project); dropped on the first write so it does not linger.
 const OLD_PROJECT_KEY = 'mesa-last-project-tab'
-const CC_KEY = 'mesa-last-cc-tab'
 
 /** The project a path is on and the tab it is on, or null if it is not a
  *  project route.
@@ -75,24 +70,6 @@ export function projectTabFromPath(path: string): ProjectTab | null {
   return projectViewFromPath(path)?.tab ?? null
 }
 
-/** The CC Dashboard sub-tab a path is on, or null if it is not a `/cc` route.
- *  The session drill-downs (`/cc/sessions/<id>`, `.../timeline`, `.../graph`)
- *  are all `sessions`. `/` renders the overview but is deliberately *not* a
- *  match — root records nothing. */
-export function ccTabFromPath(path: string): CcTab | null {
-  const m = /^\/cc(?:\/([^/]+))?(?:\/.*)?$/.exec(path)
-  if (m === null) return null
-  const seg = m[1]
-  return (CC_TABS as readonly string[]).includes(seg) ? (seg as CcTab) : 'overview'
-}
-
-function read<T extends string>(key: string, valid: readonly T[], fallback: T): T {
-  const raw = localStorage.getItem(key)
-  return raw !== null && (valid as readonly string[]).includes(raw)
-    ? (raw as T)
-    : fallback
-}
-
 const PROJECT_TABS = ['board', ...TAB_SEGMENTS] as const
 
 /** The id → tab map, total: absent, unparseable, non-object and entries with a
@@ -116,12 +93,8 @@ export function getLastProjectTab(projectId: number): ProjectTab {
   return readProjectTabs()[String(projectId)] ?? 'board'
 }
 
-export function getLastCcTab(): CcTab {
-  return read(CC_KEY, CC_TABS, 'overview')
-}
-
-/** Record the view `path` is on. A path that is neither a project nor a `/cc`
- *  route (`/inbox`, `/settings`, `/terminal`, `/`) leaves both memories
+/** Record the view `path` is on. A path that is not a project
+ *  route (`/inbox`, `/settings`, `/terminal`, `/`) leaves the memory
  *  untouched — which is what makes "go to the Inbox and come back" restore the
  *  view you left. */
 export function rememberView(path: string): void {
@@ -132,17 +105,11 @@ export function rememberView(path: string): void {
     localStorage.setItem(PROJECT_KEY, JSON.stringify(tabs))
     localStorage.removeItem(OLD_PROJECT_KEY)
   }
-  const cc = ccTabFromPath(path)
-  if (cc !== null) localStorage.setItem(CC_KEY, cc)
 }
 
 export function projectHref(projectId: number): string {
   const tab = getLastProjectTab(projectId)
   return tab === 'board' ? `#/projects/${projectId}` : `#/projects/${projectId}/${tab}`
-}
-
-export function ccHref(): string {
-  return ccTabHref(getLastCcTab())
 }
 
 // A plugin's page (naru task 3024, docs/plugins.md section 5) is recorded like

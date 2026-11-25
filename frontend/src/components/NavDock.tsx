@@ -11,7 +11,7 @@ import {
   type BasePanelId,
   type PanelId,
 } from '../dockLayout'
-import { ccHref, pluginHref } from '../lastView'
+import { pluginHref } from '../lastView'
 import { navRows } from '../plugins'
 import { usePlugins } from '../pluginStore'
 import * as dockHosts from '../lib/dockHosts'
@@ -162,9 +162,6 @@ export function NavRail({
         »
       </button>
       <div className="nav-rail">
-        <a className="nav-rail-icon" href={ccHref()} aria-label="CC Dashboard" title="CC Dashboard">
-          ⌂
-        </a>
         <a className="nav-rail-icon" href="#/inbox" aria-label="Inbox" title="Inbox">
           ✉
           {unread > 0 && <span className="nav-rail-badge">{unread}</span>}

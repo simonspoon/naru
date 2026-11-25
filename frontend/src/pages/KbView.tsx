@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { askKb, getKbDupes, getKbNote, getKbUsage, listKbNotes, mergeKbNotes } from '../api'
-import { ccSessionHref } from '../ccOrigin'
+import { CC_PLUGIN_ID } from '../ccRedirect'
+import { pluginHash } from '../pluginRoute'
 import { ConfirmDelete } from '../components/ConfirmDelete'
 import { Markdown } from '../components/Markdown'
 import { Callout } from '../components/templates'
@@ -79,7 +80,7 @@ export function KbView({ notePath }: { notePath: string | null }) {
                     From {note.sessions.length === 1 ? 'session' : 'sessions'}
                   </span>
                   {note.sessions.map((id) => (
-                    <a key={id} className="kb-tag" href={ccSessionHref(id, null)} title={id}>
+                    <a key={id} className="kb-tag" href={pluginHash(CC_PLUGIN_ID, `sessions/${id}`)} title={id}>
                       {id.slice(0, 8)}
                     </a>
                   ))}
