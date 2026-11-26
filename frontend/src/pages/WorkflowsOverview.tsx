@@ -33,7 +33,8 @@ import {
 /** `#/workflows`: every workflow across all projects in one table — project,
  * on/off, last run, last failure, next run. Global, above projects; a row opens
  * the workflow in its owning project's view. Mounted standalone at
- * `#/workflows` (an h1) and as the Library's Workflows tab (`embedded`, an h2
+ * `#/workflows` (an h1; on the dock tiers the `workflows-all` dock panel,
+ * naru task 3038) and as the Library's Workflows tab (`embedded`, an h2
  * under the page's own h1). */
 export function WorkflowsOverview({ embedded = false }: { embedded?: boolean }) {
   const { data: workflows, error } = useFetch(

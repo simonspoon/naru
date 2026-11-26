@@ -32,7 +32,7 @@ import {
 import { isKbPath } from './kbFilter'
 import { PLUGIN_ID } from './pluginRoute'
 
-export type BasePanelId = 'main' | 'chat' | 'board' | 'agents' | 'terminal' | 'workflows' | 'watcher' | 'audio' | 'projects' | 'inbox' | 'ambient' | 'kb'
+export type BasePanelId = 'main' | 'chat' | 'board' | 'agents' | 'terminal' | 'workflows' | 'watcher' | 'audio' | 'projects' | 'inbox' | 'ambient' | 'kb' | 'workflows-all'
 
 /** One agent's detail opened from the Agents panel's card list (naru task
  *  2313): `agent:<pane id>`, the pane id being the one `AgentSidebar` mints
@@ -63,7 +63,7 @@ export type PluginPanelInfo = { id: PluginPanelId; label: string }
 
 export type PanelId = BasePanelId | AgentPanelId | CustomPanelId | PluginPanelId
 
-export const PANEL_IDS: readonly BasePanelId[] = ['main', 'chat', 'board', 'agents', 'terminal', 'workflows', 'watcher', 'audio', 'projects', 'inbox', 'ambient', 'kb']
+export const PANEL_IDS: readonly BasePanelId[] = ['main', 'chat', 'board', 'agents', 'terminal', 'workflows', 'watcher', 'audio', 'projects', 'inbox', 'ambient', 'kb', 'workflows-all']
 
 const LABELS: Record<BasePanelId, string> = {
   main: 'Main',
@@ -78,6 +78,7 @@ const LABELS: Record<BasePanelId, string> = {
   inbox: 'Inbox',
   ambient: 'Ambient',
   kb: 'Knowledge base',
+  'workflows-all': 'All workflows',
 }
 
 /** Hashes that reveal a dock panel on the dock tiers and then put the hash
@@ -86,7 +87,8 @@ const LABELS: Record<BasePanelId, string> = {
  *  the sub-view the hash names (`inboxFilterFromPath`). `#/ambient` reveals
  *  the Ambient panel (naru task 3036). `#/kb` and every `#/kb/<note path>`
  *  reveal the Knowledge base panel (naru task 3037), on the note the hash
- *  names (`kbPathFromRoute`). */
+ *  names (`kbPathFromRoute`). `#/workflows` reveals the All workflows panel
+ *  (naru task 3038); a builder (`#/workflows/<id>`) stays a page. */
 const PANEL_VERBS: Record<string, BasePanelId> = {
   '/terminal': 'terminal',
   '/agent-watcher': 'watcher',
@@ -95,6 +97,7 @@ const PANEL_VERBS: Record<string, BasePanelId> = {
   '/inbox/read': 'inbox',
   '/inbox/archived': 'inbox',
   '/ambient': 'ambient',
+  '/workflows': 'workflows-all',
 }
 
 /** The panel a hash path reveals on the dock tiers, or null for a page. */

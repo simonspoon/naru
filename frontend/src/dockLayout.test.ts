@@ -79,6 +79,7 @@ describe('presets', () => {
       expect(groupOf(s, 'inbox')).toBeNull()
       expect(groupOf(s, 'ambient')).toBeNull()
       expect(groupOf(s, 'kb')).toBeNull()
+      expect(groupOf(s, 'workflows-all')).toBeNull()
       expect(groupOf(s, 'main')).not.toBeNull()
     }
   })
@@ -134,6 +135,20 @@ describe('knowledge base panel (naru task 3037)', () => {
     expect(panelVerb('/kb/topics/agents/x.md')).toBe('kb')
     expect(panelVerb('/kb/')).toBeNull()
     expect(panelVerb('/kbx')).toBeNull()
+  })
+})
+
+describe('all workflows panel (naru task 3038)', () => {
+  it('is a built-in panel titled All workflows, apart from the project Workflows panel', () => {
+    expect(PANEL_IDS).toContain('workflows-all')
+    expect(panelLabel('workflows-all')).toBe('All workflows')
+    expect(panelLabel('workflows')).toBe('Workflows')
+    expect(panelEntries(talk()).find((e) => e.id === 'workflows-all')).toMatchObject({ label: 'All workflows', where: 'closed' })
+  })
+  it('is revealed by #/workflows, the nav row and palette address; a builder stays a page', () => {
+    expect(panelVerb('/workflows')).toBe('workflows-all')
+    expect(panelVerb('/workflows/12')).toBeNull()
+    expect(panelVerb('/projects/2/workflows/12')).toBeNull()
   })
 })
 

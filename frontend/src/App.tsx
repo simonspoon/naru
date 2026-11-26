@@ -314,6 +314,7 @@ function App() {
   const inboxVisible = isVisible(dock.state, 'inbox', navOff)
   const ambientVisible = isVisible(dock.state, 'ambient', navOff)
   const kbVisible = isVisible(dock.state, 'kb', navOff)
+  const workflowsAllVisible = isVisible(dock.state, 'workflows-all', navOff)
   // The Inbox panel's sub-view (naru task 3035): set by the `#/inbox[/…]`
   // verb, switched in place by the panel's own tabs. Adjusted during render
   // off the changed path, ahead of the effect below that bounces the hash.
@@ -649,7 +650,8 @@ function App() {
     page = <SettingsView tab={settingsTabFromPath(path, detectNativeHost(window as unknown as Record<string, unknown>) !== null)} />
   } else if (scriptsRedirect !== null) {
     page = <HashRedirect to={scriptsRedirect} />
-  } else if (workflowsOverviewMatch) {
+  } else if (workflowsOverviewMatch && !docked) {
+    // The phone tier's page; the dock tiers show the All workflows panel (naru task 3038).
     page = <WorkflowsOverview />
   } else if (globalWorkflowMatch) {
     page = <WorkflowBuilderView projectId={null} workflowId={Number(globalWorkflowMatch[1])} />
@@ -1049,7 +1051,7 @@ function App() {
           settingsActive={settingsMatch !== null}
           kbActive={docked ? kbVisible : kbMatch !== null}
           ambientActive={docked ? ambientVisible : ambientMatch !== null}
-          workflowsActive={workflowsOverviewMatch !== null || globalWorkflowMatch !== null}
+          workflowsActive={(docked ? workflowsAllVisible : workflowsOverviewMatch !== null) || globalWorkflowMatch !== null}
           libraryActive={libraryRoute !== null}
           terminalActive={terminalActive}
           agentWatcherActive={agentWatcherMatch !== null}
@@ -1170,6 +1172,11 @@ function App() {
             kbVisible ? <KbView notePath={kbPanelNote} onOpen={setKbPanelNote} /> : null,
             hostFor('kb'),
           )}
+        {/* Mounted only while shown (naru task 3038): a hidden All workflows
+            panel does not poll the workflow list. Opening a workflow still
+            navigates main to its builder. */}
+        {docked &&
+          createPortal(workflowsAllVisible ? <WorkflowsOverview /> : null, hostFor('workflows-all'))}
         {docked &&
           createPortal(
             <ProjectsPanel
