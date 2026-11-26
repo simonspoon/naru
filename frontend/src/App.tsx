@@ -47,7 +47,7 @@ import { LibraryView } from './pages/LibraryView'
 import { KbView } from './pages/KbView'
 import { AmbientView } from './pages/AmbientView'
 import { TemplatesView } from './pages/TemplatesView'
-import { kbPathFromRoute } from './kbFilter'
+import { isKbPath, kbPathFromRoute } from './kbFilter'
 import { splitHashQuery } from './ccOrigin'
 import { CC_PLUGIN_ID, ccRedirectHash, landingHash } from './ccRedirect'
 import { LiveSessionBoardsPage } from './pages/LiveSessionBoardsPage'
@@ -313,15 +313,20 @@ function App() {
   const projectsVisible = isVisible(dock.state, 'projects', navOff)
   const inboxVisible = isVisible(dock.state, 'inbox', navOff)
   const ambientVisible = isVisible(dock.state, 'ambient', navOff)
+  const kbVisible = isVisible(dock.state, 'kb', navOff)
   // The Inbox panel's sub-view (naru task 3035): set by the `#/inbox[/…]`
   // verb, switched in place by the panel's own tabs. Adjusted during render
   // off the changed path, ahead of the effect below that bounces the hash.
   const [inboxPanelFilter, setInboxPanelFilter] = useState<InboxFilter>('new')
   const [inboxSeenPath, setInboxSeenPath] = useState<string | null>(null)
+  const [kbPanelNote, setKbPanelNote] = useState<string | null>(null)
   if (path !== inboxSeenPath) {
     setInboxSeenPath(path)
     const sub = inboxFilterFromPath(path)
     if (sub !== null) setInboxPanelFilter(sub)
+    // Likewise the Knowledge base panel's note (naru task 3037): `#/kb` is
+    // its front page, `#/kb/<path>` that note; links inside switch in place.
+    if (isKbPath(path)) setKbPanelNote(kbPathFromRoute(path))
   }
   const chatVisible = isVisible(dock.state, 'chat', navOff)
   const boardVisible = isVisible(dock.state, 'board', navOff)
@@ -656,7 +661,8 @@ function App() {
         runId={libraryRoute.runId}
         onOpenPanel={docked ? openCustomTab : undefined}
       />
-  } else if (kbMatch) {
+  } else if (kbMatch && !docked) {
+    // The phone tier's page; the dock tiers show the Knowledge base panel (naru task 3037).
     page = <KbView notePath={kbPathFromRoute(path)} />
   } else if (ambientMatch && !docked) {
     // The phone tier's page; the dock tiers show the Ambient panel (naru task 3036).
@@ -1041,7 +1047,7 @@ function App() {
           activeProjectId={activeProjectId}
           inboxFilter={docked ? (inboxVisible ? inboxPanelFilter : null) : inboxFilter}
           settingsActive={settingsMatch !== null}
-          kbActive={kbMatch !== null}
+          kbActive={docked ? kbVisible : kbMatch !== null}
           ambientActive={docked ? ambientVisible : ambientMatch !== null}
           workflowsActive={workflowsOverviewMatch !== null || globalWorkflowMatch !== null}
           libraryActive={libraryRoute !== null}
@@ -1157,6 +1163,13 @@ function App() {
         {/* Mounted only while shown (naru task 3036): a hidden Ambient panel
             does not poll the audio server's log every second. */}
         {docked && createPortal(ambientVisible ? <AmbientView /> : null, hostFor('ambient'))}
+        {/* Mounted only while shown (naru task 3037); the open note is the
+            panel's own state, so reading notes never moves the app's address. */}
+        {docked &&
+          createPortal(
+            kbVisible ? <KbView notePath={kbPanelNote} onOpen={setKbPanelNote} /> : null,
+            hostFor('kb'),
+          )}
         {docked &&
           createPortal(
             <ProjectsPanel

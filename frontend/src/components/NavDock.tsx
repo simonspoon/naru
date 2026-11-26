@@ -121,6 +121,7 @@ const RAIL_GLYPH: Record<BasePanelId, string> = {
   // Never drawn: the rail's ✉ Inbox link stands for this panel (naru task 3035).
   inbox: '✉',
   ambient: '≋',
+  kb: '❖',
 }
 
 /** The permanent orb at the top of the expanded nav (naru task 1798): no panel

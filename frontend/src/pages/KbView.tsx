@@ -1,11 +1,11 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type MouseEvent } from 'react'
 import { askKb, getKbDupes, getKbNote, getKbUsage, listKbNotes, mergeKbNotes } from '../api'
 import { CC_PLUGIN_ID } from '../ccRedirect'
 import { pluginHash } from '../pluginRoute'
 import { ConfirmDelete } from '../components/ConfirmDelete'
 import { Markdown } from '../components/Markdown'
 import { Callout } from '../components/templates'
-import { kbNoteHref } from '../kbFilter'
+import { kbLinkTarget, kbNoteHref } from '../kbFilter'
 import {
   bubbleBounds,
   FRESHNESS_LABEL,
@@ -28,7 +28,16 @@ type KbAnswer = Awaited<ReturnType<typeof askKb>>
  * returns (the answer and its sources, plus the raw JSON), the topic bubble
  * map, the recent notes and the duplicates to merge; and a note's body at
  * `#/kb/<path>`. */
-export function KbView({ notePath }: { notePath: string | null }) {
+export function KbView({
+  notePath,
+  onOpen,
+}: {
+  notePath: string | null
+  // The dock panel's (naru task 3037): a plain click on a knowledge base link
+  // (a note, the back link, a source) opens it in place instead of moving the
+  // app's address; a modified click still follows the href.
+  onOpen?: (notePath: string | null) => void
+}) {
   const [question, setQuestion] = useState('')
   const [asking, setAsking] = useState(false)
   const [result, setResult] = useState<KbAnswer | null>(null)
@@ -45,6 +54,15 @@ export function KbView({ notePath }: { notePath: string | null }) {
     error: notesError,
     refetch: refetchNotes,
   } = useFetch(() => (notePath ? Promise.resolve(null) : listKbNotes()), `kb-notes:${notePath ?? ''}`)
+
+  function follow(e: MouseEvent) {
+    if (!onOpen || e.defaultPrevented || e.button !== 0) return
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
+    const target = kbLinkTarget((e.target as Element).closest('a')?.getAttribute('href'))
+    if (!target) return
+    e.preventDefault()
+    onOpen(target.note)
+  }
 
   async function ask() {
     const q = question.trim()
@@ -63,7 +81,7 @@ export function KbView({ notePath }: { notePath: string | null }) {
 
   if (notePath) {
     return (
-      <div className="kb-page">
+      <div key={notePath ?? ''} className="kb-page" onClick={follow}>
         <h1>Knowledge base</h1>
         <section className="cc-panel kb-panel">
           <a className="kb-back" href="#/kb">
@@ -97,7 +115,7 @@ export function KbView({ notePath }: { notePath: string | null }) {
   }
 
   return (
-    <div className="kb-page">
+    <div key={notePath ?? ''} className="kb-page" onClick={follow}>
       <h1>Knowledge base</h1>
       <KbStats notes={notes} />
       <section className="cc-panel kb-panel">

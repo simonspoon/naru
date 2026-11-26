@@ -78,6 +78,7 @@ describe('presets', () => {
       expect(groupOf(s, 'audio')).toBeNull()
       expect(groupOf(s, 'inbox')).toBeNull()
       expect(groupOf(s, 'ambient')).toBeNull()
+      expect(groupOf(s, 'kb')).toBeNull()
       expect(groupOf(s, 'main')).not.toBeNull()
     }
   })
@@ -119,6 +120,20 @@ describe('ambient panel (naru task 3036)', () => {
   it('is revealed by #/ambient, the address every badge and the palette link to', () => {
     expect(panelVerb('/ambient')).toBe('ambient')
     expect(panelVerb('/ambient/x')).toBeNull()
+  })
+})
+
+describe('knowledge base panel (naru task 3037)', () => {
+  it('is a built-in panel titled Knowledge base, in the panels menu', () => {
+    expect(PANEL_IDS).toContain('kb')
+    expect(panelLabel('kb')).toBe('Knowledge base')
+    expect(panelEntries(talk()).find((e) => e.id === 'kb')).toMatchObject({ label: 'Knowledge base', where: 'closed' })
+  })
+  it('is revealed by #/kb, the nav row and palette address, and by any note', () => {
+    expect(panelVerb('/kb')).toBe('kb')
+    expect(panelVerb('/kb/topics/agents/x.md')).toBe('kb')
+    expect(panelVerb('/kb/')).toBeNull()
+    expect(panelVerb('/kbx')).toBeNull()
   })
 })
 

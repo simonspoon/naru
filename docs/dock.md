@@ -17,6 +17,7 @@ or Rust surface.
 | `projects` | `ProjectsPanel`: the project tree with task counts (naru task 2808, [`projects-panel.md`](projects-panel.md)); starts closed in every preset |
 | `inbox` | `InboxView` with its New / Read / Archived tabs switching in place (naru task 3035, "Inbox panel" below); mounted only while visible; starts closed in every preset |
 | `ambient` | `AmbientView`: what the ambient listener heard (naru task 3036, "Ambient panel" below); mounted only while visible; starts closed in every preset |
+| `kb` | `KbView`, titled "Knowledge base": the open note is the panel's own state (naru task 3037, "Knowledge base panel" below); mounted only while visible; starts closed in every preset |
 | `audio` | `AudioAdminPanel` (naru task 2676): naru-audio's own admin page (`<daemon>/admin`) in an iframe; Naru rebuilds none of it. Starts closed in every preset; reopen it from the `⋯` menu. See "Audio panel" below |
 
 The live orb is **not** a panel (naru task 1798; it was one, `orb`, from mesa
@@ -156,7 +157,7 @@ Inside it the tabs switch the view in App state (`InboxView`'s `onFilter`)
 instead of moving the address; links that leave the inbox (a project, a task)
 still navigate main. The panel is mounted only while visible, so a hidden one
 neither polls nor publishes its live context. The phone tier, with no dock,
-keeps the page. Knowledge base, Library and Settings follow this shape.
+keeps the page. Library and Settings follow this shape.
 
 ## Ambient panel (naru task 3036)
 
@@ -168,6 +169,20 @@ Ambient entry — reveals the panel and the hash goes back; a badge is marked
 active while the panel is visible. The collapsed rail shows it as ≋ like any
 other panel. Mounted only while visible, so a hidden panel does not poll the
 log. The phone tier, with no dock, keeps the page.
+
+## Knowledge base panel (naru task 3037)
+
+The Knowledge base page (`KbView`, docs/kb.md) is the built-in `kb` panel on
+the dock tiers. `#/kb` and every `#/kb/<note path>` are panel verbs, so the
+nav row, the Go to palette's entry and any link to a note reveal the panel —
+on its front page, or on the note the hash names — and the hash goes back.
+The open note is the panel's own state: inside it, a plain click on a note,
+a source of an Ask answer, a duplicate or the back link (`kb-back`) switches
+in place (`kbFilter.ts::kbLinkTarget`) and the app's address never moves; a
+modified click still follows the href, and links that leave the knowledge
+base (a session) navigate main as before. The Ask box and the duplicates and
+merge views work in the panel. The collapsed rail shows it as ❖. Mounted only
+while visible. The phone tier, with no dock, keeps the page.
 
 ## Audio panel (naru task 2676)
 
@@ -291,9 +306,9 @@ a group's front tab, and every opener goes through the dock.
 - A board push reveals the board panel.
 - `navigate` reveals the main panel; so does any route change. `#/live`
   reveals the chat panel.
-- `#/terminal`, `#/agent-watcher`, `#/projects`, `#/inbox[/read|/archived]` and
-  `#/ambient` are verbs like `#/live`: each reveals its panel (terminal / watcher /
-  projects / ambient, or inbox on the named sub-view) and the hash goes back to where the
+- `#/terminal`, `#/agent-watcher`, `#/projects`, `#/inbox[/read|/archived]`,
+  `#/ambient` and `#/kb[/<note path>]` are verbs like `#/live`: each reveals its panel (terminal / watcher /
+  projects / ambient, inbox on the named sub-view, or kb on the named note) and the hash goes back to where the
   person was.
 - `collapse-sidebars` collapses the nav and closes the agents panel (remembering
   its spot); `expand-sidebars` expands the nav and reveals agents.
