@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { filterInbox, inboxFilterFor, INBOX_SUBNAV } from './inboxFilter'
+import { filterInbox, inboxFilterFor, inboxFilterFromPath, INBOX_SUBNAV } from './inboxFilter'
 import type { InboxItem } from './types/InboxItem'
 
 function item(
@@ -51,6 +51,22 @@ describe('inboxFilterFor', () => {
       'archived',
     ])
     expect(INBOX_SUBNAV[0].hash).toBe('#/inbox')
+  })
+})
+
+describe('inboxFilterFromPath', () => {
+  it('names the sub-view of each Inbox address', () => {
+    expect(inboxFilterFromPath('/inbox')).toBe('new')
+    expect(inboxFilterFromPath('/inbox/read')).toBe('read')
+    expect(inboxFilterFromPath('/inbox/archived')).toBe('archived')
+  })
+  it('is null for anything else', () => {
+    expect(inboxFilterFromPath('/inbox/unread')).toBeNull()
+    expect(inboxFilterFromPath('/inboxes')).toBeNull()
+    expect(inboxFilterFromPath('/projects/1')).toBeNull()
+  })
+  it('matches every tab hash, so a tab link reveals the panel on its view', () => {
+    for (const s of INBOX_SUBNAV) expect(inboxFilterFromPath(s.hash.slice(1))).toBe(s.filter)
   })
 })
 

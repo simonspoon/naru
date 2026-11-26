@@ -122,7 +122,15 @@ const PendingIcon = () => (
  * for now; nothing is inferred from the text. Live-syncs, since agents write the
  * DB underneath us (the CLI's `inbox add`).
  */
-export function InboxView({ filter }: { filter: InboxFilter }) {
+export function InboxView({
+  filter,
+  onFilter,
+}: {
+  filter: InboxFilter
+  // The dock panel's (naru task 3035): its tabs switch the view in place
+  // instead of moving the app's address.
+  onFilter?: (filter: InboxFilter) => void
+}) {
   const { data: all, error, refetch } = useFetch(() => listInbox(), 'inbox', {
     pollMs: 3000,
   })
@@ -624,7 +632,9 @@ export function InboxView({ filter }: { filter: InboxFilter }) {
             key={s.filter}
             className={s.filter === filter ? 'active' : ''}
             onClick={() => {
-              if (s.filter !== filter) window.location.hash = s.hash
+              if (s.filter === filter) return
+              if (onFilter) onFilter(s.filter)
+              else window.location.hash = s.hash
             }}
           >
             {s.label}

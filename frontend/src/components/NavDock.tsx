@@ -118,6 +118,8 @@ const RAIL_GLYPH: Record<BasePanelId, string> = {
   watcher: '◔',
   audio: '♪',
   projects: '☰',
+  // Never drawn: the rail's ✉ Inbox link stands for this panel (naru task 3035).
+  inbox: '✉',
 }
 
 /** The permanent orb at the top of the expanded nav (naru task 1798): no panel
@@ -164,12 +166,20 @@ export function NavRail({
         »
       </button>
       <div className="nav-rail">
-        <a className="nav-rail-icon" href="#/inbox" aria-label="Inbox" title="Inbox">
+        {/* The Inbox is a dock panel too (naru task 3035): `#/inbox` reveals
+            it, so this one icon, with its badge, stands for it and the panel
+            list below leaves it out. */}
+        <a
+          className={`nav-rail-icon${isVisible(state, 'inbox', navCollapsed) ? ' open' : ''}`}
+          href="#/inbox"
+          aria-label="Inbox"
+          title="Inbox"
+        >
           ✉
           {unread > 0 && <span className="nav-rail-badge">{unread}</span>}
         </a>
         <div className="nav-rail-sep" />
-        {panelEntries(state, navCollapsed).map((e) => (
+        {panelEntries(state, navCollapsed).filter((e) => e.id !== 'inbox').map((e) => (
           <button
             key={e.id}
             type="button"

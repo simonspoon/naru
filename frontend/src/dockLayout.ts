@@ -31,7 +31,7 @@ import {
 } from './lib/paneTree'
 import { PLUGIN_ID } from './pluginRoute'
 
-export type BasePanelId = 'main' | 'chat' | 'board' | 'agents' | 'terminal' | 'workflows' | 'watcher' | 'audio' | 'projects'
+export type BasePanelId = 'main' | 'chat' | 'board' | 'agents' | 'terminal' | 'workflows' | 'watcher' | 'audio' | 'projects' | 'inbox'
 
 /** One agent's detail opened from the Agents panel's card list (naru task
  *  2313): `agent:<pane id>`, the pane id being the one `AgentSidebar` mints
@@ -62,7 +62,7 @@ export type PluginPanelInfo = { id: PluginPanelId; label: string }
 
 export type PanelId = BasePanelId | AgentPanelId | CustomPanelId | PluginPanelId
 
-export const PANEL_IDS: readonly BasePanelId[] = ['main', 'chat', 'board', 'agents', 'terminal', 'workflows', 'watcher', 'audio', 'projects']
+export const PANEL_IDS: readonly BasePanelId[] = ['main', 'chat', 'board', 'agents', 'terminal', 'workflows', 'watcher', 'audio', 'projects', 'inbox']
 
 const LABELS: Record<BasePanelId, string> = {
   main: 'Main',
@@ -74,6 +74,25 @@ const LABELS: Record<BasePanelId, string> = {
   watcher: 'Agent watcher',
   audio: 'Audio',
   projects: 'Projects',
+  inbox: 'Inbox',
+}
+
+/** Hashes that reveal a dock panel on the dock tiers and then put the hash
+ *  back (docs/dock.md "Live behaviours"): the panel is not a page there. The
+ *  Inbox's three sub-views each reveal the Inbox panel (naru task 3035), on
+ *  the sub-view the hash names (`inboxFilterFromPath`). */
+const PANEL_VERBS: Record<string, BasePanelId> = {
+  '/terminal': 'terminal',
+  '/agent-watcher': 'watcher',
+  '/projects': 'projects',
+  '/inbox': 'inbox',
+  '/inbox/read': 'inbox',
+  '/inbox/archived': 'inbox',
+}
+
+/** The panel a hash path reveals on the dock tiers, or null for a page. */
+export function panelVerb(path: string): BasePanelId | null {
+  return Object.hasOwn(PANEL_VERBS, path) ? PANEL_VERBS[path] : null
 }
 
 /** An agent tab's label is the one it was opened with (`DockState.labels`). */

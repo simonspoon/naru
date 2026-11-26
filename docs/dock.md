@@ -15,6 +15,7 @@ or Rust surface.
 | `workflows` | `WorkflowsPanel`: the workflows of the project the route is on, opened in place (a saved layout naming the old `diagrams` id is renamed on load) |
 | `watcher` | `AgentWatcherView` (the Agent watcher timeline; polls only while the panel is visible; starts closed in every preset) |
 | `projects` | `ProjectsPanel`: the project tree with task counts (naru task 2808, [`projects-panel.md`](projects-panel.md)); starts closed in every preset |
+| `inbox` | `InboxView` with its New / Read / Archived tabs switching in place (naru task 3035, "Inbox panel" below); mounted only while visible; starts closed in every preset |
 | `audio` | `AudioAdminPanel` (naru task 2676): naru-audio's own admin page (`<daemon>/admin`) in an iframe; Naru rebuilds none of it. Starts closed in every preset; reopen it from the `⋯` menu. See "Audio panel" below |
 
 The live orb is **not** a panel (naru task 1798; it was one, `orb`, from mesa
@@ -141,6 +142,21 @@ and the rail icon is marked `open` like a built-in's). The phone tier, with no
 dock, keeps the link; the Go to palette's Dashboard entry does the same. This is the pattern for turning a main page into a
 dockable panel one at a time.
 
+## Inbox panel (naru task 3035)
+
+The global Inbox is the first core page with sub-routes to become a built-in
+panel. On the dock tiers `#/inbox`, `#/inbox/read` and `#/inbox/archived` are
+panel verbs (`panelVerb` in `dockLayout.ts`): each reveals the `inbox` panel on
+the sub-view it names (`inboxFilterFromPath`) and the hash goes back to where
+the person was, so the sidebar row, the rail's ✉ icon (it stands for the panel,
+which the rail's panel list leaves out), the header Inbox link, the Go to
+palette's Inbox entry and `naru live navigate '#/inbox'` all open the panel.
+Inside it the tabs switch the view in App state (`InboxView`'s `onFilter`)
+instead of moving the address; links that leave the inbox (a project, a task)
+still navigate main. The panel is mounted only while visible, so a hidden one
+neither polls nor publishes its live context. The phone tier, with no dock,
+keeps the page. Knowledge base, Library and Settings follow this shape.
+
 ## Audio panel (naru task 2676)
 
 The `audio` panel embeds naru-audio's admin UI (voice clones, samples,
@@ -263,8 +279,10 @@ a group's front tab, and every opener goes through the dock.
 - A board push reveals the board panel.
 - `navigate` reveals the main panel; so does any route change. `#/live`
   reveals the chat panel.
-- `#/terminal` and `#/agent-watcher` are verbs like `#/live`: each reveals its panel (terminal / watcher) and the
-  hash goes back to where the person was.
+- `#/terminal`, `#/agent-watcher`, `#/projects` and `#/inbox[/read|/archived]`
+  are verbs like `#/live`: each reveals its panel (terminal / watcher /
+  projects / inbox, on the named sub-view) and the hash goes back to where the
+  person was.
 - `collapse-sidebars` collapses the nav and closes the agents panel (remembering
   its spot); `expand-sidebars` expands the nav and reveals agents.
 - The view line (`chatOpen`/`agentsOpen`/`boardOpen`/`navCollapsed`) reads dock

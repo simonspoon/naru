@@ -42,6 +42,16 @@ export function inboxFilterFor(segment: string | undefined): InboxFilter {
 }
 
 /**
+ * The sub-view a hash path names, or null when it is not an Inbox address:
+ * `/inbox` is New, `/inbox/read` and `/inbox/archived` the other two. One
+ * pattern for the page route and the dock panel's verb (naru task 3035).
+ */
+export function inboxFilterFromPath(path: string): InboxFilter | null {
+  const m = /^\/inbox(?:\/(read|archived))?$/.exec(path)
+  return m ? inboxFilterFor(m[1]) : null
+}
+
+/**
  * The items belonging in one sub-view.
  *
  * Archiving outranks reading: an archived item is in Archived and nowhere

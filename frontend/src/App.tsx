@@ -22,6 +22,7 @@ import {
   isVisible,
   openAgentPanel,
   openCustomPanel,
+  panelVerb,
   pluginPanelId,
   pluginPanels,
   revealNeedsNav,
@@ -35,7 +36,7 @@ import { DoneToasts } from './components/DoneToasts'
 import { PhoneTabBar } from './components/PhoneTabBar'
 import { PtyPool } from './components/PtyPool'
 import { AmbientBadge, Sidebar } from './components/Sidebar'
-import { inboxFilterFor } from './inboxFilter'
+import { inboxFilterFromPath, type InboxFilter } from './inboxFilter'
 import { unreadCount } from './inboxRead'
 import { chordLabel, matchesShortcut, shortestChord, type Keymap } from './keymap'
 import { useKeymap } from './keymapStore'
@@ -224,16 +225,8 @@ function useCommandPaletteShortcut(onOpen: () => void, keymap: Keymap) {
   }, [onOpen, keymap])
 }
 
-// Hashes that reveal a dock panel and then put the hash back (docs/dock.md
-// "Live behaviours"): the panel is not a page on the dock tiers.
-const PANEL_VERBS: Record<string, 'terminal' | 'watcher' | 'projects'> = {
-  '/terminal': 'terminal',
-  '/agent-watcher': 'watcher',
-  '/projects': 'projects',
-}
-
 function isPanelVerb(hash: string): boolean {
-  return Object.hasOwn(PANEL_VERBS, hash)
+  return panelVerb(hash) !== null
 }
 
 function App() {
@@ -318,6 +311,17 @@ function App() {
   const watcherVisible = isVisible(dock.state, 'watcher', navOff)
   const audioVisible = isVisible(dock.state, 'audio', navOff)
   const projectsVisible = isVisible(dock.state, 'projects', navOff)
+  const inboxVisible = isVisible(dock.state, 'inbox', navOff)
+  // The Inbox panel's sub-view (naru task 3035): set by the `#/inbox[/…]`
+  // verb, switched in place by the panel's own tabs. Adjusted during render
+  // off the changed path, ahead of the effect below that bounces the hash.
+  const [inboxPanelFilter, setInboxPanelFilter] = useState<InboxFilter>('new')
+  const [inboxSeenPath, setInboxSeenPath] = useState<string | null>(null)
+  if (path !== inboxSeenPath) {
+    setInboxSeenPath(path)
+    const sub = inboxFilterFromPath(path)
+    if (sub !== null) setInboxPanelFilter(sub)
+  }
   const chatVisible = isVisible(dock.state, 'chat', navOff)
   const boardVisible = isVisible(dock.state, 'board', navOff)
   const agentTabs = useMemo(
@@ -412,7 +416,7 @@ function App() {
     if (!docked || dockSeenPath.current === path) return
     const first = dockSeenPath.current === null
     dockSeenPath.current = path
-    const verb = PANEL_VERBS[path] ?? null
+    const verb = panelVerb(path)
     if (first && !verb) return
     if (verb) {
       bounced.current = true
@@ -528,8 +532,7 @@ function App() {
   // capture group 1 names the slice to show, and its absence is the "New"
   // triage queue, so the plain `#/inbox` URL every existing link uses still
   // lands where it always did.
-  const inboxMatch = /^\/inbox(?:\/(read|archived))?$/.exec(path)
-  const inboxFilter = inboxMatch ? inboxFilterFor(inboxMatch[1]) : null
+  const inboxFilter = inboxFilterFromPath(path)
   // Settings: global, above projects like the Inbox — the config file it edits
   // is per-machine, not per-project. The optional segment is the page's tab
   // (`settingsTab.ts`, mesa task 1140); anchored, so `/projects/<id>/settings`
@@ -665,10 +668,10 @@ function App() {
   } else if (agentWatcherMatch && !docked) {
     // Global full-page timeline of every running agent: no project frame.
     page = <AgentWatcherView />
-  } else if (inboxMatch) {
+  } else if (inboxFilter !== null && !docked) {
     // Global inbox: lives above projects, so it renders on its own (no project
     // frame) and carries no active project in the nav.
-    page = <InboxView filter={inboxFilter!} />
+    page = <InboxView filter={inboxFilter} />
   } else if (ccRedirect !== null) {
     page = <HashRedirect to={ccRedirect} />
   } else if (rootMatch) {
@@ -982,7 +985,7 @@ function App() {
               tier, where the tab bar has the badge. */}
           {docked && navOff && <AmbientBadge compact active={ambientMatch !== null} />}
           <a
-            className={`header-inbox${inboxMatch !== null ? ' active' : ''}`}
+            className={`header-inbox${(docked ? inboxVisible : inboxFilter !== null) ? ' active' : ''}`}
             href="#/inbox"
             title="Inbox"
           >
@@ -1034,7 +1037,7 @@ function App() {
         {!(docked && navHidden) && (
         <Sidebar
           activeProjectId={activeProjectId}
-          inboxFilter={inboxFilter}
+          inboxFilter={docked ? (inboxVisible ? inboxPanelFilter : null) : inboxFilter}
           settingsActive={settingsMatch !== null}
           kbActive={kbMatch !== null}
           ambientActive={ambientMatch !== null}
@@ -1142,6 +1145,13 @@ function App() {
         {docked &&
           createPortal(<AgentWatcherView active={watcherVisible} />, hostFor('watcher'))}
         {docked && createPortal(<AudioAdminPanel active={audioVisible} />, hostFor('audio'))}
+        {/* Mounted only while shown, like the Projects panel: a hidden Inbox
+            neither polls nor publishes its live context. */}
+        {docked &&
+          createPortal(
+            inboxVisible ? <InboxView filter={inboxPanelFilter} onFilter={setInboxPanelFilter} /> : null,
+            hostFor('inbox'),
+          )}
         {docked &&
           createPortal(
             <ProjectsPanel
@@ -1163,7 +1173,7 @@ function App() {
           shell's flex row. */}
       <PhoneTabBar
         activeProjectId={activeProjectId}
-        inboxActive={inboxMatch !== null}
+        inboxActive={inboxFilter !== null}
         unread={unread}
         navOpen={!navCollapsed}
         agentsOpen={!agentsCollapsed}

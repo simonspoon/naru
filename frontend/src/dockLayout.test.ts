@@ -17,6 +17,7 @@ import {
   openCustomPanel,
   openAgentPanel,
   panelLabel,
+  panelVerb,
   closePanel,
   closedPanels,
   dockToNav,
@@ -75,6 +76,7 @@ describe('presets', () => {
       expect(groupOf(s, 'workflows')).toBeNull()
       expect(groupOf(s, 'watcher')).toBeNull()
       expect(groupOf(s, 'audio')).toBeNull()
+      expect(groupOf(s, 'inbox')).toBeNull()
       expect(groupOf(s, 'main')).not.toBeNull()
     }
   })
@@ -83,6 +85,27 @@ describe('presets', () => {
     expect(groupOf(s, 'agents')).toBe(groupOf(s, 'terminal'))
     expect(isVisible(s, 'agents')).toBe(true)
     expect(isVisible(s, 'terminal')).toBe(false)
+  })
+})
+
+describe('inbox panel (naru task 3035)', () => {
+  it('is a built-in panel titled Inbox, in the panels menu', () => {
+    expect(PANEL_IDS).toContain('inbox')
+    expect(panelLabel('inbox')).toBe('Inbox')
+    expect(panelEntries(talk()).find((e) => e.id === 'inbox')).toMatchObject({ label: 'Inbox', where: 'closed' })
+  })
+  it('is revealed by #/inbox and both sub-views', () => {
+    expect(panelVerb('/inbox')).toBe('inbox')
+    expect(panelVerb('/inbox/read')).toBe('inbox')
+    expect(panelVerb('/inbox/archived')).toBe('inbox')
+    expect(panelVerb('/inbox/other')).toBeNull()
+  })
+  it('keeps the older verbs and leaves pages alone', () => {
+    expect(panelVerb('/terminal')).toBe('terminal')
+    expect(panelVerb('/agent-watcher')).toBe('watcher')
+    expect(panelVerb('/projects')).toBe('projects')
+    expect(panelVerb('/projects/2')).toBeNull()
+    expect(panelVerb('/toString')).toBeNull()
   })
 })
 
