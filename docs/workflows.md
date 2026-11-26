@@ -1243,7 +1243,8 @@ telemetry; what the graph does is `docs/model-router.md` "Router review".
 ### KB: cleanup (naru task 2571)
 
 **`KB: cleanup`** is a person's own workflow promoted to a managed built-in: a
-`manual` trigger, seventeen `cli` nodes in a chain (settings, backup, merge
+`manual` trigger, nineteen `cli` nodes in a chain (settings, backup, the batch claim
+migration and the conflict fixture, merge
 duplicates, simplify long notes with haiku, flag contradictions with one
 `naru ask --notice`, move notes out of overgrown topics, rebuild `INDEX.md`,
 append the kb metrics line, report) and an `output` to the `kb-cleanup` log. Its definition is
@@ -1267,8 +1268,11 @@ only `~/.naru-dev`; backups go to `<home>/kb-backups/`, run files to
   finished pass (so the pass's own merges and moves do not count as a
   change). Equal: every later step exits at once — no backup, no run dir of
   its own (a shared `<home>/kb-cleanup/skip/settings.env` holds `SKIP=1`), no
-  model call, no notice, no metrics line — and step 17 logs a "skipped" line naming the open
-  conflict count. Input `force=1` runs it anyway. A pass where a conflict
+  model call, no notice — but step 16 still appends one metrics line (below)
+  and step 17 logs a "skipped" line naming the open
+  conflict count. Input `force=1` runs it anyway. An equal fingerprint is not
+  "done" while `<home>/kb-cleanup/migrate-pending` is `1` (the last batch
+  migrated notes, so more may be unmigrated; `migrate=0` ignores it). A pass where a conflict
   check got no answer (claude failed) writes no fingerprint, so the next
   firing runs it again. A note written by something else while a pass runs
   lands in that pass's fingerprint and waits for the next change. So a
@@ -1277,11 +1281,47 @@ only `~/.naru-dev`; backups go to `<home>/kb-backups/`, run files to
   schedule `* 4 */2 * *`: `*` in the minute field fires every minute of
   04:00 UTC, re-firing as each ~3-minute pass finished; `0 4 */2 * *` is
   once.)
-- **A metrics line per pass (naru task 3048).** Step 16 appends one `naru kb
+- **A metrics line per firing (naru tasks 3048, 3049).** Step 16 appends one `naru kb
   metrics --conflicts <run>/conflicts.txt` object to `<kb>/metrics.jsonl`
   (docs/kb.md, "`kb metrics`"), keeps it as `metrics.json` in the run dir and
-  as a `metrics=` line of the report. A skipped pass appends none (nothing
-  changed).
+  as a `metrics=` line of the report, with `"unchanged": false`. A skipped
+  firing (nothing changed) appends one too, `"unchanged": true`, its
+  `contradicts_open` read from the standing `<home>/kb-cleanup/conflicts.txt`;
+  it costs one `kb metrics` (no model call) and keeps its files in the shared
+  skip dir. A failing `kb metrics` writes `metrics=failed` and no line.
+- **Batch claim migration (naru task 3049).** Step 2a, after the backup, runs
+  `naru kb migrate-claims --limit $MIGRATE_BATCH` (input `migrate=50`, `0`
+  disables) over the notes with no claim line. Its JSON report stays in the run
+  dir as `migrate.json`; the pass report carries `migrate=ok migrated=<n>
+  lossy=<n> failed=<n> tried=<n> errors=<n> batch=<n>` (`tried` is their sum)
+  and the lossy and failed paths are logged and kept in `migrate-problems.txt`.
+  A failing step (non-zero exit or a report without `migrated`) is
+  `migrate=failed` and never stops the pass. The conflict steps 9-11 run after
+  it, so claim pairs the batch created are labelled the same night. Merge and
+  simplify do not damage a migrated note: step 4 leaves a duplicate cluster
+  holding a note with a claim line for review (`merge-review.txt`), step 6
+  never picks one for a rewrite and step 8 re-checks before writing (a note
+  migrated since the pick is rejected). Moves only rename the file, which the
+  claim index notices. The new steps are numbered `2a` and `2b`, so the older
+  step numbers did not move.
+- **The conflict fixture (naru task 3049).** Step 2b starts
+  `scripts/kb-conflict-fixture.sh` (~20 minutes of real haiku) in the
+  background so `metrics.jsonl` gets `fixture_contradicts`. The script lives in
+  the repo, not in the install, so name it: input `fixture=<path>` (no spaces or
+  commas) or `NARU_KB_FIXTURE`; with neither, or a path that is not a file,
+  the report says `fixture=skipped (...)` and the metrics line has
+  `fixture_contradicts: null`. It reads this run's **pre-migration backup**
+  (`$BACKUP_DIR`), not the live kb: the batch may already have migrated some of
+  its 25 notes, and it works in its own throwaway kb, so it never takes the kb
+  lock. It runs with `NARU_BIN` set to the `naru` the workflow itself resolves
+  (`command -v naru`), in its own session. Step 16 collects it, waiting only for what
+  is left of `fixture_wait` (input, default 2700 s, capped at 2800; the step's
+  timeout is 3000 s) since it started; it overlaps all the other steps. Reported
+  as `fixture=ran contradicts=<n> migrated=<n> gate=<verdict>` (the number goes
+  into the metrics line), `fixture=incomplete ...` (its migration failed a note
+  or a pass: the count would be understated, so nothing is recorded),
+  `fixture=failed` (no `contradicts=` line) or `fixture=timeout` (it is
+  ended). None of them is fatal.
 - **Only real contradictions (naru task 3046).** Step 9 runs `naru kb
   conflicts --candidates --threshold $CONFLICT_THRESHOLD --limit
   $CONFLICT_BATCH` into `conflict-candidates.json` (docs/kb.md, "`kb

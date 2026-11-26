@@ -1363,9 +1363,10 @@ object; no model call, nothing written:
 A ratio is `null` when its denominator is 0, and a field whose flag is not
 given is `null`. A failing `kb metrics` in the cleanup step writes
 `metrics=failed` in the report and appends no line; the pass goes on. The KB cleanup workflow's step 16 appends it to
-`<kb>/metrics.jsonl` on every pass that runs (docs/workflows.md, "KB:
-cleanup"); it never runs the fixture, so there `fixture_contradicts` is
-`null`. Later steps of the plan add their own fields. Checked by
+`<kb>/metrics.jsonl` on every firing, with an extra `unchanged` key (`true`
+for a firing skipped because no note changed); the pass runs the fixture only
+when `fixture=<path>` or `NARU_KB_FIXTURE` names it, else `fixture_contradicts`
+is `null` (docs/workflows.md, "KB: cleanup"). Later steps of the plan add their own fields. Checked by
 `core::kb::metrics::tests` against a hand-counted kb.
 
 ## `kb dupes` / `kb merge` (naru task 2277)

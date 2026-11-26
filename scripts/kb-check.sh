@@ -1417,4 +1417,160 @@ KB=$OLD_KB
 export NARU_KB_DIR="$KB"
 if [ -n "$OLD_HOME" ]; then export NARU_HOME="$OLD_HOME"; else unset NARU_HOME; fi
 
+# ---- KB cleanup workflow: batch migration, fixture, unchanged metrics line (naru task 3049) ----
+# The workflow's own nodes run in order under a stub claude and a stub naru that answers `kb migrate-claims` from
+# files and hands everything else to the real binary; a stub fixture script stands for scripts/kb-conflict-fixture.sh.
+OLD_KB=$KB
+OLD_HOME=${NARU_HOME:-}
+KB="$TMP/kb-wf"
+export NARU_KB_DIR="$KB" NARU_HOME="$TMP/wf-home"
+mkdir -p "$KB/topics/wf" "$NARU_HOME" "$TMP/wbin"
+cat > "$TMP/wbin/naru" <<STUB
+#!/usr/bin/env bash
+if [ "\$1 \$2" = "kb migrate-claims" ]; then
+  echo "\$*" >> "$STUB_DIR/migrate-args"
+  [ ! -e "$STUB_DIR/migrate-out" ] || cat "$STUB_DIR/migrate-out"
+  exit "\$(cat "$STUB_DIR/migrate-rc" 2>/dev/null || echo 0)"
+fi
+exec "$(pwd)/target/debug/naru" "\$@"
+STUB
+chmod +x "$TMP/wbin/naru"
+wfnote() { # wfnote <slug> <body> : an unmigrated note
+  printf -- '---\ntitle: Wf %s\ntags: wf\nupdated: 2026-10-15T03:48:22Z\n---\n%s\n' "$1" "$2" > "$KB/topics/wf/$1.md"
+}
+wfnote plain "The wf plain note holds one ordinary fact about the widget."
+wfnote claimed "x"
+printf -- '---\ntitle: Wf claimed\ntags: wf\nupdated: 2026-10-15T03:48:22Z\n---\n- The wf claimed note holds one claim.\n  {about: bash#wf-claimed; status: current} ^c-b001\n' > "$KB/topics/wf/claimed.md"
+WNODES=("1 Read settings" "2 Backup" "2a Migrate" "2b Start" "3 Find dup" "4 Pick keepers" "5 Merge" "6 Pick long" "7 Rewrite" "8 Apply safe" "9 Find conflict" "10 Judge" "11 Flag" "12 Pick notes" "13 Propose" "14 Apply safe moves" "15 Rebuild" "16 KB metrics" "17 Summary")
+wfrun() { # wfrun <input> -> every node in order; every node must succeed
+  : > "$TMP/wf.out"
+  local t
+  for t in "${WNODES[@]}"; do
+    PATH="$TMP/wbin:$CBIN:$PATH" NARU_INPUT="$1" bash -c "$(node "$t")" >> "$TMP/wf.out" 2>&1 || fail "workflow node '$t' failed: $(tail -15 "$TMP/wf.out")"
+  done
+  WD=$(cat "$NARU_HOME/kb-cleanup/current")
+}
+wfmetrics() { jq -sc "$1" "$KB/metrics.jsonl"; }
+migout() { jq -nc --argjson m "$1" --argjson l "$2" --argjson f "$3" \
+  '{backup: "b", migrated: [range($m) | {path: "topics/wf/m\(.).md", paths: [], claims: 1}], lossy: [range($l) | {path: "topics/wf/l\(.).md", paths: [], claims: 1, dropped: ["x"]}], skipped: [], failed: [range($f) | {path: "topics/wf/f\(.).md", error: "does not re-parse"}], errors: [], model_calls: {}}' > "$STUB_DIR/migrate-out"; }
+
+# 1. a pass that runs: the migrate step reports its counts and problem paths, a metrics line says unchanged=false
+rm -f "$STUB_DIR/migrate-args" "$STUB_DIR/migrate-rc" "$STUB_DIR/judge-calls"
+migout 2 1 1
+wfrun ""
+grep -q '^SKIP=0' "$WD/settings.env" || fail "a first pass must run: $(cat "$WD/settings.env")"
+grep -q -- '--limit 50' "$STUB_DIR/migrate-args" || fail "the batch defaults to --limit 50: $(cat "$STUB_DIR/migrate-args")"
+grep -q '^migrate=ok migrated=2 lossy=1 failed=1 tried=4 errors=0 batch=50' "$WD/summary.txt" || fail "migrate summary: $(cat "$WD/summary.txt")"
+[ "$(jq '.migrated | length' "$WD/migrate.json")" = 2 ] || fail "the report is kept as migrate.json"
+[ "$(cat "$WD/migrate-problems.txt")" = "$(printf 'lossy: topics/wf/l0.md\nfailed: topics/wf/f0.md: does not re-parse')" ] || fail "lossy and failed paths are logged: $(cat "$WD/migrate-problems.txt")"
+grep -q 'lossy: topics/wf/l0.md' "$TMP/wf.out" || fail "the node logs the problem paths"
+grep -q '^fixture=skipped (no fixture' "$WD/summary.txt" && grep -q 'fixture=skipped' "$WD/report.txt" || fail "no fixture named: fixture=skipped in the report: $(cat "$WD/report.txt")"
+grep -q '^migrate=ok' "$WD/report.txt" || fail "the pass report summarises the migration"
+[ "$(wfmetrics 'length')" = 1 ] && [ "$(wfmetrics '.[0].unchanged')" = false ] && [ "$(wfmetrics '.[0].fixture_contradicts')" = null ] || fail "a pass that ran appends one unchanged=false line, fixture null: $(cat "$KB/metrics.jsonl")"
+[ "$(cat "$NARU_HOME/kb-cleanup/migrate-pending")" = 1 ] || fail "a batch that migrated something leaves migrate-pending=1"
+ok "kb cleanup: the migrate step runs --limit 50 after the backup, keeps migrate.json, logs lossy and failed paths, summarises migrated/lossy/failed/tried in the report; no fixture named is fixture=skipped; a pass that ran appends one unchanged=false metrics line"
+
+# 2. nothing changed but the batch migrated notes: not skipped; a batch that migrates nothing ends it
+sleep 1.1
+migout 0 0 2
+wfrun ""
+grep -q '^SKIP=0' "$WD/settings.env" || fail "unmigrated notes may remain: an unchanged kb is not done while migrate-pending=1"
+grep -q '^migrate=ok migrated=0 lossy=0 failed=2 tried=2' "$WD/summary.txt" || fail "second batch summary: $(cat "$WD/summary.txt")"
+[ "$(cat "$NARU_HOME/kb-cleanup/migrate-pending")" = 0 ] || fail "a batch that migrated nothing clears migrate-pending"
+[ "$(wfmetrics 'length')" = 2 ] || fail "second metrics line"
+ok "kb cleanup: an unchanged kb is not skipped while the last batch migrated notes; a batch that migrates nothing clears that"
+
+# 3. now an unchanged kb: skipped (no run dir, no model call) but a metrics line marked unchanged=true is appended
+sleep 1.1
+rm -f "$STUB_DIR/judge-calls" "$STUB_DIR/migrate-args"
+wfrun ""
+grep -q '^SKIP=1' "$WD/settings.env" || fail "an unchanged kb must be skipped: $(cat "$TMP/wf.out")"
+[ ! -e "$STUB_DIR/judge-calls" ] && [ ! -e "$STUB_DIR/migrate-args" ] || fail "a skipped pass makes no model call and no migrate call"
+grep -q 'skipped' "$TMP/wf.out" || fail "the skip is reported"
+[ "$(wfmetrics 'length')" = 3 ] && [ "$(wfmetrics '.[2].unchanged')" = true ] && [ "$(wfmetrics '.[2].notes')" = 2 ] || fail "a skipped pass appends one unchanged=true line: $(tail -1 "$KB/metrics.jsonl")"
+ok "kb cleanup: an unchanged kb is skipped (no run dir, no model call, no migrate call) and still appends one metrics line marked unchanged=true"
+
+# 4. a failing migrate step is reported and never stops the pass
+sleep 1.1
+echo 'boom' > "$STUB_DIR/migrate-out"; echo 1 > "$STUB_DIR/migrate-rc"
+wfrun "force=1"
+grep -q '^migrate=failed' "$WD/summary.txt" && grep -q '^migrate=failed' "$WD/report.txt" || fail "a failing migrate is in the report: $(cat "$WD/report.txt")"
+[ -s "$WD/report.txt" ] && grep -q '^notes_after=' "$WD/summary.txt" && [ "$(wfmetrics 'length')" = 4 ] && [ "$(wfmetrics '.[3].unchanged')" = false ] || fail "the pass must finish after a migrate failure"
+[ "$(cat "$NARU_HOME/kb-cleanup/migrate-pending")" = 0 ] || fail "a failed batch leaves migrate-pending=0"
+echo '{"migrated": "no"}' > "$STUB_DIR/migrate-out"; echo 0 > "$STUB_DIR/migrate-rc"
+sleep 1.1
+wfrun "force=1"
+grep -q '^migrate=failed' "$WD/summary.txt" || fail "a malformed report counts as failed"
+rm -f "$STUB_DIR/migrate-rc"
+ok "kb cleanup: a failing migrate-claims (exit 1) or a malformed report is migrate=failed in the report and the pass still finishes, with its metrics line"
+
+# 5. settings: migrate=7 caps the batch, migrate=0 disables the step
+sleep 1.1
+migout 1 0 0; rm -f "$STUB_DIR/migrate-args"
+wfrun "force=1 migrate=7"
+grep -q -- '--limit 7' "$STUB_DIR/migrate-args" || fail "migrate=7: $(cat "$STUB_DIR/migrate-args")"
+sleep 1.1
+rm -f "$STUB_DIR/migrate-args"
+wfrun "force=1 migrate=0"
+[ ! -e "$STUB_DIR/migrate-args" ] && grep -q '^migrate=disabled' "$WD/summary.txt" || fail "migrate=0 must not call migrate-claims"
+ok "kb cleanup: migrate=7 passes --limit 7; migrate=0 disables the step"
+
+# 6. the fixture: skipped when the script is missing; run on the pre-migration backup with this run's naru; recorded
+# only when complete; a hung one is ended at fixture_wait
+cat > "$TMP/fixture-stub.sh" <<STUB
+#!/usr/bin/env bash
+echo "\$1" > "$TMP/fixture-arg"; echo "\$NARU_BIN" > "$TMP/fixture-bin"
+echo "kb: x"
+case "\${FIXTURE_MODE:-ok}" in
+  ok) printf 'contradicts=0\nmigrated=25\nlossy=0\nfailed=0\npass_failed=0\nGATE: met\n';;
+  bad) printf 'contradicts=0\nmigrated=24\nlossy=0\nfailed=1\npass_failed=0\nGATE: NOT met\n'; exit 1;;
+  five) printf 'contradicts=3\nmigrated=25\nlossy=0\nfailed=0\npass_failed=0\nGATE: NOT met\n'; exit 1;;
+  hang) echo \$\$ > "$TMP/fixture-hang-pid"; exec sleep 300;;
+esac
+STUB
+chmod +x "$TMP/fixture-stub.sh"
+sleep 1.1
+wfrun "force=1 fixture=$TMP/no-such-fixture.sh"
+grep -q "^fixture=skipped (script not found" "$WD/summary.txt" || fail "a missing fixture script is skipped, not fatal: $(cat "$WD/summary.txt")"
+[ "$(wfmetrics '.[-1].fixture_contradicts')" = null ] || fail "no fixture, no number"
+sleep 1.1
+wfrun "force=1 fixture=$TMP/fixture-stub.sh"
+grep -q '^fixture=ran contradicts=0 migrated=25 gate=met' "$WD/summary.txt" || fail "fixture ran: $(cat "$WD/summary.txt")"
+[ "$(cat "$TMP/fixture-arg")" = "$(. "$WD/settings.env"; echo "$BACKUP_DIR")" ] || fail "the fixture reads this run's pre-migration backup: $(cat "$TMP/fixture-arg")"
+[ "$(cat "$TMP/fixture-bin")" = "$TMP/wbin/naru" ] || fail "the fixture runs with the naru the workflow runs: $(cat "$TMP/fixture-bin")"
+[ "$(wfmetrics '.[-1].fixture_contradicts')" = 0 ] && [ "$(wfmetrics '.[-1].unchanged')" = false ] || fail "fixture_contradicts=0 recorded: $(tail -1 "$KB/metrics.jsonl")"
+sleep 1.1
+FIXTURE_MODE=five wfrun "force=1 fixture=$TMP/fixture-stub.sh"
+[ "$(wfmetrics '.[-1].fixture_contradicts')" = 3 ] || fail "a nonzero fixture count is recorded as it is: $(tail -1 "$KB/metrics.jsonl")"
+sleep 1.1
+FIXTURE_MODE=bad wfrun "force=1 fixture=$TMP/fixture-stub.sh"
+grep -q '^fixture=incomplete' "$WD/summary.txt" && [ "$(wfmetrics '.[-1].fixture_contradicts')" = null ] || fail "a fixture with failed notes is reported and not recorded: $(cat "$WD/summary.txt")"
+sleep 1.1
+FIXTURE_MODE=hang wfrun "force=1 fixture=$TMP/fixture-stub.sh fixture_wait=1"
+grep -q '^fixture=timeout' "$WD/summary.txt" && [ "$(wfmetrics '.[-1].fixture_contradicts')" = null ] || fail "a hung fixture times out, not fatal: $(cat "$WD/summary.txt")"
+HP=$(cat "$TMP/fixture-hang-pid")
+kill -0 "$HP" 2>/dev/null && fail "the timed-out fixture must be ended (pid $HP)"
+ok "kb cleanup fixture: a missing script is fixture=skipped; the stub ran on the pre-migration backup with the workflow's naru and fixture_contradicts is recorded (0 and 3); a fixture with failed notes is not recorded; a hung one is ended at fixture_wait"
+
+# 7. merge and simplify leave a migrated note alone
+BIGBODY=$(head -c 3000 /dev/zero | tr '\0' 'w')
+printf -- '---\ntitle: Wf big claimed\ntags: wf\nupdated: 2026-10-15T03:48:22Z\n---\n- Big claimed note.\n  {about: bash#wf-big; status: current} ^c-b002\n\n%s\n' "$BIGBODY" > "$KB/topics/wf/bigclaimed.md"
+wfnote bigplain "$BIGBODY"
+sleep 1.1
+migout 0 0 0
+wfrun "force=1 simplify_min=2500"
+grep -qx 'topics/wf/bigplain.md' "$WD/simplify-list.txt" && ! grep -q 'bigclaimed' "$WD/simplify-list.txt" || fail "simplify picks plain notes only: $(cat "$WD/simplify-list.txt")"
+# a note migrated between the pick and the apply is not rewritten
+printf 'short rewrite\n' > "$WD/simplified/topics_wf_bigclaimed.md"; echo topics/wf/bigclaimed.md > "$WD/simplify-list.txt"
+BEFORE_MD=$(cksum < "$KB/topics/wf/bigclaimed.md")
+PATH="$TMP/wbin:$CBIN:$PATH" bash -c "$(node '8 Apply safe')" >> "$TMP/wf.out" 2>&1 || fail "node 8 failed"
+[ "$(cksum < "$KB/topics/wf/bigclaimed.md")" = "$BEFORE_MD" ] && grep -q bigclaimed "$WD/simplify-rejected.txt" || fail "an applied rewrite must never replace claim lines"
+printf '[{"score":0.9,"notes":[{"path":"topics/wf/plain.md"},{"path":"topics/wf/claimed.md"}]},{"score":0.9,"notes":[{"path":"topics/wf/plain.md"},{"path":"topics/wf/bigplain.md"}]}]\n' > "$WD/dupes.json"
+PATH="$TMP/wbin:$CBIN:$PATH" bash -c "$(node '4 Pick keepers')" >> "$TMP/wf.out" 2>&1 || fail "node 4 failed"
+[ "$(wc -l < "$WD/merge-plan.tsv" | tr -d ' ')" = 1 ] && ! grep -q claimed "$WD/merge-plan.tsv" && grep -q 'claimed.md' "$WD/merge-review.txt" || fail "a cluster holding a migrated note is left for review: $(cat "$WD/merge-plan.tsv") / $(cat "$WD/merge-review.txt")"
+ok "kb cleanup: simplify never picks or rewrites a note holding claim lines, and a duplicate cluster holding one is left for review, not merged"
+KB=$OLD_KB
+export NARU_KB_DIR="$KB"
+if [ -n "$OLD_HOME" ]; then export NARU_HOME="$OLD_HOME"; else unset NARU_HOME; fi
+
 echo "kb-check: $CHECKS checks passed"

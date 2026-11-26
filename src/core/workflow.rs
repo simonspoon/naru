@@ -8681,8 +8681,8 @@ mod tests {
         let w = s.find_workflow_by_name(KB_CLEANUP_WORKFLOW).unwrap();
         assert!(w.builtin && w.enabled && w.project_id.is_none());
         let shipped = s.get_workflow_view(w.id).unwrap();
-        assert_eq!(shipped.nodes.len(), 19);
-        assert_eq!(shipped.edges.len(), 18);
+        assert_eq!(shipped.nodes.len(), 21);
+        assert_eq!(shipped.edges.len(), 20);
         for n in &shipped.nodes {
             if let Some(c) = n.config["command"].as_str() {
                 assert!(!c.contains("$HOME/.naru/"), "{}", n.title);
