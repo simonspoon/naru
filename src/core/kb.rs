@@ -360,6 +360,9 @@ struct Parsed {
     /// before ids existed; such a note gets one on its next write.
     id: String,
     title: String,
+    /// The note's subjects, `about: [entity#property, …]` (naru task 3041);
+    /// empty when the line is absent.
+    about: Vec<String>,
     tags: Vec<String>,
     sessions: Vec<String>,
     updated: String,
@@ -368,10 +371,12 @@ struct Parsed {
 
 /// A note file. The `sessions:` line is written only when there are any, so
 /// a note filed with none looks as it did before naru task 2575; likewise the
-/// `id:` line (naru task 2836) only when `id` is non-empty.
+/// `id:` line (naru task 2836) only when `id` is non-empty, and the `about:`
+/// line (naru task 3041) only when `about` is.
 fn render(
     id: &str,
     title: &str,
+    about: &[String],
     tags: &[String],
     sessions: &[String],
     updated: &str,
@@ -382,13 +387,18 @@ fn render(
     } else {
         format!("id: {id}\n")
     };
+    let about = if about.is_empty() {
+        String::new()
+    } else {
+        format!("about: [{}]\n", about.join(", "))
+    };
     let sessions = if sessions.is_empty() {
         String::new()
     } else {
         format!("sessions: {}\n", sessions.join(", "))
     };
     format!(
-        "---\n{id}title: {title}\ntags: {}\n{sessions}updated: {updated}\n---\n{}\n",
+        "---\n{id}title: {title}\n{about}tags: {}\n{sessions}updated: {updated}\n---\n{}\n",
         tags.join(", "),
         body.trim()
     )
@@ -404,6 +414,7 @@ fn parse_note(text: &str, slug: &str) -> Parsed {
         let mut p = Parsed {
             id: String::new(),
             title: slug.to_string(),
+            about: Vec::new(),
             tags: Vec::new(),
             sessions: Vec::new(),
             updated: String::new(),
@@ -416,6 +427,15 @@ fn parse_note(text: &str, slug: &str) -> Parsed {
                 }
             } else if let Some(v) = line.strip_prefix("title: ") {
                 p.title = v.to_string();
+            } else if let Some(v) = line
+                .strip_prefix("about: [")
+                .and_then(|v| v.strip_suffix(']'))
+            {
+                p.about = v
+                    .split(',')
+                    .map(|a| a.trim().to_string())
+                    .filter(|a| !a.is_empty())
+                    .collect();
             } else if let Some(v) = line.strip_prefix("tags:") {
                 p.tags = v
                     .split(',')
@@ -435,10 +455,345 @@ fn parse_note(text: &str, slug: &str) -> Parsed {
     Parsed {
         id: String::new(),
         title: slug.to_string(),
+        about: Vec::new(),
         tags: Vec::new(),
         sessions: Vec::new(),
         updated: String::new(),
         body: text.trim_end_matches('\n').to_string(),
+    }
+}
+
+// ---- claim lines (naru task 3041, docs/kb.md "Claim lines") -------------
+
+/// The `ctx` keys, in the order a claim line writes them.
+const CTX_KEYS: [&str; 4] = ["project", "session", "platform", "machine"];
+const CTX_SESSIONS: [&str; 6] = [
+    "claude-p",
+    "claude-bg",
+    "subagent",
+    "interactive",
+    "live-voice",
+    "workflow-node",
+];
+const CTX_PLATFORMS: [&str; 4] = ["macos", "ios", "android", "linux"];
+const CLAIM_STATUSES: [&str; 4] = ["current", "superseded", "refuted", "unverified"];
+const CLAIM_KINDS: [&str; 5] = ["fact", "value", "gotcha", "decision", "status"];
+/// The typed links a claim may carry, in the order a claim line writes them.
+pub const CLAIM_EDGES: [&str; 6] = [
+    "supersedes",
+    "refines",
+    "same-as",
+    "contradicts",
+    "depends-on",
+    "see-also",
+];
+/// Every attribute key, in the order a claim line writes them.
+const CLAIM_KEYS: [&str; 16] = [
+    "about",
+    "ctx",
+    "from",
+    "until",
+    "recorded",
+    "superseded-at",
+    "status",
+    "kind",
+    "ev",
+    "refs",
+    "supersedes",
+    "refines",
+    "same-as",
+    "contradicts",
+    "depends-on",
+    "see-also",
+];
+
+/// A claim line's attributes and id: the `{…} ^c-<hex>` line under its
+/// bullet. Absent keys are `None` / empty.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ClaimMeta {
+    /// `c-<hex>`, written `^c-<hex>`; unique across the KB.
+    pub id: String,
+    /// `entity#property`.
+    pub about: Option<String>,
+    /// `(key, values)` in [`CTX_KEYS`] order; a missing key means any.
+    pub ctx: Vec<(String, Vec<String>)>,
+    pub from: Option<String>,
+    pub until: Option<String>,
+    pub recorded: Option<String>,
+    pub superseded_at: Option<String>,
+    pub status: Option<String>,
+    pub kind: Option<String>,
+    pub ev: Option<String>,
+    /// At most 3 entity ids.
+    pub refs: Vec<String>,
+    /// `(edge, claim ids)` in [`CLAIM_EDGES`] order.
+    pub edges: Vec<(String, Vec<String>)>,
+}
+
+/// One claim of a note body. A claim line is a top-level bullet whose next
+/// line is a well-formed attribute line (`meta`), with the indented lines
+/// after it as its prose. Everything else (a free-body note, a bullet with no
+/// or a malformed attribute line, the blank lines between claims) is a plain
+/// claim: `meta` `None`, `text` verbatim, `prose` empty.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Claim {
+    pub text: String,
+    pub meta: Option<ClaimMeta>,
+    pub prose: String,
+}
+
+/// A claim id as written after `^`: `c-` and 4-16 lowercase hex digits.
+fn valid_claim_id(s: &str) -> bool {
+    s.strip_prefix("c-").is_some_and(|h| {
+        (4..=16).contains(&h.len()) && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+/// A list of `^c-<hex>` refs.
+fn claim_refs(v: &str) -> Option<Vec<String>> {
+    v.split(", ")
+        .map(|r| {
+            r.strip_prefix('^')
+                .filter(|id| valid_claim_id(id))
+                .map(String::from)
+        })
+        .collect()
+}
+
+/// `YYYY-MM-DD`, optionally followed by `T…` with no space.
+fn claim_time(v: &str) -> bool {
+    let b = v.as_bytes();
+    b.len() >= 10
+        && b[..10].iter().enumerate().all(|(i, c)| {
+            if i == 4 || i == 7 {
+                *c == b'-'
+            } else {
+                c.is_ascii_digit()
+            }
+        })
+        && (b.len() == 10 || (b[10] == b'T' && !v.contains(char::is_whitespace)))
+}
+
+/// A claim's `ctx` value: `key=v, v, key=v, …`.
+fn claim_ctx(v: &str) -> Option<Vec<(String, Vec<String>)>> {
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    for tok in v.split(", ") {
+        let (key, val) = match tok.split_once('=') {
+            Some((k, val)) => {
+                let at = CTX_KEYS.iter().position(|c| *c == k)?;
+                if out
+                    .last()
+                    .is_some_and(|(p, _)| CTX_KEYS.iter().position(|c| c == p) >= Some(at))
+                {
+                    return None;
+                }
+                out.push((k.to_string(), Vec::new()));
+                (k, val)
+            }
+            None => (out.last()?.0.as_str(), tok),
+        };
+        let ok = match key {
+            "session" => CTX_SESSIONS.contains(&val),
+            "platform" => CTX_PLATFORMS.contains(&val),
+            _ => !val.is_empty() && !val.contains(['=', ',']) && val.trim() == val,
+        };
+        if !ok {
+            return None;
+        }
+        out.last_mut()?.1.push(val.to_string());
+    }
+    Some(out)
+}
+
+/// The attribute line of a claim, or `None` when `line` is not exactly the
+/// form [`render_claim_meta`] writes (so parse then render is byte-identical).
+fn parse_claim_meta(line: &str) -> Option<ClaimMeta> {
+    let (inner, id) = line.strip_prefix("  {")?.rsplit_once("} ^")?;
+    if !valid_claim_id(id) {
+        return None;
+    }
+    let mut m = ClaimMeta {
+        id: id.to_string(),
+        ..ClaimMeta::default()
+    };
+    let mut last = None;
+    for pair in inner.split("; ").filter(|_| !inner.is_empty()) {
+        let (key, v) = pair.split_once(": ")?;
+        let at = CLAIM_KEYS.iter().position(|k| *k == key)?;
+        if last >= Some(at) || v.is_empty() || v.trim() != v || v.contains(['{', '}', ';']) {
+            return None;
+        }
+        last = Some(at);
+        let time = || claim_time(v).then(|| v.to_string());
+        let one_of = |set: &[&str]| set.contains(&v).then(|| v.to_string());
+        match key {
+            "about" => {
+                let (entity, prop) = v.split_once('#')?;
+                if !valid_name(entity) || prop.is_empty() {
+                    return None;
+                }
+                m.about = Some(v.to_string());
+            }
+            "ctx" => m.ctx = claim_ctx(v)?,
+            "from" => m.from = Some(time()?),
+            "until" => m.until = Some(time()?),
+            "recorded" => m.recorded = Some(time()?),
+            "superseded-at" => m.superseded_at = Some(time()?),
+            "status" => m.status = Some(one_of(&CLAIM_STATUSES)?),
+            "kind" => m.kind = Some(one_of(&CLAIM_KINDS)?),
+            "ev" => m.ev = Some(v.to_string()),
+            "refs" => {
+                let refs: Vec<String> = v.split(", ").map(String::from).collect();
+                if refs.len() > 3 || !refs.iter().all(|r| valid_name(r)) {
+                    return None;
+                }
+                m.refs = refs;
+            }
+            edge => m.edges.push((edge.to_string(), claim_refs(v)?)),
+        }
+    }
+    (render_claim_meta(&m) == line).then_some(m)
+}
+
+/// A claim's attribute line, keys in [`CLAIM_KEYS`] order.
+fn render_claim_meta(m: &ClaimMeta) -> String {
+    let mut pairs: Vec<String> = Vec::new();
+    let mut put = |k: &str, v: &Option<String>| {
+        if let Some(v) = v {
+            pairs.push(format!("{k}: {v}"));
+        }
+    };
+    put("about", &m.about);
+    if !m.ctx.is_empty() {
+        let ctx: Vec<String> = m
+            .ctx
+            .iter()
+            .map(|(k, vals)| format!("{k}={}", vals.join(", ")))
+            .collect();
+        put("ctx", &Some(ctx.join(", ")));
+    }
+    put("from", &m.from);
+    put("until", &m.until);
+    put("recorded", &m.recorded);
+    put("superseded-at", &m.superseded_at);
+    put("status", &m.status);
+    put("kind", &m.kind);
+    put("ev", &m.ev);
+    if !m.refs.is_empty() {
+        put("refs", &Some(m.refs.join(", ")));
+    }
+    for (edge, ids) in &m.edges {
+        let ids: Vec<String> = ids.iter().map(|id| format!("^{id}")).collect();
+        put(edge, &Some(ids.join(", ")));
+    }
+    format!("  {{{}}} ^{}", pairs.join("; "), m.id)
+}
+
+/// A note body as claims; [`render_claims`] gives the body back byte for
+/// byte. Bullets inside a fenced block are never claim lines.
+pub fn parse_claims(body: &str) -> Vec<Claim> {
+    let lines: Vec<&str> = body.split('\n').collect();
+    let mut out = Vec::new();
+    let mut plain: Vec<&str> = Vec::new();
+    let flush = |plain: &mut Vec<&str>, out: &mut Vec<Claim>| {
+        if !plain.is_empty() {
+            out.push(Claim {
+                text: plain.join("\n"),
+                meta: None,
+                prose: String::new(),
+            });
+            plain.clear();
+        }
+    };
+    let mut fence = None;
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        if let Some(f) = fence {
+            if closes_fence(line, f) {
+                fence = None;
+            }
+        } else if let Some(meta) = (!line.starts_with(char::is_whitespace) && is_bullet(line))
+            .then(|| lines.get(i + 1).and_then(|l| parse_claim_meta(l)))
+            .flatten()
+        {
+            flush(&mut plain, &mut out);
+            let mut end = i + 2;
+            while lines
+                .get(end)
+                .is_some_and(|l| l.starts_with(char::is_whitespace) && !l.trim().is_empty())
+            {
+                end += 1;
+            }
+            for l in &lines[i + 2..end] {
+                fence = match fence {
+                    Some(f) if closes_fence(l, f) => None,
+                    Some(f) => Some(f),
+                    None => fence_char(l),
+                };
+            }
+            out.push(Claim {
+                text: line.to_string(),
+                meta: Some(meta),
+                prose: lines[i + 2..end].join("\n"),
+            });
+            i = end;
+            continue;
+        } else {
+            fence = fence_char(line);
+        }
+        plain.push(line);
+        i += 1;
+    }
+    flush(&mut plain, &mut out);
+    out
+}
+
+/// A body from its claims, the inverse of [`parse_claims`].
+pub fn render_claims(claims: &[Claim]) -> String {
+    let parts: Vec<String> = claims
+        .iter()
+        .map(|c| {
+            let mut s = c.text.clone();
+            if let Some(m) = &c.meta {
+                s.push('\n');
+                s.push_str(&render_claim_meta(m));
+            }
+            if !c.prose.is_empty() {
+                s.push('\n');
+                s.push_str(&c.prose);
+            }
+            s
+        })
+        .collect();
+    parts.join("\n")
+}
+
+/// Every claim id the KB's notes mention (`^c-<hex>`, as an attribute line's
+/// id or a link, malformed lines included), so a new one never reuses any.
+pub fn claim_ids(root: &Path) -> Result<HashSet<String>> {
+    let mut ids = HashSet::new();
+    for (_, _, p) in parsed_notes(root)? {
+        for (at, _) in p.body.match_indices("^c-") {
+            let hex: String = p.body[at + 3..]
+                .chars()
+                .take_while(|c| matches!(c, '0'..='9' | 'a'..='f'))
+                .collect();
+            ids.insert(format!("c-{hex}"));
+        }
+    }
+    Ok(ids)
+}
+
+/// A fresh claim id (`c-` + 6 hex digits) not in `taken`, which it joins.
+pub fn new_claim_id(taken: &mut HashSet<String>) -> Result<String> {
+    use crate::core::runner;
+    loop {
+        let b = runner::random_bytes::<3>()?;
+        let id = format!("c-{:02x}{:02x}{:02x}", b[0], b[1], b[2]);
+        if taken.insert(id.clone()) {
+            return Ok(id);
+        }
     }
 }
 
@@ -1048,7 +1403,7 @@ fn apply_one(
             let sessions: Vec<String> = session.into_iter().map(String::from).collect();
             let id = new_id()?;
             (
-                Some(render(&id, &title, &tags, &sessions, &now_iso(), body)),
+                Some(render(&id, &title, &[], &tags, &sessions, &now_iso(), body)),
                 id,
             )
         }
@@ -1091,6 +1446,7 @@ fn apply_one(
                     Some(render(
                         &p.id,
                         &one_line(&p.title, TITLE_MAX),
+                        &p.about,
                         &p.tags,
                         &p.sessions,
                         &now_iso(),
@@ -1103,7 +1459,15 @@ fn apply_one(
                     // note without one gets it: the only write a skip makes.
                     fresh.then(|| {
                         with_id(&raw_text, &p.id).unwrap_or_else(|| {
-                            render(&p.id, &p.title, &p.tags, &p.sessions, &p.updated, &p.body)
+                            render(
+                                &p.id,
+                                &p.title,
+                                &p.about,
+                                &p.tags,
+                                &p.sessions,
+                                &p.updated,
+                                &p.body,
+                            )
                         })
                     })
                 }
@@ -2366,6 +2730,11 @@ pub fn merge(root: &Path, keep: &str, drops: &[String]) -> Result<Value> {
             last_bullet = bullet;
         }
         clean_tags(&p.tags, &mut kept.tags);
+        for a in &p.about {
+            if !kept.about.contains(a) {
+                kept.about.push(a.clone());
+            }
+        }
         for id in &p.sessions {
             if !kept.sessions.contains(id) {
                 add_session(&mut kept.sessions, id);
@@ -2387,6 +2756,7 @@ pub fn merge(root: &Path, keep: &str, drops: &[String]) -> Result<Value> {
     let text = render(
         &kept.id,
         &one_line(&kept.title, TITLE_MAX),
+        &kept.about,
         &kept.tags,
         &kept.sessions,
         &now_iso(),
@@ -3742,7 +4112,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         fs::write(
             dir.join(format!("{slug}.md")),
-            render("", title, &tags, &[], "2026-01-01T00:00:00Z", body),
+            render("", title, &[], &tags, &[], "2026-01-01T00:00:00Z", body),
         )
         .unwrap();
     }
@@ -3916,6 +4286,7 @@ mod tests {
         let live = render(
             "",
             "Live",
+            &[],
             &[],
             &["live1".into()],
             "2026-02-02T00:00:00Z",
@@ -5866,5 +6237,271 @@ mod tests {
             (&alias["op"], &alias["from"], &alias["into"]),
             (&json!("merge"), &json!(drop_id), &json!(kid))
         );
+    }
+
+    // ---- claim lines (naru task 3041) -----------------------------------
+
+    const CLAIM_NOTE: &str = "---
+id: b3c4d10b-0000-4000-8000-000000000001
+title: Messages to a running agent
+about: [sendmessage#delivery-timing, sendmessage#addressing]
+tags: agents, messaging
+updated: 2026-11-25T00:00:00Z
+---
+A free paragraph before the claims.
+
+- Messages to a running background task are read only at its next checkpoint.
+  {about: sendmessage#delivery-timing; ctx: project=naru, session=claude-bg, subagent, platform=macos, linux, machine=studio; from: 2026-10-22; until: 2026-11-09T10:00:00Z; recorded: 2026-10-22T08:00:00Z; superseded-at: 2026-11-09T10:00:00Z; status: superseded; kind: fact; ev: task 2681, commit cce12b9; refs: claude-bg, sendmessage, naru-live; supersedes: ^c-1b3e; refines: ^c-2c4d, ^c-3d5e; same-as: ^c-4e6f; contradicts: ^c-5f70; depends-on: ^c-6071; see-also: ^c-7182} ^c-7f2a
+  Optional prose lines under a claim (its \"why\") stay allowed.
+  - a sub-bullet of prose
+- SendMessage needs the full listed session name.
+  {about: sendmessage#addressing; kind: gotcha} ^c-90d1
+
+- A bare id line is a claim with no attributes.
+  {} ^c-a0b1c2d3
+```
+- Not a claim inside a fence.
+  {about: x#y} ^c-1111
+```";
+
+    #[test]
+    fn claim_note_round_trips_every_key_and_edge() {
+        let p = parse_note(CLAIM_NOTE, "msg");
+        assert_eq!(
+            p.about,
+            ["sendmessage#delivery-timing", "sendmessage#addressing"]
+        );
+        let claims = parse_claims(&p.body);
+        let metas: Vec<&ClaimMeta> = claims.iter().filter_map(|c| c.meta.as_ref()).collect();
+        assert_eq!(
+            metas.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            ["c-7f2a", "c-90d1", "c-a0b1c2d3"]
+        );
+        let m = metas[0];
+        assert_eq!(m.about.as_deref(), Some("sendmessage#delivery-timing"));
+        assert_eq!(
+            m.ctx,
+            [
+                ("project".to_string(), vec!["naru".to_string()]),
+                (
+                    "session".into(),
+                    vec!["claude-bg".into(), "subagent".into()]
+                ),
+                ("platform".into(), vec!["macos".into(), "linux".into()]),
+                ("machine".into(), vec!["studio".into()]),
+            ]
+        );
+        assert_eq!(m.superseded_at.as_deref(), Some("2026-11-09T10:00:00Z"));
+        assert_eq!(m.ev.as_deref(), Some("task 2681, commit cce12b9"));
+        assert_eq!(m.refs, ["claude-bg", "sendmessage", "naru-live"]);
+        assert_eq!(
+            m.edges.iter().map(|(e, _)| e.as_str()).collect::<Vec<_>>(),
+            CLAIM_EDGES
+        );
+        assert_eq!(m.edges[1].1, ["c-2c4d", "c-3d5e"]);
+        let c = claims.iter().find(|c| c.meta.as_ref() == Some(m)).unwrap();
+        assert_eq!(
+            c.prose,
+            "  Optional prose lines under a claim (its \"why\") stay allowed.\n  - a sub-bullet of prose"
+        );
+        // the fenced bullet stays inside the trailing plain claim
+        assert!(claims.last().unwrap().meta.is_none());
+        assert!(
+            claims
+                .last()
+                .unwrap()
+                .text
+                .contains("Not a claim inside a fence")
+        );
+        let body = render_claims(&claims);
+        assert_eq!(body, p.body);
+        let out = render(
+            &p.id,
+            &p.title,
+            &p.about,
+            &p.tags,
+            &p.sessions,
+            &p.updated,
+            &body,
+        );
+        assert_eq!(out, format!("{CLAIM_NOTE}\n"));
+    }
+
+    #[test]
+    fn a_malformed_attribute_line_is_a_plain_claim() {
+        for bad in [
+            "  {about: x#y}",                                // no id
+            "  {about: x#y} ^c-12",                          // id too short
+            "  {about: x#y; nope: 1} ^c-1234",               // unknown key
+            "  {kind: fact; about: x#y} ^c-1234",            // out of order
+            "  {about: x#y; about: x#z} ^c-1234",            // repeated key
+            "  {about: no-property} ^c-1234",                // not entity#property
+            "  {status: maybe} ^c-1234",                     // unknown status
+            "  {kind: rumour} ^c-1234",                      // unknown kind
+            "  {ctx: session=claude-x} ^c-1234",             // unknown session kind
+            "  {ctx: colour=red} ^c-1234",                   // unknown ctx key
+            "  {ctx: platform=macos, project=naru} ^c-1234", // ctx out of order
+            "  {from: yesterday} ^c-1234",                   // not a date
+            "  {refs: a, b, c, d} ^c-1234",                  // over 3 refs
+            "  {supersedes: c-1b3e} ^c-1234",                // link without ^
+            "  {about:  x#y} ^c-1234",                       // not canonical spacing
+            "  {about: x#y;kind: fact} ^c-1234",             // not canonical separator
+            "   {about: x#y} ^c-1234",                       // wrong indent
+            "  {about: x#y ^c-1234",                         // unbalanced
+        ] {
+            let body = format!("- A fact.\n{bad}\n  its prose");
+            let claims = parse_claims(&body);
+            assert_eq!(claims.len(), 1, "{bad}");
+            assert!(claims[0].meta.is_none(), "{bad}");
+            assert_eq!(claims[0].text, body, "{bad}");
+            assert_eq!(render_claims(&claims), body, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_fence_opened_in_prose_hides_later_claim_lines() {
+        let body =
+            "- A fact.\n  {kind: fact} ^c-1234\n  ```\n- not a claim\n  {kind: fact} ^c-5678\n```";
+        let claims = parse_claims(body);
+        assert_eq!(claims.len(), 2);
+        assert!(claims[1].meta.is_none());
+        assert_eq!(render_claims(&claims), body);
+    }
+
+    #[test]
+    fn a_free_body_note_is_one_plain_claim() {
+        let body = "# Heading\n\nSome prose.\n- a bullet\n  continued";
+        let claims = parse_claims(body);
+        assert_eq!(
+            claims,
+            [Claim {
+                text: body.into(),
+                meta: None,
+                prose: String::new(),
+            }]
+        );
+        assert_eq!(render_claims(&claims), body);
+    }
+
+    #[test]
+    fn new_claim_ids_are_unique_across_the_kb() {
+        let (_d, root) = kb();
+        let p = parse_note(CLAIM_NOTE, "msg");
+        put(&root, "a", "msg", "Msg", &[], &p.body);
+        put(&root, "b", "bad", "Bad", &[], "- x\n  {nope} ^c-beef");
+        let mut taken = claim_ids(&root).unwrap();
+        for id in [
+            "c-7f2a",
+            "c-1b3e",
+            "c-7182",
+            "c-a0b1c2d3",
+            "c-1111",
+            "c-beef",
+        ] {
+            assert!(taken.contains(id), "{id}");
+        }
+        let before = taken.len();
+        let a = new_claim_id(&mut taken).unwrap();
+        let b = new_claim_id(&mut taken).unwrap();
+        assert!(valid_claim_id(&a) && valid_claim_id(&b) && a != b);
+        assert_eq!(a.len(), 8);
+        assert_eq!(taken.len(), before + 2);
+    }
+
+    #[test]
+    fn an_append_keeps_the_about_line() {
+        let (_d, root) = kb();
+        fs::create_dir_all(root.join("topics/a")).unwrap();
+        fs::write(root.join("topics/a/msg.md"), CLAIM_NOTE).unwrap();
+        apply_ops(
+            &root,
+            &ops(
+                json!([{"op": "append", "topic": "a", "slug": "msg", "title": "",
+                "tags": [], "body": "A new unrelated line."}]),
+            ),
+            "t",
+            None,
+            None,
+        )
+        .unwrap();
+        let text = fs::read_to_string(root.join("topics/a/msg.md")).unwrap();
+        let p = parse_note(&text, "msg");
+        assert_eq!(
+            p.about,
+            ["sendmessage#delivery-timing", "sendmessage#addressing"]
+        );
+        assert!(
+            p.body
+                .contains("  {about: sendmessage#addressing; kind: gotcha} ^c-90d1")
+        );
+    }
+
+    #[test]
+    fn merge_unions_the_about_lines() {
+        let (_d, root) = kb();
+        fs::create_dir_all(root.join("topics/a")).unwrap();
+        let note = |about: &str, body: &str| {
+            format!("---\ntitle: T\n{about}tags: \nupdated: 2026-01-01T00:00:00Z\n---\n{body}\n")
+        };
+        fs::write(
+            root.join("topics/a/k.md"),
+            note("about: [x#y]\n", "kept fact"),
+        )
+        .unwrap();
+        fs::write(
+            root.join("topics/a/d.md"),
+            note("about: [x#y, z#w]\n", "dropped fact"),
+        )
+        .unwrap();
+        merge(&root, "topics/a/k.md", &["topics/a/d.md".to_string()]).unwrap();
+        let text = fs::read_to_string(root.join("topics/a/k.md")).unwrap();
+        assert_eq!(parse_note(&text, "k").about, ["x#y", "z#w"]);
+    }
+
+    /// The acceptance measure for naru task 3041 over a copy of a real kb:
+    /// `NARU_KB_ROUNDTRIP=<kb dir> cargo test --lib kb_round_trip -- --ignored --nocapture`.
+    /// Every note must read, and parse then render must give its bytes back.
+    #[test]
+    #[ignore]
+    fn kb_round_trip() {
+        let root = PathBuf::from(std::env::var("NARU_KB_ROUNDTRIP").unwrap());
+        let (mut notes, mut failures, mut diffs) = (0, 0, Vec::new());
+        for topic in sorted_names(&root.join("topics")).unwrap() {
+            for file in sorted_names(&root.join("topics").join(&topic)).unwrap() {
+                let Some(slug) = file.strip_suffix(".md") else {
+                    continue;
+                };
+                notes += 1;
+                let path = root.join("topics").join(&topic).join(&file);
+                let Ok(text) = fs::read_to_string(&path) else {
+                    failures += 1;
+                    continue;
+                };
+                let Ok(out) = std::panic::catch_unwind(|| {
+                    let p = parse_note(&text, slug);
+                    let body = render_claims(&parse_claims(&p.body));
+                    render(
+                        &p.id,
+                        &p.title,
+                        &p.about,
+                        &p.tags,
+                        &p.sessions,
+                        &p.updated,
+                        &body,
+                    )
+                }) else {
+                    failures += 1;
+                    continue;
+                };
+                if out != text {
+                    diffs.push(format!("{topic}/{file}"));
+                }
+            }
+        }
+        println!(
+            "notes={notes} parse_failures={failures} render_diffs_unmigrated={}",
+            diffs.len()
+        );
+        assert_eq!((failures, diffs), (0, Vec::<String>::new()));
     }
 }
