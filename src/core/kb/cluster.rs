@@ -33,12 +33,12 @@ different aspects keep different properties: a property names ONE specific aspec
 older value it replaces; the older may be shown as current or unverified. Newer is decided by \
 the wording (now, was, lowered, fixed later, confirmed), a later task number, commit or date, or \
 by a setting that exists now replacing an earlier hard-coded value, a measured or verified \
-result replacing 'unverified'. Even when both are dated the same day); same-as (the same fact \
+result replacing 'unverified'. A date alone never decides it: two claims dated the same day with no such wording, number or evidence between them are not newer or older); same-as (the same fact \
 in other words, for example a paragraph copied into two notes; `a` is the one to keep); refines \
 (`a` adds a cause or a detail to `b`; both stay true); different-scope (both are true, each in \
 its own context: `key` one of session, platform, project, machine, `a_values` the values for \
 `a`, `b_values` for `b`); contradicts (they cannot both be true and nothing, not the wording, \
-the evidence nor the dates, says which is newer or which context each belongs to; rare). The \
+the evidence nor the dates, says which is newer or which context each belongs to; two different values of one thing dated the same day with nothing to tell them apart are this, however plausible it is that one replaced the other). The \
 dates shown are when each claim's text reached its note, so they may be approximate; a later task or commit number in `ev` or the text, and wording like now, fixed, since, superseded or lowered, mark the newer claim whatever the dates say, and a claim saying a behaviour did nothing or was missing before a fix is the OLDER one. The session values are claude-p, claude-bg, subagent, interactive, live-voice, workflow-node: a \
 running background task, `claude --bg` and the subagents it spawns are `claude-bg` and \
 `subagent`; a headless `claude -p` session, the supervisor and the live voice agent are \
@@ -330,6 +330,132 @@ pub(super) fn older_says_now(root: &Path, a: &str, b: &str) -> bool {
     says_now(&text(&cb)) && !says_now(&text(&ca)) && src(&ca) <= src(&cb)
 }
 
+/// Words (or phrases, with a space) that mark a claim as the later statement
+/// of a value. `was` is left out on purpose: it marks the OLDER claim.
+const NEWER_WORDS: [&str; 23] = [
+    "now",
+    "no longer",
+    "since",
+    "changed",
+    "replaced",
+    "lowered",
+    "raised",
+    "increased",
+    "reduced",
+    "bumped",
+    "switched",
+    "previously",
+    "used to",
+    "instead",
+    "confirmed",
+    "verified",
+    "considered safe",
+    "fixed",
+    "reverted",
+    "after the fix",
+    "updated",
+    "no more",
+    "contradicts the earlier",
+];
+
+/// Words that mark a claim as the stale one of a pair: a value that is
+/// hard-coded where the other claim has a setting (its `default`), a state
+/// the note itself calls unverified or from before a fix.
+const OLDER_WORDS: [&str; 8] = [
+    "hard-coded",
+    "hardcoded",
+    "hard coded",
+    "only be changed in code",
+    "before the fix",
+    "before this",
+    "unverified",
+    "unconfirmed",
+];
+
+/// Whether `low` (lowercase) holds the word or phrase `w`.
+fn says(low: &str, w: &str) -> bool {
+    if w.contains([' ', '-']) {
+        return low.contains(w);
+    }
+    low.split(|c: char| !c.is_alphanumeric()).any(|x| x == w)
+}
+
+/// The highest task number a text names (`task 12`, `task #12`, `#12`).
+fn highest_task(text: &str) -> u64 {
+    let low = text.to_lowercase();
+    let words: Vec<&str> = low
+        .split(|c: char| !c.is_alphanumeric() && c != '#')
+        .filter(|w| !w.is_empty())
+        .collect();
+    let num = |w: &str| w.trim_start_matches('#').parse::<u64>().ok();
+    let mut best = 0;
+    for (i, w) in words.iter().enumerate() {
+        if let Some(n) = w.strip_prefix('#').and_then(|_| num(w)) {
+            best = best.max(n);
+        } else if matches!(*w, "task" | "tasks" | "pr")
+            && let Some(n) = words.get(i + 1).and_then(|n| num(n))
+        {
+            best = best.max(n);
+        }
+    }
+    best
+}
+
+/// Whether claim `newer` is the same source day as claim `older` with nothing
+/// deterministic marking it the newer: no wording like now, no longer, fixed,
+/// since, changed, replaced, lowered, raised, previously, used to, instead of,
+/// confirmed, verified or considered safe in its text, no `default` in its
+/// text where the older has none, no sign in the older's text that it is the
+/// stale one (hard-coded, unverified, before the fix), no higher task number
+/// in its `ev` or text than the older's, and the older not `unverified` while
+/// the newer is current. A model's `supersedes` between such claims is a
+/// guess at which is newer (naru task 3049).
+fn same_day_unsignalled_cards(newer: &Value, older: &Value) -> bool {
+    let day = |c: &Value| c["from"].as_str().map(String::from);
+    let (Some(dn), Some(dold)) = (day(newer), day(older)) else {
+        return false;
+    };
+    if dn != dold {
+        return false;
+    }
+    if older["status"].as_str() == Some("unverified")
+        && matches!(newer["status"].as_str(), None | Some("current"))
+    {
+        return false;
+    }
+    let text = |c: &Value| c["text"].as_str().unwrap_or("").to_lowercase();
+    // The newer's evidence is part of its claim ("confirmed in the script").
+    let low = format!(
+        "{} {}",
+        text(newer),
+        newer["ev"].as_str().unwrap_or("").to_lowercase()
+    );
+    let old = text(older);
+    // A setting with a `default` replaces a value the other claim hard-codes.
+    let setting = (says(&low, "default") || says(&low, "defaults"))
+        && !says(&old, "default")
+        && !says(&old, "defaults");
+    let worded = setting
+        || NEWER_WORDS.iter().any(|w| says(&low, w))
+        || OLDER_WORDS.iter().any(|w| says(&old, w) && !says(&low, w));
+    let tasks = |c: &Value| {
+        highest_task(&format!(
+            "{} {}",
+            c["ev"].as_str().unwrap_or(""),
+            c["text"].as_str().unwrap_or("")
+        ))
+    };
+    !worded && tasks(newer) <= tasks(older)
+}
+
+/// [`same_day_unsignalled_cards`] over the claims `newer` and `older` of the kb.
+pub(super) fn same_day_unsignalled(root: &Path, newer: &str, older: &str) -> bool {
+    match (claim_card(root, newer), claim_card(root, older)) {
+        (Some(n), Some(o)) => same_day_unsignalled_cards(&n, &o),
+        _ => false,
+    }
+}
+
 /// A claim of a cluster as the rules read it.
 struct Held {
     id: String,
@@ -488,9 +614,9 @@ const STALE_WORDS: [&str; 5] = [
 /// The rule relations that need no model (naru task 3047): what the claims of
 /// one cluster say about each other by their own text, status, dates and the
 /// links already made. `late` gives the rules that build on those links.
-fn rule_relations(held: &[Held], late: bool) -> (Vec<Value>, Vec<Value>) {
+fn rule_relations(held: &[Held], late: bool) -> Vec<Value> {
     use std::collections::HashMap;
-    let (mut abouts, mut rels): (Vec<Value>, Vec<Value>) = (Vec::new(), Vec::new());
+    let mut rels: Vec<Value> = Vec::new();
     let at: HashMap<&str, usize> = held
         .iter()
         .enumerate()
@@ -573,7 +699,7 @@ fn rule_relations(held: &[Held], late: bool) -> (Vec<Value>, Vec<Value>) {
                 }
             }
         }
-        return (abouts, rels);
+        return rels;
     }
     for (i, x) in held.iter().enumerate() {
         // The same statement twice (a paragraph copied into two notes).
@@ -590,9 +716,6 @@ fn rule_relations(held: &[Held], late: bool) -> (Vec<Value>, Vec<Value>) {
                 continue;
             }
             let (new, old) = if y.ts < x.ts { (x, y) } else { (y, x) };
-            if let (Some(a), true) = (&old.meta.about, new.meta.about != old.meta.about) {
-                abouts.push(json!({"id": new.id, "about": a}));
-            }
             rels.push(rel("same-as", new, old, "restated"));
         }
         // An unverified claim and a current claim of another note, of a later
@@ -730,7 +853,7 @@ fn rule_relations(held: &[Held], late: bool) -> (Vec<Value>, Vec<Value>) {
             rels.push(rel("supersedes", &held[fix], t, "stale-note"));
         }
     }
-    (abouts, rels)
+    rels
 }
 
 /// Whether a claim is a prohibition ("Don't ...", "Do not ...", "Never ..."):
@@ -851,14 +974,14 @@ fn settle(root: &Path, notes: &[String]) -> Result<Vec<Value>> {
     for round in 0..4 {
         let held = held_claims(root, notes);
         let ids: HashSet<String> = held.iter().map(|h| h.id.clone()).collect();
-        let (abouts, rels) = rule_relations(&held, round > 0);
-        if abouts.is_empty() && rels.is_empty() {
+        let rels = rule_relations(&held, round > 0);
+        if rels.is_empty() {
             if round > 0 {
                 break;
             }
             continue;
         }
-        let (rw, ap, _, _) = apply(root, &ids, &json!({"claims": abouts, "relations": rels}))?;
+        let (rw, ap, _, _) = apply(root, &ids, &json!({"claims": [], "relations": rels}))?;
         if round > 0 && ap.is_empty() {
             break;
         }
@@ -943,6 +1066,13 @@ fn apply(root: &Path, ids: &HashSet<String>, answer: &Value) -> Result<Applied> 
         } else if kind == "supersedes" && older_says_now(&root, &a, &b) {
             std::mem::swap(&mut a, &mut b);
             rule = Some("now-wording".into());
+        }
+        // The same source day and nothing marking one as the newer: the
+        // model guessed. It is a conflict to confirm, never a supersedes.
+        if rule.is_none() && kind == "supersedes" && same_day_unsignalled(&root, &a, &b) {
+            kind = "contradicts".into();
+            r["why"] = json!("the same source day and nothing marks one value as the newer");
+            rule = Some("same-date".into());
         }
         let mut entry = json!({"kind": kind, "a": a, "b": b});
         if let Some(rule) = &rule {
@@ -1151,7 +1281,16 @@ pub fn cluster_pass(
                     .ok()
                     .and_then(|v| label_line(v["answer"].as_str().unwrap_or(""), &a, &b))
                     .filter(|l| l["label"] != "contradicts")
-                    .and_then(|l| relation_of(&l));
+                    .and_then(|l| relation_of(&l))
+                    // Still a guess at which is newer: it stays a contradiction.
+                    .filter(|rel| {
+                        rel["kind"] != "supersedes"
+                            || !same_day_unsignalled(
+                                root,
+                                rel["a"].as_str().unwrap_or(""),
+                                rel["b"].as_str().unwrap_or(""),
+                            )
+                    });
                 match overturned {
                     Some(rel) => {
                         let both: HashSet<String> = [a.clone(), b.clone()].into_iter().collect();
@@ -1277,7 +1416,7 @@ mod tests {
             "11111111-1111-4111-8111-111111111111",
             &[
                 claim("c-aaaaaa", "Messages sent to an already-running task are only delivered, not read.", "x#delivery; from: 2026-10-01; status: current; kind: fact"),
-                claim("c-bbbbbb", "Messages sent to a still-running helper arrive immediately.", "x#delivery; ctx: session=claude-p; from: 2026-10-01; status: current; kind: fact"),
+                claim("c-bbbbbb", "Messages sent to a still-running helper arrive immediately.", "x#delivery; ctx: session=claude-p; from: 2026-10-02; status: current; kind: fact"),
                 claim("c-cccccc", "Each notebook has a 500-word budget.", "x#budget; from: 2026-10-01; status: current; kind: value"),
                 claim("c-dddddd", "The budget is now 1000 words.", "x#budget; from: 2026-10-01; status: current; kind: value"),
                 claim("c-eeeeee", "The helper keeps its old instructions.", "x#delivery; from: 2026-10-01; status: current; kind: fact"),
@@ -1322,6 +1461,118 @@ mod tests {
         assert_eq!(get("c-cccccc").status.as_deref(), Some("superseded"));
         assert_eq!(get("c-dddddd").status.as_deref(), Some("current"));
         assert_eq!(get("c-eeeeee").status.as_deref(), Some("superseded"));
+    }
+
+    #[test]
+    fn a_models_supersedes_between_same_day_claims_with_no_signal_is_a_contradiction() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("kb");
+        let a = |id: &str, text: &str, day: &str, ev: &str| {
+            claim(
+                id,
+                text,
+                &format!("x#keep; from: {day}; status: current; kind: value{ev}"),
+            )
+        };
+        note(
+            &root,
+            "a",
+            "11111111-1111-4111-8111-111111111111",
+            &[
+                a(
+                    "c-aaaaaa",
+                    "Transcripts are kept for 10 minutes.",
+                    "2026-11-03",
+                    "",
+                ),
+                a(
+                    "c-bbbbbb",
+                    "Transcripts are never deleted.",
+                    "2026-11-03",
+                    "",
+                ),
+                a(
+                    "c-cccccc",
+                    "Transcripts are now kept for an hour.",
+                    "2026-11-03",
+                    "",
+                ),
+                a(
+                    "c-dddddd",
+                    "Transcripts are kept for 2 days.",
+                    "2026-11-03",
+                    "; ev: task 300",
+                ),
+                a(
+                    "c-eeeeee",
+                    "Transcripts are kept for 7 days.",
+                    "2026-11-04",
+                    "",
+                ),
+            ]
+            .join("\n\n"),
+        );
+        let ids: HashSet<String> = ["c-aaaaaa", "c-bbbbbb", "c-cccccc", "c-dddddd", "c-eeeeee"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let answer = json!({"claims": [], "relations": [
+            rel("supersedes", "c-bbbbbb", "c-aaaaaa", json!({})),
+            rel("supersedes", "c-cccccc", "c-aaaaaa", json!({})),
+            rel("supersedes", "c-eeeeee", "c-bbbbbb", json!({})),
+        ]});
+        let (_, ap, fl, co) = apply(&root, &ids, &answer).unwrap();
+        assert!(fl.is_empty(), "{fl:?}");
+        // The guess is reported, not written; the worded and the later-day ones are written.
+        assert_eq!(co.len(), 1, "{co:?}");
+        assert_eq!(
+            (co[0]["a"].as_str(), co[0]["b"].as_str()),
+            (Some("c-bbbbbb"), Some("c-aaaaaa"))
+        );
+        assert_eq!(ap.len(), 2, "{ap:?}");
+        let get = |id: &str| fresh_meta(&root.canonicalize().unwrap(), id).unwrap();
+        assert_eq!(get("c-bbbbbb").status.as_deref(), Some("superseded"));
+        assert!(get("c-bbbbbb").edges.is_empty());
+        // A higher task number in the newer claim's ev is a signal.
+        let answer = json!({"claims": [], "relations": [
+            rel("supersedes", "c-dddddd", "c-cccccc", json!({})),
+        ]});
+        let (_, ap, _, co) = apply(&root, &ids, &answer).unwrap();
+        assert_eq!((ap.len(), co.len()), (1, 0), "{ap:?} {co:?}");
+    }
+
+    #[test]
+    fn a_restated_pair_keeps_both_abouts() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("kb");
+        let text =
+            "The wake word detector ignores all audio while the owner microphone is muted today.";
+        note(
+            &root,
+            "a",
+            "11111111-1111-4111-8111-111111111111",
+            &claim(
+                "c-aaaaaa",
+                text,
+                "x#one; from: 2026-10-01; status: current; kind: fact",
+            ),
+        );
+        note(
+            &root,
+            "b",
+            "22222222-2222-4222-8222-222222222222",
+            &claim(
+                "c-bbbbbb",
+                text,
+                "x#two; from: 2026-10-02; status: current; kind: fact",
+            ),
+        );
+        let notes = vec!["topics/t/a.md".to_string(), "topics/t/b.md".to_string()];
+        let out = settle(&root, &notes).unwrap();
+        assert!(out.iter().any(|r| r["rule"] == "restated"), "{out:?}");
+        let get = |id: &str| fresh_meta(&root.canonicalize().unwrap(), id).unwrap();
+        assert_eq!(get("c-aaaaaa").about.as_deref(), Some("x#one"));
+        assert_eq!(get("c-bbbbbb").about.as_deref(), Some("x#two"));
     }
 
     #[test]

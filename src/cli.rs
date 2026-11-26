@@ -3710,7 +3710,7 @@ EXAMPLES
         /// unmigrated one; an unknown path is `not_found`, nothing written
         #[arg(long, num_args = 1.., value_name = "PATH")]
         paths: Vec<String>,
-        /// Migrate at most this many notes
+        /// Migrate until this many notes are written whole (at most 3x as many tried)
         #[arg(long)]
         limit: Option<usize>,
     },

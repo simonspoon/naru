@@ -8,8 +8,9 @@
 #   contradicts=<n>   claim pairs that are a candidate left or a contradiction the
 #                     migrate pass reported, each pair counted once
 #   migrated=<n>      notes the migration rewrote whole (all 25 are needed)
-#   lossy=<n>         notes written from a spare answer that dropped a sentence
-#                     or a title-only detail (counted apart, not as migrated)
+#   lossy=<n>         notes whose best answer dropped a sentence or a title-only
+#                     detail: left byte for byte unchanged and logged (naru task
+#                     3049), counted apart, never as migrated
 #   failed=<n>        notes it could not rewrite (0 is needed)
 #   pass_failed=<n>   pass errors, cluster-step failures other than the
 #                     session-kinds guard refusal, and label errors (0 is needed)

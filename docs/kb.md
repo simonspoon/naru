@@ -1148,7 +1148,7 @@ under a stub `claude`, `non_contradicts_in_conflicts_txt=0`, and a second
 `naru kb migrate-claims [--paths <path>...] [--limit <n>]` rewrites notes that
 hold no claim line into claim lines (the phase A gate of the claims plan; the
 code is `src/core/kb/migrate.rs`). Prints `{backup, migrated: [{path, paths,
-claims, warnings?}], lossy: [{path, paths, claims, dropped, warnings?}], skipped, failed, clusters, labels, rules, contradicts, resolved, errors,
+claims, warnings?}], lossy: [{path, paths, claims, dropped, warnings?}], tried, retry_skipped, skipped, failed, clusters, labels, rules, contradicts, resolved, errors,
 model_calls: {migrate, cluster, label, confirm}}`. `errors` lists a pass that
 failed after notes were written (the report, with the backup path, is always
 printed); `warnings` a log, sighting or index write that failed after the
@@ -1160,7 +1160,14 @@ note itself was written.
   (`null` when nothing is to migrate). Undo: copy it back over the kb.
 - **Selection.** `--paths` names the notes (a path that is not a note is
   `not_found` and nothing is written, no backup); without it, every note with
-  no claim line (and a body) in path order. `--limit` caps the notes tried.
+  no claim line (and a body) in path order, except a note whose latest
+  `migrate-failed` or `migrate-lossy` row of `log.jsonl` (below) holds the hash
+  of its current body: unchanged since it failed, it would only fail again, so
+  a nightly batch does not retry it for ever (`retry_skipped` counts them;
+  `--paths` always tries). `--limit <n>` (naru task 3049) caps the notes
+  **migrated whole**: further notes are tried in path order until n are
+  migrated, at most 3n tried; a failed or lossy note does not count. `tried`
+  is how many were tried.
   A note that already holds a claim line is `skipped` (`already migrated`), so
   a re-run is idempotent: no backup, no model call, no write.
 - **One model call per note**, session `naru kb migrate`, haiku, through
@@ -1200,9 +1207,17 @@ note itself was written.
   that only a new note's **title** holds (a title is no claim), and a source
   **sentence** of 4 or more words that no claim holds 60% of (a plain
   statement has no hard detail). These two never fail a note: when no later
-  answer is whole, the best answer that kept every hard detail, a title
-  counting, is written, and the note is listed in `lossy` (not `migrated`)
-  with `dropped`, the sentences and title-only details it lost.
+  answer is whole, the note is listed in `lossy` (not `migrated`) with
+  `dropped`, the sentences and title-only details the best answer lost, and is
+  **not written** (naru task 3049): left byte for byte as it was, no vocabulary
+  append, no split notes. Such a note and a failed one each get a `log.jsonl`
+  row `{op: "migrate-lossy" | "migrate-failed", path, note, hash, bytes,
+  source, why}` (`note` the note id, its path for a note with none; `hash` a
+  short SHA-256 of the body), which the selection above reads. A note whose
+  written file does not read back as exactly its claims is put back as it was
+  and failed (`migrate-failed`); one changed by another writer meanwhile is
+  failed with no row, so it is tried again. `kb metrics` `migrated_notes`
+  counts notes holding a claim line, so it counts only the notes written whole.
   A failed note is left byte for byte as it was, and an entity its claims
   invented (`NEW:`) is appended to `vocab/entities.jsonl` only when the note is
   written (planning uses a copy of the vocabulary; the append is under the kb
@@ -1252,10 +1267,34 @@ note itself was written.
   `contradicts` from either step gets one more call (session `naru kb label`,
   `model_calls.confirm`) showing both claims with dates and evidence: a later
   date, task or commit number or wording like now, fixed, since or
-  considered safe makes it SUPERSEDES, each true in its own context
+  considered safe makes it SUPERSEDES (a later source *day*: the same day alone
+  is no sign, below), each true in its own context
   DIFFERENT-SCOPE, a cause or caveat REFINES; it is reported only when the
   confirmation also says CONTRADICTS, else the confirmation's label is applied
-  (a pair entry then has `overturned: "contradicts"`).
+  (a pair entry then has `overturned: "contradicts"`), except a SUPERSEDES with
+  nothing marking the newer claim (**same-day guard**, next), which stays reported.
+  **Same-day guard** (naru task 3049; `same_day_unsignalled` in `cluster.rs`).
+  A supersedes the *model* proposes (cluster step, pair label, or a
+  confirmation's answer) between two claims whose `from` day is equal is a
+  guess unless Naru finds a sign that the newer is newer: wording in the
+  newer's text or `ev` (now, no longer, since, changed, replaced, lowered,
+  raised, increased, reduced, bumped, switched, previously, used to, instead,
+  confirmed, verified, fixed, reverted, updated, considered safe, after the
+  fix, no more, contradicts the earlier), or `default`/`defaults` in the newer
+  where the older has none (a setting replacing a hard-coded value), or a sign
+  in the older's text that it is the stale one (hard-coded, only be changed in
+  code, before the fix, before this, unverified, unconfirmed), or a higher
+  task number (`task N`, `#N`, `PR N`) in the newer's `ev` or text than the
+  older's, or the older `unverified` while the newer is current. Without one
+  it is not written: the cluster step turns it into a `contradicts` (rule
+  `same-date`), the pair step turns the label into CONTRADICTS, both go to the
+  confirmation call (its prompt tells it the same day decides nothing), and a
+  confirmation that still answers SUPERSEDES with no sign leaves the pair
+  reported in `contradicts`. `was` is not a sign (it marks the older claim),
+  and a commit hash is never compared (hashes are not ordered). Rule-made
+  supersedes (below) and a note's own `replaces` are not model guesses and are
+  not guarded. The workflow's own `kb conflicts --apply` labels are not
+  guarded in Rust.
   Then the pairs: over the claim pairs (`kb conflicts --candidates`, kind
   claims) that contain a claim written by this run, one pair at a time
   (recomputed after every apply, at most 150 calls, session `naru kb label`):
@@ -1292,7 +1331,10 @@ note itself was written.
   two current claims that are one statement (90% of the shorter's words in the
   longer, 60% back, at least 8 words, no number of the shorter missing from the
   longer, the same negations; judged on the facts, then with their prose) get
-  `same-as`, and the later one the earlier's `about`; **evidence**: an
+  `same-as` and nothing else: no rule ever rewrites an `about` (naru task
+  3049; only the cluster step's model-proposed `claims` rewrites can, and
+  they may name any claim of the cluster, one migrated earlier included);
+  **evidence**: an
   `unverified` claim is superseded by the earliest current claim of a later
   `from` day in another note with the same `about` and an overlapping ctx (when none has it,
   by the later claim that shares most of its words, at least 30%, and has the
@@ -1337,10 +1379,17 @@ note itself was written.
   expected outcomes by hand (`<kb-dir>` is only read). The last line is
   `GATE: met` with exit 0 only when `contradicts=0`, `failed=0`,
   `pass_failed=0` and all 25 notes migrated whole, else `GATE: NOT met` with exit 1 (naru task 3048:
-  `unmigrated` counts clusters, so one failed note does not show in it). The
+  `unmigrated` counts clusters, so one failed note does not show in it). A lossy
+  note counts in `lossy` only (it is not written, naru task 3049), so
+  `migrated` is lossless by construction. The
   phase A gate is that plus 6 of 6 groups, in every run. `scripts/kb-check.sh` covers the command with a
   stub: a rewrite in place with a `replaces` chain, a re-run, a split with
-  its row, a lossy and a hostile answer, an unknown path and the label pass.
+  its row, a lossy and a hostile answer, an unknown path and the label pass; since
+  naru task 3049 also three planted same-day opposite pairs that must all end in
+  `contradicts` (`planted_contradictions_reported=3/3`, with a control pair that
+  says `now` and is superseded), `--limit` with failed and lossy notes
+  (`tried`, `retry_skipped`, the `migrate-failed` and `migrate-lossy` rows),
+  and a restated pair that keeps both abouts.
 
 ## `kb metrics` (naru task 3048)
 

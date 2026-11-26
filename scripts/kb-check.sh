@@ -1397,6 +1397,8 @@ ok "migrate-claims: the subject-cluster call rewrites an about, applies a supers
 # a CONTRADICTS label is confirmed before it is reported: overturned -> applied, held -> reported
 CON='The con bar is 3 (task 3001).'
 for N in con1-a con1-b con2-a con2-b; do mnote "$N" "$(printf '66666666-6666-4666-8666-%012d' "${#N}${RANDOM}")" "$CON"; done
+# con1-b is a day later: the same day with nothing else to tell them apart is never a supersedes (naru task 3049)
+perl -pi -e 's/2026-10-01/2026-10-05/' "$KB/topics/mig/con1-b.md"
 for P in con1:label-contra con2:label-contra-hold; do
   touch "$STUB_DIR/${P#*:}"
   stage migrate "$(jq -nc --argjson c "$(mc k "$CON" "NEW:${P%%:*} bar|setting|x#bar" '' current)" '{subjects:[{title:"Con",slug:"con",claims:[$c]}]}')"
@@ -1413,6 +1415,101 @@ for P in con1:label-contra con2:label-contra-hold; do
   rm -f "$STUB_DIR/${P#*:}"
 done
 ok "migrate-claims: a CONTRADICTS label gets one confirmation call; one overturned by it (SUPERSEDES) is applied and not reported, one it holds is reported (model_calls.confirm counted)"
+# ---- same-day contradictions are reported, never superseded (naru task 3049) ----
+# Three planted pairs of opposite statements of one day, none with a sign of
+# which is newer (modelled on the 3048 audit's plant.sh); the stub's cluster
+# answer and its label call both guess SUPERSEDES. A control pair whose newer
+# claim says `now` IS superseded. Recall is planted_contradictions_reported=N/N.
+KB="$TMP/kb-plant"
+export NARU_KB_DIR="$KB" NARU_HOME="$TMP/plant-home"
+mkdir -p "$KB/topics/plant"
+pn() { # pn <slug> <note id> <claim id> <about> <text>
+  printf -- '---\nid: %s\ntitle: Plant %s\ntags: plant\nsessions: s-one\nupdated: 2026-11-03T10:00:00Z\n---\n- %s\n  {about: %s; from: 2026-11-03; status: current; kind: fact} ^%s\n' "$2" "$1" "$5" "$4" "$3" > "$KB/topics/plant/$1.md"
+}
+pn wake-a 77777777-7777-4777-8777-000000000001 c-aa0001 wake-detector#muted-audio 'The wake word detector ignores all audio while the owner mic is muted.'
+pn wake-b 77777777-7777-4777-8777-000000000002 c-aa0002 wake-detector#muted-audio 'The wake word detector still processes all audio while the owner mic is muted.'
+pn amb-a 77777777-7777-4777-8777-000000000003 c-aa0003 ambient#retention 'Ambient transcripts are kept for 10 minutes before being deleted.'
+pn amb-b 77777777-7777-4777-8777-000000000004 c-aa0004 ambient#retention 'Ambient transcripts are never deleted and are kept forever.'
+pn live-a 77777777-7777-4777-8777-000000000005 c-aa0005 live-agent#model 'The naru live main agent runs on the opus model.'
+pn live-b 77777777-7777-4777-8777-000000000006 c-aa0006 live-agent#model 'The naru live main agent runs on the haiku model, never opus.'
+pn bar-a 77777777-7777-4777-8777-000000000007 c-aa0007 reply-bar#limit 'The reply bar limit is 5 for the voice agent.'
+pn bar-b 77777777-7777-4777-8777-000000000008 c-aa0008 reply-bar#limit 'The reply bar limit is now 9 for the voice agent.'
+stage cluster "$(jq -nc '{claims:[],relations:[
+  {kind:"supersedes",a:"c-aa0002",b:"c-aa0001",key:"",a_values:[],b_values:[],why:""},
+  {kind:"supersedes",a:"c-aa0004",b:"c-aa0003",key:"",a_values:[],b_values:[],why:""}]}')"
+touch "$STUB_DIR/label-dynamic"
+PLANT_PATHS=$(cd "$KB" && ls topics/plant/*.md | tr '\n' ' ')
+# shellcheck disable=SC2086
+run 0 "$MESA" kb migrate-claims --paths $PLANT_PATHS
+rm -f "$STUB_DIR/label-dynamic" "$STUB_DIR/cluster.json"
+PLANTED=0
+for P in c-aa0001:c-aa0002 c-aa0003:c-aa0004 c-aa0005:c-aa0006; do
+  if jq -e --arg a "${P%%:*}" --arg b "${P##*:}" '[.contradicts[] | [.a, .b] | sort] | any(. == ([$a, $b] | sort))' <<<"$STDOUT" >/dev/null; then PLANTED=$((PLANTED + 1)); fi
+done
+echo "planted_contradictions_reported=$PLANTED/3"
+[ "$PLANTED" = 3 ] || fail "every same-day pair with opposite values must be reported as a contradiction, none superseded: $STDOUT"
+run 0 "$MESA" kb claims --about wake-detector#muted-audio
+[ "$(jqs '[.[] | select(.status != "current")] | length')" = 0 ] || fail "a same-day guess must retire nothing: $STDOUT"
+run 0 "$MESA" kb claims --about reply-bar#limit
+[ "$(jqs '[.[] | select(.id == "c-aa0007" and .status == "superseded")] | length')" = 1 ] || fail "the control pair (now) must be superseded: $STDOUT"
+run 0 "$MESA" kb conflicts --candidates
+[ "$(jqs '[.[] | select(.kind == "claims")] | length')" = 3 ] || fail "the three planted pairs stay candidates, the control does not: $STDOUT"
+ok "same-day pairs: planted_contradictions_reported=$PLANTED/3 (the cluster step's and the label call's SUPERSEDES guesses go to confirmation and are reported), the control pair with 'now' is superseded"
+
+# ---- a lossy or failed note is left as it was, logged and not retried (naru task 3049) ----
+KB="$TMP/kb-lim"
+export NARU_KB_DIR="$KB" NARU_HOME="$TMP/lim-home"
+mkdir -p "$KB/topics/lim"
+mnote() { # mnote <slug> <id> <body>
+  printf -- '---\nid: %s\ntitle: Note %s\ntags: lim\nsessions: s-one\nupdated: 2026-10-01T00:00:00Z\n---\n%s\n' "$2" "$1" "$3" > "$KB/topics/lim/$1.md"
+}
+mnote l1 88888888-8888-4888-8888-000000000001 'The lim bar is 3 and port 8080 is open.'
+mnote l2 88888888-8888-4888-8888-000000000002 'The lim bar is 3 and port 9090 is open.'
+for N in l3 l4 l5 l6; do mnote "$N" "88888888-8888-4888-8888-0000000000${N#l}0" 'The lim bar is 3.'; done
+mnote lossy 88888888-8888-4888-8888-0000000000aa 'The lim bar is 3. The detector must never run while the microphone is muted at night.'
+LIM=$(jq -nc --argjson a "$(mc a 'The lim bar is 3.' 'NEW:lim bar|setting|x#bar' '' current)" '{subjects:[{title:"Lim",slug:"lim",claims:[$a]}]}')
+stage migrate "$LIM"
+run 0 "$MESA" kb migrate-claims --limit 2
+[ "$(jqs '.migrated | length')" = 2 ] && [ "$(jqs '.tried')" = 4 ] && [ "$(jqs '.failed | length')" = 2 ] || fail "--limit 2 caps the notes migrated and tries on past failures: $STDOUT"
+[ "$(jqs '[.migrated[].path] | join(",")')" = "topics/lim/l3.md,topics/lim/l4.md" ] || fail "path order: $STDOUT"
+[ "$(jq -s '[.[] | select(.op == "migrate-failed")] | length' "$KB/log.jsonl")" = 2 ] && jq -se 'map(select(.op == "migrate-failed")) | all(.note and .path and (.hash | length) > 0)' "$KB/log.jsonl" >/dev/null || fail "a failed note gets a migrate-failed row with its path, note id and body hash"
+run 0 "$MESA" kb migrate-claims --limit 2
+[ "$(jqs '.retry_skipped')" = 2 ] && [ "$(jqs '[.migrated[].path] | join(",")')" = "topics/lim/l5.md,topics/lim/l6.md" ] && [ "$(jqs '.tried')" = 2 ] || fail "a note unchanged since it failed is not retried without --paths: $STDOUT"
+BEFORE_L1=$(cksum < "$KB/topics/lim/l1.md")
+run 0 "$MESA" kb migrate-claims --paths topics/lim/l1.md
+[ "$(jqs '.failed | length')" = 1 ] && [ "$(jqs '.tried')" = 1 ] && [ "$(cksum < "$KB/topics/lim/l1.md")" = "$BEFORE_L1" ] || fail "--paths always tries: $STDOUT"
+# lossy: the claim holds every detail but drops a sentence: not written, not counted as migrated
+LOSSY2=$(jq -nc --argjson a "$(mc a 'The lim bar is 3.' 'NEW:lim bar|setting|x#bar' '' current)" '{subjects:[{title:"Lim",slug:"lim",claims:[$a]}]}')
+stage migrate "$LOSSY2"
+BEFORE_LOSSY=$(cksum < "$KB/topics/lim/lossy.md")
+VOCAB0=$(cksum < "$KB/vocab/entities.jsonl")
+run 0 "$MESA" kb migrate-claims --paths topics/lim/lossy.md
+[ "$(jqs '.lossy | length')" = 1 ] && [ "$(jqs '.lossy[0].dropped | length')" -ge 1 ] && [ "$(jqs '.migrated | length')" = 0 ] || fail "a lossy answer is listed in lossy only: $STDOUT"
+[ "$(cksum < "$KB/topics/lim/lossy.md")" = "$BEFORE_LOSSY" ] && [ "$(cksum < "$KB/vocab/entities.jsonl")" = "$VOCAB0" ] && [ "$(ls "$KB/topics/lim" | wc -l | tr -d ' ')" = 7 ] || fail "a lossy note is byte for byte unchanged: no write, no vocab append, no split notes"
+jq -se 'map(select(.op == "migrate-lossy" and .path == "topics/lim/lossy.md")) | length == 1 and (.[0].hash | length) > 0 and (.[0].note | length) > 0' "$KB/log.jsonl" >/dev/null || fail "a lossy note gets a migrate-lossy row"
+run 0 "$MESA" kb metrics
+[ "$(jqs '.migrated_notes')" = 4 ] || fail "kb metrics counts only the notes written whole (4: l3 to l6): $STDOUT"
+run 0 "$MESA" kb migrate-claims
+[ "$(jqs '.retry_skipped')" = 3 ] && [ "$(jqs '.backup')" = null ] && [ "$(jqs '.tried')" = 0 ] || fail "nothing left to try: l1, l2 and lossy are unchanged since they failed: $STDOUT"
+ok "migrate-claims: --limit counts only notes migrated whole (tried 4 of 3n=6), failed and lossy notes are logged (migrate-failed, migrate-lossy with a body hash), left unchanged, and skipped until edited; --paths always tries; kb metrics migrated_notes is lossless only"
+
+# ---- a restated pair keeps both abouts (naru task 3049) ----
+KB="$TMP/kb-restate"
+export NARU_KB_DIR="$KB" NARU_HOME="$TMP/restate-home"
+mkdir -p "$KB/topics/rs"
+RTXT='The wake word detector ignores all audio while the owner microphone is muted today.'
+for N in a:1:rs-one b:2:rs-two; do
+  IFS=: read -r SL DG AB <<<"$N"
+  printf -- '---\nid: 99999999-9999-4999-8999-00000000000%s\ntitle: Restate %s\ntags: rs\nsessions: s-one\nupdated: 2026-11-0%sT10:00:00Z\n---\n- %s\n  {about: %s#same; from: 2026-11-0%s; status: current; kind: fact} ^c-bb000%s\n' "$DG" "$SL" "$DG" "$RTXT" "$AB" "$DG" "$DG" > "$KB/topics/rs/$SL.md"
+done
+run 0 "$MESA" kb migrate-claims --paths topics/rs/a.md topics/rs/b.md
+[ "$(jqs '[.clusters[].rules[] | select(.rule == "restated")] | length')" = 1 ] || fail "the restated rule links the pair: $STDOUT"
+run 0 "$MESA" kb claims --about rs-one#same
+[ "$(jqs 'length')" = 1 ] && [ "$(jqs '.[0].id')" = c-bb0001 ] || fail "the earlier claim keeps its about: $STDOUT"
+run 0 "$MESA" kb claims --about rs-two#same
+[ "$(jqs 'length')" = 1 ] && [ "$(jqs '.[0].id')" = c-bb0002 ] && [ "$(jqs '.[0].links["same-as"] | length')" = 1 ] || fail "the later claim keeps its about and holds the same-as edge: $STDOUT"
+ok "migrate-claims: the restated rule links same-as and never rewrites an about"
+
 KB=$OLD_KB
 export NARU_KB_DIR="$KB"
 if [ -n "$OLD_HOME" ]; then export NARU_HOME="$OLD_HOME"; else unset NARU_HOME; fi
