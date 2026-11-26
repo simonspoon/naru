@@ -160,6 +160,19 @@ so the model never writes `{…} ^id`:
     restatement in other words, or one with a narrower ctx, is kept. It
     compares within one answer only; a later add is held to the skip and
     near-duplicate rules.
+  - **A refused supersede of a fact the answer already filed is a repeat**
+    (naru task 3049). An earlier supersede of the answer retires claims
+    (`old` and `also`), often converting a legacy note elsewhere; a later
+    supersede that names that note by path is refused (it now holds claims),
+    and its fallback would create a second current claim of the same value
+    in other words. When its target holds a claim the answer already retired
+    and a claim the answer wrote (one with a `supersedes` edge) states every
+    quantity of the refused claim (`quantities`, "ten minutes" is 10), nothing is written:
+    the report holds `{op: "skip", path, repeat: true, duplicate_of: <id>,
+    asked: {op: "supersede", old}, text}` (`already_filed`). A refused
+    supersede with another number, or whose target the answer retired
+    nothing in, still files through the fallback. `kb-check.sh` pins it
+    (`duplicate_current_claims=0`, the shape of the 3048 audit's fh1 run).
   - **The title follows the value.** When the note's title shares 50% of its
     words with the superseded claim and holds a number the claim holds (the
     words zero to twenty count as their digits, so "2 minutes" is held by

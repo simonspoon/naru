@@ -2429,6 +2429,8 @@ fn apply_ops_for(
     // The claims this answer has written, with their note's path: one fact an
     // answer gives twice is written once ([`same_text`]).
     let mut fresh: Vec<(String, Claim)> = Vec::new();
+    // The claim ids this answer's supersedes have retired so far.
+    let mut retired: HashSet<String> = HashSet::new();
     for (i, raw) in ops.iter().enumerate() {
         if i >= OPS_MAX {
             dropped += 1;
@@ -2464,6 +2466,11 @@ fn apply_ops_for(
                     })();
                     return Ok(match tried {
                         Ok(mut v) => {
+                            retired.extend(
+                                std::iter::once(&v["old"])
+                                    .chain(v["also"].as_array().into_iter().flatten())
+                                    .filter_map(|i| i.as_str().map(String::from)),
+                            );
                             if v["repeat"] != true
                                 && let Some(id) = v["claim"].as_str().map(String::from)
                                 && let Some((rel, slug, _, held)) = note_with_claim(&root, &id)?
@@ -2486,6 +2493,9 @@ fn apply_ops_for(
                         // Naru task 3046: a refused supersede files the fact
                         // anyway, never loses it.
                         Err(e) => {
+                            if let Some(v) = already_filed(&root, &op, &fresh, &retired) {
+                                return Ok(vec![Ok(v)]);
+                            }
                             let at = SupersedeFallback {
                                 source,
                                 session,
@@ -2647,6 +2657,53 @@ struct SupersedeFallback<'a> {
     session: Option<&'a str>,
     arrival: Option<&'a str>,
     text: Option<&'a str>,
+}
+
+/// A refused supersede whose fact an earlier supersede of this answer already
+/// filed (naru task 3049): its target (the claim, or the note) holds a claim
+/// that supersede retired, and a claim it wrote states every quantity of this
+/// one's, so filing it again would leave two current claims of one value. It
+/// is reported as a repeat of that claim and writes nothing.
+fn already_filed(
+    root: &Path,
+    op: &RawOp,
+    fresh: &[(String, Claim)],
+    retired: &HashSet<String>,
+) -> Option<Value> {
+    let held = if is_note_ref(&op.old) {
+        let (t, s) = parse_rel(op.old.trim().trim_start_matches('/'))?;
+        let file = existing_note_file(root, &t, &s)?;
+        let text = fs::read_to_string(file).ok()?;
+        parse_claims(&parse_note(&text, &s).body)
+            .iter()
+            .filter_map(|c| c.meta.as_ref().map(|m| m.id.clone()))
+            .any(|id| retired.contains(&id))
+    } else {
+        retired.contains(&claim_ref(&op.old, "old").ok()?)
+    };
+    let new = op
+        .claims
+        .iter()
+        .map(|c| c.text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let nums = quantities(&new);
+    if !held || nums.is_empty() {
+        return None;
+    }
+    let (rel, kept) = fresh.iter().find(|(_, c)| {
+        let have = quantities(&format!("{} {}", c.text, c.prose));
+        c.meta.as_ref().is_some_and(|m| {
+            m.edges.iter().any(|(e, _)| e == "supersedes")
+                && matches!(m.status.as_deref(), None | Some("current"))
+        }) && nums.iter().all(|n| have.contains(n))
+    })?;
+    Some(json!({
+        "op": "skip", "path": rel, "bytes": 0, "repeat": true,
+        "duplicate_of": kept.meta.as_ref().map(|m| m.id.clone()),
+        "asked": {"op": "supersede", "old": op.old},
+        "text": one_line(&new, 300),
+    }))
 }
 
 /// A supersede that was refused with `err` (naru task 3046) files its claim

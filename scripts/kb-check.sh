@@ -1104,6 +1104,41 @@ grep -q 'Parakeet' "$KB/topics/ret-a/ambient-retention.md" && [ "$(grep -c 'stat
 grep -q '^# Ambient transcript retention' "$KB/topics/ret-b/ambient-retention.md" && grep -q 'daily transcript files.*' "$KB/topics/ret-b/ambient-retention.md" || fail "the other legacy note keeps its heading and unrelated unit: $(cat "$KB/topics/ret-b/ambient-retention.md")"
 ok "supersede retires no-about claims stating the old value, in the same note and a second legacy note (converted unit by unit): duplicate_current_values=$DUP, the unrelated about-2-minutes claim stays current"
 
+# one filing leaves one current claim of a value (naru task 3049): the model
+# supersedes a claim of note A (which retires the same fact in legacy note B,
+# converting it to claims) and then supersedes note B by path with the same
+# value worded differently; B now holds claims, so that op is refused, and its
+# fallback used to create a second current claim beside the first.
+mkdir -p "$KB/topics/rd-a" "$KB/topics/rd-b"
+cat > "$KB/topics/rd-a/ambient-keep.md" <<'NOTE'
+---
+title: Ambient keep
+tags: ambient
+updated: 2026-10-15T03:48:22Z
+---
+- Ambient transcripts are kept in memory for 2 minutes. Naru relays them without storing them. Ambient listening keeps transcripts in memory for two minutes.
+  {status: current; kind: value} ^c-d101
+NOTE
+cat > "$KB/topics/rd-b/ambient-keep.md" <<'NOTE'
+---
+title: Ambient listening retention
+tags: ambient
+updated: 2026-10-15T03:48:22Z
+---
+- Ambient listening keeps transcripts in memory for two minutes and on disk for at most a day. It never saves audio.
+NOTE
+rd_current() { cat "$KB"/topics/rd-*/*.md | awk '/^- .*10 minutes/ { cur = 1; next } /^- / { cur = 0 } cur && /status: current/ { n++ } END { print n + 0 }'; }
+N=$(job_count)
+stage add '{"ops":[{"op":"supersede","topic":"","slug":"","title":"","tags":[],"claims":[{"text":"Ambient transcripts are kept in memory for 10 minutes, not 2 minutes.","about":"bash#ambient-keep-rd","ctx":{},"kind":"value","ev":""}],"old":"c-d101","src":"","dst":"","type":""},{"op":"supersede","topic":"","slug":"","title":"","tags":[],"claims":[{"text":"Ambient listening keeps transcripts in memory for 10 minutes and on disk for at most a day. It never saves audio.","about":"bash#ambient-keep-rd","ctx":{},"kind":"value","ev":""}],"old":"topics/rd-b/ambient-keep.md","src":"","dst":"","type":""}]}'
+run 0 "$MESA" kb add Ambient transcripts are now kept 10 minutes instead of 2 minutes.
+wait_jobs $((N + 1))
+LAST=$(tail -1 "$JOBLOG")
+jq -e '(.failed | length) == 0 and .new_notes_created == 0 and .applied[1].op == "skip" and .applied[1].repeat == true' <<<"$LAST" >/dev/null || fail "refused second supersede of a filed value: $LAST"
+RDC=$(rd_current)
+[ "$RDC" = 1 ] || fail "duplicate_current_claims=$RDC: $(cat "$KB"/topics/rd-*/*.md)"
+[ ! -e "$KB/topics/rd-b/ambient-keep-2.md" ] && ! ls "$KB"/topics/*/ambient-listening-keeps*.md >/dev/null 2>&1 || fail "no second note was created"
+ok "supersede: a second supersede of a value this filing already superseded is a repeat, not a second current claim: duplicate_current_claims=0 (one current 10-minute claim)"
+
 # ---- kb conflicts: only real contradictions are reported (naru task 3046) ----
 # A claim fixture in its own kb with one candidate pair per label and one pair
 # with disjoint ctx. The workflow's own conflict nodes run against a stub
