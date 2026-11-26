@@ -12400,7 +12400,8 @@ select.library-model-badge {
 .dock-host > .dock-chat,
 .dock-host > .dock-board,
 .dock-host > .dock-workflows,
-.dock-host > .agent-watch {
+.dock-host > .agent-watch,
+.dock-host > .ambient-view {
   flex: 1;
   min-width: 0;
   min-height: 0;

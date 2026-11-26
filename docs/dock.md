@@ -16,6 +16,7 @@ or Rust surface.
 | `watcher` | `AgentWatcherView` (the Agent watcher timeline; polls only while the panel is visible; starts closed in every preset) |
 | `projects` | `ProjectsPanel`: the project tree with task counts (naru task 2808, [`projects-panel.md`](projects-panel.md)); starts closed in every preset |
 | `inbox` | `InboxView` with its New / Read / Archived tabs switching in place (naru task 3035, "Inbox panel" below); mounted only while visible; starts closed in every preset |
+| `ambient` | `AmbientView`: what the ambient listener heard (naru task 3036, "Ambient panel" below); mounted only while visible; starts closed in every preset |
 | `audio` | `AudioAdminPanel` (naru task 2676): naru-audio's own admin page (`<daemon>/admin`) in an iframe; Naru rebuilds none of it. Starts closed in every preset; reopen it from the `⋯` menu. See "Audio panel" below |
 
 The live orb is **not** a panel (naru task 1798; it was one, `orb`, from mesa
@@ -157,6 +158,17 @@ still navigate main. The panel is mounted only while visible, so a hidden one
 neither polls nor publishes its live context. The phone tier, with no dock,
 keeps the page. Knowledge base, Library and Settings follow this shape.
 
+## Ambient panel (naru task 3036)
+
+The Ambient page (`AmbientView`, docs/live.md "The Ambient view") is the
+built-in `ambient` panel on the dock tiers. `#/ambient` is a panel verb, so
+everything that links there — the nav's "Listening" badge (full and compact),
+the header's compact badge while the nav is hidden, the Go to palette's
+Ambient entry — reveals the panel and the hash goes back; a badge is marked
+active while the panel is visible. The collapsed rail shows it as ≋ like any
+other panel. Mounted only while visible, so a hidden panel does not poll the
+log. The phone tier, with no dock, keeps the page.
+
 ## Audio panel (naru task 2676)
 
 The `audio` panel embeds naru-audio's admin UI (voice clones, samples,
@@ -279,9 +291,9 @@ a group's front tab, and every opener goes through the dock.
 - A board push reveals the board panel.
 - `navigate` reveals the main panel; so does any route change. `#/live`
   reveals the chat panel.
-- `#/terminal`, `#/agent-watcher`, `#/projects` and `#/inbox[/read|/archived]`
-  are verbs like `#/live`: each reveals its panel (terminal / watcher /
-  projects / inbox, on the named sub-view) and the hash goes back to where the
+- `#/terminal`, `#/agent-watcher`, `#/projects`, `#/inbox[/read|/archived]` and
+  `#/ambient` are verbs like `#/live`: each reveals its panel (terminal / watcher /
+  projects / ambient, or inbox on the named sub-view) and the hash goes back to where the
   person was.
 - `collapse-sidebars` collapses the nav and closes the agents panel (remembering
   its spot); `expand-sidebars` expands the nav and reveals agents.

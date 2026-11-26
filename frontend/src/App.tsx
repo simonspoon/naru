@@ -312,6 +312,7 @@ function App() {
   const audioVisible = isVisible(dock.state, 'audio', navOff)
   const projectsVisible = isVisible(dock.state, 'projects', navOff)
   const inboxVisible = isVisible(dock.state, 'inbox', navOff)
+  const ambientVisible = isVisible(dock.state, 'ambient', navOff)
   // The Inbox panel's sub-view (naru task 3035): set by the `#/inbox[/…]`
   // verb, switched in place by the panel's own tabs. Adjusted during render
   // off the changed path, ahead of the effect below that bounces the hash.
@@ -657,7 +658,8 @@ function App() {
       />
   } else if (kbMatch) {
     page = <KbView notePath={kbPathFromRoute(path)} />
-  } else if (ambientMatch) {
+  } else if (ambientMatch && !docked) {
+    // The phone tier's page; the dock tiers show the Ambient panel (naru task 3036).
     page = <AmbientView />
   } else if (templatesMatch) {
     page = <TemplatesView />
@@ -983,7 +985,7 @@ function App() {
               is hidden, and always the Inbox with its unread count and the
               way into the palette. The Inbox link is hidden on the phone
               tier, where the tab bar has the badge. */}
-          {docked && navOff && <AmbientBadge compact active={ambientMatch !== null} />}
+          {docked && navOff && <AmbientBadge compact active={ambientVisible} />}
           <a
             className={`header-inbox${(docked ? inboxVisible : inboxFilter !== null) ? ' active' : ''}`}
             href="#/inbox"
@@ -1040,7 +1042,7 @@ function App() {
           inboxFilter={docked ? (inboxVisible ? inboxPanelFilter : null) : inboxFilter}
           settingsActive={settingsMatch !== null}
           kbActive={kbMatch !== null}
-          ambientActive={ambientMatch !== null}
+          ambientActive={docked ? ambientVisible : ambientMatch !== null}
           workflowsActive={workflowsOverviewMatch !== null || globalWorkflowMatch !== null}
           libraryActive={libraryRoute !== null}
           terminalActive={terminalActive}
@@ -1152,6 +1154,9 @@ function App() {
             inboxVisible ? <InboxView filter={inboxPanelFilter} onFilter={setInboxPanelFilter} /> : null,
             hostFor('inbox'),
           )}
+        {/* Mounted only while shown (naru task 3036): a hidden Ambient panel
+            does not poll the audio server's log every second. */}
+        {docked && createPortal(ambientVisible ? <AmbientView /> : null, hostFor('ambient'))}
         {docked &&
           createPortal(
             <ProjectsPanel

@@ -77,6 +77,7 @@ describe('presets', () => {
       expect(groupOf(s, 'watcher')).toBeNull()
       expect(groupOf(s, 'audio')).toBeNull()
       expect(groupOf(s, 'inbox')).toBeNull()
+      expect(groupOf(s, 'ambient')).toBeNull()
       expect(groupOf(s, 'main')).not.toBeNull()
     }
   })
@@ -106,6 +107,18 @@ describe('inbox panel (naru task 3035)', () => {
     expect(panelVerb('/projects')).toBe('projects')
     expect(panelVerb('/projects/2')).toBeNull()
     expect(panelVerb('/toString')).toBeNull()
+  })
+})
+
+describe('ambient panel (naru task 3036)', () => {
+  it('is a built-in panel titled Ambient, in the panels menu', () => {
+    expect(PANEL_IDS).toContain('ambient')
+    expect(panelLabel('ambient')).toBe('Ambient')
+    expect(panelEntries(talk()).find((e) => e.id === 'ambient')).toMatchObject({ label: 'Ambient', where: 'closed' })
+  })
+  it('is revealed by #/ambient, the address every badge and the palette link to', () => {
+    expect(panelVerb('/ambient')).toBe('ambient')
+    expect(panelVerb('/ambient/x')).toBeNull()
   })
 })
 
