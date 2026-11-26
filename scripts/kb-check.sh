@@ -1133,11 +1133,61 @@ stage add '{"ops":[{"op":"supersede","topic":"","slug":"","title":"","tags":[],"
 run 0 "$MESA" kb add Ambient transcripts are now kept 10 minutes instead of 2 minutes.
 wait_jobs $((N + 1))
 LAST=$(tail -1 "$JOBLOG")
-jq -e '(.failed | length) == 0 and .new_notes_created == 0 and .applied[1].op == "skip" and .applied[1].repeat == true' <<<"$LAST" >/dev/null || fail "refused second supersede of a filed value: $LAST"
+jq -e '(.failed | length) == 0 and .new_notes_created == 0 and .applied[1].op == "supersede" and (.applied[1].refused_because | test("already holds claims"))' <<<"$LAST" >/dev/null || fail "the refused supersede is filed in its own note: $LAST"
 RDC=$(rd_current)
 [ "$RDC" = 1 ] || fail "duplicate_current_claims=$RDC: $(cat "$KB"/topics/rd-*/*.md)"
-[ ! -e "$KB/topics/rd-b/ambient-keep-2.md" ] && ! ls "$KB"/topics/*/ambient-listening-keeps*.md >/dev/null 2>&1 || fail "no second note was created"
-ok "supersede: a second supersede of a value this filing already superseded is a repeat, not a second current claim: duplicate_current_claims=0 (one current 10-minute claim)"
+ls "$KB"/topics/rd-*/*-2.md >/dev/null 2>&1 && fail "no second note was created: $(ls "$KB"/topics/rd-*)"
+cur() { cat "$KB"/topics/rd-*/*.md | awk -v pat="$1" '/^- / { cur = ($0 ~ pat); next } cur && /status: current/ { n++ } END { print n + 0 }'; }
+[ "$(cur 'at most a day')" = 1 ] && [ "$(cur 'never saves audio')" = 1 ] || fail "the facts the refused claim adds stay current claims: $(cat "$KB"/topics/rd-*/*.md)"
+ok "supersede: a refused supersede of a note this filing retired a claim in is filed there as the newer claim, no second note: duplicate_current_claims=0, 'at most a day' and 'never saves audio' stay current"
+
+# the same refused claim worded as the one already written is a repeat, nothing written
+mkdir -p "$KB/topics/re-a" "$KB/topics/re-b"
+cat > "$KB/topics/re-a/keep.md" <<'NOTE'
+---
+title: Keep
+tags: ambient
+updated: 2026-10-15T03:48:22Z
+---
+- Ambient transcripts are kept in memory for 2 minutes. Naru relays them without storing them. Ambient listening keeps transcripts in memory for two minutes.
+  {status: current; kind: value} ^c-d201
+NOTE
+cat > "$KB/topics/re-b/keep.md" <<'NOTE'
+---
+title: Ambient listening retention
+tags: ambient
+updated: 2026-10-15T03:48:22Z
+---
+- Ambient listening keeps transcripts in memory for two minutes and on disk for at most a day. It never saves audio.
+NOTE
+N=$(job_count)
+stage add '{"ops":[{"op":"supersede","topic":"","slug":"","title":"","tags":[],"claims":[{"text":"Ambient transcripts are kept in memory for 10 minutes, not 2 minutes.","about":"bash#ambient-keep-re","ctx":{},"kind":"value","ev":""}],"old":"c-d201","src":"","dst":"","type":""},{"op":"supersede","topic":"","slug":"","title":"","tags":[],"claims":[{"text":"Ambient transcripts are kept in memory for 10 minutes, not 2 minutes.","about":"bash#ambient-keep-re","ctx":{},"kind":"value","ev":""}],"old":"topics/re-b/keep.md","src":"","dst":"","type":""}]}'
+run 0 "$MESA" kb add Ambient transcripts are now kept 10 minutes instead of 2 minutes, again.
+wait_jobs $((N + 1))
+LAST=$(tail -1 "$JOBLOG")
+jq -e '(.failed | length) == 0 and .new_notes_created == 0 and .applied[1].op == "skip" and .applied[1].repeat == true and (.applied[1].refused_because | test("already holds claims"))' <<<"$LAST" >/dev/null || fail "a repeat of the written claim is a skip: $LAST"
+[ "$(cat "$KB"/topics/re-*/*.md | grep -c '10 minutes')" = 1 ] || fail "the repeat wrote nothing: $(cat "$KB"/topics/re-*/*.md)"
+ok "supersede: a refused supersede restating the claim this filing wrote is a repeat, nothing written"
+
+# unrelated numbers in a refused note supersede still file through the fallback
+mkdir -p "$KB/topics/rf-a"
+cat > "$KB/topics/rf-a/retry.md" <<'NOTE'
+---
+title: Retry limit
+tags: retry
+updated: 2026-10-15T03:48:22Z
+---
+- The upload retries 3 times before it gives up.
+  {status: current} ^c-d301
+NOTE
+N=$(job_count)
+stage add '{"ops":[{"op":"supersede","topic":"","slug":"","title":"","tags":[],"claims":[{"text":"The export job times out after 90 seconds.","about":"bash#export-timeout","ctx":{},"kind":"value","ev":""}],"old":"topics/rf-a/retry.md","src":"","dst":"","type":""}]}'
+run 0 "$MESA" kb add The export job times out after 90 seconds.
+wait_jobs $((N + 1))
+LAST=$(tail -1 "$JOBLOG")
+jq -e '(.failed | length) == 0 and .applied[0].asked.op == "supersede" and (.applied[0].refused_because | not)' <<<"$LAST" >/dev/null || fail "an unrelated refused supersede files through the fallback: $LAST"
+grep -rq '90 seconds' "$KB"/topics || fail "the unrelated fact is filed"
+ok "supersede: a refused supersede of a note this filing touched nothing in still files through the fallback"
 
 # ---- kb conflicts: only real contradictions are reported (naru task 3046) ----
 # A claim fixture in its own kb with one candidate pair per label and one pair

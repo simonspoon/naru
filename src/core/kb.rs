@@ -1276,7 +1276,7 @@ fn rebuild_index(root: &Path) -> Result<()> {
     Ok(())
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 struct RawOp {
     op: String,
     #[serde(default)]
@@ -2452,7 +2452,7 @@ fn apply_ops_for(
                     }
                     // `old` is a claim id, or (naru task 3045) the path of a
                     // legacy note ([`supersede`]), which is checked there.
-                    let tried = (|| -> Result<Value> {
+                    let mut attempt = |op: &RawOp| -> Result<Value> {
                         if !is_note_ref(&op.old) {
                             let old = claim_ref(&op.old, "old")?;
                             if note_with_claim(&root, &old)?.is_none() {
@@ -2461,11 +2461,40 @@ fn apply_ops_for(
                                 )));
                             }
                         }
-                        let new = claims_of(&root, &mut entities, &mut taken, &op)?;
-                        supersede(&root, &op, new, &mut taken, source, session, arrival)
-                    })();
+                        let new = claims_of(&root, &mut entities, &mut taken, op)?;
+                        supersede(&root, op, new, &mut taken, source, session, arrival)
+                    };
+                    let mut tried = attempt(&op);
+                    // Naru task 3049: a note this answer already retired a
+                    // claim in is refused by path once it holds claims; its
+                    // fact is filed in that note, or is a repeat.
+                    let mut because: Option<String> = None;
+                    if let Err(e) = &tried
+                        && e.to_string().contains("already holds claims")
+                    {
+                        let reason = e.to_string();
+                        match refiled(&root, &op, &fresh, &retired) {
+                            Refiled::Repeat(mut v) => {
+                                v["refused_because"] = json!(reason);
+                                return Ok(vec![Ok(v)]);
+                            }
+                            Refiled::Into(id) => {
+                                let mut into = op.clone();
+                                into.old = id;
+                                let second = attempt(&into);
+                                if second.is_ok() {
+                                    because = Some(reason);
+                                    tried = second;
+                                }
+                            }
+                            Refiled::No => {}
+                        }
+                    }
                     return Ok(match tried {
                         Ok(mut v) => {
+                            if let Some(r) = because {
+                                v["refused_because"] = json!(r);
+                            }
                             retired.extend(
                                 std::iter::once(&v["old"])
                                     .chain(v["also"].as_array().into_iter().flatten())
@@ -2493,9 +2522,6 @@ fn apply_ops_for(
                         // Naru task 3046: a refused supersede files the fact
                         // anyway, never loses it.
                         Err(e) => {
-                            if let Some(v) = already_filed(&root, &op, &fresh, &retired) {
-                                return Ok(vec![Ok(v)]);
-                            }
                             let at = SupersedeFallback {
                                 source,
                                 session,
@@ -2659,51 +2685,108 @@ struct SupersedeFallback<'a> {
     text: Option<&'a str>,
 }
 
-/// A refused supersede whose fact an earlier supersede of this answer already
-/// filed (naru task 3049): its target (the claim, or the note) holds a claim
-/// that supersede retired, and a claim it wrote states every quantity of this
-/// one's, so filing it again would leave two current claims of one value. It
-/// is reported as a repeat of that claim and writes nothing.
-fn already_filed(
+/// What a supersede refused for naming a note that holds claims becomes
+/// ([`refiled`]).
+enum Refiled {
+    /// The fact is already filed: the report of the skip.
+    Repeat(Value),
+    /// File it in the note, superseding this retired claim of it.
+    Into(String),
+    /// Nothing of this answer touched the note: the ordinary fallback.
+    No,
+}
+
+/// Each `<number> <unit>` a text states ("10 minutes", "ten minutes"), so
+/// 10 days is not 10 minutes.
+fn unit_pairs(text: &str) -> Vec<String> {
+    let lower = text.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let mut out = Vec::new();
+    for pair in words.windows(2) {
+        if let Some(u) = UNIT_WORDS.iter().find(|u| pair[1].starts_with(*u)) {
+            out.extend(
+                numbers_and_words(pair[0])
+                    .into_iter()
+                    .map(|n| format!("{n} {u}")),
+            );
+        }
+    }
+    out
+}
+
+/// A supersede of a note by path, refused because the note holds claims
+/// (naru task 3049), when an earlier supersede of this answer retired a claim
+/// of that note: the fact is either already filed or belongs in that note.
+/// It is a repeat only when a claim this answer wrote, superseding a claim of
+/// the target (or `old`), holds [`HELD_UNIT`] of the refused claim's words
+/// and states every quantity of it with its unit. Otherwise it is filed in
+/// the note as the newer claim of the retired claim it shares most words with
+/// ([`Refiled::Into`]), so no fact is lost and no second note is created.
+fn refiled(
     root: &Path,
     op: &RawOp,
     fresh: &[(String, Claim)],
     retired: &HashSet<String>,
-) -> Option<Value> {
-    let held = if is_note_ref(&op.old) {
-        let (t, s) = parse_rel(op.old.trim().trim_start_matches('/'))?;
-        let file = existing_note_file(root, &t, &s)?;
-        let text = fs::read_to_string(file).ok()?;
-        parse_claims(&parse_note(&text, &s).body)
-            .iter()
-            .filter_map(|c| c.meta.as_ref().map(|m| m.id.clone()))
-            .any(|id| retired.contains(&id))
-    } else {
-        retired.contains(&claim_ref(&op.old, "old").ok()?)
+) -> Refiled {
+    let Some((t, s)) = parse_rel(op.old.trim().trim_start_matches('/')) else {
+        return Refiled::No;
     };
+    let Some(file) = existing_note_file(root, &t, &s) else {
+        return Refiled::No;
+    };
+    let Ok(text) = fs::read_to_string(file) else {
+        return Refiled::No;
+    };
+    let held = parse_claims(&parse_note(&text, &s).body);
+    let ids: Vec<&String> = held
+        .iter()
+        .filter_map(|c| c.meta.as_ref().map(|m| &m.id))
+        .collect();
     let new = op
         .claims
         .iter()
         .map(|c| c.text.as_str())
         .collect::<Vec<_>>()
         .join(" ");
-    let nums = quantities(&new);
-    if !held || nums.is_empty() {
-        return None;
-    }
-    let (rel, kept) = fresh.iter().find(|(_, c)| {
-        let have = quantities(&format!("{} {}", c.text, c.prose));
+    let best = held
+        .iter()
+        .filter(|c| c.meta.as_ref().is_some_and(|m| retired.contains(&m.id)))
+        .map(|c| (word_share(&format!("{} {}", c.text, c.prose), &new), c))
+        .max_by(|a, b| a.0.total_cmp(&b.0));
+    let Some((_, retired_claim)) = best else {
+        return Refiled::No;
+    };
+    let (nums, pairs) = (quantities(&new), unit_pairs(&new));
+    let kept = fresh.iter().find(|(_, c)| {
+        let body = format!("{} {}", c.text, c.prose);
+        let (have, have_pairs) = (quantities(&body), unit_pairs(&body));
         c.meta.as_ref().is_some_and(|m| {
-            m.edges.iter().any(|(e, _)| e == "supersedes")
-                && matches!(m.status.as_deref(), None | Some("current"))
-        }) && nums.iter().all(|n| have.contains(n))
-    })?;
-    Some(json!({
-        "op": "skip", "path": rel, "bytes": 0, "repeat": true,
-        "duplicate_of": kept.meta.as_ref().map(|m| m.id.clone()),
-        "asked": {"op": "supersede", "old": op.old},
-        "text": one_line(&new, 300),
-    }))
+            matches!(m.status.as_deref(), None | Some("current"))
+                && m.edges.iter().any(|(e, olds)| {
+                    e == "supersedes" && olds.iter().any(|o| ids.contains(&o) || *o == op.old)
+                })
+        }) && word_share(&body, &new) >= HELD_UNIT
+            && nums.iter().all(|n| have.contains(n))
+            && pairs.iter().all(|p| have_pairs.contains(p))
+    });
+    match kept {
+        Some((rel, c)) => Refiled::Repeat(json!({
+            "op": "skip", "path": rel, "bytes": 0, "repeat": true,
+            "duplicate_of": c.meta.as_ref().map(|m| m.id.clone()),
+            "asked": {"op": "supersede", "old": op.old},
+            "text": one_line(&new, 300),
+        })),
+        None => Refiled::Into(
+            retired_claim
+                .meta
+                .as_ref()
+                .map(|m| m.id.clone())
+                .unwrap_or_default(),
+        ),
+    }
 }
 
 /// A supersede that was refused with `err` (naru task 3046) files its claim
