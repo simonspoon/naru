@@ -330,38 +330,30 @@ pub(super) fn older_says_now(root: &Path, a: &str, b: &str) -> bool {
     says_now(&text(&cb)) && !says_now(&text(&ca)) && src(&ca) <= src(&cb)
 }
 
-/// Words (or phrases, with a space) that mark a claim as the later statement
-/// of a value. `was` is left out on purpose: it marks the OLDER claim.
-const NEWER_WORDS: [&str; 23] = [
+/// Words (or phrases) that mark a claim as the later statement of a value.
+/// Kept to what is rarely a plain statement: `was`, `previously` and `used
+/// to` mark the OLDER claim, and `since`, `instead`, `updated`, `changed`,
+/// `switched` and `bumped` appear in plain statements ("uses a file instead
+/// of a pipe"), so none of them is here.
+const NEWER_WORDS: [&str; 12] = [
     "now",
     "no longer",
-    "since",
-    "changed",
     "replaced",
     "lowered",
     "raised",
     "increased",
     "reduced",
-    "bumped",
-    "switched",
-    "previously",
-    "used to",
-    "instead",
     "confirmed",
     "verified",
-    "considered safe",
     "fixed",
     "reverted",
-    "after the fix",
-    "updated",
-    "no more",
-    "contradicts the earlier",
+    "considered safe",
 ];
 
 /// Words that mark a claim as the stale one of a pair: a value that is
-/// hard-coded where the other claim has a setting (its `default`), a state
-/// the note itself calls unverified or from before a fix.
-const OLDER_WORDS: [&str; 8] = [
+/// hard-coded where the other claim has a setting, a state from before a fix
+/// or the note itself calls unverified, a past habit.
+const OLDER_WORDS: [&str; 10] = [
     "hard-coded",
     "hardcoded",
     "hard coded",
@@ -370,14 +362,45 @@ const OLDER_WORDS: [&str; 8] = [
     "before this",
     "unverified",
     "unconfirmed",
+    "previously",
+    "used to",
 ];
 
-/// Whether `low` (lowercase) holds the word or phrase `w`.
-fn says(low: &str, w: &str) -> bool {
-    if w.contains([' ', '-']) {
-        return low.contains(w);
+/// The words of a text, lowercase, code spans dropped and punctuation trimmed
+/// off each word (`fixed-width` stays one word).
+fn words_of(text: &str) -> Vec<String> {
+    let mut plain = String::new();
+    for (i, part) in text.to_lowercase().split('`').enumerate() {
+        if i % 2 == 0 {
+            plain.push_str(part);
+            plain.push(' ');
+        }
     }
-    low.split(|c: char| !c.is_alphanumeric()).any(|x| x == w)
+    plain
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_string())
+        .filter(|w| !w.is_empty())
+        .collect()
+}
+
+/// Whether the words hold the word or phrase `w` (whole words only).
+fn says(words: &[String], w: &str) -> bool {
+    let parts: Vec<&str> = w.split(' ').collect();
+    words
+        .windows(parts.len())
+        .any(|win| win.iter().zip(&parts).all(|(a, b)| a == b))
+}
+
+/// Whether `words` say `default`/`defaults` with a number just after
+/// ("defaults to 150,000").
+fn default_number(words: &[String]) -> bool {
+    words.iter().enumerate().any(|(i, w)| {
+        (w == "default" || w == "defaults")
+            && words[i + 1..]
+                .iter()
+                .take(3)
+                .any(|x| x.chars().any(|c| c.is_ascii_digit()))
+    })
 }
 
 /// The highest task number a text names (`task 12`, `task #12`, `#12`).
@@ -404,11 +427,11 @@ fn highest_task(text: &str) -> u64 {
 /// Whether claim `newer` is the same source day as claim `older` with nothing
 /// deterministic marking it the newer: no wording like now, no longer, fixed,
 /// since, changed, replaced, lowered, raised, previously, used to, instead of,
-/// confirmed, verified or considered safe in its text, no `default` in its
-/// text where the older has none, no sign in the older's text that it is the
-/// stale one (hard-coded, unverified, before the fix), no higher task number
-/// in its `ev` or text than the older's, and the older not `unverified` while
-/// the newer is current. A model's `supersedes` between such claims is a
+/// confirmed, verified or considered safe in its text, no `default <number>`
+/// where the older states a number and no `default`, no sign in the older's
+/// text that it is the stale one (hard-coded, unverified, before the fix,
+/// previously), no higher task number than the older's (see below), and the
+/// older not `unverified` while the newer is current. A model's `supersedes` between such claims is a
 /// guess at which is newer (naru task 3049).
 fn same_day_unsignalled_cards(newer: &Value, older: &Value) -> bool {
     let day = |c: &Value| c["from"].as_str().map(String::from);
@@ -423,29 +446,27 @@ fn same_day_unsignalled_cards(newer: &Value, older: &Value) -> bool {
     {
         return false;
     }
-    let text = |c: &Value| c["text"].as_str().unwrap_or("").to_lowercase();
-    // The newer's evidence is part of its claim ("confirmed in the script").
-    let low = format!(
-        "{} {}",
-        text(newer),
-        newer["ev"].as_str().unwrap_or("").to_lowercase()
-    );
-    let old = text(older);
-    // A setting with a `default` replaces a value the other claim hard-codes.
-    let setting = (says(&low, "default") || says(&low, "defaults"))
+    let text = |c: &Value| c["text"].as_str().unwrap_or("").to_string();
+    let (new, old) = (words_of(&text(newer)), words_of(&text(older)));
+    let has_digit = |w: &[String]| w.iter().any(|x| x.chars().any(|c| c.is_ascii_digit()));
+    // A setting with a `default` number replaces a specific value the older
+    // states ("defaults to 150,000" over "about 80,000"); "by default" with
+    // no number is a plain statement.
+    let setting = default_number(&new)
         && !says(&old, "default")
-        && !says(&old, "defaults");
+        && !says(&old, "defaults")
+        && has_digit(&old);
     let worded = setting
-        || NEWER_WORDS.iter().any(|w| says(&low, w))
-        || OLDER_WORDS.iter().any(|w| says(&old, w) && !says(&low, w));
-    let tasks = |c: &Value| {
-        highest_task(&format!(
-            "{} {}",
-            c["ev"].as_str().unwrap_or(""),
-            c["text"].as_str().unwrap_or("")
-        ))
-    };
-    !worded && tasks(newer) <= tasks(older)
+        || NEWER_WORDS.iter().any(|w| says(&new, w))
+        || OLDER_WORDS.iter().any(|w| says(&old, w) && !says(&new, w));
+    // A task number in the newer's own `ev` is its evidence; one only named in
+    // its text ("see task 3047") counts when the older names one too and it
+    // is higher. The newer's `ev` words are no sign (only numbers are).
+    let ev = |c: &Value| highest_task(c["ev"].as_str().unwrap_or(""));
+    let older_task = ev(older).max(highest_task(&text(older)));
+    let numbered =
+        ev(newer) > older_task || (older_task > 0 && highest_task(&text(newer)) > older_task);
+    !worded && !numbered
 }
 
 /// [`same_day_unsignalled_cards`] over the claims `newer` and `older` of the kb.
@@ -1539,6 +1560,94 @@ mod tests {
         ]});
         let (_, ap, _, co) = apply(&root, &ids, &answer).unwrap();
         assert_eq!((ap.len(), co.len()), (1, 0), "{ap:?} {co:?}");
+    }
+
+    #[test]
+    fn the_same_day_signals_are_narrow() {
+        let card = |text: &str, ev: &str, status: &str| json!({"from": "2026-11-03", "text": text, "ev": ev, "status": status});
+        // (newer text, newer ev, older text, older ev): true = still a guess.
+        let guess = |nt: &str, ne: &str, ot: &str, oe: &str| {
+            same_day_unsignalled_cards(&card(nt, ne, "current"), &card(ot, oe, "current"))
+        };
+        // plain statements stay guarded
+        assert!(guess(
+            "The reader uses a file instead of a pipe.",
+            "",
+            "The reader uses a pipe.",
+            ""
+        ));
+        assert!(guess(
+            "The detector ignores audio by default.",
+            "",
+            "The detector processes audio.",
+            ""
+        ));
+        assert!(guess(
+            "The bar is fixed-width.",
+            "",
+            "The bar is 5 wide.",
+            ""
+        ));
+        assert!(guess(
+            "Kept 9 days since the last change, see task 3047.",
+            "",
+            "Kept 5 days.",
+            ""
+        ));
+        assert!(guess(
+            "Kept 9 days.",
+            "confirmed in the script",
+            "Kept 5 days.",
+            ""
+        ));
+        assert!(guess(
+            "It was 9 days, previously 3.",
+            "",
+            "It is 5 days.",
+            ""
+        ));
+        assert!(guess("Kept for `now` days.", "", "Kept 5 days.", ""));
+        // a task number only in the newer's text needs the older to have one and be lower
+        assert!(guess("Kept 9 days (task 3047).", "", "Kept 5 days.", ""));
+        assert!(!guess(
+            "Kept 9 days (task 3047).",
+            "",
+            "Kept 5 days (task 3000).",
+            ""
+        ));
+        assert!(guess(
+            "Kept 9 days (task 3000).",
+            "",
+            "Kept 5 days (task 3047).",
+            ""
+        ));
+        // signs
+        assert!(!guess("Kept 9 days.", "task 3047", "Kept 5 days.", ""));
+        assert!(!guess("The limit is now 9.", "", "The limit is 5.", ""));
+        assert!(!guess(
+            "The limit defaults to 150,000.",
+            "",
+            "A live agent hands off at about 80,000 tokens.",
+            ""
+        ));
+        assert!(!guess(
+            "It runs here.",
+            "",
+            "It is hard-coded to run there.",
+            ""
+        ));
+        assert!(!guess("It runs here.", "", "It previously ran there.", ""));
+        // another day, or an unverified older claim
+        let mut later = card("Kept 9 days.", "", "current");
+        later["from"] = json!("2026-11-04");
+        assert!(!same_day_unsignalled_cards(
+            &later,
+            &card("Kept 5 days.", "", "current")
+        ));
+        assert!(!same_day_unsignalled_cards(
+            &card("Kept 9 days.", "", "current"),
+            &card("Kept 5 days.", "", "unverified")
+        ));
     }
 
     #[test]

@@ -660,6 +660,7 @@ fn rewrite_plan(
     rows: &[Sighting],
     call: &mut Call,
     calls: &mut usize,
+    outage: &mut bool,
 ) -> std::result::Result<Rewrite, String> {
     let note_text = format!("{}\n{}", o.parsed.title, o.parsed.body);
     let subjects = nearest_subjects(root, &note_text);
@@ -690,7 +691,12 @@ fn rewrite_plan(
         *calls += 1;
         let answer = match call(&prompt, MIGRATE_SCHEMA) {
             Ok(a) => a,
-            Err(e) => return spared(spare, e),
+            Err(e) => {
+                // The call itself failed (timeout, rate limit, no claude): the
+                // note was never judged, so it is not remembered as failed.
+                *outage = true;
+                return spared(spare, e);
+            }
         };
         // Planned against a copy of the vocabulary: an entity the claims
         // invent is appended only if the note is written ([`write_plan`]).
@@ -930,8 +936,8 @@ fn body_hash(body: &str) -> String {
     d.iter().take(8).map(|b| format!("{b:02x}")).collect()
 }
 
-/// The body hash of each note whose latest `migrate-failed` or `migrate-lossy`
-/// row of `log.jsonl` is not followed by a `migrate` (keyed by note id).
+/// The body hash of each note's latest `migrate-failed` or `migrate-lossy`
+/// row of `log.jsonl` (keyed by [`note_key`]).
 fn failed_hashes(root: &Path) -> std::collections::HashMap<String, String> {
     let mut out = std::collections::HashMap::new();
     let Ok(log) = fs::read_to_string(root.join("log.jsonl")) else {
@@ -944,14 +950,8 @@ fn failed_hashes(root: &Path) -> std::collections::HashMap<String, String> {
         let (Some(op), Some(note)) = (row["op"].as_str(), row["note"].as_str()) else {
             continue;
         };
-        match (op, row["hash"].as_str()) {
-            ("migrate-failed" | "migrate-lossy", Some(h)) => {
-                out.insert(note.to_string(), h.to_string());
-            }
-            ("migrate", _) => {
-                out.remove(note);
-            }
-            _ => {}
+        if let ("migrate-failed" | "migrate-lossy", Some(h)) = (op, row["hash"].as_str()) {
+            out.insert(note.to_string(), h.to_string());
         }
     }
     out
@@ -1255,11 +1255,14 @@ pub fn migrate_claims(
             }
             let day = history_day(&seen, &o.parsed);
             let rows = seen.get(&o.parsed.id).cloned().unwrap_or_default();
+            let mut outage = false;
             let (plan, new_entities, dropped) =
-                match rewrite_plan(root, &o, &day, &rows, migrate, &mut calls) {
+                match rewrite_plan(root, &o, &day, &rows, migrate, &mut calls, &mut outage) {
                     Ok(x) => x,
                     Err(e) => {
-                        let _ = log_unmigrated(root, "migrate-failed", &o, &e);
+                        if !outage {
+                            let _ = log_unmigrated(root, "migrate-failed", &o, &e);
+                        }
                         return Err(e);
                     }
                 };
@@ -1267,7 +1270,9 @@ pub fn migrate_claims(
                 // A lossy answer is not a migration: the note stays as it is.
                 let n: usize = plan.iter().map(|p| p.claims.len()).sum();
                 let mut v = json!({"path": path, "paths": [path], "claims": n, "dropped": dropped});
-                if let Err(e) = log_unmigrated(root, "migrate-lossy", &o, &dropped.join("; ")) {
+                if !outage
+                    && let Err(e) = log_unmigrated(root, "migrate-lossy", &o, &dropped.join("; "))
+                {
                     v["warnings"] = json!([format!("log: {e}")]);
                 }
                 return Ok(v);

@@ -1497,6 +1497,15 @@ run 0 "$MESA" kb metrics
 [ "$(jqs '.migrated_notes')" = 4 ] || fail "kb metrics counts only the notes written whole (4: l3 to l6): $STDOUT"
 run 0 "$MESA" kb migrate-claims
 [ "$(jqs '.retry_skipped')" = 3 ] && [ "$(jqs '.backup')" = null ] && [ "$(jqs '.tried')" = 0 ] || fail "nothing left to try: l1, l2 and lossy are unchanged since they failed: $STDOUT"
+# a model outage is no verdict on the note: no migrate-failed row, tried again next run
+mnote l7 88888888-8888-4888-8888-000000000007 'The lim bar is 3.'
+touch "$STUB_DIR/fail"
+run 0 "$MESA" kb migrate-claims --limit 1
+rm -f "$STUB_DIR/fail"
+[ "$(jqs '.failed | length')" -ge 1 ] && [ "$(jqs '.migrated | length')" = 0 ] || fail "a model call error fails the note: $STDOUT"
+[ "$(jq -s '[.[] | select(.op == "migrate-failed" and (.path | endswith("/l7.md")))] | length' "$KB/log.jsonl")" = 0 ] || fail "a model call error must not be logged as migrate-failed with a body hash"
+run 0 "$MESA" kb migrate-claims --limit 1
+[ "$(jqs '[.migrated[].path] | join(",")')" = "topics/lim/l7.md" ] || fail "the note an outage failed is tried again: $STDOUT"
 ok "migrate-claims: --limit counts only notes migrated whole (tried 4 of 3n=6), failed and lossy notes are logged (migrate-failed, migrate-lossy with a body hash), left unchanged, and skipped until edited; --paths always tries; kb metrics migrated_notes is lossless only"
 
 # ---- a restated pair keeps both abouts (naru task 3049) ----

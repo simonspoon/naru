@@ -1216,7 +1216,7 @@ note itself was written.
   short SHA-256 of the body), which the selection above reads. A note whose
   written file does not read back as exactly its claims is put back as it was
   and failed (`migrate-failed`); one changed by another writer meanwhile is
-  failed with no row, so it is tried again. `kb metrics` `migrated_notes`
+  failed with no row, so it is tried again; a model call that errored (timeout, rate limit, no claude) is failed with no row either, so an outage never blacklists a note. `kb metrics` `migrated_notes`
   counts notes holding a claim line, so it counts only the notes written whole.
   A failed note is left byte for byte as it was, and an entity its claims
   invented (`NEW:`) is appended to `vocab/entities.jsonl` only when the note is
@@ -1276,16 +1276,20 @@ note itself was written.
   **Same-day guard** (naru task 3049; `same_day_unsignalled` in `cluster.rs`).
   A supersedes the *model* proposes (cluster step, pair label, or a
   confirmation's answer) between two claims whose `from` day is equal is a
-  guess unless Naru finds a sign that the newer is newer: wording in the
-  newer's text or `ev` (now, no longer, since, changed, replaced, lowered,
-  raised, increased, reduced, bumped, switched, previously, used to, instead,
-  confirmed, verified, fixed, reverted, updated, considered safe, after the
-  fix, no more, contradicts the earlier), or `default`/`defaults` in the newer
-  where the older has none (a setting replacing a hard-coded value), or a sign
-  in the older's text that it is the stale one (hard-coded, only be changed in
-  code, before the fix, before this, unverified, unconfirmed), or a higher
-  task number (`task N`, `#N`, `PR N`) in the newer's `ev` or text than the
-  older's, or the older `unverified` while the newer is current. Without one
+  guess unless Naru finds a sign that the newer is newer: one of now, no
+  longer, replaced, lowered, raised, increased, reduced, confirmed, verified,
+  fixed, reverted or considered safe among the newer's own words (whole words
+  only, code spans ignored: `fixed-width` is not `fixed`; its `ev` words are
+  no sign); or `default`/`defaults` with a number just after in the newer where
+  the older has no `default` and states a number (a setting replacing a value);
+  or one of hard-coded, only be changed in code, before the fix, before this,
+  unverified, unconfirmed, previously, used to in the older's text and not the
+  newer's (they mark the older claim); or a higher task number (`task N`,
+  `#N`, `PR N`) in the newer's `ev` than the older's `ev` or text, or in the
+  newer's text only when the older names one too and it is lower (a passing
+  "see task 3047" is no sign); or the older `unverified` while the newer is
+  current. `since`, `instead`, `updated`, `changed`, `switched`, `bumped` and
+  `was` are not signs (they sit in plain statements or mark the older claim). Without one
   it is not written: the cluster step turns it into a `contradicts` (rule
   `same-date`), the pair step turns the label into CONTRADICTS, both go to the
   confirmation call (its prompt tells it the same day decides nothing), and a
@@ -1295,7 +1299,8 @@ note itself was written.
   supersedes (below) and a note's own `replaces` are not model guesses and are
   not guarded. `kb conflicts --apply` (the cleanup workflow's step 10) applies the
   same guard in `conflicts_apply`: a `supersedes` label on such a pair is not
-  written and is echoed in `contradicts` with a `why` naming same-date.
+  written and is echoed in `contradicts` with a `why` naming same-date (reported
+  directly, with no confirmation call: the workflow's step 10 has no place for one).
   Then the pairs: over the claim pairs (`kb conflicts --candidates`, kind
   claims) that contain a claim written by this run, one pair at a time
   (recomputed after every apply, at most 150 calls, session `naru kb label`):
