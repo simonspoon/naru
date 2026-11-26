@@ -81,6 +81,7 @@ describe('presets', () => {
       expect(groupOf(s, 'kb')).toBeNull()
       expect(groupOf(s, 'workflows-all')).toBeNull()
       expect(groupOf(s, 'library')).toBeNull()
+      expect(groupOf(s, 'settings')).toBeNull()
       expect(groupOf(s, 'main')).not.toBeNull()
     }
   })
@@ -168,6 +169,23 @@ describe('library panel (naru task 3039)', () => {
     expect(panelVerb('/scripts/runs/7')).toBe('library')
     expect(panelVerb('/libraryx')).toBeNull()
     expect(panelVerb('/projects/2/library')).toBeNull()
+  })
+})
+
+describe('settings panel (naru task 3040)', () => {
+  it('is a built-in panel titled Settings, in the panels menu', () => {
+    expect(PANEL_IDS).toContain('settings')
+    expect(panelLabel('settings')).toBe('Settings')
+    expect(panelEntries(talk()).find((e) => e.id === 'settings')).toMatchObject({ label: 'Settings', where: 'closed' })
+  })
+  it('is revealed by #/settings (the nav row and palette address) and every tab, never a project settings tab', () => {
+    expect(panelVerb('/settings')).toBe('settings')
+    expect(panelVerb('/settings/voice')).toBe('settings')
+    expect(panelVerb('/settings/keyboard')).toBe('settings')
+    expect(panelVerb('/settings/nonsense')).toBe('settings')
+    expect(panelVerb('/settingsx')).toBeNull()
+    expect(panelVerb('/settings/voice/x')).toBeNull()
+    expect(panelVerb('/projects/2/settings')).toBeNull()
   })
 })
 

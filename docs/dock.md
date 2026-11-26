@@ -20,6 +20,7 @@ or Rust surface.
 | `kb` | `KbView`, titled "Knowledge base": the open note is the panel's own state (naru task 3037, "Knowledge base panel" below); mounted only while visible; starts closed in every preset |
 | `workflows-all` | `WorkflowsOverview`, titled "All workflows": every workflow across all projects (naru task 3038, "All workflows panel" below); mounted only while visible; starts closed in every preset |
 | `library` | `LibraryView`, titled "Library": its tab and open script run are the panel's own state (naru task 3039, "Library panel" below); mounted only while visible; starts closed in every preset |
+| `settings` | `SettingsView`, titled "Settings": its tab is the panel's own state (naru task 3040, "Settings panel" below); mounted only while visible; starts closed in every preset |
 | `audio` | `AudioAdminPanel` (naru task 2676): naru-audio's own admin page (`<daemon>/admin`) in an iframe; Naru rebuilds none of it. Starts closed in every preset; reopen it from the `⋯` menu. See "Audio panel" below |
 
 The live orb is **not** a panel (naru task 1798; it was one, `orb`, from mesa
@@ -216,6 +217,24 @@ panel-kind row opens its custom tab from inside the panel. The collapsed rail
 shows it as ▤. Mounted only while visible. The phone tier, with no dock, keeps
 the page (and the `#/scripts` redirect), without "open as panel".
 
+## Settings panel (naru task 3040)
+
+The global Settings page (`SettingsView`, `#/settings`, the `~/.mesa/config.json`
+editor) is the built-in `settings` panel on the dock tiers, titled "Settings".
+`#/settings` and every `#/settings/<tab>` are panel verbs
+(`settingsTab.ts::isSettingsPath`): each reveals the panel on the tab the hash
+names (`settingsTabFromPath`) and the hash goes back, so the nav footer's
+Settings row, the Go to palette's Settings entry and the `⋯` menu open it. The
+tab is panel state: the strip switches in place (`SettingsView` `onTab`) and
+the app hash never moves. A project's own settings tab
+(`#/projects/<id>/settings`) is not part of it and stays a project tab. The
+collapsed rail shows it as ⚙. Mounted only while visible, and never at the same
+time as the page, so its voice and keyboard sections run once. Recording a
+chord on the Keyboard tab holds the keyboard only while the person stays in
+Settings: a key or a press outside `.settings-page` (another panel) cancels the
+recording and goes where it was aimed. The phone tier, with no dock, keeps the
+page.
+
 ## Audio panel (naru task 2676)
 
 The `audio` panel embeds naru-audio's admin UI (voice clones, samples,
@@ -339,8 +358,8 @@ a group's front tab, and every opener goes through the dock.
 - `navigate` reveals the main panel; so does any route change. `#/live`
   reveals the chat panel.
 - `#/terminal`, `#/agent-watcher`, `#/projects`, `#/inbox[/read|/archived]`,
-  `#/ambient`, `#/kb[/<note path>]`, `#/workflows` and `#/library[/…]` (with `#/scripts[/runs/<id>]`) are verbs like `#/live`: each reveals its panel (terminal / watcher /
-  projects / ambient / workflows-all, inbox on the named sub-view, kb on the named note, or library on the named tab or run) and the hash goes back to where the
+  `#/ambient`, `#/kb[/<note path>]`, `#/workflows`, `#/library[/…]` (with `#/scripts[/runs/<id>]`) and `#/settings[/<tab>]` are verbs like `#/live`: each reveals its panel (terminal / watcher /
+  projects / ambient / workflows-all, inbox on the named sub-view, kb on the named note, library on the named tab or run, or settings on the named tab) and the hash goes back to where the
   person was.
 - `collapse-sidebars` collapses the nav and closes the agents panel (remembering
   its spot); `expand-sidebars` expands the nav and reveals agents.

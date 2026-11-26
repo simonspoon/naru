@@ -59,7 +59,7 @@ import { legacyScriptsRedirect, libraryPanelRoute, libraryRouteFromPath, type Li
 import { WorkflowsOverview } from './pages/WorkflowsOverview'
 import { WorkflowBuilderView } from './pages/WorkflowBuilderView'
 import { SettingsView } from './pages/SettingsView'
-import { settingsTabFromPath } from './settingsTab'
+import { isSettingsPath, settingsTabFromPath, type SettingsTab } from './settingsTab'
 import { detectNativeHost } from './nativeHost'
 import { TerminalPage } from './pages/TerminalPage'
 import { isNavLinkClick, loadMainCollapsed, saveMainCollapsed } from './mainCollapse'
@@ -316,6 +316,7 @@ function App() {
   const kbVisible = isVisible(dock.state, 'kb', navOff)
   const workflowsAllVisible = isVisible(dock.state, 'workflows-all', navOff)
   const libraryVisible = isVisible(dock.state, 'library', navOff)
+  const settingsVisible = isVisible(dock.state, 'settings', navOff)
   // The Inbox panel's sub-view (naru task 3035): set by the `#/inbox[/…]`
   // verb, switched in place by the panel's own tabs. Adjusted during render
   // off the changed path, ahead of the effect below that bounces the hash.
@@ -323,6 +324,7 @@ function App() {
   const [inboxSeenPath, setInboxSeenPath] = useState<string | null>(null)
   const [kbPanelNote, setKbPanelNote] = useState<string | null>(null)
   const [libraryPanelRouteState, setLibraryPanelRoute] = useState<LibraryRoute>({ tab: 'claude-code', runId: null })
+  const [settingsPanelTab, setSettingsPanelTab] = useState<SettingsTab>('hooks')
   if (path !== inboxSeenPath) {
     setInboxSeenPath(path)
     const sub = inboxFilterFromPath(path)
@@ -334,6 +336,8 @@ function App() {
     // addresses included; its tabs, runs and links switch in place.
     const lib = libraryPanelRoute(path)
     if (lib !== null) setLibraryPanelRoute(lib)
+    // And the Settings panel's tab (naru task 3040); its strip switches in place.
+    if (isSettingsPath(path)) setSettingsPanelTab(settingsTabFromPath(path, detectNativeHost(window as unknown as Record<string, unknown>) !== null))
   }
   const chatVisible = isVisible(dock.state, 'chat', navOff)
   const boardVisible = isVisible(dock.state, 'board', navOff)
@@ -652,8 +656,9 @@ function App() {
   }, [activeProjectId])
 
   let page
-  if (settingsMatch) {
-    // ~/.mesa/config.json editor: no project frame, no active project.
+  if (settingsMatch && !docked) {
+    // ~/.mesa/config.json editor: no project frame, no active project. The
+    // phone tier's page; the dock tiers show the Settings panel (naru task 3040).
     page = <SettingsView tab={settingsTabFromPath(path, detectNativeHost(window as unknown as Record<string, unknown>) !== null)} />
   } else if (scriptsRedirect !== null && !docked) {
     // The phone tier only: on the dock tiers `#/scripts…` is a Library panel verb (naru task 3039).
@@ -1053,7 +1058,7 @@ function App() {
         <Sidebar
           activeProjectId={activeProjectId}
           inboxFilter={docked ? (inboxVisible ? inboxPanelFilter : null) : inboxFilter}
-          settingsActive={settingsMatch !== null}
+          settingsActive={docked ? settingsVisible : settingsMatch !== null}
           kbActive={docked ? kbVisible : kbMatch !== null}
           ambientActive={docked ? ambientVisible : ambientMatch !== null}
           workflowsActive={(docked ? workflowsAllVisible : workflowsOverviewMatch !== null) || globalWorkflowMatch !== null}
@@ -1195,6 +1200,14 @@ function App() {
               />
             ) : null,
             hostFor('library'),
+          )}
+        {/* Mounted only while shown (naru task 3040), so its voice and
+            keyboard sections never run twice; the tab is the panel's own
+            state, so switching tabs never moves the app's address. */}
+        {docked &&
+          createPortal(
+            settingsVisible ? <SettingsView tab={settingsPanelTab} onTab={setSettingsPanelTab} /> : null,
+            hostFor('settings'),
           )}
         {docked &&
           createPortal(

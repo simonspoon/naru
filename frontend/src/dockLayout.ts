@@ -31,9 +31,10 @@ import {
 } from './lib/paneTree'
 import { isKbPath } from './kbFilter'
 import { libraryPanelRoute } from './libraryTab'
+import { isSettingsPath } from './settingsTab'
 import { PLUGIN_ID } from './pluginRoute'
 
-export type BasePanelId = 'main' | 'chat' | 'board' | 'agents' | 'terminal' | 'workflows' | 'watcher' | 'audio' | 'projects' | 'inbox' | 'ambient' | 'kb' | 'workflows-all' | 'library'
+export type BasePanelId = 'main' | 'chat' | 'board' | 'agents' | 'terminal' | 'workflows' | 'watcher' | 'audio' | 'projects' | 'inbox' | 'ambient' | 'kb' | 'workflows-all' | 'library' | 'settings'
 
 /** One agent's detail opened from the Agents panel's card list (naru task
  *  2313): `agent:<pane id>`, the pane id being the one `AgentSidebar` mints
@@ -64,7 +65,7 @@ export type PluginPanelInfo = { id: PluginPanelId; label: string }
 
 export type PanelId = BasePanelId | AgentPanelId | CustomPanelId | PluginPanelId
 
-export const PANEL_IDS: readonly BasePanelId[] = ['main', 'chat', 'board', 'agents', 'terminal', 'workflows', 'watcher', 'audio', 'projects', 'inbox', 'ambient', 'kb', 'workflows-all', 'library']
+export const PANEL_IDS: readonly BasePanelId[] = ['main', 'chat', 'board', 'agents', 'terminal', 'workflows', 'watcher', 'audio', 'projects', 'inbox', 'ambient', 'kb', 'workflows-all', 'library', 'settings']
 
 const LABELS: Record<BasePanelId, string> = {
   main: 'Main',
@@ -81,6 +82,7 @@ const LABELS: Record<BasePanelId, string> = {
   kb: 'Knowledge base',
   'workflows-all': 'All workflows',
   library: 'Library',
+  settings: 'Settings',
 }
 
 /** Hashes that reveal a dock panel on the dock tiers and then put the hash
@@ -93,7 +95,9 @@ const LABELS: Record<BasePanelId, string> = {
  *  (naru task 3038); a builder (`#/workflows/<id>`) stays a page. Every
  *  `#/library…` route and the retired `#/scripts[/runs/<id>]` reveal the
  *  Library panel (naru task 3039), on the tab or run the hash names
- *  (`libraryPanelRoute`). */
+ *  (`libraryPanelRoute`). `#/settings` and every `#/settings/<tab>` reveal
+ *  the Settings panel (naru task 3040), on that tab; a project's own
+ *  `#/projects/<id>/settings` stays a project tab. */
 const PANEL_VERBS: Record<string, BasePanelId> = {
   '/terminal': 'terminal',
   '/agent-watcher': 'watcher',
@@ -109,6 +113,7 @@ const PANEL_VERBS: Record<string, BasePanelId> = {
 export function panelVerb(path: string): BasePanelId | null {
   if (isKbPath(path)) return 'kb'
   if (libraryPanelRoute(path) !== null) return 'library'
+  if (isSettingsPath(path)) return 'settings'
   return Object.hasOwn(PANEL_VERBS, path) ? PANEL_VERBS[path] : null
 }
 

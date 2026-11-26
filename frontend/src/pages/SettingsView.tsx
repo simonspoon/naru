@@ -329,7 +329,16 @@ function SettingsHeader() {
  * route (`settingsTab.ts`); this component is the shell and the Hooks tab's
  * own form.
  */
-export function SettingsView({ tab }: { tab: SettingsTab }) {
+export function SettingsView({
+  tab,
+  onTab,
+}: {
+  tab: SettingsTab
+  /** Set in the Settings dock panel (naru task 3040): the tab is the panel's
+   * own state, so the strip switches in place and the app's address never
+   * moves. Absent on the page, where the tab is the hash. */
+  onTab?: (tab: SettingsTab) => void
+}) {
   const { data: commands, error, refetch } = useFetch(() => getConfig(), 'config')
   // The whole page is one subject — the config file — so the page is the whole
   // report (mesa task 888).
@@ -408,7 +417,9 @@ export function SettingsView({ tab }: { tab: SettingsTab }) {
             key={t}
             className={t === tab ? 'active' : ''}
             onClick={() => {
-              if (t !== tab) window.location.hash = settingsTabHref(t)
+              if (t === tab) return
+              if (onTab) onTab(t)
+              else window.location.hash = settingsTabHref(t)
             }}
           >
             {settingsTabLabel(t)}
@@ -522,9 +533,21 @@ function KeymapSection() {
   // global shortcut listener in the app and `stopPropagation` keeps the chord
   // being recorded from also *firing* — pressing Cmd/Ctrl+Shift+P to rebind
   // the palette must not open the palette.
+  //
+  // It holds the keyboard only while the person stays in Settings: a key
+  // typed, or a press made, anywhere outside `.settings-page` (another dock
+  // panel, naru task 3040) cancels the recording and goes where it was
+  // aimed. `document.body` counts as inside, since that is where focus falls
+  // when the pressed button loses it.
   useEffect(() => {
     if (recording === null) return
+    const outside = (t: EventTarget | null) =>
+      t instanceof Element && t !== document.body && t.closest('.settings-page') === null
     const onKey = (e: KeyboardEvent) => {
+      if (outside(e.target)) {
+        setRecording(null)
+        return
+      }
       e.preventDefault()
       e.stopPropagation()
       if (e.key === 'Escape') {
@@ -540,8 +563,15 @@ function KeymapSection() {
       setSaved(false)
       swallowKeyup.current = true
     }
+    const onPointer = (e: PointerEvent) => {
+      if (outside(e.target)) setRecording(null)
+    }
     window.addEventListener('keydown', onKey, true)
-    return () => window.removeEventListener('keydown', onKey, true)
+    window.addEventListener('pointerdown', onPointer, true)
+    return () => {
+      window.removeEventListener('keydown', onKey, true)
+      window.removeEventListener('pointerdown', onPointer, true)
+    }
   }, [recording, seeded])
 
   useEffect(() => {

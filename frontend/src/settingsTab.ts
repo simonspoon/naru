@@ -3,7 +3,9 @@
 // Mac app — six over one `~/.mesa/config.json`, plus the live notebook
 // (mesa task 1147, a db table) — each on its own `#/settings/…`
 // segment so a tab is bookmarkable and Back-stable, exactly as a project's
-// tabs are (`lastView.ts`). Pure: no DOM, no React — the page reads the tab
+// tabs are (`lastView.ts`) — on the phone tier; on the dock tiers the hash
+// only reveals the Settings panel on that tab, which then keeps the tab as its
+// own state (naru task 3040). Pure: no DOM, no React — the page reads the tab
 // from here and the strip's hrefs come from here, so the two cannot disagree.
 
 export type SettingsTab = 'hooks' | 'keyboard' | 'appearance' | 'voice' | 'memory' | 'pricing' | 'system' | 'gestures'
@@ -58,4 +60,12 @@ export function settingsTabFromPath(path: string, native = false): SettingsTab {
   return seg !== undefined && (visibleSettingsTabs(native) as readonly string[]).includes(seg)
     ? (seg as SettingsTab)
     : 'hooks'
+}
+
+/** True for every global Settings route: bare `/settings` and each
+ *  `/settings/<tab>`. Anchored, so a project's own `/projects/<id>/settings`
+ *  tab is never one. On the dock tiers each is a verb that reveals the
+ *  Settings panel on the tab `settingsTabFromPath` names (naru task 3040). */
+export function isSettingsPath(path: string): boolean {
+  return /^\/settings(?:\/[^/]+)?$/.test(path)
 }

@@ -124,6 +124,7 @@ const RAIL_GLYPH: Record<BasePanelId, string> = {
   kb: '❖',
   'workflows-all': '◈',
   library: '▤',
+  settings: '⚙',
 }
 
 /** The permanent orb at the top of the expanded nav (naru task 1798): no panel
