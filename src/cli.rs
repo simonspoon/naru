@@ -3503,6 +3503,23 @@ EXAMPLES
 }
 
 #[derive(Subcommand)]
+enum KbVocabCmd {
+    /// Add the entities read from real artifacts (no model); prints `{added, total, skipped}`
+    ///
+    /// Seeds: every command of this CLI, the config keys of the sections that
+    /// list them, `src/core/*.rs` and `crates/*` of a Naru checkout, the kb's
+    /// topic folders and the session types. Only ids the file lacks are
+    /// appended, so a second run adds nothing.
+    Seed {
+        /// The Naru checkout to read modules and crates from (default: here)
+        #[arg(long, value_name = "PATH")]
+        repo: Option<PathBuf>,
+    },
+    /// List the entities, each id's latest line: a bare array
+    List,
+}
+
+#[derive(Subcommand)]
 enum KbCmd {
     /// Queue raw text to be filed into the knowledge base; prints `{id, status}`
     ///
@@ -3639,6 +3656,9 @@ EXAMPLES
     /// `naru-live` driver. Capped at 15 s; always exits 0, printing nothing on
     /// any failure.
     Hook,
+    /// The entity vocabulary claims' `about` names, `<kb>/vocab/entities.jsonl`
+    #[command(subcommand)]
+    Vocab(KbVocabCmd),
     /// Report how useful the automatic lookups were
     ///
     /// Reads `<kb>/lookups.jsonl` for the last `--days` days and each injected
@@ -8742,10 +8762,30 @@ fn run_kb(cmd: KbCmd) -> Result<()> {
         KbCmd::BackfillSightings { moves, apply } => {
             print_json(&kb::backfill_sightings(&root, &moves, apply)?)
         }
+        KbCmd::Vocab(KbVocabCmd::Seed { repo }) => {
+            let mut tree = Vec::new();
+            command_paths(&<Cli as clap::CommandFactory>::command(), "", &mut tree);
+            let repo = repo.unwrap_or_else(|| PathBuf::from("."));
+            print_json(&kb::vocab_seed(&root, &repo, &tree)?)
+        }
+        KbCmd::Vocab(KbVocabCmd::List) => print_json(&kb::vocab_list(&root)?),
         KbCmd::Hook => run_kb_hook(&root),
         KbCmd::Usage { days } => print_json(&crate::core::kb_lookup::usage(&root, days)),
     }
     Ok(())
+}
+
+/// Every visible command under `cmd` as `(path, about)`, `help` aside.
+fn command_paths(cmd: &clap::Command, prefix: &str, out: &mut Vec<(String, String)>) {
+    for sub in cmd.get_subcommands() {
+        if sub.is_hide_set() || sub.get_name() == "help" {
+            continue;
+        }
+        let path = format!("{prefix}{}", sub.get_name());
+        let about = sub.get_about().map(ToString::to_string).unwrap_or_default();
+        out.push((path.clone(), about));
+        command_paths(sub, &format!("{path} "), out);
+    }
 }
 
 /// `naru kb hook`: never fails and prints nothing unless notes answer.

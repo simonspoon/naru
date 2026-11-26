@@ -27,6 +27,7 @@ predates the rename; `NARU_KB_DIR` / `MESA_KB_DIR` overrides it):
 | `spool/<id>.md` | the raw text of a queued add, moved to `arrivals/` only when its job succeeds with no refused op; **kept** when the call fails or any op is `failed` (the report then carries `spool`, its path) |
 | `spool/<id>.json` | the add's origin, `{source, session, machine}`, written beside the text (naru task 2841); moves with it |
 | `arrivals/<id>.md`, `arrivals/<id>.json` | the raw text of every clean add, byte for byte, and its origin sidecar, moved here from the spool under the kb lock (naru task 2841; about 5 MB a month). A sightings row's `arrival` names its file; a backfilled row's `arrival` is null (no raw text kept), and a row from an add made before this existed names a file that is not there. Nothing reads it back |
+| `vocab/entities.jsonl` | the entity vocabulary (see Entity vocabulary below) |
 | `.lock` | the `flock` that serialises applies |
 | `lookups.jsonl` | one line per automatic lookup (below) |
 | `lookups-seen/<session id>` | an empty marker: that session has had its one lookup |
@@ -384,7 +385,8 @@ claims yet, and the web viewer shows the attribute line as plain text.
   `supersedes`, `refines`, `same-as`, `contradicts`, `depends-on`, `see-also`.
   No value may hold `;`, `{` or `}`.
 - `about`: `entity#property`. The entity is a name (`[a-z0-9][a-z0-9-]{0,39}`;
-  from step 2 an id in `<kb>/vocab/entities.jsonl`), the property free text
+  meant to be an id in `<kb>/vocab/entities.jsonl`, not yet checked), the
+  property free text
   scoped inside it.
 - `ctx`: `key=value, value, key=value, …` with the keys `project`, `session`
   (`claude-p`, `claude-bg`, `subagent`, `interactive`, `live-voice`,
@@ -423,6 +425,46 @@ so a hand-spaced line is rewritten in that form) and kept by `append`, `skip`
 and `kb merge` (which unions the drops' subjects into the kept note's). `units()`, `fold_body`, `merge` and
 `dupes` are unchanged: an attribute line and its prose are indented, so they
 stay in their bullet's unit.
+
+## Entity vocabulary (naru task 3042)
+
+`<kb>/vocab/entities.jsonl` is the list of entity ids a claim's `about` may
+name, so the ids do not drift. Step 2 of the claims plan: it is only a list;
+no prompt, op or check reads it yet. One JSON line per entity:
+
+```
+{"id":"kb-lookup","kind":"component","name":"kb_lookup","desc":"core module","artifact":"src/core/kb_lookup.rs","aliases":["kb_lookup"],"origin":"seed","state":"active","since":"2026-11-25"}
+```
+
+The file is **append-only**: to edit an entity, append a new line with its id;
+the last line of an id wins. `kind` is one of a closed list of 9:
+`component`, `cli`, `setting`, `session-type`, `tool`, `path`, `crate`,
+`test`, `external` (the seeds use `component`, `cli`, `setting`,
+`session-type` and `crate`). Commits, tasks, people and dates are never
+entities. Naru does not check hand-written lines; one that is not an entity
+(a missing field, bad JSON) is ignored.
+
+- `naru kb vocab seed [--repo <checkout>]` (default: the current directory;
+  anything without `src/core/kb.rs` and `crates/` is `validation`) appends,
+  with no model, an entity for each id the file lacks and prints
+  `{added, total, skipped}` (`skipped`: names whose id is not a valid name).
+  It never edits a line, so a second run adds 0 and a hand edit stands.
+- Seeds: the six session types (the claim line's `ctx` list, with
+  hand-written aliases); every visible command and subcommand of the CLI
+  (`kind: cli`, `task create` → `task-create`); config keys
+  (`serve.port` → `serve-port`) of the `watchers`, `serve`, `speech`,
+  `listen`, `audio`, `live` and `guard` sections, which list their keys in
+  `src/core/config.rs` (`commands`, `appearance`, `ambient`, `notify`,
+  `decide`, `keymap` and `pricing` keys keep no list and are **not** seeded);
+  every `crates/*` crate; every `src/core/*.rs` stem and every kb topic
+  folder (`component`).
+- An id is the name with `_`, `.` and spaces turned into `-`, since `about`
+  takes only a name; a name with `_` is kept as an alias. Names with one id
+  are one entity (the `library` command, module and topic): its kind is the
+  first of session type, command, setting, crate, module, topic. So the
+  `workflow node` command group is the `workflow-node` session type.
+- `naru kb vocab list` prints a bare array of each id's latest line, sorted
+  by id.
 
 ## `kb ask`
 

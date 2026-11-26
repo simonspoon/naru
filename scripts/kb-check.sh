@@ -680,4 +680,33 @@ run 0 "$MESA" kb usage
   [ "$(jqs .unchecked)" = "1" ] && [ "$(jqs '.weeks | length')" = "1" ] || fail "kb usage: $STDOUT"
 ok "kb usage: $(jqs .lookups) lookups counted (1 injected, 3 empty, 2 failed) with a weekly row"
 
+# ---- entity vocabulary (naru task 3042) ----
+REPO=$PWD
+BIN="$REPO/$MESA"
+run 1 "$BIN" kb vocab seed --repo "$TMP"
+[ "$(errcode)" = validation ] || fail "vocab seed outside a checkout must be validation: $STDERR"
+run 0 "$BIN" kb vocab seed
+[ "$(jqs '.skipped | length')" = 0 ] || fail "vocab seed skipped names: $STDOUT"
+ENTITIES="$KB/vocab/entities.jsonl"
+jq -r .id "$ENTITIES" | sort > "$TMP/ids"
+[ -z "$(uniq -d "$TMP/ids")" ] || fail "vocab ids are not unique"
+{
+  # `--help` text, not the clap tree the seeder walks.
+  "$BIN" --help | sed -n '/^Commands:/,/^Options:/p' | sed -n 's/^  \([a-z][a-z-]*\) .*/\1/p' | grep -vx help
+  for f in src/core/*.rs; do basename "$f" .rs; done
+  ls crates
+  ls "$KB/topics"
+  printf '%s\n' claude-p claude-bg subagent interactive live-voice workflow-node
+} | tr '_' '-' | sort -u > "$TMP/want"
+MISSING=$(comm -23 "$TMP/want" "$TMP/ids")
+[ -z "$MISSING" ] || fail "missing_seed_names: $MISSING"
+LINES=$(wc -l < "$ENTITIES" | tr -d ' ')
+run 0 "$BIN" kb vocab seed --repo "$REPO"
+[ "$(jqs .added)" = 0 ] && [ "$(wc -l < "$ENTITIES" | tr -d ' ')" = "$LINES" ] || fail "a second vocab seed must append nothing: $STDOUT"
+jq -c 'select(.id == "kb") | .desc = "edited"' "$ENTITIES" >> "$ENTITIES.edit"
+cat "$ENTITIES.edit" >> "$ENTITIES"
+run 0 "$BIN" kb vocab list
+[ "$(jqs length)" = "$LINES" ] && [ "$(jqs '.[] | select(.id == "kb") | .desc')" = edited ] || fail "vocab list must give each id's latest line"
+ok "vocab: seed covers every command, core module, crate, topic and session type ($LINES ids, unique), a second seed adds 0, list takes the latest line"
+
 echo "kb-check: $CHECKS checks passed"

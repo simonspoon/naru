@@ -1139,13 +1139,18 @@ fn log_line(root: &Path, op: &str, path: &str, bytes: usize, source: &str) -> Re
 /// it is keyed to. A file whose last line was torn (no newline at its end)
 /// gets one first, so the torn line cannot swallow this row.
 fn sighting(root: &Path, row: Value) -> Result<()> {
-    let mut line = row.to_string();
+    append_row(&root.join("sightings.jsonl"), row.to_string())
+}
+
+/// One JSON line appended with a single `write` on an O_APPEND handle, after
+/// a newline when the file's last line was torn.
+fn append_row(path: &Path, mut line: String) -> Result<()> {
     line.push('\n');
     let mut f = OpenOptions::new()
         .create(true)
         .read(true)
         .append(true)
-        .open(root.join("sightings.jsonl"))?;
+        .open(path)?;
     let len = f.metadata()?.len();
     if len > 0 {
         let mut last = [0u8];
@@ -2799,6 +2804,187 @@ fn alias(root: &Path, from: &str, into: &str, merged: &[&str]) -> Result<()> {
             "arrival": null, "text": null, "backfilled": false,
         }),
     )
+}
+
+// ---- entity vocabulary (naru task 3042, docs/kb.md "Entity vocabulary") --
+
+/// One line of `vocab/entities.jsonl`. The file is append-only: an edit is a
+/// new line with the same id, and the last one wins.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Entity {
+    /// A [`valid_name`], so a claim's `about` can name it.
+    pub id: String,
+    pub kind: String,
+    pub name: String,
+    pub desc: String,
+    pub artifact: String,
+    pub aliases: Vec<String>,
+    pub origin: String,
+    pub state: String,
+    /// `YYYY-MM-DD`.
+    pub since: String,
+}
+
+/// The hand-written aliases of each of [`CTX_SESSIONS`], in its order.
+const SESSION_ALIASES: [&[&str]; CTX_SESSIONS.len()] = [
+    &["claude -p", "headless claude", "print mode"],
+    &["claude --bg", "background session", "background agent"],
+    &["sub-agent", "Agent tool agent"],
+    &["interactive session", "terminal session"],
+    &["live voice", "naru live", "naru-live"],
+    &["workflow node", "workflow prompt node"],
+];
+
+/// A candidate seed: `name` as its artifact spells it. Its id is that name
+/// with `_`, `.` and spaces turned into `-`.
+fn seed(kind: &str, name: &str, desc: &str, artifact: String) -> Entity {
+    let id = name.replace(['_', '.', ' '], "-");
+    Entity {
+        aliases: if name.contains('_') {
+            vec![name.to_string()]
+        } else {
+            Vec::new()
+        },
+        id,
+        kind: kind.into(),
+        name: name.into(),
+        desc: one_line(desc, 200),
+        artifact,
+        origin: "seed".into(),
+        state: "active".into(),
+        since: String::new(),
+    }
+}
+
+/// `vocab/entities.jsonl` under `root`, refusing a symlink on the way.
+fn entities_file(root: &Path) -> Result<PathBuf> {
+    let dir = root.join("vocab");
+    let file = dir.join("entities.jsonl");
+    if is_symlink(&dir) || is_symlink(&file) {
+        return Err(Error::Validation(
+            "vocab/entities.jsonl must not be behind a symlink".into(),
+        ));
+    }
+    Ok(file)
+}
+
+/// Every entity, the last line of each id, sorted by id. A missing file is
+/// empty; a line that is not an entity is skipped.
+pub fn vocab_list(root: &Path) -> Result<Vec<Entity>> {
+    let bytes = match fs::read(entities_file(root)?) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
+    let latest: std::collections::BTreeMap<String, Entity> = String::from_utf8_lossy(&bytes)
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Entity>(l).ok())
+        .map(|e| (e.id.clone(), e))
+        .collect();
+    Ok(latest.into_values().collect())
+}
+
+/// `kb vocab seed`: appends an entity for every seed name whose id the file
+/// does not hold yet, so it never edits a line and a second run adds nothing.
+/// Names are read from `repo` (a Naru checkout: `src/core/*.rs`, `crates/*`),
+/// the kb's topic folders, `cli` (`(command path, about)`, from the CLI's own
+/// command tree), [`config::setting_keys`] and [`CTX_SESSIONS`]. Names with
+/// the same id are one entity: the first of session type, command, setting,
+/// crate, module, topic names its kind and the rest only add aliases.
+pub fn vocab_seed(root: &Path, repo: &Path, cli: &[(String, String)]) -> Result<Value> {
+    let core = repo.join("src/core");
+    if !core.join("kb.rs").is_file() || !repo.join("crates").is_dir() {
+        return Err(Error::Validation(format!(
+            "{} is not a Naru checkout (no src/core/kb.rs and crates/): pass --repo",
+            repo.display()
+        )));
+    }
+    let mut seeds = Vec::new();
+    for (name, aliases) in CTX_SESSIONS.iter().zip(SESSION_ALIASES) {
+        let mut e = seed("session-type", name, "session type", "hand-written".into());
+        e.aliases = aliases.iter().map(|a| a.to_string()).collect();
+        seeds.push(e);
+    }
+    for (path, about) in cli {
+        seeds.push(seed("cli", path, about, format!("naru {path}")));
+    }
+    for key in config::setting_keys() {
+        seeds.push(seed(
+            "setting",
+            &key,
+            "config.json key",
+            "src/core/config.rs".into(),
+        ));
+    }
+    for name in sorted_names(&repo.join("crates"))? {
+        if repo.join("crates").join(&name).join("Cargo.toml").is_file() {
+            seeds.push(seed(
+                "crate",
+                &name,
+                "workspace crate",
+                format!("crates/{name}"),
+            ));
+        }
+    }
+    for file in sorted_names(&core)? {
+        if let Some(stem) = file.strip_suffix(".rs") {
+            let artifact = format!("src/core/{file}");
+            seeds.push(seed("component", stem, "core module", artifact));
+        }
+    }
+    let topics = root.join("topics");
+    if !is_symlink(&topics) && topics.is_dir() {
+        for topic in sorted_names(&topics)? {
+            let dir = topics.join(&topic);
+            if valid_name(&topic) && !is_symlink(&dir) && dir.is_dir() {
+                let artifact = format!("topics/{topic}");
+                seeds.push(seed("component", &topic, "kb topic", artifact));
+            }
+        }
+    }
+
+    let mut merged: Vec<Entity> = Vec::new();
+    let mut at = std::collections::HashMap::new();
+    let mut skipped = Vec::new();
+    for e in seeds {
+        if !valid_name(&e.id) {
+            skipped.push(e.name);
+            continue;
+        }
+        match at.get(&e.id) {
+            Some(&i) => {
+                let kept: &mut Entity = &mut merged[i];
+                for a in e.aliases {
+                    if !kept.aliases.contains(&a) {
+                        kept.aliases.push(a);
+                    }
+                }
+            }
+            None => {
+                at.insert(e.id.clone(), merged.len());
+                merged.push(e);
+            }
+        }
+    }
+
+    let _lock = lock(root)?;
+    let file = entities_file(root)?;
+    let held: HashSet<String> = vocab_list(root)?.into_iter().map(|e| e.id).collect();
+    fs::create_dir_all(root.join("vocab"))?;
+    let since = now_iso().chars().take(10).collect::<String>();
+    let mut added = 0;
+    for mut e in merged {
+        if held.contains(&e.id) {
+            continue;
+        }
+        e.since = since.clone();
+        append_row(
+            &file,
+            serde_json::to_string(&e).map_err(std::io::Error::from)?,
+        )?;
+        added += 1;
+    }
+    Ok(json!({"added": added, "total": held.len() + added, "skipped": skipped}))
 }
 
 // ---- backfilling sessions from the log (naru task 2577) -----------------

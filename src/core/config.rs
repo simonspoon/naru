@@ -4350,6 +4350,25 @@ const GUARD_KEYS: &[&str] = &[
     GUARD_TOTAL_TOKENS,
 ];
 
+/// `section.key` for every config key of the sections that list their keys
+/// (the KB vocabulary's `setting` seeds, naru task 3042). `commands`,
+/// `appearance`, `ambient`, `notify`, `decide`, `keymap` and `pricing` keep no
+/// such list, so their keys are not here.
+pub fn setting_keys() -> Vec<String> {
+    [
+        ("watchers", WATCHER_KEYS),
+        ("serve", SERVE_KEYS),
+        ("speech", SPEECH_KEYS),
+        ("listen", LISTEN_KEYS),
+        ("audio", AUDIO_KEYS),
+        ("live", LIVE_KEYS),
+        ("guard", GUARD_KEYS),
+    ]
+    .iter()
+    .flat_map(|(section, keys)| keys.iter().map(move |k| format!("{section}.{k}")))
+    .collect()
+}
+
 /// Dollars of *estimated* spend inside the guard window at which a session is
 /// worth a person's attention. Deliberately an hour's worth of expensive work
 /// rather than a day's: the guard reports, it does not stop anything, so the
