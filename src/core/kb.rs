@@ -2414,16 +2414,32 @@ fn apply_ops_for(
                     }
                     // `old` is a claim id, or (naru task 3045) the path of a
                     // legacy note ([`supersede`]), which is checked there.
-                    if !is_note_ref(&op.old) {
-                        let old = claim_ref(&op.old, "old")?;
-                        if note_with_claim(&root, &old)?.is_none() {
-                            return Err(Error::NotFound(format!("no claim ^{old} to supersede")));
+                    let tried = (|| -> Result<Value> {
+                        if !is_note_ref(&op.old) {
+                            let old = claim_ref(&op.old, "old")?;
+                            if note_with_claim(&root, &old)?.is_none() {
+                                return Err(Error::NotFound(format!(
+                                    "no claim ^{old} to supersede"
+                                )));
+                            }
                         }
-                    }
-                    let new = claims_of(&root, &mut entities, &mut taken, &op)?;
-                    return Ok(vec![supersede(
-                        &root, &op, new, &mut taken, source, session, arrival,
-                    )]);
+                        let new = claims_of(&root, &mut entities, &mut taken, &op)?;
+                        supersede(&root, &op, new, &mut taken, source, session, arrival)
+                    })();
+                    return Ok(match tried {
+                        Ok(v) => vec![Ok(v)],
+                        // Naru task 3046: a refused supersede files the fact
+                        // anyway, never loses it.
+                        Err(e) => {
+                            let at = SupersedeFallback {
+                                source,
+                                session,
+                                arrival,
+                                text,
+                            };
+                            supersede_fallback(&root, &op, &mut entities, &mut taken, &at, e)
+                        }
+                    });
                 }
                 "link" => return Ok(vec![link(&root, &op, source, session, arrival)]),
                 _ => {}
@@ -2437,34 +2453,16 @@ fn apply_ops_for(
                     &root, &op, &inc, &mut taken, source, session, arrival, text,
                 )]);
             }
-            // One subject at a time: each `about` is filed, and admitted to
-            // a note, on its own (naru task 3044).
-            let mut groups: Vec<(ClaimMeta, Vec<Claim>)> = Vec::new();
-            for c in claims_of(&root, &mut entities, &mut taken, &op)? {
-                let meta = c.meta.clone().unwrap_or_default();
-                match groups.iter_mut().find(|(m, _)| m.about == meta.about) {
-                    Some((_, cs)) => cs.push(c),
-                    None => groups.push((meta, vec![c])),
-                }
-            }
-            if groups.is_empty() {
-                return Err(Error::Validation("the op has no claim with text".into()));
-            }
-            let mut out = Vec::new();
-            for (meta, claims) in groups {
-                let inc = Incoming {
-                    body: render_claims(&claims),
-                    meta: Some(ClaimMeta {
-                        id: String::new(),
-                        edges: Vec::new(),
-                        ..meta
-                    }),
-                };
-                out.push(apply_one(
-                    &root, &op, &inc, &mut taken, source, session, arrival, text,
-                ));
-            }
-            Ok(out)
+            file_claims(
+                &root,
+                &op,
+                &mut entities,
+                &mut taken,
+                source,
+                session,
+                arrival,
+                text,
+            )
         };
         let results = done().unwrap_or_else(|e| vec![Err(e)]);
         for r in results {
@@ -2479,6 +2477,131 @@ fn apply_ops_for(
     }
     rebuild_index(&root)?;
     Ok(json!({"applied": applied, "failed": failed, "dropped": dropped}))
+}
+
+/// Files an op's claims one subject at a time: each `about` is filed, and
+/// admitted to a note, on its own (naru task 3044). One result per subject.
+#[allow(clippy::too_many_arguments)]
+fn file_claims(
+    root: &Path,
+    op: &RawOp,
+    entities: &mut Vec<Entity>,
+    taken: &mut HashSet<String>,
+    source: &str,
+    session: Option<&str>,
+    arrival: Option<&str>,
+    text: Option<&str>,
+) -> Result<Vec<Result<Value>>> {
+    let mut groups: Vec<(ClaimMeta, Vec<Claim>)> = Vec::new();
+    for c in claims_of(root, entities, taken, op)? {
+        let meta = c.meta.clone().unwrap_or_default();
+        match groups.iter_mut().find(|(m, _)| m.about == meta.about) {
+            Some((_, cs)) => cs.push(c),
+            None => groups.push((meta, vec![c])),
+        }
+    }
+    if groups.is_empty() {
+        return Err(Error::Validation("the op has no claim with text".into()));
+    }
+    let mut out = Vec::new();
+    for (meta, claims) in groups {
+        let inc = Incoming {
+            body: render_claims(&claims),
+            meta: Some(ClaimMeta {
+                id: String::new(),
+                edges: Vec::new(),
+                ..meta
+            }),
+        };
+        out.push(apply_one(
+            root, op, &inc, taken, source, session, arrival, text,
+        ));
+    }
+    Ok(out)
+}
+
+/// What an add carries into [`supersede_fallback`].
+struct SupersedeFallback<'a> {
+    source: &'a str,
+    session: Option<&'a str>,
+    arrival: Option<&'a str>,
+    text: Option<&'a str>,
+}
+
+/// A supersede that was refused with `err` (naru task 3046) files its claim
+/// anyway: appended to the note `old` names (its path, or the note holding
+/// the claim `old`), which the same-subject rule turns into a `create` beside
+/// it when the note holds no claim of that subject; else created under the
+/// nearest topic. Each applied entry carries `asked: {op: supersede, old,
+/// error}`; only a fallback that itself fails is a failure (the original
+/// error is reported).
+fn supersede_fallback(
+    root: &Path,
+    op: &RawOp,
+    entities: &mut Vec<Entity>,
+    taken: &mut HashSet<String>,
+    at: &SupersedeFallback,
+    err: Error,
+) -> Vec<Result<Value>> {
+    let note = if is_note_ref(&op.old) {
+        let path = op.old.trim().trim_start_matches('/');
+        parse_rel(path).filter(|(t, s)| existing_note_file(root, t, s).is_some())
+    } else {
+        claim_ref(&op.old, "old")
+            .ok()
+            .and_then(|id| note_with_claim(root, &id).ok().flatten())
+            .and_then(|(rel, ..)| parse_rel(&rel))
+    };
+    let first = op
+        .claims
+        .iter()
+        .map(|c| c.text.trim())
+        .find(|t| !t.is_empty())
+        .unwrap_or("");
+    let body = op
+        .claims
+        .iter()
+        .map(|c| c.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let head: Vec<&str> = first.split_whitespace().take(6).collect();
+    let slug = Some(kebab(&head.join(" "), 40))
+        .filter(|s| valid_name(s))
+        .unwrap_or_else(|| "note".into());
+    let mut fb = RawOp {
+        op: "create".into(),
+        topic: String::new(),
+        slug,
+        title: String::new(),
+        tags: Vec::new(),
+        body: String::new(),
+        claims: op.claims.clone(),
+        old: String::new(),
+        src: String::new(),
+        dst: String::new(),
+        edge: String::new(),
+    };
+    match note {
+        Some((t, s)) => (fb.op, fb.topic, fb.slug) = ("append".into(), t, s),
+        None => {
+            fb.topic = nearest_topic(root, &fb, &body).unwrap_or_else(|_| "notes".into());
+        }
+    }
+    let asked = json!({"op": "supersede", "old": op.old, "error": err.to_string()});
+    match file_claims(
+        root, &fb, entities, taken, at.source, at.session, at.arrival, at.text,
+    ) {
+        Ok(done) => done
+            .into_iter()
+            .map(|r| {
+                r.map(|mut v| {
+                    v["asked"] = asked.clone();
+                    v
+                })
+            })
+            .collect(),
+        Err(_) => vec![Err(err)],
+    }
 }
 
 /// An op's claims, rendered ([`claim_meta_of`], [`claim_from_text`]);
@@ -2540,8 +2663,8 @@ fn note_with_claim(root: &Path, id: &str) -> Result<Option<(String, String, Path
 }
 
 /// Rewrites the note at `rel` with `claims` as its body (plus `about`, when
-/// not yet listed), logs `op` and records its sighting: the write of
-/// [`supersede`] and [`link`].
+/// not yet listed, and `title`, when given), logs `op` and records its
+/// sighting: the write of [`supersede`] and [`link`].
 #[allow(clippy::too_many_arguments)]
 fn rewrite_claims(
     root: &Path,
@@ -2551,12 +2674,44 @@ fn rewrite_claims(
     text: &str,
     claims: &[Claim],
     about: Option<&str>,
+    title: Option<&str>,
     op: &str,
     source: &str,
     session: Option<&str>,
     arrival: Option<&str>,
     sighted_text: &str,
 ) -> Result<usize> {
+    let (bytes, id) = write_claims(
+        root, rel, slug, file, text, claims, about, title, op, source, session,
+    )?;
+    sighting(
+        root,
+        json!({
+            "ts": arrival_ts(arrival), "note": id, "op": op,
+            "source": one_line(source, SOURCE_MAX), "session": session,
+            "machine": machine(), "arrival": arrival,
+            "text": sighted_text, "backfilled": false,
+        }),
+    )?;
+    Ok(bytes)
+}
+
+/// [`rewrite_claims`] without the sighting: the atomic write and the log row.
+/// Returns the bytes written and the note's id.
+#[allow(clippy::too_many_arguments)]
+fn write_claims(
+    root: &Path,
+    rel: &str,
+    slug: &str,
+    file: &Path,
+    text: &str,
+    claims: &[Claim],
+    about: Option<&str>,
+    title: Option<&str>,
+    op: &str,
+    source: &str,
+    session: Option<&str>,
+) -> Result<(usize, String)> {
     let mut p = parse_note(text, slug);
     let body = render_claims(claims);
     if body.len() > NOTE_MAX {
@@ -2583,7 +2738,7 @@ fn rewrite_claims(
     }
     let out = render(
         &p.id,
-        &one_line(&p.title, TITLE_MAX),
+        &one_line(title.unwrap_or(&p.title), TITLE_MAX),
         &p.about,
         &p.tags,
         &p.sessions,
@@ -2592,16 +2747,7 @@ fn rewrite_claims(
     );
     write_atomic(file, &out)?;
     log_line(root, op, rel, out.len(), source)?;
-    sighting(
-        root,
-        json!({
-            "ts": arrival_ts(arrival), "note": p.id, "op": op,
-            "source": one_line(source, SOURCE_MAX), "session": session,
-            "machine": machine(), "arrival": arrival,
-            "text": sighted_text, "backfilled": false,
-        }),
-    )?;
-    Ok(out.len())
+    Ok((out.len(), p.id))
 }
 
 /// The share of `text`'s distinct words that `held` also has.
@@ -2758,14 +2904,66 @@ fn supersede(
     let was = claims[at].meta.as_mut().expect("found by its meta");
     was.status = Some("superseded".into());
     was.until = Some(today.clone());
-    was.superseded_at = Some(today);
+    was.superseded_at = Some(today.clone());
     let about = was.about.clone();
+    let old_text = claims[at].text.clone();
     let m = claim.meta.as_mut().expect("a filer claim has meta");
     if about.is_some() {
         m.about = about;
     }
-    m.edges = vec![("supersedes".into(), vec![old.clone()])];
-    let (id, about) = (m.id.clone(), m.about.clone());
+    let (id, about, ctx) = (m.id.clone(), m.about.clone(), m.ctx.clone());
+    // Naru task 3046: every other current claim of the same subject and an
+    // overlapping context is retired with it, in this note or another.
+    let current_twin = |cm: &ClaimMeta| {
+        cm.id != id
+            && about.is_some()
+            && cm.about == about
+            && matches!(cm.status.as_deref(), None | Some("current"))
+            && ctx_overlap(&cm.ctx, &ctx)
+    };
+    let mut also: Vec<String> = Vec::new();
+    for (i, c) in claims.iter_mut().enumerate() {
+        if let Some(cm) = c.meta.as_mut().filter(|cm| i != at && current_twin(cm)) {
+            retire(cm, &today);
+            also.push(cm.id.clone());
+        }
+    }
+    let mut elsewhere: Vec<(String, Vec<String>)> = Vec::new();
+    if about.is_some() {
+        for (orel, _, p) in parsed_notes(root)? {
+            if orel == rel {
+                continue;
+            }
+            let ids: Vec<String> = parse_claims(&p.body)
+                .iter()
+                .filter_map(|c| c.meta.as_ref().filter(|cm| current_twin(cm)))
+                .map(|cm| cm.id.clone())
+                .collect();
+            if !ids.is_empty() {
+                elsewhere.push((orel, ids));
+            }
+        }
+    }
+    let m = claim.meta.as_mut().expect("a filer claim has meta");
+    let mut older = vec![old.clone()];
+    older.extend(also.iter().cloned());
+    older.extend(elsewhere.iter().flat_map(|(_, ids)| ids.iter().cloned()));
+    m.edges = vec![("supersedes".into(), older)];
+    // The title still stating the superseded value is refreshed.
+    let new_title = {
+        let title = parse_note(&text, &slug).title;
+        let stale = word_share(&old_text, &title) >= SKIP_ABOUT && {
+            let held = numbers_and_words(&old_text);
+            numbers_and_words(&title).iter().any(|n| held.contains(n))
+        };
+        let fresh = readable_title(
+            "",
+            &slug,
+            &slug,
+            &render_claims(std::slice::from_ref(&claim)),
+        );
+        (stale && fresh != slug).then_some(fresh)
+    };
     let sighted = claim.text.clone();
     claims.insert(at + 1, claim);
     let bytes = rewrite_claims(
@@ -2776,13 +2974,77 @@ fn supersede(
         &text,
         &claims,
         about.as_deref(),
+        new_title.as_deref(),
         "supersede",
         source,
         session,
         arrival,
         &sighted,
     )?;
-    Ok(json!({"op": "supersede", "path": rel, "bytes": bytes, "old": old, "claim": id}))
+    // The main note is written: a failure below must not fail the op (it
+    // would be filed again), so it is reported.
+    let mut failed_also: Vec<String> = Vec::new();
+    for (orel, ids) in elsewhere {
+        let wrote = (|| -> Result<()> {
+            let (t, s) = parse_rel(&orel)
+                .ok_or_else(|| Error::Validation(format!("{orel} is not a note path")))?;
+            let ofile = existing_note_file(root, &t, &s)
+                .ok_or_else(|| Error::NotFound(format!("no note {orel}")))?;
+            let otext = fs::read_to_string(&ofile)?;
+            let mut oclaims = parse_claims(&parse_note(&otext, &s).body);
+            for cm in oclaims.iter_mut().filter_map(|c| c.meta.as_mut()) {
+                if ids.contains(&cm.id) {
+                    retire(cm, &today);
+                }
+            }
+            rewrite_claims(
+                root,
+                &orel,
+                &s,
+                &ofile,
+                &otext,
+                &oclaims,
+                None,
+                None,
+                "supersede",
+                source,
+                session,
+                arrival,
+                &sighted,
+            )?;
+            Ok(())
+        })();
+        match wrote {
+            Ok(()) => also.extend(ids),
+            Err(_) => failed_also.extend(ids),
+        }
+    }
+    let mut done = json!({"op": "supersede", "path": rel, "bytes": bytes, "old": old, "claim": id});
+    if !also.is_empty() {
+        done["also"] = json!(also);
+    }
+    if !failed_also.is_empty() {
+        done["also_failed"] = json!(failed_also);
+    }
+    Ok(done)
+}
+
+/// A claim retired by a supersede: superseded, with `until` and
+/// `superseded-at` the given day.
+fn retire(m: &mut ClaimMeta, day: &str) {
+    m.status = Some("superseded".into());
+    m.until = Some(day.to_string());
+    m.superseded_at = Some(day.to_string());
+}
+
+/// Whether two claims' contexts overlap (naru task 3046): per key, a key
+/// missing on either side is any, else the value sets intersect.
+fn ctx_overlap(a: &[(String, Vec<String>)], b: &[(String, Vec<String>)]) -> bool {
+    a.iter().all(|(k, av)| {
+        b.iter()
+            .find(|(bk, _)| bk == k)
+            .is_none_or(|(_, bv)| av.iter().any(|v| bv.contains(v)))
+    })
 }
 
 /// `link {src, dst, type}` (naru task 3044): adds `type: ^dst` to `src`'s
@@ -2830,7 +3092,8 @@ fn link(
     }
     let line = format!("^{src} {edge} ^{dst}");
     let bytes = rewrite_claims(
-        root, &rel, &slug, &file, &text, &claims, None, "link", source, session, arrival, &line,
+        root, &rel, &slug, &file, &text, &claims, None, None, "link", source, session, arrival,
+        &line,
     )?;
     Ok(json!({"op": "link", "path": rel, "bytes": bytes, "src": src, "dst": dst, "type": edge}))
 }
@@ -3242,6 +3505,41 @@ fn numbers_of(text: &str) -> Vec<String> {
     out
 }
 
+/// [`numbers_of`] plus the number words zero to twenty as their digits
+/// (`two` is `2`), for a title that states a value in words (naru task 3046).
+fn numbers_and_words(text: &str) -> Vec<String> {
+    const WORDS: [&str; 21] = [
+        "zero",
+        "one",
+        "two",
+        "three",
+        "four",
+        "five",
+        "six",
+        "seven",
+        "eight",
+        "nine",
+        "ten",
+        "eleven",
+        "twelve",
+        "thirteen",
+        "fourteen",
+        "fifteen",
+        "sixteen",
+        "seventeen",
+        "eighteen",
+        "nineteen",
+        "twenty",
+    ];
+    let mut out = numbers_of(text);
+    for w in text.to_lowercase().split(|c: char| !c.is_alphabetic()) {
+        if let Some(i) = WORDS.iter().position(|x| *x == w) {
+            out.push(i.to_string());
+        }
+    }
+    out
+}
+
 /// [`unheld_details`] for [`recover_dropped`], where the model may have
 /// paraphrased: a detail whose digits are all numbers the note holds
 /// ([`numbers_of`]) is held (`10-minute` by `10 minutes`, `2,000` by `2000`,
@@ -3255,6 +3553,28 @@ fn unheld_loose(note: &Parsed, raw: &str) -> Vec<String> {
             nums.is_empty() || !nums.iter().all(|n| have.contains(n))
         })
         .collect()
+}
+
+/// The share of a raw unit's distinct words ONE claim (or unit) of a shown
+/// note must hold for the note to hold the unit ([`recover_dropped`], naru
+/// task 3046): a note about the same subject shares words across its whole
+/// body without holding a new fact.
+const HELD_UNIT: f64 = 0.7;
+
+/// Whether one claim of `note` (its text and prose, attribute lines left
+/// out), or one unit of a plain body, holds at least `min` of `text`'s
+/// distinct words ([`word_share`]).
+fn holds_in_one(note: &Parsed, text: &str, min: f64) -> bool {
+    let text = claim_view(text);
+    let mut parts: Vec<String> = Vec::new();
+    for c in parse_claims(&note.body) {
+        if c.meta.is_some() {
+            parts.push(format!("{}\n{}", c.text, c.prose));
+        } else {
+            parts.extend(units(&c.text).into_iter().map(|(u, _)| u));
+        }
+    }
+    parts.iter().any(|p| word_share(p, &text) >= min)
 }
 
 /// What one chunk's apply did, for [`recover_dropped`].
@@ -3300,21 +3620,30 @@ fn recover_dropped(
         {
             continue;
         }
+        // Naru task 3046: text with too few real words is never filed, and
+        // is said so (a heading or an attribute line is skipped above).
+        if word_ids(&claim_view(&unit), &mut Default::default()).len() < RECOVER_MIN_WORDS {
+            left.push(json!({
+                "text": one_line(&unit, 200),
+                "reason": "too few words to file as a fact",
+            }));
+            continue;
+        }
         let mut held = false;
         let mut best: Option<(String, Parsed)> = None;
         for path in r.shown.iter().chain(&written) {
             let Ok(p) = read_parsed(root, path) else {
                 continue;
             };
-            let min = if written.contains(path) {
-                SKIP_HELD
-            } else {
-                SKIP_ABOUT
-            };
+            let wrote = written.contains(path);
+            let min = if wrote { SKIP_HELD } else { SKIP_ABOUT };
             if !holds_share(&p, &unit, min) {
                 continue;
             }
-            if unheld_loose(&p, &unit).is_empty() {
+            // Naru task 3046: the whole note sharing words is not holding the
+            // fact; one of its claims (units) must hold a real share of it.
+            let one = if wrote { SKIP_HELD } else { HELD_UNIT };
+            if unheld_loose(&p, &unit).is_empty() && holds_in_one(&p, &unit, one) {
                 held = true;
                 break;
             }
@@ -4281,6 +4610,15 @@ pub struct Cluster {
     pub notes: Vec<ClusterNote>,
 }
 
+fn check_threshold(threshold: f64) -> Result<()> {
+    if threshold.is_finite() && threshold > 0.0 && threshold <= 1.0 {
+        return Ok(());
+    }
+    Err(Error::Validation(format!(
+        "the threshold {threshold} must be above 0 and at most 1"
+    )))
+}
+
 /// The sorted, de-duplicated word ids of `text`: lowercase, stop words and
 /// words under 3 letters dropped, crudely stemmed.
 fn word_ids(text: &str, ids: &mut std::collections::HashMap<String, u32>) -> Vec<u32> {
@@ -4420,11 +4758,7 @@ fn find(parent: &mut [usize], mut x: usize) -> usize {
 /// `kb dupes`: clusters of near-duplicate notes (connected components of the
 /// pairs scoring at least `threshold`), biggest first. Read-only.
 pub fn dupes(root: &Path, threshold: f64) -> Result<Vec<Cluster>> {
-    if !(threshold.is_finite() && threshold > 0.0 && threshold <= 1.0) {
-        return Err(Error::Validation(format!(
-            "the threshold {threshold} must be above 0 and at most 1"
-        )));
-    }
+    check_threshold(threshold)?;
     let notes = scan(root)?;
     let mut ids = std::collections::HashMap::new();
     let prints: Vec<Fingerprint> = notes
@@ -5080,6 +5414,15 @@ fn open_claim_index(root: &Path, fresh: bool) -> Option<rusqlite::Connection> {
     (version == CLAIM_INDEX_VERSION && tables && fresh).then_some(db)
 }
 
+/// [`claim_index`] for a caller already holding the kb lock.
+fn claim_index_locked(root: &Path) -> Result<rusqlite::Connection> {
+    if open_claim_index(root, true).is_none() {
+        write_claim_index(root)?;
+    }
+    open_claim_index(root, true)
+        .ok_or_else(|| Error::Validation("index.db could not be rebuilt".into()))
+}
+
 /// A read-only connection to `index.db`, rebuilding it first (under the kb
 /// lock) when it is missing, a symlink, not a database, of another
 /// [`CLAIM_INDEX_VERSION`] or stale ([`source_stamp`]).
@@ -5158,14 +5501,28 @@ pub fn claims(root: &Path, about: &str) -> Result<Vec<Value>> {
         return Ok(Vec::new());
     }
     let db = claim_index(root)?;
-    let mut rows = db.prepare(
+    claim_rows(
+        &db,
+        "entity = ?1 AND (?2 IS NULL OR property = ?2)",
+        rusqlite::params![entity, property],
+    )
+}
+
+/// The `claim` rows of `index.db` matching `filter`, in note path then body
+/// order, as [`claims`] prints them.
+fn claim_rows(
+    db: &rusqlite::Connection,
+    filter: &str,
+    params: impl rusqlite::Params,
+) -> Result<Vec<Value>> {
+    let mut rows = db.prepare(&format!(
         "SELECT n, id, note, entity, property, text, kind, status, valid_from, valid_until, ev
-         FROM claim WHERE entity = ?1 AND (?2 IS NULL OR property = ?2) ORDER BY note, seq",
-    )?;
+         FROM claim WHERE {filter} ORDER BY note, seq"
+    ))?;
     let mut ctx = db.prepare("SELECT key, value FROM ctx WHERE claim = ?1 ORDER BY rowid")?;
     let mut edge = db.prepare("SELECT type, dst FROM edge WHERE src = ?1 ORDER BY rowid")?;
     let found = rows
-        .query_map(rusqlite::params![entity, property], |r| {
+        .query_map(params, |r| {
             Ok((
                 r.get::<_, i64>(0)?,
                 r.get::<_, Option<String>>(1)?,
@@ -5206,6 +5563,523 @@ pub fn claims(root: &Path, about: &str) -> Result<Vec<Value>> {
         out.push(c);
     }
     Ok(out)
+}
+
+// ---- conflicts (naru task 3046, docs/kb.md "`kb conflicts`") -------------
+
+/// The default `kb conflicts --candidates --threshold` for notes with no
+/// claim lines: the old cleanup workflow's conflict level.
+pub const CONFLICT_THRESHOLD: f64 = 0.2;
+
+/// The ctx of a claim as `claims` prints it (`{key: [values]}`).
+fn ctx_of_value(v: &Value) -> Vec<(String, Vec<String>)> {
+    v.as_object()
+        .map(|m| {
+            m.iter()
+                .map(|(k, vals)| {
+                    let vals = vals.as_array().into_iter().flatten();
+                    (
+                        k.clone(),
+                        vals.filter_map(|x| x.as_str().map(String::from)).collect(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The candidate pairs of `db` (naru task 3046): two claims with the same
+/// `about`, overlapping ctx ([`ctx_overlap`]), both current, and no
+/// `supersedes`/`refines`/`same-as` path (undirected, transitive, over every
+/// edge) between them. Each pair has the lower id first; the pairs are in
+/// `about` then id order.
+fn claim_pairs(db: &rusqlite::Connection) -> Result<Vec<(Value, Value)>> {
+    use std::collections::HashMap;
+    let rows = claim_rows(
+        db,
+        "id IS NOT NULL AND entity IS NOT NULL AND (status IS NULL OR status = 'current')",
+        [],
+    )?;
+    let mut parent: HashMap<String, String> = HashMap::new();
+    fn root_of(parent: &mut HashMap<String, String>, x: &str) -> String {
+        let mut at = x.to_string();
+        while let Some(p) = parent.get(&at).filter(|p| **p != at).cloned() {
+            at = p;
+        }
+        at
+    }
+    let mut edges =
+        db.prepare("SELECT src, dst FROM edge WHERE type IN ('supersedes', 'refines', 'same-as')")?;
+    for e in edges.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+        let (a, b) = e?;
+        let (ra, rb) = (root_of(&mut parent, &a), root_of(&mut parent, &b));
+        parent.entry(ra.clone()).or_insert_with(|| ra.clone());
+        parent.entry(rb.clone()).or_insert_with(|| rb.clone());
+        if ra != rb {
+            parent.insert(ra, rb);
+        }
+    }
+    let mut by_about: std::collections::BTreeMap<String, Vec<&Value>> = Default::default();
+    for c in &rows {
+        if let Some(a) = c["about"].as_str() {
+            by_about.entry(a.to_string()).or_default().push(c);
+        }
+    }
+    let mut out: Vec<(Value, Value)> = Vec::new();
+    for group in by_about.values() {
+        for (i, a) in group.iter().enumerate() {
+            for b in &group[i + 1..] {
+                let (ia, ib) = (
+                    a["id"].as_str().unwrap_or(""),
+                    b["id"].as_str().unwrap_or(""),
+                );
+                if ia == ib || !ctx_overlap(&ctx_of_value(&a["ctx"]), &ctx_of_value(&b["ctx"])) {
+                    continue;
+                }
+                if root_of(&mut parent, ia) == root_of(&mut parent, ib) {
+                    continue;
+                }
+                out.push(if ia <= ib {
+                    ((*a).clone(), (*b).clone())
+                } else {
+                    ((*b).clone(), (*a).clone())
+                });
+            }
+        }
+    }
+    out.sort_by(|x, y| {
+        let key = |p: &(Value, Value)| {
+            (
+                p.0["about"].as_str().unwrap_or("").to_string(),
+                p.0["id"].as_str().unwrap_or("").to_string(),
+                p.1["id"].as_str().unwrap_or("").to_string(),
+            )
+        };
+        key(x).cmp(&key(y))
+    });
+    Ok(out)
+}
+
+/// `kb conflicts --candidates` (naru task 3046; read-only): a bare array of
+/// `{kind: "claims", about, claims: [A, B]}` (a pair of claims from
+/// `index.db` that [`claim_pairs`] says may contradict) followed by `{kind:
+/// "notes", score, notes: [{path, title}]}` (a [`dupes`] cluster at
+/// `threshold` that holds a note with no claim line, until it is migrated).
+/// `limit` caps the total, claim pairs first. A missing kb is `[]` and is
+/// never created.
+pub fn conflict_candidates(
+    root: &Path,
+    threshold: f64,
+    limit: Option<usize>,
+) -> Result<Vec<Value>> {
+    check_threshold(threshold)?;
+    if !root.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut out: Vec<Value> = Vec::new();
+    let db = claim_index(root)?;
+    for (a, b) in claim_pairs(&db)? {
+        out.push(json!({"kind": "claims", "about": a["about"], "claims": [a, b]}));
+    }
+    drop(db);
+    for c in dupes(root, threshold)? {
+        let unmigrated = c.notes.iter().any(|n| {
+            read_parsed(root, &n.path)
+                .is_ok_and(|p| parse_claims(&p.body).iter().all(|c| c.meta.is_none()))
+        });
+        if unmigrated {
+            out.push(json!({
+                "kind": "notes", "score": c.score,
+                "notes": c.notes.iter().map(|n| json!({"path": n.path, "title": n.title})).collect::<Vec<_>>(),
+            }));
+        }
+    }
+    if let Some(n) = limit {
+        out.truncate(n);
+    }
+    Ok(out)
+}
+
+/// The five labels the cleanup's model gives a candidate pair.
+const CONFLICT_LABELS: [&str; 5] = [
+    "same",
+    "refines",
+    "supersedes",
+    "different-scope",
+    "contradicts",
+];
+/// The `source` of every row a label writes.
+const CONFLICT_SOURCE: &str = "kb-conflicts";
+
+/// A claim's fresh attribute line, with the note holding it.
+fn fresh_meta(root: &Path, id: &str) -> Result<ClaimMeta> {
+    let (_, slug, _, text) = note_with_claim(root, id)?
+        .ok_or_else(|| Error::NotFound(format!("no claim ^{id} in the knowledge base")))?;
+    parse_claims(&parse_note(&text, &slug).body)
+        .into_iter()
+        .find_map(|c| c.meta.filter(|m| m.id == id))
+        .ok_or_else(|| Error::NotFound(format!("no claim ^{id} in the knowledge base")))
+}
+
+fn is_current(m: &ClaimMeta) -> bool {
+    matches!(m.status.as_deref(), None | Some("current"))
+}
+
+/// Adds the edge `edge: ^dst` to `m` (kept in [`CLAIM_EDGES`] order).
+fn add_edge(m: &mut ClaimMeta, edge: &str, dst: &str) {
+    match m.edges.iter_mut().find(|(e, _)| e == edge) {
+        Some((_, ids)) => {
+            if !ids.iter().any(|i| i == dst) {
+                ids.push(dst.to_string());
+            }
+        }
+        None => {
+            m.edges.push((edge.to_string(), vec![dst.to_string()]));
+            m.edges
+                .sort_by_key(|(e, _)| CLAIM_EDGES.iter().position(|x| x == e));
+        }
+    }
+}
+
+/// Edits claim `id`'s attribute line with `edit`, writing its note as one
+/// `op` write (atomic, a `log.jsonl` row) and one sighting holding the
+/// attribute line `before` and `after`, so the edit can be undone by hand.
+fn edit_claim_meta(
+    root: &Path,
+    id: &str,
+    op: &str,
+    edit: &dyn Fn(&mut ClaimMeta),
+) -> Result<Value> {
+    let (rel, slug, file, text) = note_with_claim(root, id)?
+        .ok_or_else(|| Error::NotFound(format!("no claim ^{id} in the knowledge base")))?;
+    let mut claims = parse_claims(&parse_note(&text, &slug).body);
+    let c = claims
+        .iter_mut()
+        .find(|c| c.meta.as_ref().is_some_and(|m| m.id == id))
+        .ok_or_else(|| Error::NotFound(format!("no claim ^{id} in the knowledge base")))?;
+    let m = c.meta.as_mut().expect("found by its meta");
+    let before = render_claim_meta(m);
+    edit(m);
+    let after = render_claim_meta(m);
+    let claim_text = c.text.clone();
+    let (_, note) = write_claims(
+        root,
+        &rel,
+        &slug,
+        &file,
+        &text,
+        &claims,
+        None,
+        None,
+        op,
+        CONFLICT_SOURCE,
+        None,
+    )?;
+    sighting(
+        root,
+        json!({
+            "ts": now_iso(), "note": note, "op": op, "source": CONFLICT_SOURCE,
+            "session": null, "machine": machine(), "arrival": null,
+            "text": claim_text, "backfilled": false,
+            "claim": id, "before": before, "after": after,
+        }),
+    )?;
+    Ok(json!({"path": rel, "claim": id, "before": before, "after": after}))
+}
+
+/// `same`: the claim `removed` is dropped from its note and `kept` stays,
+/// with a `same-as` sighting that holds the removed claim exactly; when the
+/// removal would leave its note blank, or another claim links to it, it gets
+/// `same-as: ^kept` instead.
+fn conflict_same(root: &Path, kept: &str, removed: &str) -> Result<Value> {
+    let (krel, kslug, kfile, ktext) = note_with_claim(root, kept)?
+        .ok_or_else(|| Error::NotFound(format!("no claim ^{kept} in the knowledge base")))?;
+    // The same-as sighting is keyed to the kept claim's note, so a note
+    // filed before ids gets one (the only change made to it).
+    let mut kept_note = parse_note(&ktext, &kslug).id;
+    if kept_note.is_empty() {
+        kept_note = new_id()?;
+        let with = with_id(&ktext, &kept_note).ok_or_else(|| {
+            Error::Validation(format!("{krel} has no front matter to give an id"))
+        })?;
+        write_atomic(&kfile, &with)?;
+    }
+    // Read after the id was written: the removed claim's note may be the same.
+    let (rel, slug, file, text) = note_with_claim(root, removed)?
+        .ok_or_else(|| Error::NotFound(format!("no claim ^{removed} in the knowledge base")))?;
+    let mut claims = parse_claims(&parse_note(&text, &slug).body);
+    let at = claims
+        .iter()
+        .position(|c| c.meta.as_ref().is_some_and(|m| m.id == removed))
+        .ok_or_else(|| Error::NotFound(format!("no claim ^{removed} in the knowledge base")))?;
+    let line = render_claims(std::slice::from_ref(&claims[at]));
+    let before = claims[at].meta.as_ref().map(render_claim_meta);
+    let mut linked = false;
+    for (_, _, p) in parsed_notes(root)? {
+        linked |= parse_claims(&p.body)
+            .iter()
+            .filter_map(|c| c.meta.as_ref())
+            .any(|m| {
+                m.edges
+                    .iter()
+                    .any(|(_, ids)| ids.iter().any(|i| i == removed))
+            });
+    }
+    let blank_after = claims
+        .iter()
+        .enumerate()
+        .all(|(i, c)| i == at || (c.meta.is_none() && c.text.trim().is_empty()));
+    let op = "conflict-same";
+    let row = |removed_it: bool, after: Option<String>| {
+        json!({
+            "ts": now_iso(), "note": kept_note, "op": "same-as", "source": CONFLICT_SOURCE,
+            "session": null, "machine": machine(), "arrival": null,
+            "text": line, "backfilled": false,
+            "claim": kept, "from": removed, "path": rel,
+            "removed": removed_it, "before": before, "after": after,
+        })
+    };
+    if linked || blank_after {
+        let mut done = edit_claim_meta(root, removed, op, &|m| add_edge(m, "same-as", kept))?;
+        sighting(root, row(false, done["after"].as_str().map(String::from)))?;
+        done["removed"] = json!(false);
+        return Ok(done);
+    }
+    let blank = |c: &Claim| c.meta.is_none() && c.text.trim().is_empty();
+    claims.remove(at);
+    if at > 0 && blank(&claims[at - 1]) {
+        claims.remove(at - 1);
+    } else if claims.get(at).is_some_and(blank) {
+        claims.remove(at);
+    }
+    write_claims(
+        root,
+        &rel,
+        &slug,
+        &file,
+        &text,
+        &claims,
+        None,
+        None,
+        op,
+        CONFLICT_SOURCE,
+        None,
+    )?;
+    sighting(root, row(true, None))?;
+    Ok(json!({"path": rel, "claim": removed, "removed": true, "kept": kept}))
+}
+
+/// One label of `kb conflicts --apply`: `(entry, contradicts)`.
+fn conflict_label(
+    root: &Path,
+    candidates: &HashSet<(String, String)>,
+    l: &Value,
+) -> Result<(Value, bool)> {
+    let text = |k: &str| l[k].as_str().unwrap_or("").trim();
+    let (a, b) = (claim_ref(text("a"), "a")?, claim_ref(text("b"), "b")?);
+    if a == b {
+        return Err(Error::Validation(format!(
+            "^{a} cannot be paired with itself"
+        )));
+    }
+    let label = text("label");
+    if !CONFLICT_LABELS.contains(&label) {
+        return Err(Error::Validation(format!(
+            "label {label:?} is not one of {}",
+            CONFLICT_LABELS.join(", ")
+        )));
+    }
+    let (ma, mb) = (fresh_meta(root, &a)?, fresh_meta(root, &b)?);
+    let pair = if a <= b {
+        (a.clone(), b.clone())
+    } else {
+        (b.clone(), a.clone())
+    };
+    if !candidates.contains(&pair) || !is_current(&ma) || !is_current(&mb) {
+        return Err(Error::Conflict(format!(
+            "^{a} and ^{b} are no longer a candidate pair (stale label): the kb changed since they were listed"
+        )));
+    }
+    let why = one_line(text("why"), 300);
+    // The claim the label names, and the other one.
+    let named = || -> Result<(String, String)> {
+        let c = claim_ref(text("claim"), "claim")?;
+        if c == a {
+            Ok((a.clone(), b.clone()))
+        } else if c == b {
+            Ok((b.clone(), a.clone()))
+        } else {
+            Err(Error::Validation(format!(
+                "claim ^{c} is neither ^{a} nor ^{b}"
+            )))
+        }
+    };
+    let mut entry = json!({"a": a, "b": b, "label": label});
+    let mut put = |extra: Value| {
+        if let (Some(e), Some(x)) = (entry.as_object_mut(), extra.as_object()) {
+            e.extend(x.clone());
+        }
+    };
+    match label {
+        "contradicts" => return Ok((json!({"a": a, "b": b, "why": why}), true)),
+        "same" => {
+            let key = |m: &ClaimMeta| m.recorded.clone().or_else(|| m.from.clone());
+            let kept = if text("claim").is_empty() {
+                // A missing date counts as the latest; both missing keep `a`.
+                let earlier = match (key(&ma), key(&mb)) {
+                    (Some(x), Some(y)) => y < x,
+                    (None, Some(_)) => true,
+                    _ => false,
+                };
+                if earlier { b.clone() } else { a.clone() }
+            } else {
+                named()?.0
+            };
+            let removed = if kept == a { b.clone() } else { a.clone() };
+            put(conflict_same(root, &kept, &removed)?);
+            put(json!({"kept": kept}));
+        }
+        "refines" => {
+            let (c, other) = named()?;
+            put(edit_claim_meta(root, &c, "conflict-refines", &|m| {
+                add_edge(m, "refines", &other)
+            })?);
+        }
+        "supersedes" => {
+            let (newer, older) = named()?;
+            let day: String = now_iso().chars().take(10).collect();
+            let first = edit_claim_meta(root, &newer, "conflict-supersedes", &|m| {
+                add_edge(m, "supersedes", &older)
+            })?;
+            let second =
+                edit_claim_meta(root, &older, "conflict-supersedes", &|m| retire(m, &day))?;
+            put(json!({"path": first["path"], "paths": [first["path"], second["path"]]}));
+        }
+        _ => {
+            let key = text("key");
+            if !CTX_KEYS.contains(&key) {
+                return Err(Error::Validation(format!(
+                    "key {key:?} is not one of {}",
+                    CTX_KEYS.join(", ")
+                )));
+            }
+            let given = l["values"].as_object().cloned().unwrap_or_default();
+            if let Some(other) = given.keys().find(|k| **k != a && **k != b) {
+                return Err(Error::Validation(format!(
+                    "values name ^{other}, not ^{a} or ^{b}"
+                )));
+            }
+            let mut scoped: Vec<(String, Vec<String>)> = Vec::new();
+            for (id, vals) in &given {
+                let ok = claim_ctx_of(&json!({ key: vals }))
+                    .into_iter()
+                    .find(|(k, _)| k == key)
+                    .map(|(_, v)| v)
+                    .ok_or_else(|| {
+                        Error::Validation(format!("no legal {key} value given for ^{id}"))
+                    })?;
+                scoped.push((id.clone(), ok));
+            }
+            let with = |m: &ClaimMeta| -> Vec<(String, Vec<String>)> {
+                let mut ctx = m.ctx.clone();
+                if let Some((_, vals)) = scoped.iter().find(|(id, _)| *id == m.id) {
+                    set_ctx(&mut ctx, key, vals.clone());
+                }
+                ctx
+            };
+            if ctx_overlap(&with(&ma), &with(&mb)) {
+                return Err(Error::Conflict(format!(
+                    "the {key} values given leave the contexts of ^{a} and ^{b} overlapping: nothing written"
+                )));
+            }
+            let mut paths = Vec::new();
+            for (id, vals) in &scoped {
+                let done = edit_claim_meta(root, id, "conflict-different-scope", &|m| {
+                    set_ctx(&mut m.ctx, key, vals.clone())
+                })?;
+                paths.push(done["path"].clone());
+            }
+            put(json!({"path": paths[0], "paths": paths, "key": key}));
+        }
+    }
+    if !entry["path"].is_string() {
+        entry["path"] = entry["paths"][0].clone();
+    }
+    Ok((entry, false))
+}
+
+/// Sets `key`'s values in `ctx`, which stays in [`CTX_KEYS`] order.
+fn set_ctx(ctx: &mut Vec<(String, Vec<String>)>, key: &str, vals: Vec<String>) {
+    match ctx.iter_mut().find(|(k, _)| k == key) {
+        Some((_, v)) => *v = vals,
+        None => {
+            ctx.push((key.to_string(), vals));
+            ctx.sort_by_key(|(k, _)| CTX_KEYS.iter().position(|c| c == k));
+        }
+    }
+}
+
+/// `kb conflicts --apply` (naru task 3046): `lines` is JSON lines of `{a, b,
+/// label: same | refines | supersedes | different-scope | contradicts, claim,
+/// key, values, why}`. Under the kb lock each pair is re-checked as still a
+/// candidate (else the label is `failed`, stale) and its label written
+/// ([`conflict_label`]); `contradicts` writes nothing and is only echoed.
+/// A malformed line or a label naming no claim is a `failed` entry, never an
+/// abort. `INDEX.md` and `index.db` are rebuilt after. Returns `{applied,
+/// failed, contradicts}`.
+pub fn conflicts_apply(root: &Path, lines: &str) -> Result<Value> {
+    let mut labels: Vec<(usize, Value)> = Vec::new();
+    let mut failed: Vec<Value> = Vec::new();
+    for (i, line) in lines
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| !l.trim().is_empty())
+    {
+        match serde_json::from_str::<Value>(line) {
+            Ok(v) if v.is_object() => labels.push((i + 1, v)),
+            _ => failed.push(json!({"line": i + 1, "error": "not a JSON object"})),
+        }
+    }
+    let (mut applied, mut contradicts): (Vec<Value>, Vec<Value>) = (Vec::new(), Vec::new());
+    if !labels.is_empty() && !root.is_dir() {
+        for (n, l) in labels {
+            failed.push(
+                json!({"line": n, "a": l["a"], "b": l["b"], "label": l["label"],
+                "error": "no knowledge base"}),
+            );
+        }
+        return Ok(json!({"applied": applied, "failed": failed, "contradicts": contradicts}));
+    }
+    if !labels.is_empty() {
+        let _lock = lock(root)?;
+        let root = root.canonicalize()?;
+        let candidates: HashSet<(String, String)> = {
+            let db = claim_index_locked(&root)?;
+            claim_pairs(&db)?
+                .iter()
+                .map(|(a, b)| {
+                    (
+                        a["id"].as_str().unwrap_or("").to_string(),
+                        b["id"].as_str().unwrap_or("").to_string(),
+                    )
+                })
+                .collect()
+        };
+        for (n, l) in labels {
+            match conflict_label(&root, &candidates, &l) {
+                Ok((v, true)) => contradicts.push(v),
+                Ok((v, false)) => applied.push(v),
+                Err(e) => failed.push(json!({
+                    "line": n, "a": l["a"], "b": l["b"], "label": l["label"],
+                    "error": e.to_string(),
+                })),
+            }
+        }
+        if !applied.is_empty() {
+            rebuild_index(&root)?;
+        }
+    }
+    Ok(json!({"applied": applied, "failed": failed, "contradicts": contradicts}))
 }
 
 // ---- backfilling sessions from the log (naru task 2577) -----------------
@@ -10107,7 +10981,10 @@ A free paragraph before the claims.
             None,
         )
         .unwrap();
-        assert_eq!(r["failed"].as_array().unwrap().len(), 3, "{r}");
+        // The two refused links fail; the refused supersede files its fact.
+        assert_eq!(r["failed"].as_array().unwrap().len(), 2, "{r}");
+        assert_eq!(r["applied"][0]["asked"]["op"], "supersede", "{r}");
+        assert_eq!(r["applied"][0]["asked"]["old"], "^c-ffff", "{r}");
         assert_eq!(fs::read_to_string(root.join(path)).unwrap(), before);
     }
 
@@ -10160,8 +11037,14 @@ A free paragraph before the claims.
         );
         sup["old"] = json!("^c-aaaa");
         let r = apply_ops(&root, &ops(json!([sup])), "t", None, None).unwrap();
-        assert_eq!(r["failed"].as_array().unwrap().len(), 1, "{r}");
-        assert_eq!(fs::read_to_string(dir.join("q.md")).unwrap(), before);
+        // The supersede is refused, and its fact is filed anyway (task 3046).
+        assert_eq!(r["failed"].as_array().unwrap().len(), 0, "{r}");
+        assert_eq!(r["applied"][0]["asked"]["op"], "supersede", "{r}");
+        let after = fs::read_to_string(dir.join("q.md")).unwrap();
+        assert!(after.contains("^c-aaaa") && !after.contains("status: superseded"));
+        assert!(after.contains("Bash quotes differently now in this case."));
+        assert!(before.len() < after.len());
+        assert_eq!(unread_claim_lines(&parse_note(&after, "q").body), 0);
         assert_eq!(unread_claim_lines(body), 0);
         assert_eq!(
             unread_claim_lines("- a\n  ```\n- b\n  {about: x#y} ^c-bbbb"),
@@ -10486,7 +11369,10 @@ A free paragraph before the claims.
         );
         other["old"] = json!("topics/audio/plain.md");
         let r = apply_ops(&root, &ops(json!([other])), "t", None, None).unwrap();
-        assert_eq!(r["failed"].as_array().unwrap().len(), 1, "{r}");
+        // ... and its fact is filed beside it instead (task 3046).
+        assert_eq!(r["failed"].as_array().unwrap().len(), 0, "{r}");
+        assert_eq!(r["applied"][0]["asked"]["op"], "supersede", "{r}");
+        assert_eq!(r["applied"][0]["op"], "create", "{r}");
     }
 
     #[test]
@@ -10619,5 +11505,699 @@ A free paragraph before the claims.
             "Some first claim text for the note."
         );
         assert_eq!(readable_title("", "s", "s", "#"), "s");
+    }
+    #[test]
+    fn a_numberless_fact_is_not_held_by_a_note_that_only_shares_words() {
+        let (_d, root) = kb();
+        put(
+            &root,
+            "live",
+            "live-boards",
+            "Live boards",
+            &["live"],
+            "Naru live boards are drawn on a whiteboard in the page.\n\nThe live agent pushes a diagram to a board with the push command.\n\nA board can hold an image or a diagram, one per name.",
+        );
+        for i in 0..4 {
+            put(
+                &root,
+                "misc",
+                &format!("filler-{i}"),
+                "Filler",
+                &[],
+                "Unrelated.",
+            );
+        }
+        let mut call = |_: &str, _: &str| Ok(json!({"ops": []}));
+        let raw = "naru live boards lists the diagram boards the live agent can show";
+        let r = add_with(&root, raw, "t", None, None, &mut call).unwrap();
+        let silent = r["applied"].as_array().unwrap().is_empty()
+            && r["not_written"].as_array().unwrap().is_empty();
+        assert!(!silent, "silent drop: {r}");
+        let text = fs::read_to_string(root.join("topics/live/live-boards.md")).unwrap();
+        assert!(text.contains("lists the diagram boards"), "{text}");
+        assert_eq!(r["applied"][0]["recovered"], true, "{r}");
+        // A restatement one unit of the note holds in full is still held.
+        let again = "The live agent pushes a diagram to a board with the push command.";
+        let r = add_with(&root, again, "t", None, None, &mut call).unwrap();
+        assert!(r["applied"].as_array().unwrap().is_empty(), "{r}");
+    }
+
+    #[test]
+    fn wordless_text_is_reported_never_filed() {
+        let (_d, root) = kb();
+        put(
+            &root,
+            "tools",
+            "near",
+            "NEAR query notes",
+            &[],
+            "NEAR queries in fts need care.",
+        );
+        let mut call = |_: &str, _: &str| Ok(json!({"ops": []}));
+        let raw = "NEAR( AND * \" ' - : ^c-nope";
+        let before = fs::read_to_string(root.join("topics/tools/near.md")).unwrap();
+        let r = add_with(&root, raw, "t", None, None, &mut call).unwrap();
+        assert!(r["applied"].as_array().unwrap().is_empty(), "{r}");
+        let left = r["not_written"].as_array().unwrap();
+        assert_eq!(left.len(), 1, "{r}");
+        assert!(
+            left[0]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("too few words")
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("topics/tools/near.md")).unwrap(),
+            before
+        );
+    }
+
+    const RETENTION: &str = "- Ambient transcripts are kept 2 minutes.\n  {about: naru-audio#ambient-retention; ctx: session=claude-bg; status: current} ^c-aa01";
+
+    #[test]
+    fn supersede_retires_every_current_twin_and_refreshes_the_title() {
+        let (_d, root) = vocab_kb(&[("naru-audio", "component", &[])]);
+        put(
+            &root,
+            "audio",
+            "ambient",
+            "Ambient transcripts: naru-audio keeps 2 minutes",
+            &[],
+            RETENTION,
+        );
+        put(
+            &root,
+            "audio",
+            "audio-ambient",
+            "Audio ambient",
+            &[],
+            "- Audio drops ambient after 2 min.\n  {about: naru-audio#ambient-retention; status: current} ^c-bb02",
+        );
+        put(
+            &root,
+            "audio",
+            "ambient-p",
+            "Ambient in claude -p",
+            &[],
+            "- Headless sessions never keep ambient.\n  {about: naru-audio#ambient-retention; ctx: session=claude-p; status: current} ^c-cc03",
+        );
+        put(
+            &root,
+            "audio",
+            "voice-limits",
+            "Voice limits",
+            &[],
+            "- Wake word phrases are limited to 20 chars.\n  {about: naru-audio#wake-limit; status: current} ^c-dd04",
+        );
+        let mut new = claim(
+            "Ambient transcripts are kept 10 minutes.",
+            "naru-audio#ambient-retention",
+        );
+        new["ctx"] = json!({"session": ["claude-bg"]});
+        let mut sup = claim_op("supersede", "", "", json!([new]));
+        sup["old"] = json!("^c-aa01");
+        let r = apply_ops(&root, &ops(json!([sup])), "t", None, None).unwrap();
+        assert!(r["failed"].as_array().unwrap().is_empty(), "{r}");
+        assert_eq!(r["applied"][0]["also"], json!(["c-bb02"]), "{r}");
+        let held = all_claims(&root);
+        let meta = |id: &str| {
+            held.iter()
+                .filter_map(|(_, c)| c.meta.as_ref())
+                .find(|m| m.id == id)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(meta("c-aa01").status.as_deref(), Some("superseded"));
+        let twin = meta("c-bb02");
+        assert_eq!(twin.status.as_deref(), Some("superseded"));
+        assert!(twin.until.is_some() && twin.superseded_at.is_some());
+        assert_eq!(meta("c-cc03").status.as_deref(), Some("current"));
+        let new = held
+            .iter()
+            .filter_map(|(_, c)| c.meta.as_ref())
+            .find(|m| m.edges.iter().any(|(e, _)| e == "supersedes"))
+            .unwrap();
+        assert_eq!(new.edges[0].1, ["c-aa01", "c-bb02"]);
+        let title = |slug: &str| {
+            read_parsed(&root, &format!("topics/audio/{slug}.md"))
+                .unwrap()
+                .title
+        };
+        assert!(
+            !title("ambient").contains("2 minutes"),
+            "{}",
+            title("ambient")
+        );
+        assert!(title("ambient").contains("10 minutes"));
+        // Another note's title is kept, and so is a title with no number.
+        assert_eq!(title("audio-ambient"), "Audio ambient");
+        let mut new = claim(
+            "Wake word phrases may be up to 80 chars.",
+            "naru-audio#wake-limit",
+        );
+        new["ctx"] = json!({});
+        let mut sup = claim_op("supersede", "", "", json!([new]));
+        sup["old"] = json!("^c-dd04");
+        let r = apply_ops(&root, &ops(json!([sup])), "t", None, None).unwrap();
+        assert!(r["failed"].as_array().unwrap().is_empty(), "{r}");
+        assert_eq!(title("voice-limits"), "Voice limits");
+    }
+
+    #[test]
+    fn a_failed_supersede_files_its_fact() {
+        let (_d, root) = vocab_kb(&[("naru-audio", "component", &[])]);
+        put(
+            &root,
+            "audio",
+            "multi",
+            "Multi",
+            &[],
+            "- Alpha beta gamma delta epsilon.\n- Zeta eta theta iota kappa.",
+        );
+        // A claim id nobody holds: created under the nearest topic.
+        let mut sup = claim_op(
+            "supersede",
+            "",
+            "",
+            json!([claim(
+                "Zirconium widgets reset every Thursday evening.",
+                "naru-audio#widget"
+            )]),
+        );
+        sup["old"] = json!("^c-9999");
+        let r = apply_ops(&root, &ops(json!([sup])), "t", None, None).unwrap();
+        assert!(r["failed"].as_array().unwrap().is_empty(), "{r}");
+        assert_eq!(r["applied"][0]["op"], "create", "{r}");
+        assert_eq!(r["applied"][0]["asked"]["op"], "supersede", "{r}");
+        assert!(
+            r["applied"][0]["asked"]["error"]
+                .as_str()
+                .unwrap()
+                .contains("c-9999")
+        );
+        assert!(
+            all_claims(&root)
+                .iter()
+                .any(|(_, c)| c.text.contains("Zirconium widgets"))
+        );
+    }
+    /// One claim line `- text` with `attrs` (`about: …; status: …`) and `id`.
+    fn cl(id: &str, text: &str, attrs: &str) -> String {
+        format!("- {text}\n  {{{attrs}}} ^{id}")
+    }
+
+    fn id_pairs(v: &[Value]) -> Vec<(String, String)> {
+        v.iter()
+            .filter(|c| c["kind"] == "claims")
+            .map(|c| {
+                (
+                    c["claims"][0]["id"].as_str().unwrap().to_string(),
+                    c["claims"][1]["id"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn conflict_candidates_are_the_unlinked_current_overlapping_pairs() {
+        let (_d, root) = kb();
+        let line = |id: &str, about: &str, ctx: &str, status: &str| {
+            let ctx = if ctx.is_empty() {
+                String::new()
+            } else {
+                format!("ctx: {ctx}; ")
+            };
+            cl(
+                id,
+                &format!("fact {id}"),
+                &format!("about: bash#{about}; {ctx}status: {status}"),
+            )
+        };
+        let body = [
+            // disjoint ctx: no candidate
+            line("c-0001", "p1", "session=claude-bg", "current"),
+            line("c-0002", "p1", "session=claude-p", "current"),
+            // a missing key is any: a candidate
+            line("c-0003", "p2", "", "current"),
+            line("c-0004", "p2", "session=claude-p", "current"),
+            // a superseded claim is no candidate
+            line("c-0005", "p3", "", "superseded"),
+            line("c-0006", "p3", "", "current"),
+            // joined by an edge path of two hops
+            line("c-0007", "p4", "", "current"),
+            format!(
+                "{}\n  {{about: bash#p4; status: current; refines: ^c-0007}} ^c-0008",
+                "- fact c-0008"
+            ),
+            format!(
+                "{}\n  {{about: bash#p4; status: current; same-as: ^c-0008}} ^c-0009",
+                "- fact c-0009"
+            ),
+        ]
+        .join("\n\n");
+        put(&root, "tools", "claims", "Claims", &[], &body);
+        // no about: never a pair
+        put(
+            &root,
+            "tools",
+            "plain",
+            "Plain",
+            &[],
+            &cl("c-0010", "plain a", "status: current"),
+        );
+        let r = conflict_candidates(&root, 0.2, None).unwrap();
+        assert_eq!(id_pairs(&r), [("c-0003".into(), "c-0004".into())], "{r:?}");
+        assert_eq!(r[0]["about"], "bash#p2");
+        assert_eq!(r[0]["claims"][1]["ctx"], json!({"session": ["claude-p"]}));
+        assert_eq!(conflict_candidates(&root, 0.2, Some(0)).unwrap().len(), 0);
+        // a missing kb is [] and is not created
+        let none = root.join("nope");
+        assert!(conflict_candidates(&none, 0.2, None).unwrap().is_empty());
+        assert!(!none.exists());
+        assert!(conflict_candidates(&root, 0.0, None).is_err());
+    }
+
+    #[test]
+    fn unmigrated_note_clusters_are_candidates_migrated_ones_are_not() {
+        let (_d, root) = kb();
+        let text = "The runner PATH lacks npm so the frontend build fails on the runner.";
+        put(
+            &root,
+            "a",
+            "x",
+            "npm is not on the runner PATH",
+            &["npm"],
+            text,
+        );
+        put(
+            &root,
+            "a",
+            "y",
+            "npm is missing from the runner PATH",
+            &["npm"],
+            text,
+        );
+        let migrated = |n: &str| {
+            cl(
+                n,
+                "The cargo target directory grows without bound on the build host.",
+                "about: bash#c; status: superseded",
+            )
+        };
+        put(
+            &root,
+            "b",
+            "x",
+            "cargo target grows",
+            &["cargo"],
+            &migrated("c-0a01"),
+        );
+        put(
+            &root,
+            "b",
+            "y",
+            "cargo target grows too",
+            &["cargo"],
+            &migrated("c-0a02"),
+        );
+        let r = conflict_candidates(&root, 0.2, None).unwrap();
+        let notes: Vec<&Value> = r.iter().filter(|c| c["kind"] == "notes").collect();
+        assert_eq!(notes.len(), 1, "{r:?}");
+        assert_eq!(notes[0]["notes"][0]["path"], "topics/a/x.md");
+        assert!(notes[0]["notes"][0]["title"].is_string() && notes[0]["score"].is_number());
+        // claim pairs come first and --limit caps the total
+        assert_eq!(conflict_candidates(&root, 0.2, Some(1)).unwrap().len(), 1);
+    }
+
+    fn conflict_kb() -> (tempfile::TempDir, PathBuf) {
+        let (d, root) = kb();
+        let pair = |slug: &str, a: &str, b: &str, about: &str, extra_a: &str, extra_b: &str| {
+            let one = |id: &str, extra: &str, day: &str| {
+                cl(
+                    id,
+                    &format!("the {about} value is set by {id}"),
+                    &format!(
+                        "about: bash#{about}; {extra}recorded: 2026-01-{day}; status: current"
+                    ),
+                )
+            };
+            // each side lives in its own note beside an unrelated claim
+            let other = |id: &str| cl(id, &format!("an unrelated fact {id}"), "status: current");
+            put(
+                &root,
+                "tools",
+                &format!("{slug}-a"),
+                "A",
+                &[],
+                &format!(
+                    "{}\n\n{}",
+                    one(a, extra_a, "01"),
+                    other(&format!("c-f{}", &a[2..]))
+                ),
+            );
+            put(
+                &root,
+                "tools",
+                &format!("{slug}-b"),
+                "B",
+                &[],
+                &format!(
+                    "{}\n\n{}",
+                    one(b, extra_b, "02"),
+                    other(&format!("c-f{}", &b[2..]))
+                ),
+            );
+        };
+        pair("same", "c-1001", "c-1002", "alpha", "", "");
+        pair("refines", "c-2001", "c-2002", "beta", "", "");
+        pair("sup", "c-3001", "c-3002", "gamma", "", "");
+        pair("scope", "c-4001", "c-4002", "delta", "", "");
+        pair("contra", "c-5001", "c-5002", "epsilon", "", "");
+        // the sole claim of each note: a `same` cannot remove either
+        put(
+            &root,
+            "tools",
+            "solo-a",
+            "Solo A",
+            &[],
+            &cl(
+                "c-6001",
+                "solo value one",
+                "about: bash#zeta; recorded: 2026-01-01; status: current",
+            ),
+        );
+        put(
+            &root,
+            "tools",
+            "solo-b",
+            "Solo B",
+            &[],
+            &cl(
+                "c-6002",
+                "solo value two",
+                "about: bash#zeta; recorded: 2026-01-02; status: current",
+            ),
+        );
+        (d, root)
+    }
+
+    fn label(a: &str, b: &str, label: &str, more: Value) -> String {
+        let mut v = json!({"a": a, "b": b, "label": label});
+        v.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        v.to_string()
+    }
+
+    #[test]
+    fn conflicts_apply_writes_each_label_and_logs_it() {
+        let (_d, root) = conflict_kb();
+        let lines = [
+            label("c-1001", "c-1002", "same", json!({})),
+            label("c-2001", "c-2002", "refines", json!({"claim": "c-2002"})),
+            label("c-3001", "c-3002", "supersedes", json!({"claim": "c-3002"})),
+            label(
+                "c-4001",
+                "c-4002",
+                "different-scope",
+                json!({
+                "key": "session", "values": {"c-4001": ["claude-bg"], "c-4002": ["claude-p"]}}),
+            ),
+            label(
+                "c-5001",
+                "c-5002",
+                "contradicts",
+                json!({"why": "values differ"}),
+            ),
+            label("c-6001", "c-6002", "same", json!({})),
+        ]
+        .join("\n");
+        let r = conflicts_apply(&root, &lines).unwrap();
+        assert_eq!(r["failed"], json!([]), "{r}");
+        assert_eq!(r["applied"].as_array().unwrap().len(), 5, "{r}");
+        assert_eq!(
+            r["contradicts"],
+            json!([{"a": "c-5001", "b": "c-5002", "why": "values differ"}])
+        );
+        let held = all_claims(&root);
+        let meta = |id: &str| {
+            held.iter()
+                .filter_map(|(_, c)| c.meta.clone())
+                .find(|m| m.id == id)
+        };
+        // same: the earlier claim stays, the other's line is gone
+        assert!(meta("c-1001").is_some() && meta("c-1002").is_none());
+        let b = fs::read_to_string(root.join("topics/tools/same-b.md")).unwrap();
+        assert!(
+            !b.contains("c-1002") && b.contains("an unrelated fact"),
+            "{b}"
+        );
+        assert!(!b.contains("\n\n\n"), "no blank run left behind: {b}");
+        // refines / supersedes edges, the older superseded with its dates
+        assert_eq!(
+            meta("c-2002").unwrap().edges,
+            [("refines".to_string(), vec!["c-2001".to_string()])]
+        );
+        assert_eq!(
+            meta("c-3002").unwrap().edges,
+            [("supersedes".to_string(), vec!["c-3001".to_string()])]
+        );
+        let old = meta("c-3001").unwrap();
+        assert!(
+            old.status.as_deref() == Some("superseded")
+                && old.until.is_some()
+                && old.superseded_at.is_some()
+        );
+        // different-scope: ctx now disjoint
+        assert_eq!(
+            meta("c-4001").unwrap().ctx,
+            [("session".to_string(), vec!["claude-bg".to_string()])]
+        );
+        assert_eq!(
+            meta("c-4002").unwrap().ctx,
+            [("session".to_string(), vec!["claude-p".to_string()])]
+        );
+        // contradicts writes nothing
+        assert_eq!(meta("c-5001").unwrap().status.as_deref(), Some("current"));
+        assert!(meta("c-5001").unwrap().edges.is_empty());
+        // a sole claim is not removed: it gets same-as instead
+        assert!(meta("c-6001").is_some());
+        assert_eq!(
+            meta("c-6002").unwrap().edges,
+            [("same-as".to_string(), vec!["c-6001".to_string()])]
+        );
+        // every write has a sighting; the removal keeps the removed claim exactly
+        let rows = sightings(&root);
+        let same: Vec<&Value> = rows.iter().filter(|r| r["op"] == "same-as").collect();
+        assert_eq!(same.len(), 2, "{rows:?}");
+        let gone = same.iter().find(|r| r["from"] == "c-1002").unwrap();
+        assert_eq!(gone["removed"], true);
+        assert!(
+            gone["text"]
+                .as_str()
+                .unwrap()
+                .contains("{about: bash#alpha; recorded: 2026-01-02; status: current} ^c-1002")
+        );
+        assert!(!gone["note"].as_str().unwrap().is_empty());
+        let kept = same.iter().find(|r| r["from"] == "c-6002").unwrap();
+        assert_eq!(kept["removed"], false);
+        for op in [
+            "conflict-refines",
+            "conflict-supersedes",
+            "conflict-different-scope",
+        ] {
+            let row = rows
+                .iter()
+                .find(|r| r["op"] == op)
+                .unwrap_or_else(|| panic!("{op}"));
+            assert!(
+                row["before"].is_string()
+                    && row["after"].is_string()
+                    && row["before"] != row["after"],
+                "{row}"
+            );
+        }
+        assert_eq!(
+            rows.iter()
+                .filter(|r| r["op"] == "conflict-supersedes")
+                .count(),
+            2
+        );
+        // the claim index was rebuilt: nothing is a candidate any more but the contradiction
+        let left = conflict_candidates(&root, 0.2, None).unwrap();
+        assert_eq!(
+            id_pairs(&left),
+            [("c-5001".into(), "c-5002".into())],
+            "{left:?}"
+        );
+    }
+
+    #[test]
+    fn conflicts_apply_reports_stale_malformed_and_unknown_labels() {
+        let (_d, root) = conflict_kb();
+        let refine = label("c-2001", "c-2002", "refines", json!({"claim": "c-2002"}));
+        let r = conflicts_apply(&root, &refine).unwrap();
+        assert_eq!(r["applied"].as_array().unwrap().len(), 1, "{r}");
+        let again = [
+            refine.clone(),
+            "{not json".to_string(),
+            "[1]".to_string(),
+            label("c-9998", "c-9999", "same", json!({})),
+            label("c-3001", "c-3002", "bogus", json!({})),
+            label("c-3001", "c-3002", "supersedes", json!({"claim": "c-0000"})),
+            label(
+                "c-4001",
+                "c-4002",
+                "different-scope",
+                json!({"key": "session", "values": {"c-4001": ["claude-bg"]}}),
+            ),
+            label(
+                "c-4001",
+                "c-4002",
+                "different-scope",
+                json!({"key": "colour", "values": {}}),
+            ),
+            label("c-1001", "c-3002", "same", json!({})),
+            String::new(),
+            label("c-3001", "c-3002", "supersedes", json!({"claim": "c-3002"})),
+        ]
+        .join("\n");
+        let before = fs::read_to_string(root.join("topics/tools/scope-a.md")).unwrap();
+        let r = conflicts_apply(&root, &again).unwrap();
+        let failed = r["failed"].as_array().unwrap();
+        let err = |i: usize| failed[i]["error"].as_str().unwrap().to_string();
+        assert_eq!(failed.len(), 9, "{r}");
+        // the unreadable lines come first, then the labels in order
+        assert_eq!(failed[0]["line"], 2);
+        assert_eq!(failed[1]["line"], 3);
+        assert!(err(2).contains("no longer a candidate"), "{r}");
+        assert!(err(3).contains("c-9998"), "{r}");
+        assert!(err(4).contains("bogus"), "{r}");
+        assert!(err(5).contains("neither"), "{r}");
+        assert!(err(6).contains("overlapping"), "one side only: {r}");
+        assert!(err(7).contains("colour"), "{r}");
+        assert!(
+            err(8).contains("no longer a candidate"),
+            "different subjects: {r}"
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("topics/tools/scope-a.md")).unwrap(),
+            before
+        );
+        // the last line is a valid label that still applies
+        assert_eq!(r["applied"].as_array().unwrap().len(), 1, "{r}");
+        // a missing kb fails every label without creating it
+        let gone = root.join("gone");
+        let r = conflicts_apply(&gone, &refine).unwrap();
+        assert_eq!(r["failed"].as_array().unwrap().len(), 1);
+        assert!(!gone.exists());
+    }
+
+    #[test]
+    fn conflicts_same_keeps_a_claim_another_links_to() {
+        let (_d, root) = kb();
+        let one = |id: &str, extra: &str| {
+            cl(
+                id,
+                &format!("value {id}"),
+                &format!("about: bash#eta; {extra}status: current"),
+            )
+        };
+        put(
+            &root,
+            "tools",
+            "k",
+            "K",
+            &[],
+            &format!("{}\n\n{}", one("c-7001", ""), one("c-7003", "")),
+        );
+        put(
+            &root,
+            "tools",
+            "r",
+            "R",
+            &[],
+            &format!(
+                "{}\n\n{}",
+                one("c-7002", ""),
+                cl(
+                    "c-7004",
+                    "a link",
+                    "about: bash#theta; status: current; see-also: ^c-7002"
+                )
+            ),
+        );
+        let r = conflicts_apply(&root, &label("c-7001", "c-7002", "same", json!({}))).unwrap();
+        assert_eq!(r["failed"], json!([]), "{r}");
+        assert_eq!(r["applied"][0]["removed"], false, "{r}");
+        let text = fs::read_to_string(root.join("topics/tools/r.md")).unwrap();
+        assert!(
+            text.contains("^c-7002") && text.contains("same-as: ^c-7001"),
+            "{text}"
+        );
+    }
+    #[test]
+    fn a_title_stating_the_value_in_words_is_refreshed() {
+        let (_d, root) = vocab_kb(&[("naru-audio", "component", &[])]);
+        put(
+            &root,
+            "audio",
+            "ambient",
+            "Ambient transcripts: naru-audio keeps 2 minutes; keep indefinitely by instance",
+            &[],
+            "- naru-audio keeps ambient transcripts in memory for only two minutes.\n  {about: naru-audio#ambient-retention; status: current} ^c-ee01",
+        );
+        let mut sup = claim_op(
+            "supersede",
+            "",
+            "",
+            json!([claim(
+                "naru-audio keeps ambient transcripts in memory for ten minutes.",
+                "naru-audio#ambient-retention"
+            )]),
+        );
+        sup["old"] = json!("^c-ee01");
+        let r = apply_ops(&root, &ops(json!([sup])), "t", None, None).unwrap();
+        assert!(r["failed"].as_array().unwrap().is_empty(), "{r}");
+        let title = read_parsed(&root, "topics/audio/ambient.md").unwrap().title;
+        assert!(title.contains("ten minutes"), "{title}");
+        assert_eq!(numbers_and_words("two and Twenty, 7"), ["7", "2", "20"]);
+    }
+
+    #[test]
+    fn conflicts_same_keeps_the_dated_claim_and_ids_a_shared_note() {
+        let (_d, root) = kb();
+        let one = |id: &str, attrs: &str| cl(id, &format!("value {id}"), attrs);
+        // b has a date, a has none: b is the earlier one and is kept.
+        put(
+            &root,
+            "tools",
+            "k",
+            "K",
+            &[],
+            &format!(
+                "{}\n\n{}",
+                one("c-8001", "about: bash#iota; status: current"),
+                one(
+                    "c-8002",
+                    "about: bash#iota; recorded: 2026-01-02; status: current"
+                )
+            ),
+        );
+        let r = conflicts_apply(&root, &label("c-8001", "c-8002", "same", json!({}))).unwrap();
+        assert_eq!(r["failed"], json!([]), "{r}");
+        assert_eq!(r["applied"][0]["kept"], "c-8002", "{r}");
+        // the note had no id; the id survives the removal in the same note
+        let after = fs::read_to_string(root.join("topics/tools/k.md")).unwrap();
+        assert!(
+            after.contains("^c-8002") && !after.contains("^c-8001"),
+            "{after}"
+        );
+        assert!(!parse_note(&after, "k").id.is_empty(), "{after}");
+        let row = sightings(&root)
+            .into_iter()
+            .find(|r| r["op"] == "same-as")
+            .unwrap();
+        assert_eq!(row["note"], parse_note(&after, "k").id.as_str(), "{row}");
     }
 }

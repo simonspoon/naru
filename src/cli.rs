@@ -3670,6 +3670,28 @@ EXAMPLES
         #[arg(long)]
         about: String,
     },
+    /// List the claim pairs and unmigrated note clusters that may contradict, or apply labels
+    ///
+    /// Exactly one of `--candidates` (read-only: a bare array of `{kind:
+    /// "claims", about, claims: [A, B]}` pairs from `index.db`, then `{kind:
+    /// "notes", score, notes: [{path, title}]}` clusters of notes with no
+    /// claim line) and `--apply <file>` (JSON lines `{a, b, label: same |
+    /// refines | supersedes | different-scope | contradicts, claim, key,
+    /// values, why}`; prints `{applied, failed, contradicts}`).
+    Conflicts {
+        /// Print the candidates
+        #[arg(long)]
+        candidates: bool,
+        /// Apply the labels in this JSON-lines file
+        #[arg(long, value_name = "FILE")]
+        apply: Option<PathBuf>,
+        /// Minimum note similarity for the notes clusters, 0..1 (default 0.2)
+        #[arg(long)]
+        threshold: Option<f64>,
+        /// At most this many candidates (claim pairs first)
+        #[arg(long)]
+        limit: Option<usize>,
+    },
     /// Report how useful the automatic lookups were
     ///
     /// Reads `<kb>/lookups.jsonl` for the last `--days` days and each injected
@@ -8781,6 +8803,31 @@ fn run_kb(cmd: KbCmd) -> Result<()> {
         }
         KbCmd::Vocab(KbVocabCmd::List) => print_json(&kb::vocab_list(&root)?),
         KbCmd::Claims { about } => print_json(&kb::claims(&root, &about)?),
+        KbCmd::Conflicts {
+            candidates,
+            apply,
+            threshold,
+            limit,
+        } => match (candidates, apply) {
+            (true, None) => print_json(&kb::conflict_candidates(
+                &root,
+                threshold.unwrap_or(kb::CONFLICT_THRESHOLD),
+                limit,
+            )?),
+            (false, Some(file)) => {
+                let lines = std::fs::read_to_string(&file).map_err(|e| {
+                    Error::Validation(format!("cannot read {}: {e}", file.display()))
+                })?;
+                print_json(&kb::conflicts_apply(&root, &lines)?)
+            }
+            _ => {
+                print_error(
+                    "usage",
+                    "give exactly one of --candidates and --apply <file>",
+                );
+                std::process::exit(2);
+            }
+        },
         KbCmd::Hook => run_kb_hook(&root),
         KbCmd::Usage { days } => print_json(&crate::core::kb_lookup::usage(&root, days)),
     }

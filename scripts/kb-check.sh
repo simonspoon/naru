@@ -823,7 +823,7 @@ stage add '{"ops":[
 run 0 "$MESA" kb add claims update
 wait_jobs $((N + 1))
 LAST=$(tail -1 "$JOBLOG")
-jq -e '[.applied[].op] == ["supersede","link"] and ([.failed[].error] | length) == 2' <<<"$LAST" >/dev/null || fail "supersede + link apply, a missing dst and a missing old are refused: $LAST"
+jq -e '[.applied[].op] == ["supersede","link","create"] and .applied[2].asked.op == "supersede" and ([.failed[].error] | length) == 1' <<<"$LAST" >/dev/null || fail "supersede + link apply, a missing dst is refused, a missing old files its claim anyway (task 3046): $LAST"
 run 0 "$MESA" kb claims --about sendmessage#addressing
 [ "$(jq -c '[.[] | [.id, .status, (.until != null), .links.supersedes]]' <<<"$STDOUT")" = "[[\"c-90d1\",\"superseded\",true,null],[$(jq -c '.applied[0].claim' <<<"$LAST"),\"current\",false,[\"c-90d1\"]]]" ] ||
   fail "supersede marks the old claim and chains the new one: $STDOUT"
@@ -836,7 +836,7 @@ STATS=$(CLAIM_STATS)
 printf '\n- A hand-filed claim about addressing.\n  {about: sendmessage#addressing} ^c-beef\n' >> "$FIXTURE"
 run 0 "$MESA" kb claims --about sendmessage#addressing
 [ "$(jq -c '[.[].id] | index("c-beef") != null' <<<"$STDOUT")" = "true" ] || fail "a hand edit must make index.db stale: $STDOUT"
-ok "claims: supersede marks ^c-90d1 superseded with until and chains the new claim; link adds refines; missing old/dst refused; a hand edit is read at once; $STATS"
+ok "claims: supersede marks ^c-90d1 superseded with until and chains the new claim; link adds refines; missing dst refused, missing old filed as a create; a hand edit is read at once; $STATS"
 
 # ---- no fact goes unwritten without a word (naru task 3045) ----
 # dropped_facts_silent: the facts of the added texts that are in no note and
@@ -880,8 +880,33 @@ run 0 "$MESA" kb add The zirconium widget calibrator needs a manual reset each T
 wait_jobs $((N + 1))
 LAST=$(tail -1 "$JOBLOG")
 jq -e '(.not_written | length) == 1 and (.not_written[0].reason | length) > 0 and .model_ops == 0' <<<"$LAST" >/dev/null || { SILENT=$((SILENT + 1)); echo "silent: widget: $LAST" >&2; }
+# audit of 3045: a fact with no number, the model answering 0 ops, and a note
+# about the same subject that shares many words but not the fact (naru task 3046)
+mkdir -p "$KB/topics/live"
+cat > "$KB/topics/live/live-boards.md" <<'NOTE'
+---
+title: Live boards
+tags: live, boards
+updated: 2026-10-15T03:48:22Z
+---
+Naru live boards are drawn on a whiteboard in the page.
+
+The live agent pushes a diagram to a board with the push command.
+
+A board can hold an image or a diagram, one per name.
+NOTE
+N=$(job_count)
+stage add '{"ops":[]}'
+run 0 "$MESA" kb add naru live boards lists the diagram boards the live agent can show
+wait_jobs $((N + 1))
+LAST=$(tail -1 "$JOBLOG")
+if grep -q 'lists the diagram boards' "$KB/topics/live/live-boards.md"; then
+  jq -e '.applied[0].recovered == true' <<<"$LAST" >/dev/null || { SILENT=$((SILENT + 1)); echo "silent: boards written but not reported: $LAST" >&2; }
+else
+  jq -e '(.not_written | length) >= 1' <<<"$LAST" >/dev/null || { SILENT=$((SILENT + 1)); echo "silent: boards: $LAST" >&2; }
+fi
 [ "$SILENT" = 0 ] || fail "dropped_facts_silent=$SILENT"
-ok "dropped_facts_silent=0: zero ops recovers the ambient fact into its note, a skip lacking 60 chars still files it, a fact no note is about is reported in not_written; model_ops logged"
+ok "dropped_facts_silent=0: zero ops recovers the ambient fact into its note, a skip lacking 60 chars still files it, a numberless fact a note shares only words with (live boards) is recovered, a fact no note is about is reported in not_written; model_ops logged"
 
 # a model that paraphrases a correct claim must not also get a recovered copy
 cat > "$KB/topics/audio/ambient-cap.md" <<'NOTE'
@@ -900,6 +925,21 @@ LAST=$(tail -1 "$JOBLOG")
 FP=$(jq '[.applied[] | select(.recovered == true)] | length' <<<"$LAST")
 [ "$FP" = 0 ] && [ "$(jq '.applied | length' <<<"$LAST")" = 1 ] || fail "recovered_false_positive=$FP: $LAST"
 ok "recovered_false_positive=0: a paraphrased correct claim (2,000 / 10-minute) is filed once, never recovered beside"
+
+# punctuation junk is never filed (naru task 3046, audit of 3045)
+JUNK='NEAR( AND * " '"'"' - : ^c-nope'
+NOTES_SUM() { find "$KB/topics" -type f -name '*.md' | sort | xargs cksum | cksum; }
+SUM=$(NOTES_SUM)
+N=$(job_count)
+stage add '{"ops":[]}'
+run 0 "$MESA" kb add "$JUNK"
+wait_jobs $((N + 1))
+LAST=$(tail -1 "$JOBLOG")
+FP=$(jq '[.applied[] | select(.recovered == true)] | length' <<<"$LAST")
+[ "$FP" = 0 ] && [ "$(NOTES_SUM)" = "$SUM" ] &&
+  jq -e '(.applied | length) == 0 and (.not_written | length) == 1 and (.not_written[0].reason | test("too few words"))' <<<"$LAST" >/dev/null ||
+  fail "recovered_false_positive=$FP: junk must be reported and written nowhere: $LAST"
+ok "recovered_false_positive=0: wordless punctuation junk is reported in not_written, no note changed"
 
 # supersede of a legacy multi-fact note by path; read-side aliases (naru task 3045)
 cat > "$KB/topics/audio/voice-limits.md" <<'NOTE'
@@ -925,5 +965,178 @@ run 0 "$MESA" kb claims --about "Send Message#addressing"
 [ "$(jq -c '[.[].id] | index("c-90d1") != null' <<<"$STDOUT")" = "true" ] || fail "a spelled name must resolve to its entity: $STDOUT"
 run 1 "$MESA" kb claims --about "Not A Name!"
 ok "legacy supersede converts the plain note to a superseded claim with a chained successor; claims --about resolves a name, an unresolvable non-name is validation"
+
+# a refused supersede still files its fact (naru task 3046)
+cat > "$KB/topics/audio/limits-legacy.md" <<'NOTE'
+---
+title: Legacy limits
+tags: limits
+updated: 2026-10-15T03:48:22Z
+---
+- Wake word phrases are limited to 20 chars.
+- Speaker enrollment needs 30 seconds of speech.
+NOTE
+N=$(job_count)
+stage add '{"ops":[{"op":"supersede","topic":"","slug":"","title":"","tags":[],"claims":[{"text":"Quartz oscillator drift resets itself each Friday morning.","about":"bash#oscillator-reset","ctx":{},"kind":"fact","ev":""}],"old":"topics/audio/limits-legacy.md","src":"","dst":"","type":""}]}'
+run 0 "$MESA" kb add oscillator drift resets each Friday
+wait_jobs $((N + 1))
+LAST=$(tail -1 "$JOBLOG")
+jq -e '(.failed | length) == 0 and .applied[0].asked.op == "supersede" and (.applied[0].asked.error | test("matches the new claim"))' <<<"$LAST" >/dev/null || fail "a refused supersede must be an applied fallback: $LAST"
+grep -rq 'Quartz oscillator drift' "$KB/topics" || fail "the refused supersede's fact is not in the KB"
+grep -q 'status: superseded' "$KB/topics/audio/limits-legacy.md" && fail "a refused supersede must leave the legacy note alone"
+ok "a supersede refused for a legacy multi-fact note files its fact (applied with asked.supersede, nothing failed)"
+
+# title refresh and retiring every current twin (naru task 3046)
+N=$(job_count)
+stage add '{"ops":[{"op":"supersede","topic":"","slug":"","title":"","tags":[],"claims":[{"text":"Ambient transcripts are kept 10 minutes before naru-audio drops them.","about":"bash#ambient-retention","ctx":{},"kind":"value","ev":""}],"old":"topics/audio/ambient-retention.md","src":"","dst":"","type":""}]}'
+run 0 "$MESA" kb add ambient is kept 10 minutes
+wait_jobs $((N + 1))
+LAST=$(tail -1 "$JOBLOG")
+jq -e '[.applied[].op] == ["supersede"]' <<<"$LAST" >/dev/null || fail "ambient supersede: $LAST"
+run 0 "$MESA" kb list
+title_of() { jq -r --arg p "$1" '.[] | select(.path == $p) | .title' <<<"$STDOUT"; }
+case "$(title_of topics/audio/ambient-retention.md)" in *"2 minutes"*) fail "the title still says 2 minutes: $(title_of topics/audio/ambient-retention.md)" ;; esac
+[ "$(title_of topics/audio/ambient-retention.md)" = "Ambient transcripts are kept 10 minutes before naru-audio drops them." ] || fail "the title must come from the new claim: $(title_of topics/audio/ambient-retention.md)"
+[ "$(title_of topics/audio/voice-limits.md)" = "Voice limits" ] || fail "a title with no number is kept: $(title_of topics/audio/voice-limits.md)"
+mkdir -p "$KB/topics/twins"
+twin() { # twin <letter> <n> [session]
+  local ctx=""
+  [ -n "${3:-}" ] && ctx="ctx: session=$3; "
+  cat > "$KB/topics/twins/twin-$1.md" <<NOTE
+---
+title: Twin $1
+tags: twin
+updated: 2026-10-15T03:48:22Z
+---
+- Twin $1 keeps its value for 2 hours.
+  {about: bash#twin-prop; ${ctx}status: current} ^c-a60$2
+NOTE
+}
+twin a 1 claude-bg
+twin b 2
+twin c 3 claude-p
+N=$(job_count)
+stage add '{"ops":[{"op":"supersede","topic":"","slug":"","title":"","tags":[],"claims":[{"text":"Twins keep their value for 4 hours.","about":"bash#twin-prop","ctx":{"session":["claude-bg"],"platform":[],"project":[],"machine":[]},"kind":"value","ev":""}],"old":"^c-a601","src":"","dst":"","type":""}]}'
+run 0 "$MESA" kb add twins keep value 4 hours
+wait_jobs $((N + 1))
+LAST=$(tail -1 "$JOBLOG")
+jq -e '(.failed | length) == 0 and .applied[0].also == ["c-a602"]' <<<"$LAST" >/dev/null || fail "twin supersede: $LAST"
+run 0 "$MESA" kb claims --about bash#twin-prop
+[ "$(jq -c '[.[] | select(.id | startswith("c-a60")) | [.id, .status]]' <<<"$STDOUT")" = '[["c-a601","superseded"],["c-a602","superseded"],["c-a603","current"]]' ] || fail "twins retired, disjoint ctx kept: $STDOUT"
+[ "$(jq -c '[.[] | select(.text | test("4 hours")) | .links.supersedes]' <<<"$STDOUT")" = '[["c-a601","c-a602"]]' ] || fail "the new claim must supersede both: $STDOUT"
+ok "supersede: the ambient title is refreshed (no number: kept), every current twin of the subject is retired across notes, a claim with disjoint ctx stays current"
+
+# ---- kb conflicts: only real contradictions are reported (naru task 3046) ----
+# A claim fixture in its own kb with one candidate pair per label and one pair
+# with disjoint ctx. The workflow's own conflict nodes run against a stub
+# `claude` that answers per pair; `naru` on PATH is the debug binary.
+run 2 "$MESA" kb conflicts
+[ "$(errcode)" = usage ] || fail "kb conflicts with no mode must be usage: $STDERR"
+run 2 "$MESA" kb conflicts --candidates --apply "$TMP/none.jsonl"
+[ "$(errcode)" = usage ] || fail "kb conflicts with both modes must be usage: $STDERR"
+OLD_KB=$KB
+KB="$TMP/kb-conf"
+export NARU_KB_DIR="$KB"
+run 0 "$MESA" kb conflicts --candidates
+[ "$STDOUT" = "[]" ] && [ ! -e "$KB" ] || fail "a missing kb has no candidates and is not created: $STDOUT"
+mkdir -p "$KB/topics/conf"
+cnote() { # cnote <id> <about> <recorded-day> [ctx] [text]
+  local ctx=""
+  [ -n "${4:-}" ] && ctx="ctx: $4; "
+  cat > "$KB/topics/conf/$1.md" <<NOTE
+---
+title: Conf $1
+tags: conf
+updated: 2026-10-15T03:48:22Z
+---
+- ${5:-The value of $2 is set by note $1.}
+  {about: bash#$2; ${ctx}recorded: 2026-01-$3; status: current} ^$1
+
+- Filler fact kept beside $1 so the note holds more.
+NOTE
+}
+cnote c-a101 conf-same 01
+cnote c-a102 conf-same 02
+cnote c-a201 conf-refines 01
+cnote c-a202 conf-refines 02 "" "The value of conf-refines is set by note c-a202, with detail."
+cnote c-a301 conf-sup 01
+cnote c-a302 conf-sup 02
+cnote c-a401 conf-scope 01
+cnote c-a402 conf-scope 02
+cnote c-a501 conf-contra 01
+cnote c-a502 conf-contra 02
+cnote c-a601 conf-disjoint 01 session=claude-bg
+cnote c-a602 conf-disjoint 02 session=claude-p
+run 0 "$MESA" kb conflicts --candidates
+[ "$(jq -c '[.[] | select(.kind == "claims") | [.claims[0].id, .claims[1].id]]' <<<"$STDOUT")" = '[["c-a501","c-a502"],["c-a201","c-a202"],["c-a101","c-a102"],["c-a401","c-a402"],["c-a301","c-a302"]]' ] &&
+  [ "$(jqs length)" = 5 ] || fail "exactly the 5 claim pairs, in about order, are candidates; the disjoint-ctx pair is none: $STDOUT"
+[ "$(jq -c '.[0].claims[0] | keys' <<<"$STDOUT")" = '["about","ctx","ev","from","id","kind","links","note","status","text","until"]' ] || fail "a candidate claim has the kb claims shape: $STDOUT"
+run 0 "$MESA" kb conflicts --candidates --limit 2
+[ "$(jqs length)" = 2 ] || fail "--limit caps the candidates: $STDOUT"
+run 1 "$MESA" kb conflicts --candidates --threshold 0
+[ "$(errcode)" = validation ] || fail "a bad threshold is validation: $STDERR"
+ok "conflicts: --candidates lists exactly the 5 claim pairs (one per label), none for disjoint ctx (session=claude-bg vs claude-p); --limit, bad threshold, and the usage errors"
+
+CBIN="$TMP/cbin"
+mkdir -p "$CBIN"
+ln -s "$(pwd)/target/debug/naru" "$CBIN/naru"
+cat > "$CBIN/claude" <<'STUB'
+#!/usr/bin/env bash
+# The cleanup's judge: reads the prompt on stdin, answers by the claim ids it names.
+P=$(cat)
+echo call >> "$STUB_DIR/judge-calls"
+has() { grep -q -- "=== $1 " <<<"$P"; }
+if has c-a101; then echo "SAME c-a101"
+elif has c-a201; then echo "REFINES c-a202"
+elif has c-a301; then echo "SUPERSEDES c-a302"
+elif has c-a401; then echo "DIFFERENT-SCOPE session c-a401=claude-bg c-a402=claude-p"
+elif has c-a501; then echo "CONTRADICTS: they give different values for the same setting."
+elif grep -q 'Do any of them contradict' <<<"$P"; then echo OK
+else echo "garbage"; fi
+STUB
+chmod +x "$CBIN/claude"
+export NARU_HOME="$FAKE_HOME/.naru"
+node() { jq -r --arg t "$1" '.nodes[] | select(.title | startswith($t)) | .config.command' src/core/kb_cleanup_workflow.json; }
+runnode() { PATH="$CBIN:$PATH" NARU_INPUT="force=1" bash -c "$(node "$1")" >> "$TMP/nodes.out" 2>&1 || fail "workflow node $1 failed: $(tail -20 "$TMP/nodes.out")"; }
+: > "$TMP/nodes.out"
+rm -f "$STUB_DIR/judge-calls"
+runnode "1 Read settings"
+runnode "9 Find conflict candidates"
+runnode "10 Judge conflicts"
+runnode "11 Flag conflicts"
+CLEAN=$(cat "$NARU_HOME/kb-cleanup/current")
+[ "$(wc -l < "$STUB_DIR/judge-calls" | tr -d ' ')" = 5 ] || fail "one judge call per pair: $(cat "$TMP/nodes.out")"
+[ ! -e "$CLEAN/haiku-failed" ] || fail "a judge answer was not understood: $(cat "$TMP/nodes.out")"
+jq -e '(.failed | length) == 0 and (.applied | length) == 4 and (.contradicts | length) == 1' "$CLEAN/labels-applied.json" >/dev/null || fail "labels applied: $(cat "$CLEAN/labels-applied.json")"
+grep -rqF '^c-a102' "$KB/topics" && fail "same: the removed claim's line must be gone"
+[ -f "$KB/topics/conf/c-a102.md" ] && grep -q 'Filler fact kept beside c-a102' "$KB/topics/conf/c-a102.md" || fail "same: the rest of the removed claim's note must stay"
+jq -e 'select(.op == "same-as" and .from == "c-a102" and .claim == "c-a101" and .removed == true and (.text | contains("^c-a102")))' "$KB/sightings.jsonl" >/dev/null || fail "same: a same-as sighting keeps the removed claim"
+grep -q 'refines: ^c-a201' "$KB/topics/conf/c-a202.md" || fail "refines: edge missing"
+grep -q 'supersedes: ^c-a301' "$KB/topics/conf/c-a302.md" && grep -q 'status: superseded' "$KB/topics/conf/c-a301.md" || fail "supersedes: edge or old status missing"
+grep -q 'ctx: session=claude-bg' "$KB/topics/conf/c-a401.md" && grep -q 'ctx: session=claude-p' "$KB/topics/conf/c-a402.md" || fail "different-scope: ctx missing"
+for OP in conflict-refines conflict-supersedes conflict-different-scope; do
+  jq -e --arg op "$OP" 'select(.op == $op and (.before | type) == "string" and (.after | type) == "string")' "$KB/sightings.jsonl" >/dev/null || fail "$OP: sighting with before and after missing"
+done
+grep -rq 'c-a501' "$KB/topics/conf/c-a501.md" && ! grep -q 'status: superseded\|refines\|same-as' "$KB/topics/conf/c-a501.md" || fail "contradicts must write nothing"
+[ "$(grep -c '^CONFLICT: ' "$CLEAN/conflicts.txt")" = 1 ] && grep -q '^CONFLICT: topics/conf/c-a501.md topics/conf/c-a502.md ^c-a501 ^c-a502 - they give' "$CLEAN/conflicts.txt" || fail "conflicts.txt must hold the contradicts pair exactly once: $(cat "$CLEAN/conflicts.txt")"
+NC=$(grep -c -E 'c-a[1-46]0[12]' "$CLEAN/conflicts.txt" || true)
+[ "$NC" = 0 ] || fail "non_contradicts_in_conflicts_txt=$NC"
+[ "$(cat "$NARU_HOME/kb-cleanup/conflicts-reported.txt")" = '^c-a501 ^c-a502' ] || fail "the notice step must key the claim pair: $(cat "$NARU_HOME/kb-cleanup/conflicts-reported.txt")"
+run 0 "$MESA" kb conflicts --candidates
+[ "$(jq -c '[.[] | select(.kind == "claims") | [.claims[0].id, .claims[1].id]]' <<<"$STDOUT")" = '[["c-a501","c-a502"]]' ] || fail "after the labels only the contradicts pair is a candidate: $STDOUT"
+ok "conflicts: the workflow's nodes label 5 pairs with the stub; same, refines, supersedes and different-scope are written and logged with before/after; non_contradicts_in_conflicts_txt=$NC, the contradicts pair is in conflicts.txt exactly once; a second --candidates lists only it"
+# a reported claim pair that is no longer a candidate counts resolved
+printf '%s\n' '{"a":"c-a501","b":"c-a502","label":"supersedes","claim":"c-a502"}' > "$TMP/late.jsonl"
+run 0 "$MESA" kb conflicts --apply "$TMP/late.jsonl"
+[ "$(jqs '.applied | length')" = 1 ] || fail "supersede one claim of the contradicts pair: $STDOUT"
+sleep 1.1
+runnode "1 Read settings"
+runnode "9 Find conflict candidates"
+runnode "10 Judge conflicts"
+runnode "11 Flag conflicts"
+[ ! -s "$NARU_HOME/kb-cleanup/conflicts-reported.txt" ] || fail "a reported claim pair no longer a candidate must be resolved: $(cat "$NARU_HOME/kb-cleanup/conflicts-reported.txt"); $(tail -8 "$TMP/nodes.out")"
+ok "conflicts: a reported claim pair that is no longer a candidate (one claim superseded afterwards) is resolved by the notice step"
+KB=$OLD_KB
+export NARU_KB_DIR="$KB"
 
 echo "kb-check: $CHECKS checks passed"

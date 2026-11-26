@@ -134,6 +134,35 @@ so the model never writes `{…} ^id`:
   A note that already holds claim lines is `validation` (name the id); the
   new claim's text already there is a `repeat`. The prompt: material that
   changes a value a shown note states is a `supersede`, never a `skip`.
+  Since naru task 3046:
+  - **A refused supersede still files its fact.** When `supersede` returns an
+    error (`not_found`, `validation`: no unit matches, the note already holds
+    claims, an unknown id, a refused write), the claim is filed as an
+    `append` to the note `old` names (its path, or the note holding the claim
+    `old`; the same-subject rule makes it a `create` beside it when the note
+    holds no claim of that subject), else a `create` under the nearest topic
+    with a slug from the claim's first words. The applied entry carries
+    `asked: {op: "supersede", old, error}`; it is in `failed` only when that
+    fallback fails too, so the spool moves on.
+  - **The title follows the value.** When the note's title shares 50% of its
+    words with the superseded claim and holds a number the claim holds (the
+    words zero to twenty count as their digits, so "2 minutes" is held by
+    "two minutes"), the
+    title becomes the new claim's first line (cut at a word boundary to 120).
+    A title with no number ("Voice limits") is kept.
+  - **Every twin is retired.** Every other claim anywhere in the KB with the
+    same `about`, current (or no status) and overlapping ctx (per key: a key
+    missing on either side is any, else the value sets intersect) is
+    superseded the same way (`until`, `superseded-at` today), the new claim's
+    `supersedes:` lists every retired id (`supersedes: ^a, ^b`), each other
+    note is written with its own `supersede` sighting, and the report entry
+    carries `also: [ids]` (`also_failed` for a note that could not be
+    written; the main write has landed by then). A claim with disjoint ctx
+    (`session=claude-bg` against `claude-p`) stays current.
+    Known limit: a supersede whose new claim has no `about` retires nothing
+    beyond its own old claim, so a second legacy note still holding the old
+    value is left for the cleanup's unmigrated-note check (`kb conflicts`,
+    below).
 - **No fact goes unwritten without a word** (naru task 3045). After each
   chunk's ops are applied, every unit of its raw text is accounted for: a
   shown note, or one the ops wrote, holds it with no hard detail missing
@@ -143,11 +172,26 @@ so the model never writes `{…} ^id`:
   note it is about unless that would pass the note cap, else a note of its
   own beside it; `recovered: true` on the
   applied entry), whatever the model said (nothing, a skip lacking a number).
+  Since naru task 3046 "holds" is per claim: besides the whole-note share, ONE
+  claim (or one unit of a plain body, attribute lines stripped) of a shown
+  note must hold 70% of the unit's words (`HELD_UNIT`), and of a note this
+  add wrote 30% of one claim, else a numberless fact that merely shares words
+  with a note about the same subject is filed, not dropped. A unit with fewer
+  than 4 real words (`word_ids`: lowercased, stop words and words under 3
+  letters dropped, stemmed) is never filed, so punctuation junk is not
+  appended to an unrelated note; it is reported in `not_written` with the
+  reason "too few words to file as a fact" (a heading or an attribute-line
+  unit is still skipped silently). This holds for short numeric facts too:
+  "Port is 7777 now" has one real word (the digits are not words), so it is
+  reported in `not_written` and never filed by recovery; only an op of the
+  model files it.
   A unit no note is about is reported in the `kb.log` row's `not_written:
   [{text, reason}]` (at most 10 per add, the rest counted in
   `not_written_more`) and the raw text stays in
   `arrivals/`; the row always carries `model_ops`, the ops the model
-  answered. Checked by `dropped_facts_silent=0` in `scripts/kb-check.sh`.
+  answered. Checked by `dropped_facts_silent=0` (the numberless live-boards fact
+  included) and `recovered_false_positive=0` (the junk string included) in
+  `scripts/kb-check.sh`.
 - A created note whose title is empty, the slug, or slug-shaped gets one from
   its first claim's text, cut at a word boundary to 120 characters; the asked
   op's tags are kept.
@@ -980,6 +1024,71 @@ later `first_seen`; Naru cannot detect that. `list` and `show` read
 `sightings.jsonl` once per call; `scan`, `kb ask`, the automatic lookup and
 `kb dupes` never open it (they read note bodies without it), so the lookup's
 time budget is unchanged. The web routes return the same objects.
+
+## `kb conflicts` (naru task 3046)
+
+The cleanup workflow reports only real contradictions. `naru kb conflicts`
+takes exactly one of `--candidates` and `--apply <file>` (neither or both is a
+usage error, exit 2).
+
+**`--candidates [--threshold <f>] [--limit <n>]`** (read-only; a bare JSON
+array; a missing kb is `[]` and is never created; `index.db` is rebuilt first,
+as `kb claims` does). Two kinds of entry, claim pairs first, `--limit` capping
+the total (the cleanup workflow does not pass it: it orders pairs not yet
+reported first and caps itself, so a standing contradiction, never written and
+so a candidate for ever, cannot starve new pairs):
+
+- `{kind: "claims", about, claims: [A, B]}`, A and B in the `kb claims` shape.
+  A pair is a candidate iff both have the same `about`, their ctx overlaps (per
+  key: a key missing on either side is any, else the value sets intersect),
+  both are current (or have no status), and no path of `supersedes`,
+  `refines` or `same-as` edges (undirected, transitive, over the whole edge
+  table) joins them. Ordered by `about`, then ids.
+- `{kind: "notes", score, notes: [{path, title}]}`: a `kb dupes` cluster at
+  `--threshold` (default 0.2) holding at least one note with no claim line, so
+  notes not yet migrated keep the whole-note check. A cluster of migrated notes
+  is dropped (the claim pairs cover it). A note left holding only plain text
+  (a claim removed from it) counts as unmigrated.
+
+**`--apply <file>`**: the file is JSON lines, one label per line: `{a, b, label:
+same | refines | supersedes | different-scope | contradicts, claim, key, values,
+why}`. Under the kb lock each pair is re-checked against `index.db` (rebuilt if
+stale) and both claims against their notes: a pair no longer a candidate, a
+claim that is gone, a malformed line or an unknown label is a `failed` entry
+(`line`, `a`, `b`, `label`, `error`), never an abort. Then:
+
+- `same`: `claim` is the one kept (default: the earlier `recorded`, else
+  `from`, ties `a`). The other claim's line (bullet, attribute line, prose) is
+  removed from its note (the blank line before it too), and a `same-as`
+  sighting keeps it: `{op: "same-as", note: <kept claim's note id>, claim:
+  <kept>, from: <removed id>, path: <its note>, text: <the removed claim
+  rendered exactly>, before, after: null, removed: true, …}`, so it can be put
+  back. If the removal would leave its note without any claim text, or another
+  claim links to the removed id, it instead gets `same-as: ^kept` (row with
+  `removed: false`).
+- `refines`: `claim` gets `refines: ^other`.
+- `supersedes`: `claim` is the newer: it gets `supersedes: ^older`, the older
+  becomes superseded with `until` and `superseded-at` today.
+- `different-scope`: `key` is a ctx key and `values` maps claim ids to values
+  (validated like the filer's ctx: off-list values dropped; an id other than
+  `a`/`b` or no legal value is `failed`). The key's values are written on the
+  named claims; if the two contexts still overlap, the label is `failed` and
+  nothing is written.
+- `contradicts`: nothing is written; the pair is echoed in `contradicts:
+  [{a, b, why}]`.
+
+Every claim edit is one atomic note write with a `log.jsonl` row and a
+`sightings.jsonl` row `{op: "conflict-<label>", note, source: "kb-conflicts",
+claim, before, after, text, …}` holding the claim's attribute line before and
+after (restore it by hand to undo); a `same` removal is logged as the
+`same-as` row above. `INDEX.md` and `index.db` are rebuilt after. Output
+`{applied: [{a, b, label, path, paths?, …}], failed: […], contradicts: […]}`.
+
+The cleanup workflow's steps 9 and 10 use both (`docs/workflows.md`, "KB:
+cleanup"). Checked by `scripts/kb-check.sh`: a fixture with one pair per label
+and a disjoint-ctx pair gives exactly 5 candidates, the workflow's own nodes run
+under a stub `claude`, `non_contradicts_in_conflicts_txt=0`, and a second
+`--candidates` lists only the contradicting pair.
 
 ## `kb dupes` / `kb merge` (naru task 2277)
 

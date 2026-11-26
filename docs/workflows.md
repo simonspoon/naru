@@ -1277,6 +1277,27 @@ only `~/.naru-dev`; backups go to `<home>/kb-backups/`, run files to
   schedule `* 4 */2 * *`: `*` in the minute field fires every minute of
   04:00 UTC, re-firing as each ~3-minute pass finished; `0 4 */2 * *` is
   once.)
+- **Only real contradictions (naru task 3046).** Step 9 runs `naru kb
+  conflicts --candidates --threshold $CONFLICT_THRESHOLD --limit
+  $CONFLICT_BATCH` into `conflict-candidates.json` (docs/kb.md, "`kb
+  conflicts`"). A `claims` candidate (two current claims of one subject with
+  overlapping context and no supersedes/refines/same-as path) goes to haiku in
+  step 10 with a 5-way prompt answering one line, `SAME <id>`, `REFINES
+  <id>`, `SUPERSEDES <newer id>`, `DIFFERENT-SCOPE <key> <idA>=<v,v>
+  <idB>=<v>` or `CONTRADICTS: <why>`; the node turns each answer into a label
+  line of `labels.jsonl` and runs `naru kb conflicts --apply` (its output is
+  `labels-applied.json`), which writes every label but `CONTRADICTS` as an
+  edge, a removed duplicate or a ctx. Only a contradiction is appended to
+  `conflicts.txt` (`CONFLICT: <note paths> ^<a> ^<b> - <why>`) and keyed
+  `^<a> ^<b>` in `conflict-groups.txt`; every other applied label is resolved
+  (`conflict-ok.txt`). A `notes` candidate (a cluster holding a note with no
+  claim line yet) keeps the old whole-note OK/CONFLICT prompt and its sorted
+  note paths key. An answer that is empty or not one of the five touches
+  `haiku-failed`, as before. Step 9 fetches the candidates uncapped and puts claim
+  pairs whose key is not in `conflicts-reported.txt` first, then the reported
+  ones, then the notes clusters, and only then applies `CONFLICT_BATCH`, so a
+  standing contradiction never starves a new pair. Step 11 counts a reported
+  claim group resolved when that pair is no longer a candidate at all.
 - **A notice only on a changed result.** Each conflicting cluster is keyed by
   its sorted note paths; step 11 files a notice only when that set changed
   against `<home>/kb-cleanup/conflicts-reported.txt` (the set last noticed),

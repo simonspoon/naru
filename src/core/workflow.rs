@@ -9040,7 +9040,8 @@ esac
     }
 
     /// Runs every step of the "KB: cleanup" built-in, in order, against stub
-    /// `naru` (one dupes cluster, notices appended to `notices`) and `claude`
+    /// `naru` (one dupes cluster and one unmigrated-notes conflict candidate,
+    /// notices appended to `notices`) and `claude`
     /// (each call counted in `calls`, answering `$HOME/answer`) binaries.
     #[cfg(unix)]
     fn run_kb_cleanup(home: &std::path::Path) {
@@ -9052,6 +9053,8 @@ esac
 case "$1 $2" in
   "kb dupes") [ -e "$NARU_KB_DIR/topics/a/y.md" ] || { echo '[]'; exit; }
     echo '[{"score":0.3,"notes":[{"path":"topics/a/y.md"},{"path":"topics/a/x.md"}]}]' ;;
+  "kb conflicts") [ -e "$NARU_KB_DIR/topics/a/y.md" ] || { echo '[]'; exit; }
+    echo '[{"kind":"notes","score":0.3,"notes":[{"path":"topics/a/y.md"},{"path":"topics/a/x.md"}]}]' ;;
   "kb list") echo '[]' ;;
   "ask --notice") printf '%s\n' "$3" | head -1 >> "$HOME/notices" ;;
 esac
