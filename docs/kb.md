@@ -159,10 +159,28 @@ so the model never writes `{…} ^id`:
     carries `also: [ids]` (`also_failed` for a note that could not be
     written; the main write has landed by then). A claim with disjoint ctx
     (`session=claude-bg` against `claude-p`) stays current.
-    Known limit: a supersede whose new claim has no `about` retires nothing
-    beyond its own old claim, so a second legacy note still holding the old
-    value is left for the cleanup's unmigrated-note check (`kb conflicts`,
-    below).
+    A supersede whose new claim has no `about` retires no twin by `about`.
+  - **A restated value is retired too** (naru task 3047). A claim with **no
+    `about`** (legacy notes carry none) is retired the same way, but only when
+    it states the superseded claim's value and is about its subject. Value:
+    the numbers the old claim holds that the new one drops (`numbers_and_words`,
+    so "two" is 2; when the new claim only repeats them as the contrast, "10
+    minutes, not 2", all the old claim's); the candidate must hold all of
+    them and none that only the new claim holds. Subject: at least 0.4
+    (`SAME_FACT`) of the candidate's words are in the old claim (`word_share`);
+    on the real ambient-retention notes the restating units scored 0.40 and
+    0.54, an unrelated line holding the same number (587 "ambient mic
+    interrupted" events in about 2 minutes) 0.12 and 0.29, and the STT
+    benchmark's recommendation "keep raw transcript in memory only for the last
+    2 minutes" 0.36, so a recommendation stays current. A superseded old claim
+    with no number retires nothing this way. The scan covers the old claim's
+    note (its other claims, or, for a legacy `old` path, its other converted
+    units) and every other note: a note with claim lines retires its matching
+    no-`about` claims; a **legacy** note (no claim line) holding a matching unit
+    is converted unit by unit as above (the other units become current
+    claims, the matching ones superseded), a legacy note with no match is left
+    untouched. A retired claim gets the new claim's `about` (when it has
+    one), is listed in `supersedes:` and in `also`, like an `about` twin.
 - **No fact goes unwritten without a word** (naru task 3045). After each
   chunk's ops are applied, every unit of its raw text is accounted for: a
   shown note, or one the ops wrote, holds it with no hard detail missing
@@ -1027,6 +1045,16 @@ time budget is unchanged. The web routes return the same objects.
 
 ## `kb conflicts` (naru task 3046)
 
+A whole-note answer `CONFLICT: <paths> - <why>` whose own `<why>` denies a
+conflict ("no real conflict", "not incompatible", "do not contradict", "are
+compatible / complementary", "ignore this", "mostly duplicative"; the
+`DENIES` pattern in step 10 of `kb_cleanup_workflow.json`, a `grep -Ei`) is
+treated as `OK` (naru task 3047): not in `conflicts.txt`, keyed in
+`conflict-ok.txt`, and its line kept in `conflict-rejected.txt` for audit. An
+answer that states a disagreement ("X says 0.005 while Y says 0.002") is
+reported as before. Checked by `self_denying_in_conflicts_txt=0` in
+`scripts/kb-check.sh`.
+
 The cleanup workflow reports only real contradictions. `naru kb conflicts`
 takes exactly one of `--candidates` and `--apply <file>` (neither or both is a
 usage error, exit 2).
@@ -1045,10 +1073,12 @@ so a candidate for ever, cannot starve new pairs):
   `refines` or `same-as` edges (undirected, transitive, over the whole edge
   table) joins them. Ordered by `about`, then ids.
 - `{kind: "notes", score, notes: [{path, title}]}`: a `kb dupes` cluster at
-  `--threshold` (default 0.2) holding at least one note with no claim line, so
-  notes not yet migrated keep the whole-note check. A cluster of migrated notes
-  is dropped (the claim pairs cover it). A note left holding only plain text
-  (a claim removed from it) counts as unmigrated.
+  `--threshold` (default 0.2), so notes not yet migrated keep the whole-note
+  check. Since naru task 3047 the cluster is judged over its **unmigrated
+  notes only** (notes with no claim line; a note left holding only plain text,
+  a claim removed from it, counts as unmigrated): migrated notes are dropped
+  from its `notes` list, their claims being covered by the claim pairs, and a
+  cluster with fewer than 2 unmigrated notes is no candidate.
 
 **`--apply <file>`**: the file is JSON lines, one label per line: `{a, b, label:
 same | refines | supersedes | different-scope | contradicts, claim, key, values,

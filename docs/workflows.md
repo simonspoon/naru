@@ -1290,9 +1290,12 @@ only `~/.naru-dev`; backups go to `<home>/kb-backups/`, run files to
   edge, a removed duplicate or a ctx. Only a contradiction is appended to
   `conflicts.txt` (`CONFLICT: <note paths> ^<a> ^<b> - <why>`) and keyed
   `^<a> ^<b>` in `conflict-groups.txt`; every other applied label is resolved
-  (`conflict-ok.txt`). A `notes` candidate (a cluster holding a note with no
-  claim line yet) keeps the old whole-note OK/CONFLICT prompt and its sorted
-  note paths key. An answer that is empty or not one of the five touches
+  (`conflict-ok.txt`). A `notes` candidate (a cluster of at least two notes
+  with no claim line yet; migrated notes are left out of it, naru task 3047)
+  keeps the old whole-note OK/CONFLICT prompt and its sorted note paths key.
+  A `CONFLICT:` answer whose own text denies a conflict ("no real conflict",
+  "not incompatible", "ignore this") counts as OK: it is in `conflict-ok.txt`
+  and `conflict-rejected.txt`, not in `conflicts.txt`. An answer that is empty or not one of the five touches
   `haiku-failed`, as before. Step 9 fetches the candidates uncapped and puts claim
   pairs whose key is not in `conflicts-reported.txt` first, then the reported
   ones, then the notes clusters, and only then applies `CONFLICT_BATCH`, so a

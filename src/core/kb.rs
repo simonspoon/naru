@@ -2825,42 +2825,7 @@ fn supersede(
             return Err(Error::Validation(format!("{rel} has no body to supersede")));
         }
         taken.extend(claim_ids(root)?);
-        // Every unit of the body becomes a current claim of its own (a
-        // heading or a fence stays plain text); only the one the new claim
-        // replaces is superseded below.
-        let mut converted: Vec<Claim> = Vec::new();
-        let mut replaceable: Vec<usize> = Vec::new();
-        for (unit, bullet) in units(&body) {
-            let head = unit.trim_start();
-            if head.starts_with('#') || fence_char(&unit).is_some() {
-                converted.push(Claim {
-                    text: unit,
-                    meta: None,
-                    prose: String::new(),
-                });
-                continue;
-            }
-            let unit = match (bullet, unit.split_once('\n')) {
-                (true, one) => {
-                    let first = head.trim_start_matches(['-', '*']).trim_start();
-                    let first = first.lines().next().unwrap_or("");
-                    let first = first.trim_start_matches('#').trim_start();
-                    match one {
-                        Some((_, rest)) => format!("- {first}\n{rest}"),
-                        None => format!("- {first}"),
-                    }
-                }
-                (false, _) => unit,
-            };
-            let meta = ClaimMeta {
-                status: Some("current".into()),
-                ..ClaimMeta::default()
-            };
-            if let Some(c) = claim_from_text(&unit, &meta, taken)? {
-                replaceable.push(converted.len());
-                converted.push(c);
-            }
-        }
+        let (mut converted, replaceable) = convert_units(&body, taken)?;
         let overlap = |c: &Claim| word_share(&format!("{} {}", c.text, c.prose), &claim.text);
         let best = replaceable
             .iter()
@@ -2907,6 +2872,10 @@ fn supersede(
     was.superseded_at = Some(today.clone());
     let about = was.about.clone();
     let old_text = claims[at].text.clone();
+    let restated = Restated::new(
+        &format!("{} {}", claims[at].text, claims[at].prose),
+        &format!("{} {}", claim.text, claim.prose),
+    );
     let m = claim.meta.as_mut().expect("a filer claim has meta");
     if about.is_some() {
         m.about = about;
@@ -2921,33 +2890,57 @@ fn supersede(
             && matches!(cm.status.as_deref(), None | Some("current"))
             && ctx_overlap(&cm.ctx, &ctx)
     };
+    // Naru task 3047: so is every current claim with no `about` that states
+    // the superseded value of the same subject ([`Restated`]).
+    let twin = |c: &Claim| {
+        c.meta.as_ref().is_some_and(current_twin)
+            || (restated.claim(c, &id)
+                && c.meta.as_ref().is_some_and(|m| ctx_overlap(&m.ctx, &ctx)))
+    };
     let mut also: Vec<String> = Vec::new();
     for (i, c) in claims.iter_mut().enumerate() {
-        if let Some(cm) = c.meta.as_mut().filter(|cm| i != at && current_twin(cm)) {
-            retire(cm, &today);
+        if i != at && twin(c) {
+            let cm = c.meta.as_mut().expect("a twin has meta");
+            retire(cm, &today, about.as_deref());
             also.push(cm.id.clone());
         }
     }
-    let mut elsewhere: Vec<(String, Vec<String>)> = Vec::new();
-    if about.is_some() {
+    // Other notes: the retired ids, and for a legacy note (no claim line) one
+    // that holds a restating unit, its units converted as claims.
+    let mut elsewhere: Vec<(String, Vec<String>, Option<Vec<Claim>>)> = Vec::new();
+    if about.is_some() || !restated.value.is_empty() {
+        let mut loaded = false;
         for (orel, _, p) in parsed_notes(root)? {
             if orel == rel {
                 continue;
             }
-            let ids: Vec<String> = parse_claims(&p.body)
-                .iter()
-                .filter_map(|c| c.meta.as_ref().filter(|cm| current_twin(cm)))
-                .map(|cm| cm.id.clone())
-                .collect();
+            let mut oclaims = parse_claims(&p.body);
+            let legacy = !oclaims.iter().any(|c| c.meta.is_some());
+            if legacy {
+                if !units(&p.body).iter().any(|(u, _)| restated.states(u)) {
+                    continue;
+                }
+                if !loaded {
+                    taken.extend(claim_ids(root)?);
+                    loaded = true;
+                }
+                oclaims = convert_units(&p.body, taken)?.0;
+            }
+            let mut ids: Vec<String> = Vec::new();
+            for c in oclaims.iter_mut().filter(|c| twin(c)) {
+                let cm = c.meta.as_mut().expect("a twin has meta");
+                retire(cm, &today, about.as_deref());
+                ids.push(cm.id.clone());
+            }
             if !ids.is_empty() {
-                elsewhere.push((orel, ids));
+                elsewhere.push((orel, ids, legacy.then_some(oclaims)));
             }
         }
     }
     let m = claim.meta.as_mut().expect("a filer claim has meta");
     let mut older = vec![old.clone()];
     older.extend(also.iter().cloned());
-    older.extend(elsewhere.iter().flat_map(|(_, ids)| ids.iter().cloned()));
+    older.extend(elsewhere.iter().flat_map(|(_, ids, _)| ids.iter().cloned()));
     m.edges = vec![("supersedes".into(), older)];
     // The title still stating the superseded value is refreshed.
     let new_title = {
@@ -2984,19 +2977,25 @@ fn supersede(
     // The main note is written: a failure below must not fail the op (it
     // would be filed again), so it is reported.
     let mut failed_also: Vec<String> = Vec::new();
-    for (orel, ids) in elsewhere {
+    for (orel, ids, planned) in elsewhere {
         let wrote = (|| -> Result<()> {
             let (t, s) = parse_rel(&orel)
                 .ok_or_else(|| Error::Validation(format!("{orel} is not a note path")))?;
             let ofile = existing_note_file(root, &t, &s)
                 .ok_or_else(|| Error::NotFound(format!("no note {orel}")))?;
             let otext = fs::read_to_string(&ofile)?;
-            let mut oclaims = parse_claims(&parse_note(&otext, &s).body);
-            for cm in oclaims.iter_mut().filter_map(|c| c.meta.as_mut()) {
-                if ids.contains(&cm.id) {
-                    retire(cm, &today);
+            let oclaims = match planned {
+                Some(planned) => planned,
+                None => {
+                    let mut held = parse_claims(&parse_note(&otext, &s).body);
+                    for cm in held.iter_mut().filter_map(|c| c.meta.as_mut()) {
+                        if ids.contains(&cm.id) {
+                            retire(cm, &today, about.as_deref());
+                        }
+                    }
+                    held
                 }
-            }
+            };
             rewrite_claims(
                 root,
                 &orel,
@@ -3029,12 +3028,108 @@ fn supersede(
     Ok(done)
 }
 
+/// A legacy body as claims (naru task 3045): every unit ([`units`]) becomes a
+/// current claim of its own with a fresh id (a heading or a fence stays plain
+/// text). Returns the claims and the indexes of the ones that are facts.
+fn convert_units(body: &str, taken: &mut HashSet<String>) -> Result<(Vec<Claim>, Vec<usize>)> {
+    let mut converted: Vec<Claim> = Vec::new();
+    let mut facts: Vec<usize> = Vec::new();
+    for (unit, bullet) in units(body) {
+        let head = unit.trim_start();
+        if head.starts_with('#') || fence_char(&unit).is_some() {
+            converted.push(Claim {
+                text: unit,
+                meta: None,
+                prose: String::new(),
+            });
+            continue;
+        }
+        let unit = match (bullet, unit.split_once('\n')) {
+            (true, one) => {
+                let first = head.trim_start_matches(['-', '*']).trim_start();
+                let first = first.lines().next().unwrap_or("");
+                let first = first.trim_start_matches('#').trim_start();
+                match one {
+                    Some((_, rest)) => format!("- {first}\n{rest}"),
+                    None => format!("- {first}"),
+                }
+            }
+            (false, _) => unit,
+        };
+        let meta = ClaimMeta {
+            status: Some("current".into()),
+            ..ClaimMeta::default()
+        };
+        if let Some(c) = claim_from_text(&unit, &meta, taken)? {
+            facts.push(converted.len());
+            converted.push(c);
+        }
+    }
+    Ok((converted, facts))
+}
+
+/// The share of a candidate's words the superseded claim must also hold for
+/// the candidate to be about the same subject ([`Restated`], naru task 3047).
+const SAME_FACT: f64 = 0.4;
+
+/// What a supersede retires without an `about` match (naru task 3047): a
+/// current claim with no `about` that states the superseded claim's value
+/// (the numbers the old claim holds, [`numbers_and_words`] so "two" is 2) and
+/// is about its subject (at least [`SAME_FACT`] of its words are in the old
+/// claim), and does not state a number only the new claim holds.
+struct Restated {
+    old: String,
+    value: Vec<String>,
+    fresh: Vec<String>,
+}
+
+impl Restated {
+    fn new(old: &str, new: &str) -> Self {
+        let (o, n) = (numbers_and_words(old), numbers_and_words(new));
+        // The numbers the new claim drops; when it only mentions them as the
+        // contrast ("10 minutes, not 2"), all the old claim's.
+        let mut value: Vec<String> = o.iter().filter(|x| !n.contains(x)).cloned().collect();
+        if value.is_empty() {
+            value = o.clone();
+        }
+        value.sort();
+        value.dedup();
+        let fresh = n.iter().filter(|x| !o.contains(x)).cloned().collect();
+        Self {
+            old: old.to_string(),
+            value,
+            fresh,
+        }
+    }
+
+    fn states(&self, text: &str) -> bool {
+        let nums = numbers_and_words(text);
+        !self.value.is_empty()
+            && self.value.iter().all(|v| nums.contains(v))
+            && !self.fresh.iter().any(|f| nums.contains(f))
+            && word_share(&self.old, text) >= SAME_FACT
+    }
+
+    /// Whether `c` is a current claim with no `about`, not `id`, that states it.
+    fn claim(&self, c: &Claim, id: &str) -> bool {
+        c.meta.as_ref().is_some_and(|m| {
+            m.id != id
+                && m.about.is_none()
+                && matches!(m.status.as_deref(), None | Some("current"))
+                && self.states(&format!("{} {}", c.text, c.prose))
+        })
+    }
+}
+
 /// A claim retired by a supersede: superseded, with `until` and
-/// `superseded-at` the given day.
-fn retire(m: &mut ClaimMeta, day: &str) {
+/// `superseded-at` the given day, and the new claim's `about` when it has one.
+fn retire(m: &mut ClaimMeta, day: &str, about: Option<&str>) {
     m.status = Some("superseded".into());
     m.until = Some(day.to_string());
     m.superseded_at = Some(day.to_string());
+    if let Some(a) = about {
+        m.about = Some(a.to_string());
+    }
 }
 
 /// Whether two claims' contexts overlap (naru task 3046): per key, a key
@@ -5683,14 +5778,20 @@ pub fn conflict_candidates(
     }
     drop(db);
     for c in dupes(root, threshold)? {
-        let unmigrated = c.notes.iter().any(|n| {
-            read_parsed(root, &n.path)
-                .is_ok_and(|p| parse_claims(&p.body).iter().all(|c| c.meta.is_none()))
-        });
-        if unmigrated {
+        // Naru task 3047: only the unmigrated notes are judged whole; a
+        // migrated note's claims are covered by the claim pairs above.
+        let unmigrated: Vec<_> = c
+            .notes
+            .iter()
+            .filter(|n| {
+                read_parsed(root, &n.path)
+                    .is_ok_and(|p| parse_claims(&p.body).iter().all(|c| c.meta.is_none()))
+            })
+            .collect();
+        if unmigrated.len() >= 2 {
             out.push(json!({
                 "kind": "notes", "score": c.score,
-                "notes": c.notes.iter().map(|n| json!({"path": n.path, "title": n.title})).collect::<Vec<_>>(),
+                "notes": unmigrated.iter().map(|n| json!({"path": n.path, "title": n.title})).collect::<Vec<_>>(),
             }));
         }
     }
@@ -5951,8 +6052,9 @@ fn conflict_label(
             let first = edit_claim_meta(root, &newer, "conflict-supersedes", &|m| {
                 add_edge(m, "supersedes", &older)
             })?;
-            let second =
-                edit_claim_meta(root, &older, "conflict-supersedes", &|m| retire(m, &day))?;
+            let second = edit_claim_meta(root, &older, "conflict-supersedes", &|m| {
+                retire(m, &day, None)
+            })?;
             put(json!({"path": first["path"], "paths": [first["path"], second["path"]]}));
         }
         _ => {
@@ -11572,6 +11674,113 @@ A free paragraph before the claims.
         );
     }
 
+    #[test]
+    fn supersede_retires_no_about_claims_stating_the_old_value() {
+        let (_d, root) = vocab_kb(&[("naru-audio", "component", &[])]);
+        // The real shape: a migrated note whose claims carry no `about`.
+        put(
+            &root,
+            "audio",
+            "ambient-transcript-retention",
+            "Ambient transcript retention in the Mac app",
+            &[],
+            "- Ambient listening keeps transcripts in memory for two minutes and on disk for at most a day. It never saves audio.\n  {status: current} ^c-f40b6f\n- It keeps a rolling in-memory log that forgets anything older than two minutes.\n  {status: current} ^c-eebfd6\n- Transcription uses Parakeet via FluidAudio on the Neural Engine.\n  {status: current} ^c-4117d6",
+        );
+        // Another topic: a legacy note stating it, and a line that merely
+        // holds the number.
+        put(
+            &root,
+            "naru-audio",
+            "ambient-transcript-retention",
+            "Ambient transcripts: naru-audio keeps 2 minutes",
+            &[],
+            "# Ambient transcript retention\n\n- naru-audio keeps ambient transcripts in memory for only two minutes. Naru relays them without storing them.\n- The Mac app's daily transcript files stopped on October 26.",
+        );
+        let loop_note = "- Ambient mic restart loop: macOS posts a \"configuration changed\" notice while the mic is still running (587 \"ambient mic interrupted\" events in about 2 minutes on Beta).\n- Fix: `AmbientMic` ignores the notice while the engine is running.";
+        put(
+            &root,
+            "agents",
+            "restart-loop",
+            "AmbientMic restart loop",
+            &[],
+            loop_note,
+        );
+        let mut sup = claim_op(
+            "supersede",
+            "",
+            "",
+            json!([claim(
+                "Ambient transcripts are kept in memory for 10 minutes, not 2 minutes.",
+                "naru-audio#ambient-retention"
+            )]),
+        );
+        sup["old"] = json!("^c-f40b6f");
+        let r = apply_ops(&root, &ops(json!([sup])), "t", None, None).unwrap();
+        assert!(r["failed"].as_array().unwrap().is_empty(), "{r}");
+        assert!(r["applied"][0].get("also_failed").is_none(), "{r}");
+        let held = all_claims(&root);
+        let by_text = |text: &str| {
+            held.iter()
+                .find(|(_, c)| c.text.contains(text))
+                .and_then(|(_, c)| c.meta.as_ref())
+                .unwrap_or_else(|| panic!("no claim {text}"))
+                .clone()
+        };
+        for text in ["rolling in-memory log", "only two minutes"] {
+            let twin = by_text(text);
+            assert_eq!(twin.status.as_deref(), Some("superseded"), "{text}");
+            assert!(twin.until.is_some() && twin.superseded_at.is_some());
+            assert_eq!(twin.about.as_deref(), Some("naru-audio#ambient-retention"));
+        }
+        let new = by_text("10 minutes");
+        let older = &new.edges[0].1;
+        assert_eq!(older.len(), 3, "{new:?}");
+        assert!(older.contains(&"c-eebfd6".to_string()));
+        // Unrelated: other facts of the notes stay current, and a line that
+        // only holds the number is left alone, its note not even converted.
+        assert_eq!(by_text("Parakeet").status.as_deref(), Some("current"));
+        assert_eq!(
+            by_text("daily transcript files").status.as_deref(),
+            Some("current")
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("topics/agents/restart-loop.md"))
+                .unwrap()
+                .matches("^c-")
+                .count(),
+            0
+        );
+        // The pre-conversion text of the legacy note was kept.
+        let body =
+            fs::read_to_string(root.join("topics/naru-audio/ambient-transcript-retention.md"))
+                .unwrap();
+        assert!(body.contains("# Ambient transcript retention"), "{body}");
+    }
+
+    #[test]
+    fn restated_needs_the_value_and_the_subject() {
+        let old = "- Ambient listening keeps transcripts in memory for two minutes and on disk for at most a day. It never saves audio.";
+        let new = "- Ambient transcripts are kept in memory for 10 minutes, not 2 minutes.";
+        let r = Restated::new(old, new);
+        // The subject share of the real candidates is 0.40 and 0.54; the
+        // unrelated line that holds the number scores 0.12 and the benchmark
+        // recommendation 0.36 (a recommendation, left current).
+        assert!(r.states(
+            "It keeps a rolling in-memory log that forgets anything older than two minutes."
+        ));
+        assert!(r.states("- naru-audio keeps ambient transcripts in memory for only two minutes. Naru relays them without storing them."));
+        assert!(!r.states("- Ambient mic restart loop: macOS posts a \"configuration changed\" notice while the mic is still running (587 \"ambient mic interrupted\" events in about 2 minutes on Beta)."));
+        assert!(!r.states("The benchmark recommends keeping raw transcript in memory only for the last 2 minutes, and writing it to disk only encrypted and deleted after 24 hours or at end-of-day review. Audio should never be written to disk."));
+        // The subject without the value, and a claim already stating the new one.
+        assert!(!r.states("Ambient listening keeps transcripts in memory for an hour."));
+        assert!(!r.states("Ambient listening keeps transcripts in memory for 10 minutes."));
+        // A claim whose old value has no number retires nothing by content.
+        assert!(
+            !Restated::new("- The wake word is on.", "- The wake word is off.")
+                .states("- The wake word is on.")
+        );
+    }
+
     const RETENTION: &str = "- Ambient transcripts are kept 2 minutes.\n  {about: naru-audio#ambient-retention; ctx: session=claude-bg; status: current} ^c-aa01";
 
     #[test]
@@ -11827,6 +12036,38 @@ A free paragraph before the claims.
         assert!(notes[0]["notes"][0]["title"].is_string() && notes[0]["score"].is_number());
         // claim pairs come first and --limit caps the total
         assert_eq!(conflict_candidates(&root, 0.2, Some(1)).unwrap().len(), 1);
+        // naru task 3047: a cluster is judged over its unmigrated notes only,
+        // so a migrated note joining it is dropped, and one unmigrated note
+        // beside migrated ones is no candidate.
+        let text = "Frobnicator warmup lasts nine seconds before the first frame.";
+        put(&root, "c", "x", "Frobnicator warmup", &["frob"], text);
+        put(&root, "c", "y", "Frobnicator warmup time", &["frob"], text);
+        put(
+            &root,
+            "c",
+            "z",
+            "Frobnicator warmup claims",
+            &["frob"],
+            &cl("c-0b01", text, "about: bash#frob; status: current"),
+        );
+        let r = conflict_candidates(&root, 0.2, None).unwrap();
+        let frob: Vec<&Value> = r
+            .iter()
+            .filter(|c| {
+                c["notes"][0]["path"]
+                    .as_str()
+                    .is_some_and(|p| p.contains("/c/"))
+            })
+            .collect();
+        assert_eq!(frob.len(), 1, "{r:?}");
+        assert_eq!(frob[0]["notes"].as_array().unwrap().len(), 2, "{r:?}");
+        fs::remove_file(root.join("topics/c/y.md")).unwrap();
+        let r = conflict_candidates(&root, 0.2, None).unwrap();
+        assert!(
+            r.iter().all(|c| c["kind"] != "notes"
+                || !c["notes"][0]["path"].as_str().unwrap().contains("/c/")),
+            "{r:?}"
+        );
     }
 
     fn conflict_kb() -> (tempfile::TempDir, PathBuf) {

@@ -959,7 +959,8 @@ wait_jobs $((N + 1))
 LAST=$(tail -1 "$JOBLOG")
 jq -e '[.applied[].op] == ["supersede"] and (.failed | length) == 0' <<<"$LAST" >/dev/null || fail "legacy supersede: $LAST"
 run 0 "$MESA" kb claims --about bash#wake-limit
-[ "$(jq -c '[.[] | [.status, (.until != null), .links.supersedes != null]]' <<<"$STDOUT")" = '[["superseded",true,false],["current",false,true]]' ] || fail "only the replaced unit is superseded and chained: $STDOUT"
+# the wake-word-limit note above also states the old value: retired with it (naru task 3047)
+[ "$(jq -c '[.[] | [.status, (.until != null), (.links.supersedes | length)]] | sort' <<<"$STDOUT")" = '[["current",false,2],["superseded",true,0],["superseded",true,0]]' ] || fail "the replaced unit and the other note's restatement are superseded and chained: $STDOUT"
 [ "$(grep -c "status: superseded" "$KB/topics/audio/voice-limits.md")" = 1 ] && [ "$(grep -c 'status: current' "$KB/topics/audio/voice-limits.md")" = 3 ] || fail "2 other facts stay current, plus the new one: $(cat "$KB/topics/audio/voice-limits.md")"
 run 0 "$MESA" kb claims --about "Send Message#addressing"
 [ "$(jq -c '[.[].id] | index("c-90d1") != null' <<<"$STDOUT")" = "true" ] || fail "a spelled name must resolve to its entity: $STDOUT"
@@ -1026,6 +1027,64 @@ run 0 "$MESA" kb claims --about bash#twin-prop
 [ "$(jq -c '[.[] | select(.text | test("4 hours")) | .links.supersedes]' <<<"$STDOUT")" = '[["c-a601","c-a602"]]' ] || fail "the new claim must supersede both: $STDOUT"
 ok "supersede: the ambient title is refreshed (no number: kept), every current twin of the subject is retired across notes, a claim with disjoint ctx stays current"
 
+# a supersede leaves no duplicate current value (naru task 3047): the legacy
+# note holds the fact in two units, another topic's legacy note states it, and
+# a migrated claim with no `about` holds the number about something else.
+mkdir -p "$KB/topics/ret-a" "$KB/topics/ret-b" "$KB/topics/ret-c"
+cat > "$KB/topics/ret-a/ambient-retention.md" <<'NOTE'
+---
+title: Ambient transcript retention in the Mac app
+tags: ambient, retention
+updated: 2026-10-15T03:48:22Z
+---
+- Ambient listening keeps transcripts in memory for two minutes and on disk for at most a day. It never saves audio.
+- It keeps a rolling in-memory log that forgets anything older than two minutes.
+- Transcription uses Parakeet via FluidAudio on the Neural Engine.
+NOTE
+cat > "$KB/topics/ret-b/ambient-retention.md" <<'NOTE'
+---
+title: Ambient transcripts: naru-audio keeps them briefly
+tags: ambient, retention
+updated: 2026-10-15T03:48:22Z
+---
+# Ambient transcript retention
+
+- naru-audio keeps ambient transcripts in memory for only two minutes. Naru relays them without storing them.
+- The Mac app's daily transcript files stopped on October 26.
+NOTE
+cat > "$KB/topics/ret-c/restart-loop.md" <<'NOTE'
+---
+title: AmbientMic restart loop
+tags: ambient, loop
+updated: 2026-10-15T03:48:22Z
+---
+- Ambient mic restart loop: macOS posts a "configuration changed" notice while the mic is still running (587 "ambient mic interrupted" events in about 2 minutes on Beta).
+  {status: current} ^c-a701
+NOTE
+# current claims or legacy units stating the retention as two minutes (the restart-loop line and the new claim excluded)
+dup_current() {
+  awk '
+    function flush() { if (cur != "" && cur ~ /(two|2) minutes/ && cur !~ /587/ && cur !~ /10 minutes/ && attr !~ /status: superseded/) n++; cur = ""; attr = "" }
+    FNR == 1 { flush() }
+    /^- / { flush(); cur = $0; next }
+    /^  \{/ { attr = $0; next }
+    END { flush(); print n + 0 }
+  ' "$KB"/topics/ret-*/*.md
+}
+[ "$(dup_current)" = 3 ] || fail "fixture: three current units state two minutes: $(dup_current)"
+N=$(job_count)
+stage add '{"ops":[{"op":"supersede","topic":"","slug":"","title":"","tags":[],"claims":[{"text":"Ambient transcripts are kept in memory for 10 minutes, not 2 minutes.","about":"bash#ambient-retention-ret","ctx":{},"kind":"value","ev":""}],"old":"topics/ret-a/ambient-retention.md","src":"","dst":"","type":""}]}'
+run 0 "$MESA" kb add Ambient transcripts are kept in memory for 10 minutes, not 2 minutes.
+wait_jobs $((N + 1))
+LAST=$(tail -1 "$JOBLOG")
+jq -e '(.failed | length) == 0 and (.applied[0].also | length) == 2 and (.applied[0].also_failed | not)' <<<"$LAST" >/dev/null || fail "ambient value supersede: $LAST"
+DUP=$(dup_current)
+[ "$DUP" = 0 ] || fail "duplicate_current_values=$DUP: $(cat "$KB"/topics/ret-*/*.md)"
+grep -q 'ambient mic interrupted' "$KB/topics/ret-c/restart-loop.md" && ! grep -q 'status: superseded' "$KB/topics/ret-c/restart-loop.md" || fail "the unrelated about-2-minutes claim must stay current: $(cat "$KB/topics/ret-c/restart-loop.md")"
+grep -q 'Parakeet' "$KB/topics/ret-a/ambient-retention.md" && [ "$(grep -c 'status: current' "$KB/topics/ret-a/ambient-retention.md")" = 2 ] || fail "the unrelated unit of the note stays current, plus the new claim: $(cat "$KB/topics/ret-a/ambient-retention.md")"
+grep -q '^# Ambient transcript retention' "$KB/topics/ret-b/ambient-retention.md" && grep -q 'daily transcript files.*' "$KB/topics/ret-b/ambient-retention.md" || fail "the other legacy note keeps its heading and unrelated unit: $(cat "$KB/topics/ret-b/ambient-retention.md")"
+ok "supersede retires no-about claims stating the old value, in the same note and a second legacy note (converted unit by unit): duplicate_current_values=$DUP, the unrelated about-2-minutes claim stays current"
+
 # ---- kb conflicts: only real contradictions are reported (naru task 3046) ----
 # A claim fixture in its own kb with one candidate pair per label and one pair
 # with disjoint ctx. The workflow's own conflict nodes run against a stub
@@ -1091,6 +1150,8 @@ elif has c-a201; then echo "REFINES c-a202"
 elif has c-a301; then echo "SUPERSEDES c-a302"
 elif has c-a401; then echo "DIFFERENT-SCOPE session c-a401=claude-bg c-a402=claude-p"
 elif has c-a501; then echo "CONTRADICTS: they give different values for the same setting."
+elif grep -q Quibblefrax <<<"$P"; then echo "CONFLICT: topics/mix/n1.md topics/mix/n2.md - there is no real conflict, both say the same."
+elif grep -q Zorblat <<<"$P"; then echo "CONFLICT: topics/mix/z1.md topics/mix/z2.md - z1 says 0.005 while z2 says 0.002."
 elif grep -q 'Do any of them contradict' <<<"$P"; then echo OK
 else echo "garbage"; fi
 STUB
@@ -1136,6 +1197,32 @@ runnode "10 Judge conflicts"
 runnode "11 Flag conflicts"
 [ ! -s "$NARU_HOME/kb-cleanup/conflicts-reported.txt" ] || fail "a reported claim pair no longer a candidate must be resolved: $(cat "$NARU_HOME/kb-cleanup/conflicts-reported.txt"); $(tail -8 "$TMP/nodes.out")"
 ok "conflicts: a reported claim pair that is no longer a candidate (one claim superseded afterwards) is resolved by the notice step"
+# whole-note answers (naru task 3047): a CONFLICT whose own text denies one is an OK, a real one is reported; a
+# cluster judged over its unmigrated notes only
+mkdir -p "$KB/topics/mix"
+mnote() { # mnote <name> <title> <body> : an unmigrated note
+  printf -- '---\ntitle: %s\ntags: mix\nupdated: 2026-10-15T03:48:22Z\n---\n%s\n' "$2" "$3" > "$KB/topics/mix/$1.md"
+}
+mnote n1 "Quibblefrax gizmo calibration" "The Quibblefrax gizmo calibration needs seven passes of the flange wrench."
+mnote n2 "Quibblefrax gizmo calibration steps" "The Quibblefrax gizmo calibration needs seven passes of the flange wrench, then a rest."
+mnote z1 "Zorblat widget tolerance" "The Zorblat widget tolerance is 0.005 millimetres across the whole spindle housing."
+mnote z2 "Zorblat widget tolerance limits" "The Zorblat widget tolerance is 0.002 millimetres across the whole spindle housing."
+mnote m1 "Wibblequark sprocket torque" "The Wibblequark sprocket torque setting is forty newton metres on the left housing."
+printf -- '---\ntitle: Wibblequark sprocket torque claims\ntags: mix\nupdated: 2026-10-15T03:48:22Z\n---\n- The Wibblequark sprocket torque setting is forty newton metres on the left housing.\n  {about: bash#wq-torque; status: current} ^c-a801\n' > "$KB/topics/mix/m2.md"
+run 0 "$MESA" kb conflicts --candidates
+[ "$(jq -c '[.[] | select(.kind == "notes") | [.notes[].path] | sort | select(any(test("/(n|z|m)[12]")))]' <<<"$STDOUT")" = '[["topics/mix/n1.md","topics/mix/n2.md"],["topics/mix/z1.md","topics/mix/z2.md"]]' ] || fail "a cluster is its unmigrated notes only, and one unmigrated note beside a migrated one is no candidate: $STDOUT"
+rm -f "$STUB_DIR/judge-calls"
+runnode "1 Read settings"
+runnode "9 Find conflict candidates"
+runnode "10 Judge conflicts"
+CLEAN=$(cat "$NARU_HOME/kb-cleanup/current")
+[ ! -e "$CLEAN/haiku-failed" ] || fail "a whole-note answer was not understood: $(tail -8 "$TMP/nodes.out")"
+SD=$(grep -c 'no real conflict' "$CLEAN/conflicts.txt" || true)
+[ "$SD" = 0 ] || fail "self_denying_in_conflicts_txt=$SD: $(cat "$CLEAN/conflicts.txt")"
+grep -q 'z1 says 0.005 while z2 says 0.002' "$CLEAN/conflicts.txt" || fail "a real whole-note conflict must be reported: $(cat "$CLEAN/conflicts.txt")"
+grep -q 'no real conflict' "$CLEAN/conflict-rejected.txt" && grep -q 'topics/mix/n1.md topics/mix/n2.md' "$CLEAN/conflict-ok.txt" || fail "a self-denying answer is recorded as rejected and ok: $(cat "$CLEAN/conflict-rejected.txt")"
+ok "conflicts: whole-note answers: self_denying_in_conflicts_txt=$SD (listed in conflict-rejected.txt), the real one is reported; a cluster of 1 unmigrated note beside a migrated one is no candidate"
+
 KB=$OLD_KB
 export NARU_KB_DIR="$KB"
 
