@@ -1330,8 +1330,11 @@ only `~/.naru-dev`; backups go to `<home>/kb-backups/`, run files to
   `fixture=incomplete ...` (otherwise: the count would be understated, nothing is
   recorded), `fixture=failed` (no `contradicts=` line, or killed) or
   `fixture=timeout` (it is ended). None of them is fatal. `migrate-pending`
-  stays 1 while a batch migrated notes; notes it only tried and left unchanged
-  are skipped by `migrate-claims` itself until they change.
+  stays 1 while a batch migrated notes or left lossy ones (those are logged, so
+  the next batch skips them and moves on); notes it only tried and left
+  unchanged are skipped by `migrate-claims` itself until they change, and a
+  batch that migrated nothing and lost nothing (all failed, or nothing left)
+  clears it.
 - **Only real contradictions (naru task 3046).** Step 9 runs `naru kb
   conflicts --candidates --threshold $CONFLICT_THRESHOLD --limit
   $CONFLICT_BATCH` into `conflict-candidates.json` (docs/kb.md, "`kb
