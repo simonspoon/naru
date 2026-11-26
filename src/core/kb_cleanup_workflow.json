@@ -161,13 +161,23 @@
       "y": 40.0
     },
     {
+      "config": {
+        "command": "set -eu\nN=\"${NARU_HOME:-${MESA_HOME:-}}\"; [ -n \"$N\" ] || { N=\"$HOME/.naru\"; [ ! -e \"$N\" ] && [ -e \"$HOME/.mesa\" ] && N=\"$HOME/.mesa\"; }\nD=$(cat \"$N/kb-cleanup/current\"); . \"$D/settings.env\"\n[ \"$SKIP\" = 0 ] || exit 0\nKB=\"${NARU_KB_DIR:-${MESA_KB_DIR:-$N/kb}}\"\n\n# The early-warning numbers of the claims plan (naru task 3048): one line per pass that ran, appended to\n# <kb>/metrics.jsonl. contradicts_open is this run's conflicts.txt; fixture_contradicts stays null (no fixture run here).\n# A metrics failure is reported, never stops the pass before its report.\nif naru kb metrics --conflicts \"$D/conflicts.txt\" > \"$D/metrics.json\" && jq -c . \"$D/metrics.json\" >> \"$KB/metrics.jsonl\"; then\n  echo \"metrics=$(jq -c . \"$D/metrics.json\")\" >> \"$D/summary.txt\"\n  echo \"metrics line appended to $KB/metrics.jsonl\"\nelse\n  echo \"metrics=failed\" >> \"$D/summary.txt\"; echo \"kb metrics failed: no line appended\" >&2\nfi",
+        "timeout_secs": 1800
+      },
       "kind": "cli",
-      "title": "16 Summary report",
+      "title": "16 KB metrics line",
+      "x": 4520.0,
+      "y": 40.0
+    },
+    {
+      "kind": "cli",
+      "title": "17 Summary report",
       "config": {
         "command": "set -eu\nN=\"${NARU_HOME:-${MESA_HOME:-}}\"; [ -n \"$N\" ] || { N=\"$HOME/.naru\"; [ ! -e \"$N\" ] && [ -e \"$HOME/.mesa\" ] && N=\"$HOME/.mesa\"; }\nD=$(cat \"$N/kb-cleanup/current\"); . \"$D/settings.env\"\nif [ \"$SKIP\" != 0 ]; then\n  echo \"KB cleanup skipped: no note changed since the last pass, so no model call and no notice. Open conflict groups: $(cat \"$N/kb-cleanup/conflicts.txt\" 2>/dev/null | wc -l | tr -d ' ') (see $N/kb-cleanup/conflicts.txt)\"\n  exit 0\nfi\nKB=\"${NARU_KB_DIR:-${MESA_KB_DIR:-$N/kb}}\"\nHAIKU() { (mkdir -p \"$N/workspace\" && cd \"$N/workspace\" && claude -p --model haiku --tools \"\" --strict-mcp-config --no-session-persistence --output-format text 2>/dev/null); }\n\necho \"notes_after=$(find \"$KB/topics\" -name '*.md' | wc -l | tr -d ' ')\" >> \"$D/summary.txt\"\n{\necho \"# KB cleanup $TS\"\ncat \"$D/summary.txt\"\necho \"weak_dupe_clusters_left_for_review=$(wc -l < \"$D/merge-review.txt\" | tr -d ' ')  (see $D/merge-review.txt)\"\necho \"conflicts_list=$D/conflicts.txt (open groups always in $N/kb-cleanup/conflicts.txt)\"\necho \"undo: restore from $BACKUP_DIR\"\necho \"details: $D\"\n} | tee \"$D/report.txt\"\n# A pass where a conflict check got no answer is not finished: the next firing runs it again.\n[ -e \"$D/haiku-failed\" ] || echo \"$(find \"$KB/topics\" -name '*.md' -type f -exec cksum {} + 2>/dev/null | LC_ALL=C sort | cksum | tr -d ' ')\" > \"$N/kb-cleanup/fingerprint\"\n",
         "timeout_secs": 1800
       },
-      "x": 4520.0,
+      "x": 4800.0,
       "y": 40.0
     },
     {
@@ -177,7 +187,7 @@
         "log": "kb-cleanup",
         "target": "log"
       },
-      "x": 4800.0,
+      "x": 5080.0,
       "y": 40.0
     }
   ]

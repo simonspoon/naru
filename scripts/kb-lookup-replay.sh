@@ -26,5 +26,10 @@ cp -R "$SRC/topics" "$KB/topics"
 export NARU_KB_DIR="$KB" NARU_DB="$OUT/replay.db"
 unset MESA_KB_DIR MESA_DB NARU_KB_SKIP MESA_KB_SKIP
 echo "kb copy: $KB ($(ls "$KB"/topics/*/*.md | wc -l | tr -d ' ') notes)  bin: $BIN"
+# Build the claim index first. The hook never waits for it: on a fresh copy the
+# parallel lookups that start while another is building it answer empty, which
+# measures a cold start, not the lookup (naru task 3048).
+"$BIN" kb claims --about naru > /dev/null
+[ -f "$KB/index.db" ] || { echo "no index.db after the warm-up" >&2; exit 1; }
 exec python3 -I scripts/kb-lookup-replay/run.py "$BIN" "$SRC/lookups.jsonl" "$KB" "$OUT" \
   "${1:-run}" "${REPLAY_N:-90}" "${REPLAY_JOBS:-6}"

@@ -1243,10 +1243,10 @@ telemetry; what the graph does is `docs/model-router.md` "Router review".
 ### KB: cleanup (naru task 2571)
 
 **`KB: cleanup`** is a person's own workflow promoted to a managed built-in: a
-`manual` trigger, sixteen `cli` nodes in a chain (settings, backup, merge
+`manual` trigger, seventeen `cli` nodes in a chain (settings, backup, merge
 duplicates, simplify long notes with haiku, flag contradictions with one
 `naru ask --notice`, move notes out of overgrown topics, rebuild `INDEX.md`,
-report) and an `output` to the `kb-cleanup` log. Its definition is
+append the kb metrics line, report) and an `output` to the `kb-cleanup` log. Its definition is
 `src/core/kb_cleanup_workflow.json`, embedded at compile time. It needs `jq`,
 `bc` and `claude`. Every node resolves Naru's home the way `config::dot_dir_in`
 does (`NARU_HOME`/`MESA_HOME`, else `~/.naru`, else `~/.mesa`) and the kb as
@@ -1267,7 +1267,7 @@ only `~/.naru-dev`; backups go to `<home>/kb-backups/`, run files to
   finished pass (so the pass's own merges and moves do not count as a
   change). Equal: every later step exits at once — no backup, no run dir of
   its own (a shared `<home>/kb-cleanup/skip/settings.env` holds `SKIP=1`), no
-  model call, no notice — and step 16 logs a "skipped" line naming the open
+  model call, no notice, no metrics line — and step 17 logs a "skipped" line naming the open
   conflict count. Input `force=1` runs it anyway. A pass where a conflict
   check got no answer (claude failed) writes no fingerprint, so the next
   firing runs it again. A note written by something else while a pass runs
@@ -1277,6 +1277,11 @@ only `~/.naru-dev`; backups go to `<home>/kb-backups/`, run files to
   schedule `* 4 */2 * *`: `*` in the minute field fires every minute of
   04:00 UTC, re-firing as each ~3-minute pass finished; `0 4 */2 * *` is
   once.)
+- **A metrics line per pass (naru task 3048).** Step 16 appends one `naru kb
+  metrics --conflicts <run>/conflicts.txt` object to `<kb>/metrics.jsonl`
+  (docs/kb.md, "`kb metrics`"), keeps it as `metrics.json` in the run dir and
+  as a `metrics=` line of the report. A skipped pass appends none (nothing
+  changed).
 - **Only real contradictions (naru task 3046).** Step 9 runs `naru kb
   conflicts --candidates --threshold $CONFLICT_THRESHOLD --limit
   $CONFLICT_BATCH` into `conflict-candidates.json` (docs/kb.md, "`kb

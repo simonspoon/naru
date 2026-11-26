@@ -37,7 +37,9 @@ use serde_json::{Value, json};
 use crate::core::{Error, Result, config, env};
 
 mod cluster;
+mod metrics;
 mod migrate;
+pub use metrics::metrics;
 pub use migrate::{LABEL_SCHEMA, MIGRATE_SCHEMA, MigrateOpts, migrate_claims};
 
 /// The model every kb call uses.
@@ -2424,6 +2426,9 @@ fn apply_ops_for(
     let mut dropped = 0;
     let mut entities = vocab_list(&root).unwrap_or_default();
     let mut taken = claim_ids(&root)?;
+    // The claims this answer has written, with their note's path: one fact an
+    // answer gives twice is written once ([`same_text`]).
+    let mut fresh: Vec<(String, Claim)> = Vec::new();
     for (i, raw) in ops.iter().enumerate() {
         if i >= OPS_MAX {
             dropped += 1;
@@ -2458,7 +2463,26 @@ fn apply_ops_for(
                         supersede(&root, &op, new, &mut taken, source, session, arrival)
                     })();
                     return Ok(match tried {
-                        Ok(v) => vec![Ok(v)],
+                        Ok(mut v) => {
+                            if v["repeat"] != true
+                                && let Some(id) = v["claim"].as_str().map(String::from)
+                                && let Some((rel, slug, _, held)) = note_with_claim(&root, &id)?
+                                && let Some(new) = parse_claims(&parse_note(&held, &slug).body)
+                                    .into_iter()
+                                    .find(|c| c.meta.as_ref().is_some_and(|m| m.id == id))
+                            {
+                                match fresh.iter().find(|(_, kept)| same_text(kept, &new)) {
+                                    // The supersede has landed: a failed merge
+                                    // is reported on it, never refuses it.
+                                    Some((_, kept)) => match merge_twin(&root, kept, &new) {
+                                        Ok(kept) => v["duplicate_of"] = json!(kept),
+                                        Err(e) => v["duplicate_error"] = json!(e.to_string()),
+                                    },
+                                    None => fresh.push((rel, new)),
+                                }
+                            }
+                            vec![Ok(v)]
+                        }
                         // Naru task 3046: a refused supersede files the fact
                         // anyway, never loses it.
                         Err(e) => {
@@ -2468,7 +2492,15 @@ fn apply_ops_for(
                                 arrival,
                                 text,
                             };
-                            supersede_fallback(&root, &op, &mut entities, &mut taken, &at, e)
+                            supersede_fallback(
+                                &root,
+                                &op,
+                                &mut entities,
+                                &mut taken,
+                                &mut fresh,
+                                &at,
+                                e,
+                            )
                         }
                     });
                 }
@@ -2489,6 +2521,7 @@ fn apply_ops_for(
                 &op,
                 &mut entities,
                 &mut taken,
+                &mut fresh,
                 source,
                 session,
                 arrival,
@@ -2518,23 +2551,36 @@ fn file_claims(
     op: &RawOp,
     entities: &mut Vec<Entity>,
     taken: &mut HashSet<String>,
+    fresh: &mut Vec<(String, Claim)>,
     source: &str,
     session: Option<&str>,
     arrival: Option<&str>,
     text: Option<&str>,
 ) -> Result<Vec<Result<Value>>> {
     let mut groups: Vec<(ClaimMeta, Vec<Claim>)> = Vec::new();
+    let mut out = Vec::new();
+    let mut filed = false;
     for c in claims_of(root, entities, taken, op)? {
+        filed = true;
+        // Reported as a skip of the note that holds the claim: a repeat, so
+        // it records no second sighting and is counted as nothing.
+        if let Some((rel, kept)) = fresh.iter().find(|(_, held)| same_text(held, &c)) {
+            let id = kept.meta.as_ref().map(|m| m.id.clone());
+            out.push(Ok(json!({
+                "op": "skip", "path": rel, "bytes": 0, "repeat": true, "duplicate_of": id,
+                "text": one_line(&c.text, 300),
+            })));
+            continue;
+        }
         let meta = c.meta.clone().unwrap_or_default();
         match groups.iter_mut().find(|(m, _)| m.about == meta.about) {
             Some((_, cs)) => cs.push(c),
             None => groups.push((meta, vec![c])),
         }
     }
-    if groups.is_empty() {
+    if !filed {
         return Err(Error::Validation("the op has no claim with text".into()));
     }
-    let mut out = Vec::new();
     for (meta, claims) in groups {
         let inc = Incoming {
             body: render_claims(&claims),
@@ -2544,11 +2590,55 @@ fn file_claims(
                 ..meta
             }),
         };
-        out.push(apply_one(
-            root, op, &inc, taken, source, session, arrival, text,
-        ));
+        let done = apply_one(root, op, &inc, taken, source, session, arrival, text);
+        if let Ok(v) = &done
+            && matches!(v["op"].as_str(), Some("create" | "append"))
+            && let Some(rel) = v["path"].as_str()
+        {
+            fresh.extend(claims.into_iter().map(|c| (rel.to_string(), c)));
+        }
+        out.push(done);
     }
     Ok(out)
+}
+
+/// Whether two claims are the very same text with the same `about` and the
+/// same ctx: a duplicate, and nothing either holds is lost by keeping one.
+fn same_text(held: &Claim, new: &Claim) -> bool {
+    let (Some(a), Some(b)) = (&held.meta, &new.meta) else {
+        return false;
+    };
+    let text = |c: &Claim| {
+        format!("{} {}", c.text.trim_start_matches("- "), c.prose)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    a.about == b.about && a.ctx == b.ctx && text(held) == text(new)
+}
+
+/// Two supersedes of one answer wrote the same claim (naru task 3048): `kept`
+/// takes over what `twin` supersedes, and `twin` is dropped as a `same` label
+/// drops it ([`conflict_same`]). Returns the id that stays.
+fn merge_twin(root: &Path, kept: &Claim, twin: &Claim) -> Result<String> {
+    let (Some(a), Some(b)) = (&kept.meta, &twin.meta) else {
+        return Err(Error::Validation("a claim has no id".into()));
+    };
+    let older: Vec<&String> = b
+        .edges
+        .iter()
+        .filter(|(e, _)| e == "supersedes")
+        .flat_map(|(_, ids)| ids.iter().filter(|i| **i != a.id))
+        .collect();
+    if !older.is_empty() {
+        edit_claim_meta(root, &a.id, "conflict-same", &|m| {
+            for id in &older {
+                add_edge(m, "supersedes", id);
+            }
+        })?;
+    }
+    conflict_same(root, &a.id, &b.id)?;
+    Ok(a.id.clone())
 }
 
 /// What an add carries into [`supersede_fallback`].
@@ -2571,6 +2661,7 @@ fn supersede_fallback(
     op: &RawOp,
     entities: &mut Vec<Entity>,
     taken: &mut HashSet<String>,
+    fresh: &mut Vec<(String, Claim)>,
     at: &SupersedeFallback,
     err: Error,
 ) -> Vec<Result<Value>> {
@@ -2620,7 +2711,7 @@ fn supersede_fallback(
     }
     let asked = json!({"op": "supersede", "old": op.old, "error": err.to_string()});
     match file_claims(
-        root, &fb, entities, taken, at.source, at.session, at.arrival, at.text,
+        root, &fb, entities, taken, fresh, at.source, at.session, at.arrival, at.text,
     ) {
         Ok(done) => done
             .into_iter()
@@ -11824,6 +11915,118 @@ A free paragraph before the claims.
             fs::read_to_string(root.join("topics/naru-audio/ambient-transcript-retention.md"))
                 .unwrap();
         assert!(body.contains("# Ambient transcript retention"), "{body}");
+    }
+
+    #[test]
+    fn one_answer_writes_a_fact_it_gives_twice_once() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("kb");
+        fs::create_dir_all(&root).unwrap();
+        let about = "NEW:cache|component|c#window";
+        let first = "The cache keeps rows in memory for 30 minutes. This replaces the earlier 5-minute window.";
+        let again = "Cache mode holds quokka rows for 30 minutes and then drops them. This replaces the earlier 5-minute window.";
+        let more = "Cache mode keeps rows in memory for 30 minutes on `--slow` hosts. This replaces the earlier 5-minute window.";
+        let read = "The cache read timeout on Linux hosts is 30 seconds.";
+        let write = "The cache write timeout on Linux hosts is 30 seconds.";
+        let create = |slug: &str, text: &str| {
+            json!({"op": "create", "topic": "t", "slug": slug, "title": slug,
+                "claims": [{"text": text, "about": about}]})
+        };
+        // refused (the note holds claims), so its claim is filed anyway
+        let refused = |text: &str| {
+            json!({"op": "supersede", "old": "topics/t/rows.md",
+                "claims": [{"text": text, "about": about}]})
+        };
+        let ops = [create("rows", first), refused(again), refused(more)];
+        let out = apply_ops(&root, &json!({ "ops": ops }), "test", None, None).unwrap();
+        let mut applied = out["applied"].as_array().unwrap().clone();
+        let ops = [
+            create("one", read),
+            create("two", write),
+            create("copy", read),
+        ];
+        let other = apply_ops(&root, &json!({ "ops": ops }), "test", None, None).unwrap();
+        applied.extend(other["applied"].as_array().unwrap().iter().cloned());
+        // a restatement in other words, a detail only the later claim has
+        // and another fact worded alike are all kept: only the very same
+        // text is a duplicate
+        for i in [1, 2, 3, 4] {
+            assert_ne!(applied[i]["op"], "skip", "{i}: {out} {other}");
+        }
+        // the very same text twice is one claim
+        assert_eq!(applied[5]["op"], "skip", "{other}");
+        assert_eq!(applied[5]["path"], "topics/t/one.md", "{other}");
+        assert!(applied[5]["duplicate_of"].is_string(), "{other}");
+        // the same text about another subject, or in another ctx, is kept
+        let ops = [
+            create("a0", read),
+            json!({"op": "create", "topic": "t", "slug": "a1", "title": "a1",
+                "claims": [{"text": read, "about": "NEW:disk|component|d#timeout"}]}),
+            json!({"op": "create", "topic": "t", "slug": "a2", "title": "a2",
+                "claims": [{"text": read, "about": about, "ctx": {"session": ["subagent"]}}]}),
+        ];
+        let third = apply_ops(&root, &json!({ "ops": ops }), "test", None, None).unwrap();
+        assert!(
+            third["applied"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|a| a["op"] != "skip"),
+            "{third}"
+        );
+    }
+
+    #[test]
+    fn two_supersedes_writing_one_claim_leave_it_once() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("kb");
+        fs::create_dir_all(root.join("topics/t")).unwrap();
+        for (slug, text) in [
+            ("a", "The cache keeps rows for 5 minutes."),
+            ("b", "The row cache is dropped after 5 minutes."),
+        ] {
+            let id = format!(
+                "{slug}{slug}{slug}{slug}{slug}{slug}{slug}{slug}-1111-4111-8111-111111111111"
+            );
+            let note = render(&id, slug, &[], &[], &[], "2026-10-01T00:00:00Z", text);
+            fs::write(root.join(format!("topics/t/{slug}.md")), note).unwrap();
+        }
+        let op = |slug: &str| {
+            json!({"op": "supersede", "old": format!("topics/t/{slug}.md"),
+                "claims": [{"text": "The cache now keeps rows for 30 minutes, not 5."}]})
+        };
+        let out = apply_ops(
+            &root,
+            &json!({"ops": [op("a"), op("b")]}),
+            "test",
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(out["failed"], json!([]), "{out}");
+        let kept = out["applied"][0]["claim"].as_str().unwrap();
+        assert_eq!(out["applied"][1]["duplicate_of"], kept, "{out}");
+        let mut current = Vec::new();
+        let mut retired = Vec::new();
+        let mut linked = Vec::new();
+        for (_, _, p) in parsed_notes(&root).unwrap() {
+            for m in parse_claims(&p.body).into_iter().filter_map(|c| c.meta) {
+                if m.status.as_deref() == Some("superseded") {
+                    retired.push(m.id.clone());
+                } else {
+                    current.push(m.id.clone());
+                }
+                if m.id == kept {
+                    linked = m.edges.iter().flat_map(|e| e.1.clone()).collect();
+                }
+            }
+        }
+        assert_eq!(current, [kept], "{out}");
+        // the one claim left supersedes both old values
+        linked.sort();
+        retired.sort();
+        assert_eq!(linked, retired);
+        assert_eq!(retired.len(), 2);
     }
 
     #[test]

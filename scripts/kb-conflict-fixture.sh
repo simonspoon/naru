@@ -5,13 +5,23 @@
 # real `naru kb migrate-claims` (real `claude` haiku, ~60-90 calls) and then
 # `naru kb conflicts --candidates`, and prints:
 #
-#   contradicts=<n>   claim-pair candidates left + contradicts the migrate pass reported
-#   unmigrated=<n>    notes candidates left (clusters holding a note with no claim line)
+#   contradicts=<n>   claim pairs that are a candidate left or a contradiction the
+#                     migrate pass reported, each pair counted once
+#   migrated=<n>      notes the migration rewrote whole (all 25 are needed)
+#   lossy=<n>         notes written from a spare answer that dropped a sentence
+#                     or a title-only detail (counted apart, not as migrated)
+#   failed=<n>        notes it could not rewrite (0 is needed)
+#   pass_failed=<n>   pass errors, cluster-step failures other than the
+#                     session-kinds guard refusal, and label errors (0 is needed)
+#   unmigrated=<n>    notes candidates left (clusters holding a note with no claim
+#                     line); a single failed note forms no cluster, so see failed=
 #
 # then, per group, the claims of the notes the original paths became, and every
 # supersedes chain per about (oldest -> newest, with values), so a person can
-# grade the six expected outcomes. The script lists paths and note ids only;
-# note text never enters the repo.
+# grade the six expected outcomes. Its last line is the mechanical verdict:
+# `GATE: met` and exit 0 only with contradicts=0, failed=0, pass_failed=0 and
+# all notes migrated whole, else `GATE: NOT met` and exit 1 (the six groups are graded on top).
+# The script lists paths and note ids only; note text never enters the repo.
 #
 #   scripts/kb-conflict-fixture.sh <kb-dir>
 # env: NARU_BIN (default target/release/naru, else target/debug/naru),
@@ -93,11 +103,28 @@ jq -c '{backup, migrated: (.migrated|length), skipped: (.skipped|length), failed
 
 PAIRS=$(jq '[.[] | select(.kind == "claims")] | length' "$OUT/candidates.json")
 REPORTED=$(jq '.contradicts | length' "$OUT/migrate.json")
-echo "contradicts=$((PAIRS + REPORTED))   (claim pairs left: $PAIRS, reported by the migrate pass: $REPORTED)"
+CONTRADICTS=$(jq -n --slurpfile c "$OUT/candidates.json" --slurpfile m "$OUT/migrate.json" \
+  '[($c[0][] | select(.kind == "claims") | [.claims[0].id, .claims[1].id]), ($m[0].contradicts[] | [.a, .b])] | map(sort) | unique | length')
+MIGRATED=$(jq '.migrated | length' "$OUT/migrate.json")
+FAILED=$(jq '.failed | length' "$OUT/migrate.json")
+LOSSY=$(jq '.lossy | length' "$OUT/migrate.json")
+# The one cluster failure that is a guard refusing a relation on purpose
+# (src/core/kb/cluster.rs `apply`); any other is a failure, rule or not.
+GUARD="the claims hold in different session kinds"
+PASS_FAILED=$(jq --arg g "$GUARD" '(.errors | length) + ([.clusters[]?.failed[]? | select(.error != $g)] | length) + ([.labels[]? | select(.error != null)] | length)' "$OUT/migrate.json")
+echo "contradicts=$CONTRADICTS   (claim pairs left: $PAIRS, reported by the migrate pass: $REPORTED)"
+echo "migrated=$MIGRATED   (of ${#PATHS[@]})"
+echo "lossy=$LOSSY"
+echo "failed=$FAILED"
+echo "pass_failed=$PASS_FAILED"
 echo "unmigrated=$(jq '[.[] | select(.kind == "notes")] | length' "$OUT/candidates.json")"
 jq -r '.contradicts[]? | "  reported: ^\(.a) vs ^\(.b): \(.why)"' "$OUT/migrate.json"
 jq -r '.[] | select(.kind == "claims") | "  left: \(.about) ^\(.claims[0].id) vs ^\(.claims[1].id)"' "$OUT/candidates.json"
 jq -r '.failed[]? | "  FAILED: \(.path): \(.error)"' "$OUT/migrate.json"
+jq -r '.lossy[]? | "  LOSSY: \(.path): dropped \(.dropped | length)"' "$OUT/migrate.json"
+jq -r '.errors[]? | "  PASS ERROR: \(.)"' "$OUT/migrate.json"
+jq -r --arg g "$GUARD" '.clusters[]?.failed[]? | select(.error != $g) | "  CLUSTER FAILED: \(.a // .claim // "-") \(.b // "") \(.error)"' "$OUT/migrate.json"
+jq -r '.labels[]? | select(.error != null) | "  LABEL FAILED: ^\(.a) vs ^\(.b): \(.error)"' "$OUT/migrate.json"
 
 # Every claim of the kb, one array.
 ENTITIES=$(grep -rhoE '\{about: [a-z0-9-]+' "$NARU_KB_DIR/topics" | sed 's/{about: //' | sort -u || true)
@@ -142,3 +169,9 @@ jq -r "$FMT"'
   group_by(.about)[] | (.[0].about) as $a | "about \($a)", (sort_by(.status != "current", .from)[] | line)' "$OUT/claims.json"
 echo
 echo "files kept in $OUT (migrate.json, candidates.json, claims.json, kb/)"
+if [ "$CONTRADICTS" -eq 0 ] && [ "$FAILED" -eq 0 ] && [ "$PASS_FAILED" -eq 0 ] && [ "$MIGRATED" -eq "${#PATHS[@]}" ]; then
+  echo "GATE: met (contradicts=0 failed=0 pass_failed=0 migrated=$MIGRATED); grade the six groups above"
+else
+  echo "GATE: NOT met (contradicts=$CONTRADICTS failed=$FAILED pass_failed=$PASS_FAILED lossy=$LOSSY migrated=$MIGRATED of ${#PATHS[@]})"
+  exit 1
+fi

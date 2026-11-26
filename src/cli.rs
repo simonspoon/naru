@@ -3714,6 +3714,22 @@ EXAMPLES
         #[arg(long)]
         limit: Option<usize>,
     },
+    /// Print the kb's early-warning numbers as one JSON object
+    ///
+    /// `{at, notes, claims, migrated_notes, unmigrated_notes, entities,
+    /// single_use_entity_ratio, unresolved_claim_rate, contradicts_open,
+    /// fixture_contradicts}`; a ratio is `null` when its denominator is 0.
+    /// Every KB cleanup run appends it to `<kb>/metrics.jsonl` (docs/kb.md).
+    Metrics {
+        /// A cleanup run's `conflicts.txt`: its non-empty lines are
+        /// `contradicts_open` (else `null`)
+        #[arg(long, value_name = "FILE")]
+        conflicts: Option<std::path::PathBuf>,
+        /// The `contradicts=` of a `scripts/kb-conflict-fixture.sh` run
+        /// (else `null`)
+        #[arg(long, value_name = "N")]
+        fixture_contradicts: Option<u64>,
+    },
     /// Report how useful the automatic lookups were
     ///
     /// Reads `<kb>/lookups.jsonl` for the last `--days` days and each injected
@@ -8884,6 +8900,14 @@ fn run_kb(cmd: KbCmd) -> Result<()> {
             print_json(&report);
         }
         KbCmd::Hook => run_kb_hook(&root),
+        KbCmd::Metrics {
+            conflicts,
+            fixture_contradicts,
+        } => print_json(&kb::metrics(
+            &root,
+            conflicts.as_deref(),
+            fixture_contradicts,
+        )?),
         KbCmd::Usage { days } => print_json(&crate::core::kb_lookup::usage(&root, days)),
     }
     Ok(())

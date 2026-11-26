@@ -31,6 +31,7 @@ predates the rename; `NARU_KB_DIR` / `MESA_KB_DIR` overrides it):
 | `index.db` | the claim index, SQLite, **derived** from the notes and the vocabulary wherever `INDEX.md` is regenerated; disposable, never backed up or migrated (see Claim index below) |
 | `.lock` | the `flock` that serialises applies |
 | `lookups.jsonl` | one line per automatic lookup (below) |
+| `metrics.jsonl` | one `kb metrics` object per KB cleanup pass that ran (below) |
 | `lookups-seen/<session id>` | an empty marker: that session has had its one lookup |
 
 ## `kb add`
@@ -144,6 +145,21 @@ so the model never writes `{…} ^id`:
     with a slug from the claim's first words. The applied entry carries
     `asked: {op: "supersede", old, error}`; it is in `failed` only when that
     fallback fails too, so the spool moves on.
+  - **One answer writes one fact once** (naru task 3048). Two supersedes
+    that write the very same text with the same `about` and the same ctx
+    leave it once: the first claim takes over what the second
+    superseded and the second is dropped as a `same` label drops a claim (a
+    `conflict-same` log row and `same-as` sighting hold it); the second's
+    entry carries `duplicate_of: <id>` (`duplicate_error` when that failed).
+    And a claim of the same
+    answer's later op (a `create`, an `append` or this fallback) that states
+    what an earlier one wrote is not written: the report holds `{op: "skip",
+    path, repeat: true, duplicate_of: <id>, text}` (the dropped claim's first
+    300 characters). "States" (`same_text`): the very same text (and prose),
+    the same `about` and the same ctx, so keeping one loses nothing; a
+    restatement in other words, or one with a narrower ctx, is kept. It
+    compares within one answer only; a later add is held to the skip and
+    near-duplicate rules.
   - **The title follows the value.** When the note's title shares 50% of its
     words with the superseded claim and holds a number the claim holds (the
     words zero to twenty count as their digits, so "2 minutes" is held by
@@ -992,7 +1008,10 @@ prompts, so a lookup there would only ever be noise).
 `scripts/kb-lookup-replay.sh [label]` copies the real kb's notes into a
 throwaway kb (`NARU_KB_DIR`, plus a throwaway `NARU_DB`; the real kb is only
 read), replays the last `REPLAY_N` (default 90) distinct `lookups.jsonl`
-questions through the real `naru kb hook` (real haiku), then a strict blind
+questions through the real `naru kb hook` (real haiku; the claim index is
+built first, since the hook never waits for it and on a fresh copy the
+parallel lookups that start during the build answer empty, naru task 3048),
+then a strict blind
 judge (sonnet, one call per injection) scores each injection 0-3 and flags
 misleading ones. It prints `{questions, injected, injected_pct, failed,
 failed_pct, latency_ms_p50/p95/max, judged, misleading, relevant_all_pct,
@@ -1129,7 +1148,7 @@ under a stub `claude`, `non_contradicts_in_conflicts_txt=0`, and a second
 `naru kb migrate-claims [--paths <path>...] [--limit <n>]` rewrites notes that
 hold no claim line into claim lines (the phase A gate of the claims plan; the
 code is `src/core/kb/migrate.rs`). Prints `{backup, migrated: [{path, paths,
-claims, warnings?}], skipped, failed, clusters, labels, rules, contradicts, errors,
+claims, warnings?}], lossy: [{path, paths, claims, dropped, warnings?}], skipped, failed, clusters, labels, rules, contradicts, resolved, errors,
 model_calls: {migrate, cluster, label, confirm}}`. `errors` lists a pass that
 failed after notes were written (the report, with the backup path, is always
 printed); `warnings` a log, sighting or index write that failed after the
@@ -1161,13 +1180,29 @@ note itself was written.
   and the older becomes `superseded` with `until` = the newer's `from` (not before its own) and
   `superseded-at` today. An answer with no subject, over 8 subjects or 60
   claims, an empty text, an unknown status, a duplicate key or a `replaces`
-  that names no earlier claim is refused. A claim with no `about` is refused (no later pass would see it), and a
+  that names no earlier claim is refused. A claim with no `about` is refused (no later pass would see it). The usual
+  cause is an entity the model made up and wrote without the `NEW:` form
+  (naru task 3048): every `NEW:` proposal of the answer is registered first (a
+  claim may use one proposed further down), the retry names that fault, and
+  the third answer takes such an entity as proposed (kind `component`, the
+  model's own name). The other cause is a `NEW:` proposal with no
+  `#property`: the third answer gives it the claim's first six words as the
+  property, one no other claim shares by chance. So neither fails a note. A
   claim whose answer names no session but whose own words do (`SESSION_WORDS`,
-  below) gets that `ctx` `session`. A refused answer is asked for again, with the
+  below) gets that `ctx` `session`; when its own words name none, it takes the
+  kinds its section heading names, if the claim and the heading share two words
+  (the rewrite drops headings). A refused answer is asked for again, with the
   refusal named in the prompt in Naru's own fixed words (never a value of the answer; three answers per note at most), then the note is `failed`. **Every hard detail is kept**: every hard
   detail of the original body (numbers, code spans, paths, flags, names; not
   negations) must be in the rewrite, else the model is asked again with
   the missing list (three answers per note at most), and then the note is `failed` (`{path, error}`).
+  Two more things are asked back the same way (naru task 3048): a hard detail
+  that only a new note's **title** holds (a title is no claim), and a source
+  **sentence** of 4 or more words that no claim holds 60% of (a plain
+  statement has no hard detail). These two never fail a note: when no later
+  answer is whole, the best answer that kept every hard detail, a title
+  counting, is written, and the note is listed in `lossy` (not `migrated`)
+  with `dropped`, the sentences and title-only details it lost.
   A failed note is left byte for byte as it was, and an entity its claims
   invented (`NEW:`) is appended to `vocab/entities.jsonl` only when the note is
   written (planning uses a copy of the vocabulary; the append is under the kb
@@ -1230,7 +1265,12 @@ note itself was written.
   `conflicts_apply` (so every label is written, logged and reversible as
   there), except `same`, which here only links `same-as` and removes no claim
   line, so no wording of the original notes is lost. `labels` has one entry per pair (`{a, b, about, label, applied,
-  path, error}`); `contradicts` is `[{a, b, why}]` from both steps.
+  path, error}`); `contradicts` is `[{a, b, why}]` from both steps, each pair
+  once. At the end of the run a reported pair whose side is no longer current
+  or `unverified` (superseded or refuted) or is gone (a `same` label dropped
+  it), or that a `supersedes`, `refines` or `same-as` edge now joins (a later label
+  or rule), moves to `resolved` (naru task 3048): only two current claims
+  nothing joins conflict.
 - **Rules** (no model; `rule_relations` and `apply` in
   `src/core/kb/cluster.rs`). Haiku is not deterministic, so what the claims
   say by their own text, status, source times and links is decided by Naru. Two
@@ -1289,12 +1329,44 @@ note itself was written.
   the 6 false-conflict groups of the 2026-11-24 cleanup (paths and note ids in
   the script, a moved note found by its id) into a throwaway kb, seeds the
   vocabulary, runs `migrate-claims` with real haiku and `kb conflicts
-  --candidates`, and prints `contradicts=<n>` (claim pairs left plus
-  contradicts reported), `unmigrated=<n>`, each group's claims and every
-  supersedes chain per `about`, to grade the six expected outcomes by hand
-  (`<kb-dir>` is only read). `scripts/kb-check.sh` covers the command with a
+  --candidates`, and prints `contradicts=<n>` (claim pairs left or reported,
+  each pair once), `migrated=<n>` (rewritten whole), `lossy=<n>`, `failed=<n>`,
+  `pass_failed=<n>` (`errors`, cluster-step failures other than the
+  session-kinds guard refusing a rule's supersedes, label errors), `unmigrated=<n>`, each
+  group's claims and every supersedes chain per `about`, to grade the six
+  expected outcomes by hand (`<kb-dir>` is only read). The last line is
+  `GATE: met` with exit 0 only when `contradicts=0`, `failed=0`,
+  `pass_failed=0` and all 25 notes migrated whole, else `GATE: NOT met` with exit 1 (naru task 3048:
+  `unmigrated` counts clusters, so one failed note does not show in it). The
+  phase A gate is that plus 6 of 6 groups, in every run. `scripts/kb-check.sh` covers the command with a
   stub: a rewrite in place with a `replaces` chain, a re-run, a split with
   its row, a lossy and a hostile answer, an unknown path and the label pass.
+
+## `kb metrics` (naru task 3048)
+
+`naru kb metrics [--conflicts <file>] [--fixture-contradicts <n>]` prints the
+early-warning numbers that gate each later step of the claims plan, as one
+object; no model call, nothing written:
+
+| Field | What |
+| --- | --- |
+| `at` | when it was taken (UTC) |
+| `notes` | notes under `topics/` |
+| `claims` | claim lines, plus one per note with no claim line (an old free-body note parses as one claim with no `about`); prose in a migrated note is no claim |
+| `migrated_notes` / `unmigrated_notes` | notes with / without a claim line |
+| `entities` | entities in `vocab/entities.jsonl` |
+| `single_use_entity_ratio` | entities with exactly 1 claim / entities with at least 1 claim (an entity is an `about`'s part before `#`; every status counts) |
+| `unresolved_claim_rate` | claims with no `about` or the `unresolved` entity / `claims` |
+| `contradicts_open` | non-empty lines of `--conflicts` (a cleanup run's `conflicts.txt`: the contradictions of that pass's batch of candidates, not every open one) |
+| `fixture_contradicts` | `--fixture-contradicts`, the `contradicts=` of a `scripts/kb-conflict-fixture.sh` run |
+
+A ratio is `null` when its denominator is 0, and a field whose flag is not
+given is `null`. A failing `kb metrics` in the cleanup step writes
+`metrics=failed` in the report and appends no line; the pass goes on. The KB cleanup workflow's step 16 appends it to
+`<kb>/metrics.jsonl` on every pass that runs (docs/workflows.md, "KB:
+cleanup"); it never runs the fixture, so there `fixture_contradicts` is
+`null`. Later steps of the plan add their own fields. Checked by
+`core::kb::metrics::tests` against a hand-counted kb.
 
 ## `kb dupes` / `kb merge` (naru task 2277)
 

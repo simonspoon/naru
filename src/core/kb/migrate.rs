@@ -157,14 +157,72 @@ fn is_negation(d: &str) -> bool {
     d == "no longer" || NEGATIONS.contains(&d)
 }
 
+/// The share of a source sentence's words one claim (text and prose) must hold
+/// for the rewrite to have kept the sentence.
+const SENTENCE_HELD: f64 = 0.6;
+
+/// `body` with a blank line after each heading, so [`units`] never takes the
+/// paragraph under one as part of it.
+fn headings_apart(body: &str) -> String {
+    body.lines()
+        .map(|l| {
+            if l.starts_with('#') {
+                format!("{l}\n\n")
+            } else {
+                format!("{l}\n")
+            }
+        })
+        .collect()
+}
+
+/// The sentences of `orig` that no planned claim holds: a plain statement with
+/// no hard detail, which [`lost_details`] cannot see.
+fn lost_sentences(orig: &str, plan: &[Planned]) -> Vec<String> {
+    let held: Vec<String> = plan
+        .iter()
+        .flat_map(|p| p.claims.iter().map(|c| format!("{}\n{}", c.text, c.prose)))
+        .collect();
+    let mut out = Vec::new();
+    for (unit, _) in units(&headings_apart(orig)) {
+        if unit.trim_start().starts_with('#') || fence_char(&unit).is_some() {
+            continue;
+        }
+        let flat = unit.split_whitespace().collect::<Vec<_>>().join(" ");
+        for sentence in flat.split(". ") {
+            let words = word_ids(sentence, &mut Default::default());
+            // A short fragment or a pointer is not held to the letter.
+            if words.len() >= SENTENCE_MIN_WORDS
+                && !sentence.to_lowercase().starts_with("see also")
+                && !held
+                    .iter()
+                    .any(|h| word_share(h, sentence) >= SENTENCE_HELD)
+            {
+                out.push(
+                    sentence
+                        .trim_start_matches(['-', '*', ' '])
+                        .trim_end_matches('.')
+                        .to_string(),
+                );
+            }
+        }
+    }
+    out
+}
+
+/// The fewest distinct words ([`word_ids`]) of a sentence [`lost_sentences`] checks.
+const SENTENCE_MIN_WORDS: usize = 4;
+
 /// The hard details (numbers, code spans, paths, flags, names) of `orig`
-/// that none of the planned notes holds: what the rewrite dropped.
-fn lost_details(orig: &str, plan: &[Planned]) -> Vec<String> {
+/// that none of the planned notes holds: what the rewrite dropped. `titled`
+/// counts what a planned title holds.
+fn lost_details(orig: &str, plan: &[Planned], titled: bool) -> Vec<String> {
     let mut body = String::new();
     let mut title = String::new();
     for p in plan {
-        title.push_str(&p.title);
-        title.push('\n');
+        if titled {
+            title.push_str(&p.title);
+            title.push('\n');
+        }
         body.push_str(&render_claims(&p.claims));
         body.push('\n');
         for c in &p.claims {
@@ -186,6 +244,32 @@ fn lost_details(orig: &str, plan: &[Planned]) -> Vec<String> {
         .into_iter()
         .filter(|d| !is_negation(d))
         .collect()
+}
+
+/// The session kinds the section heading above a claim names, when the claim
+/// is about what the heading names (two of its words are the claim's): a
+/// rewrite drops the headings, and with them the session a section is about.
+fn heading_sessions(body: &str, claim: &str) -> Vec<String> {
+    let mut heading = String::new();
+    let mut best: (f64, String) = (SENTENCE_HELD, String::new());
+    for (unit, _) in units(&headings_apart(body)) {
+        match unit.trim_start().strip_prefix('#') {
+            Some(h) => heading = h.trim_start_matches('#').trim().to_string(),
+            None => {
+                let share = word_share(claim, &unit);
+                let share = share.max(word_share(&unit, claim));
+                if share >= best.0 {
+                    best = (share, heading.clone());
+                }
+            }
+        }
+    }
+    let mut ids = Default::default();
+    let (h, c) = (word_ids(&best.1, &mut ids), word_ids(claim, &mut ids));
+    if h.iter().filter(|w| c.binary_search(w).is_ok()).count() < 2 {
+        return Vec::new();
+    }
+    effective_sessions(&[], &best.1)
 }
 
 /// The nearest subjects, each with the start of the best claim holding it, so
@@ -238,7 +322,7 @@ fn migrate_prompt(
         // Naru's own words (a fixed set of refusals), so not DATA.
         tail.push_str(&format!(
             "## Your previous answer was refused: {}. Answer again, in full, without that fault. Every claim needs an `about` (entity#property).\n\n",
-            one_line(refused, 200)
+            one_line(refused, 240)
         ));
     }
     if !lost.is_empty() {
@@ -276,16 +360,43 @@ fn migrate_prompt(
     Ok(p)
 }
 
+/// The two shapes of an `about` that names an entity but gives the claim no
+/// subject, made whole: an entity the vocabulary lacks with no `NEW:`
+/// proposal (`unified-log#dropped-lines`) as the proposal of the name the
+/// model wrote, and a `NEW:` proposal with no `#property` given the claim's
+/// own first words, a property no other claim shares by chance.
+fn proposed(about: &str, text: &str) -> Option<String> {
+    let about = about.trim();
+    if about.starts_with("NEW:") {
+        let words: Vec<&str> = text
+            .trim_start_matches(['-', ' '])
+            .split_whitespace()
+            .take(6)
+            .collect();
+        let property = kebab(&words.join(" "), 60);
+        return (!about.contains('#') && !property.is_empty())
+            .then(|| format!("{about}#{property}"));
+    }
+    let (entity, property) = about.rsplit_once('#')?;
+    let entity = entity.trim();
+    (!entity.contains('|') && valid_name(&kebab(entity, 40)))
+        .then(|| format!("NEW:{entity}|component|named by a migrated claim#{property}"))
+}
+
 /// The model's answer as notes, every claim validated and rendered as the
 /// filer's are (`claim_meta_of`, `claim_from_text`): ids, `from` and
 /// `recorded` are Naru's, never the answer's. `Err` is the reason the answer
-/// is refused.
+/// is refused. `adopt` (the last answer asked for) takes an entity the model
+/// named without proposing it ([`proposed`]), so that alone fails no note.
+#[allow(clippy::too_many_arguments)]
 fn plan_answer(
     entities: &mut Vec<Entity>,
     taken: &mut HashSet<String>,
     day: &str,
     rows: &[Sighting],
+    body: &str,
     answer: &Value,
+    adopt: bool,
 ) -> std::result::Result<Vec<Planned>, String> {
     let subjects = answer["subjects"].as_array().map_or(0, Vec::len);
     if subjects == 0 || subjects > SUBJECTS_MAX {
@@ -300,6 +411,17 @@ fn plan_answer(
     // (key, replaces) of each claim, flat across the subjects, in order.
     let mut flat: Vec<(String, String)> = Vec::new();
     let io = |e: Error| e.to_string();
+    // Every `NEW:` entity first: a claim may name one that a later claim
+    // proposes.
+    for c in subjects
+        .iter()
+        .flat_map(|s| s["claims"].as_array().into_iter().flatten())
+    {
+        let about = c["about"].as_str().unwrap_or("");
+        if about.trim().starts_with("NEW:") {
+            claim_about_in(None, entities, about).map_err(io)?;
+        }
+    }
     for s in subjects {
         let cl = s["claims"]
             .as_array()
@@ -322,14 +444,33 @@ fn plan_answer(
                 ev: c["ev"].as_str().unwrap_or("").to_string(),
             };
             let mut meta = claim_meta_in(None, entities, &raw).map_err(io)?;
+            if meta.about.is_none()
+                && adopt
+                && let Some(about) = proposed(&raw.about, text)
+            {
+                meta.about = claim_about_in(None, entities, &about).map_err(io)?;
+            }
             // A migrated claim always has a subject: one with none is seen by
             // no later pass (clusters, pairs, rules).
             if meta.about.is_none() {
-                return Err("a claim has no about (entity#property)".into());
+                let about = raw.about.trim();
+                return Err(match proposed(about, text) {
+                    Some(_) if about.starts_with("NEW:") => {
+                        "a claim has no about: a NEW:<name>|<kind>|<why> proposal ends in #<property>"
+                    }
+                    Some(_) => {
+                        "a claim has no about: its entity is neither in the entity list nor proposed as NEW:<name>|<kind>|<why>"
+                    }
+                    None => "a claim has no about (entity#property)",
+                }
+                .into());
             }
             // A claim whose own words name the session kind it holds in is
             // scoped to it (`SESSION_WORDS`), when the answer names none.
-            let kinds = effective_sessions(&meta.ctx, text);
+            let mut kinds = effective_sessions(&meta.ctx, text);
+            if kinds.is_empty() {
+                kinds = heading_sessions(body, text);
+            }
             if !kinds.is_empty() {
                 set_ctx(&mut meta.ctx, "session", kinds);
             }
@@ -503,9 +644,14 @@ fn migrated(p: &Parsed) -> bool {
     parse_claims(&p.body).iter().any(|c| c.meta.is_some())
 }
 
+/// A note's plan, the entities it invents and what it drops ([`rewrite_plan`]).
+type Rewrite = (Vec<Planned>, Vec<Entity>, Vec<String>);
+
 /// The model's rewrite of one note, validated; an answer that is refused or
 /// drops a hard detail is asked for again ([`MIGRATE_TRIES`] answers at most).
-/// `calls` counts the model calls.
+/// `calls` counts the model calls. The third value is what the plan still
+/// drops (sentences, or details only a title holds) when it is the spare
+/// answer: the note is written but reported as `lossy`, never as migrated.
 fn rewrite_plan(
     root: &Path,
     o: &Orig,
@@ -513,13 +659,23 @@ fn rewrite_plan(
     rows: &[Sighting],
     call: &mut Call,
     calls: &mut usize,
-) -> std::result::Result<(Vec<Planned>, Vec<Entity>), String> {
+) -> std::result::Result<Rewrite, String> {
     let note_text = format!("{}\n{}", o.parsed.title, o.parsed.body);
     let subjects = nearest_subjects(root, &note_text);
     let entities = entity_shortlist(root, &note_text, &subjects);
     let subject_lines = subject_examples(root, &note_text, &subjects);
     let mut lost: Vec<String> = Vec::new();
     let mut refused = String::new();
+    // The best answer that dropped no hard detail (a title counting) but did
+    // not hold every one of them and every sentence in its claims: taken when
+    // no later answer is whole, with what it drops, so the strict check
+    // never fails a note and never hides what it lost.
+    type Spare = (Vec<String>, Vec<Planned>, Vec<Entity>);
+    let mut spare: Option<Spare> = None;
+    let spared = |s: Option<Spare>, why: String| match s {
+        Some((dropped, plan, ents)) => Ok((plan, ents, dropped)),
+        None => Err(why),
+    };
     for attempt in 0..MIGRATE_TRIES {
         let prompt = migrate_prompt(
             &o.path,
@@ -531,7 +687,10 @@ fn rewrite_plan(
             &refused,
         )?;
         *calls += 1;
-        let answer = call(&prompt, MIGRATE_SCHEMA)?;
+        let answer = match call(&prompt, MIGRATE_SCHEMA) {
+            Ok(a) => a,
+            Err(e) => return spared(spare, e),
+        };
         // Planned against a copy of the vocabulary: an entity the claims
         // invent is appended only if the note is written ([`write_plan`]).
         let mut ents = vocab_list(root).unwrap_or_default();
@@ -539,7 +698,15 @@ fn rewrite_plan(
         let mut taken = claim_ids(root).map_err(|e| e.to_string())?;
         // An answer Naru refuses is asked for once more (haiku is not
         // deterministic), then the note fails.
-        let plan = match plan_answer(&mut ents, &mut taken, day, rows, &answer) {
+        let plan = match plan_answer(
+            &mut ents,
+            &mut taken,
+            day,
+            rows,
+            &o.parsed.body,
+            &answer,
+            attempt + 1 == MIGRATE_TRIES,
+        ) {
             Ok(plan) => plan,
             Err(e) if attempt + 1 < MIGRATE_TRIES => {
                 // Only Naru's fixed words reach the next prompt: a refusal
@@ -551,27 +718,28 @@ fn rewrite_plan(
                 };
                 continue;
             }
-            Err(e) => return Err(e),
+            Err(e) => return spared(spare, e),
         };
         refused.clear();
-        let now_lost = lost_details(&o.parsed.body, &plan);
+        let mut now_lost = lost_details(&o.parsed.body, &plan, false);
+        now_lost.extend(lost_sentences(&o.parsed.body, &plan));
         if now_lost.is_empty() {
-            return Ok((plan, ents[base..].to_vec()));
+            return Ok((plan, ents[base..].to_vec(), Vec::new()));
+        }
+        let hard = lost_details(&o.parsed.body, &plan, true);
+        if hard.is_empty() && spare.as_ref().is_none_or(|s| now_lost.len() < s.0.len()) {
+            spare = Some((now_lost.clone(), plan, ents[base..].to_vec()));
         }
         if attempt + 1 == MIGRATE_TRIES {
-            return Err(format!(
+            let why = format!(
                 "the rewrite dropped {}",
-                now_lost
-                    .iter()
-                    .take(8)
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ));
+                hard.iter().take(8).cloned().collect::<Vec<_>>().join(", ")
+            );
+            return spared(spare, why);
         }
         lost = now_lost;
     }
-    Err("no answer".into())
+    spared(spare, "no answer".into())
 }
 
 /// Writes `plan` for `o` under the kb lock: the first subject over `o`'s
@@ -906,6 +1074,26 @@ pub(super) fn relation_of(line: &Value) -> Option<Value> {
     }))
 }
 
+/// Whether the claims `a` and `b` are still two live claims (current or
+/// `unverified`: an unverified claim is not settled) with no `supersedes`,
+/// `refines` or `same-as` edge between them. A claim that is gone (a `same`
+/// label dropped it) resolves its pair; one that cannot be read keeps it.
+fn still_open(root: &Path, a: &str, b: &str) -> bool {
+    let (x, y) = match (fresh_meta(root, a), fresh_meta(root, b)) {
+        (Ok(x), Ok(y)) => (x, y),
+        (Err(Error::NotFound(_)), _) | (_, Err(Error::NotFound(_))) => return false,
+        _ => return true,
+    };
+    let joins = |m: &ClaimMeta, other: &str| {
+        m.edges.iter().any(|(e, ids)| {
+            ["supersedes", "refines", "same-as"].contains(&e.as_str())
+                && ids.iter().any(|i| i == other)
+        })
+    };
+    let live = |m: &ClaimMeta| is_current(m) || m.status.as_deref() == Some("unverified");
+    live(&x) && live(&y) && !joins(&x, b) && !joins(&y, a)
+}
+
 /// `kb migrate-claims` (naru task 3047): see docs/kb.md. `backups` is the
 /// folder the pre-migration copy goes in; `migrate` and `label` make the
 /// model calls (the sessions `naru kb migrate` and `naru kb label`).
@@ -954,7 +1142,7 @@ pub fn migrate_claims(
         chosen.truncate(n);
     }
     let mut out = json!({
-        "backup": null, "migrated": [], "skipped": skipped, "failed": [],
+        "backup": null, "migrated": [], "lossy": [], "skipped": skipped, "failed": [],
         "labels": [], "rules": [], "contradicts": [], "errors": [], "model_calls": {"migrate": 0, "label": 0, "confirm": 0},
     });
     if chosen.is_empty() && again.is_empty() {
@@ -964,7 +1152,8 @@ pub fn migrate_claims(
         out["backup"] = json!(backup(root, backups)?.to_string_lossy());
     }
     let seen = read_sightings(root)?;
-    let (mut done, mut failed): (Vec<Value>, Vec<Value>) = (Vec::new(), Vec::new());
+    let (mut done, mut failed, mut lossy): (Vec<Value>, Vec<Value>, Vec<Value>) =
+        (Vec::new(), Vec::new(), Vec::new());
     let mut mine: HashSet<String> = again;
     let mut joined: Vec<Vec<String>> = skipped
         .iter()
@@ -980,13 +1169,17 @@ pub fn migrate_claims(
             }
             let day = history_day(&seen, &o.parsed);
             let rows = seen.get(&o.parsed.id).cloned().unwrap_or_default();
-            let (plan, new_entities) = rewrite_plan(root, &o, &day, &rows, migrate, &mut calls)?;
+            let (plan, new_entities, dropped) =
+                rewrite_plan(root, &o, &day, &rows, migrate, &mut calls)?;
             let (paths, n, ids, warnings) =
                 write_plan(root, &o, &plan, &new_entities).map_err(|e| e.to_string())?;
             mine.extend(ids);
             let mut v = json!({"path": path, "paths": paths, "claims": n});
             if !warnings.is_empty() {
                 v["warnings"] = json!(warnings);
+            }
+            if !dropped.is_empty() {
+                v["dropped"] = json!(dropped);
             }
             Ok(v)
         })();
@@ -1000,12 +1193,17 @@ pub fn migrate_claims(
                         .filter_map(|p| p.as_str().map(String::from))
                         .collect(),
                 );
-                done.push(v)
+                if v.get("dropped").is_some() {
+                    lossy.push(v)
+                } else {
+                    done.push(v)
+                }
             }
             Err(e) => failed.push(json!({"path": path, "error": e})),
         }
     }
     out["migrated"] = json!(done);
+    out["lossy"] = json!(lossy);
     out["failed"] = json!(failed);
     out["model_calls"]["migrate"] = json!(calls);
     // The subject-cluster pass: clusters of the migrated notes get canonical
@@ -1141,8 +1339,24 @@ pub fn migrate_claims(
             Err(e) => errors.push(format!("rules: {e}")),
         }
     }
+    // One pair is one contradiction, whichever pass named it.
+    let mut named: HashSet<(String, String)> = HashSet::new();
+    contradicts.retain(|c| {
+        let (a, b) = (c["a"].to_string(), c["b"].to_string());
+        named.insert(if a < b { (a, b) } else { (b, a) })
+    });
+    // Only two current claims nothing joins can conflict: a pair a later step
+    // retired a side of, or linked, is resolved and not reported.
+    let (open, resolved): (Vec<Value>, Vec<Value>) = contradicts.into_iter().partition(|c| {
+        still_open(
+            root,
+            c["a"].as_str().unwrap_or(""),
+            c["b"].as_str().unwrap_or(""),
+        )
+    });
+    out["resolved"] = json!(resolved);
     out["labels"] = json!(labels);
-    out["contradicts"] = json!(contradicts);
+    out["contradicts"] = json!(open);
     out["model_calls"]["label"] = json!(label_calls);
     out["model_calls"]["confirm"] = json!(confirm_calls);
     out["errors"] = json!(errors);
@@ -1405,6 +1619,150 @@ mod tests {
         assert_eq!(row["into"], split.id.clone().unwrap());
         assert_eq!(row["path"], path.as_str());
         assert_eq!(show(&root, &path).unwrap().id.as_deref(), Some(id));
+    }
+
+    #[test]
+    fn an_unproposed_entity_fails_no_note_and_a_dropped_sentence_is_asked_for_again() {
+        let (_d, root) = kb();
+        let path = note(
+            &root,
+            "u",
+            "44444444-4444-4444-8444-444444444444",
+            "The panda enclosure gate works. The keeper log drops lines on busy days.",
+        );
+        let whole = [
+            claim(
+                "a",
+                "The panda enclosure gate works.",
+                "gadget-log#gate",
+                "",
+                "",
+            ),
+            claim(
+                "b",
+                "The keeper log drops lines on busy days.",
+                "gadget-log#drops",
+                "",
+                "",
+            ),
+        ];
+        let mut prompts: Vec<String> = Vec::new();
+        let mut call = |p: &str, _: &str| -> std::result::Result<Value, String> {
+            prompts.push(p.to_string());
+            Ok(json!({"subjects": [{"title": "T", "slug": "t", "claims": whole.clone()}]}))
+        };
+        let mut nolabel =
+            |_: &str, _: &str| -> std::result::Result<Value, String> { Err("none".into()) };
+        let o = MigrateOpts {
+            paths: vec![path.clone()],
+            limit: None,
+        };
+        let r = migrate_claims(&root, &_d.path().join("bk"), &o, &mut call, &mut nolabel).unwrap();
+        // refused twice with the reason, then taken as the model named it
+        assert_eq!(r["model_calls"]["migrate"], 3, "{r}");
+        assert_eq!(r["failed"], json!([]), "{r}");
+        assert!(prompts[1].contains("neither in the entity list nor proposed"));
+        assert!(
+            vocab_list(&root)
+                .unwrap()
+                .iter()
+                .any(|e| e.id == "gadget-log")
+        );
+
+        // a proposal with no property gets one from the claim's own words
+        assert_eq!(
+            proposed("NEW:pen|component|why", "- The pen gate sticks when wet."),
+            Some("NEW:pen|component|why#the-pen-gate-sticks-when-wet".into())
+        );
+        assert_eq!(proposed("NEW:pen|component|why#gate", "x"), None);
+        assert_eq!(proposed("", "x"), None);
+
+        // an answer that drops a plain sentence is asked for again, and taken
+        // when no later one is whole
+        let path = note(
+            &root,
+            "v",
+            "55555555-5555-4555-8555-555555555555",
+            "The panda enclosure gate works. The keeper log drops lines on busy days.",
+        );
+        let mut asked = 0;
+        let mut short = |_: &str, _: &str| -> std::result::Result<Value, String> {
+            asked += 1;
+            Ok(json!({"subjects": [{"title": "T", "slug": "t", "claims": [
+                claim("a", "The panda enclosure gate works.", "NEW:gate|component|g#works", "", "")]}]}))
+        };
+        let o = MigrateOpts {
+            paths: vec![path],
+            limit: None,
+        };
+        let r = migrate_claims(&root, &_d.path().join("bk"), &o, &mut short, &mut nolabel).unwrap();
+        assert_eq!((asked, r["failed"].clone()), (3, json!([])), "{r}");
+        // written, but reported as lossy with what it dropped, never as migrated
+        assert_eq!(r["migrated"], json!([]), "{r}");
+        assert_eq!(
+            r["lossy"][0]["dropped"].as_array().map(Vec::len),
+            Some(1),
+            "{r}"
+        );
+    }
+
+    #[test]
+    fn a_detail_only_a_title_holds_is_asked_for_again() {
+        let (_d, root) = kb();
+        let path = note(
+            &root,
+            "w",
+            "66666666-6666-4666-8666-666666666666",
+            "The `PANDA_LIMIT` setting is shared by both pens.",
+        );
+        let mut asked = 0;
+        let mut call = |_: &str, _: &str| -> std::result::Result<Value, String> {
+            asked += 1;
+            let text = if asked == 1 {
+                "The setting is shared by both pens."
+            } else {
+                "The `PANDA_LIMIT` setting is shared by both pens."
+            };
+            Ok(
+                json!({"subjects": [{"title": "`PANDA_LIMIT` pens", "slug": "t", "claims": [
+                claim("a", text, "NEW:pens|component|p#limit", "", "")]}]}),
+            )
+        };
+        let mut nolabel =
+            |_: &str, _: &str| -> std::result::Result<Value, String> { Err("none".into()) };
+        let o = MigrateOpts {
+            paths: vec![path.clone()],
+            limit: None,
+        };
+        let r = migrate_claims(&root, &_d.path().join("bk"), &o, &mut call, &mut nolabel).unwrap();
+        assert_eq!(asked, 2, "{r}");
+        assert!(show(&root, &path).unwrap().body.contains("PANDA_LIMIT"));
+    }
+
+    #[test]
+    fn a_contradiction_a_later_step_settled_is_not_open() {
+        let (_d, root) = kb();
+        note(
+            &root,
+            "c",
+            "77777777-7777-4777-8777-777777777777",
+            &[
+                "- A.\n  {about: x#v; status: current} ^c-aaaaaa",
+                "- B.\n  {about: x#v; status: current} ^c-bbbbbb",
+                "- C.\n  {about: x#v; status: superseded} ^c-cccccc",
+                "- E.\n  {about: x#v; status: unverified} ^c-eeeeee",
+                "- D.\n  {about: x#v; status: current; refines: ^c-aaaaaa} ^c-dddddd",
+            ]
+            .join("\n\n"),
+        );
+        let root = root.canonicalize().unwrap();
+        assert!(still_open(&root, "c-aaaaaa", "c-bbbbbb"));
+        assert!(!still_open(&root, "c-aaaaaa", "c-cccccc"));
+        assert!(!still_open(&root, "c-aaaaaa", "c-dddddd"));
+        // an unverified side is not settled
+        assert!(still_open(&root, "c-aaaaaa", "c-eeeeee"));
+        // a claim that is gone resolves its pair
+        assert!(!still_open(&root, "c-aaaaaa", "c-ffffff"));
     }
 
     #[test]
