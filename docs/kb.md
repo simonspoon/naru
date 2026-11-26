@@ -1293,8 +1293,9 @@ note itself was written.
   reported in `contradicts`. `was` is not a sign (it marks the older claim),
   and a commit hash is never compared (hashes are not ordered). Rule-made
   supersedes (below) and a note's own `replaces` are not model guesses and are
-  not guarded. The workflow's own `kb conflicts --apply` labels are not
-  guarded in Rust.
+  not guarded. `kb conflicts --apply` (the cleanup workflow's step 10) applies the
+  same guard in `conflicts_apply`: a `supersedes` label on such a pair is not
+  written and is echoed in `contradicts` with a `why` naming same-date.
   Then the pairs: over the claim pairs (`kb conflicts --candidates`, kind
   claims) that contain a claim written by this run, one pair at a time
   (recomputed after every apply, at most 150 calls, session `naru kb label`):

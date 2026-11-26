@@ -6328,6 +6328,20 @@ pub fn conflicts_apply(root: &Path, lines: &str) -> Result<Value> {
                 .collect()
         };
         for (n, l) in labels {
+            // A supersedes between claims of one source day with nothing
+            // marking the newer is a guess, never written (naru task 3049).
+            let (a, b) = (l["a"].as_str().unwrap_or(""), l["b"].as_str().unwrap_or(""));
+            let newer = l["claim"].as_str().unwrap_or("");
+            if l["label"] == "supersedes"
+                && (newer == a || newer == b)
+                && (candidates.contains(&(a.to_string(), b.to_string()))
+                    || candidates.contains(&(b.to_string(), a.to_string())))
+                && cluster::same_day_unsignalled(&root, newer, if newer == a { b } else { a })
+            {
+                contradicts.push(json!({"a": a, "b": b,
+                    "why": "same-date: the claims share a source day and nothing marks one as the newer"}));
+                continue;
+            }
             match conflict_label(&root, &candidates, &l) {
                 Ok((v, true)) => contradicts.push(v),
                 Ok((v, false)) => applied.push(v),

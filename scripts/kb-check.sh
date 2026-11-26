@@ -1454,6 +1454,12 @@ run 0 "$MESA" kb claims --about reply-bar#limit
 [ "$(jqs '[.[] | select(.id == "c-aa0007" and .status == "superseded")] | length')" = 1 ] || fail "the control pair (now) must be superseded: $STDOUT"
 run 0 "$MESA" kb conflicts --candidates
 [ "$(jqs '[.[] | select(.kind == "claims")] | length')" = 3 ] || fail "the three planted pairs stay candidates, the control does not: $STDOUT"
+# the workflow's own path: `kb conflicts --apply` with a SUPERSEDES label on a same-day pair is echoed, not written
+printf '%s\n' '{"a":"c-aa0005","b":"c-aa0006","label":"supersedes","claim":"c-aa0006"}' > "$TMP/plant-apply.jsonl"
+run 0 "$MESA" kb conflicts --apply "$TMP/plant-apply.jsonl"
+[ "$(jqs '.applied | length')" = 0 ] && [ "$(jqs '.contradicts | length')" = 1 ] && [ "$(jqs '.contradicts[0].why' | grep -c same-date)" = 1 ] || fail "a same-day supersedes label from the workflow must be echoed as contradicts: $STDOUT"
+run 0 "$MESA" kb claims --about live-agent#model
+[ "$(jqs '[.[] | select(.status != "current")] | length')" = 0 ] || fail "nothing retired by the same-day label: $STDOUT"
 ok "same-day pairs: planted_contradictions_reported=$PLANTED/3 (the cluster step's and the label call's SUPERSEDES guesses go to confirmation and are reported), the control pair with 'now' is superseded"
 
 # ---- a lossy or failed note is left as it was, logged and not retried (naru task 3049) ----
