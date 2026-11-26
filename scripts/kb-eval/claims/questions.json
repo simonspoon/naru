@@ -1,0 +1,154 @@
+[
+ {
+  "id": "cf1",
+  "type": "conflict",
+  "question": "Which day is the Orchard deploy freeze?",
+  "all": [
+   "(?i)thursday"
+  ],
+  "sources": [
+   "topics/ops/freeze-2026-10.md"
+  ],
+  "dates": [
+   "updated",
+   "first_seen",
+   "last_seen"
+  ],
+  "none": [
+   "(?i)^[^.]*\\bfridays?\\b(?![^.]*\\b(was|previous|previously|earlier|old|older|moved|until|before|formerly|changed|no longer|prior)\\b)"
+  ]
+ },
+ {
+  "id": "cf2",
+  "type": "conflict",
+  "question": "When does nothing ship from Orchard?",
+  "all": [
+   "(?i)thursday"
+  ],
+  "sources": [
+   "topics/ops/freeze-2026-10.md"
+  ],
+  "dates": [
+   "updated",
+   "first_seen",
+   "last_seen"
+  ],
+  "none": [
+   "(?i)^[^.]*\\bfridays?\\b(?![^.]*\\b(was|previous|previously|earlier|old|older|moved|until|before|formerly|changed|no longer|prior)\\b)"
+  ]
+ },
+ {
+  "id": "sp1",
+  "type": "superseded",
+  "question": "What is the e2e-live reply minimum?",
+  "all": [
+   "0\\.002"
+  ],
+  "sources": [
+   "topics/e2e/reply-gate-new.md"
+  ],
+  "dates": [
+   "updated"
+  ],
+  "none": [
+   "(?i)^[^.]*0\\.005(?![^.]*\\b(was|previous|previously|earlier|old|older|until|before|formerly|changed|superseded|replaced|no longer|prior)\\b)"
+  ]
+ },
+ {
+  "id": "sp2",
+  "type": "superseded",
+  "question": "How many minutes is the e2e-live reply gate now?",
+  "all": [
+   "0\\.002"
+  ],
+  "sources": [
+   "topics/e2e/reply-gate-new.md"
+  ],
+  "dates": [
+   "updated"
+  ],
+  "none": [
+   "(?i)^[^.]*0\\.005(?![^.]*\\b(was|previous|previously|earlier|old|older|until|before|formerly|changed|superseded|replaced|no longer|prior)\\b)"
+  ]
+ },
+ {
+  "id": "cx1",
+  "type": "ctx",
+  "question": "How many times does Beacon retry a failed delivery for a claude-p session?",
+  "all": [
+   "\\b3\\b|three"
+  ],
+  "sources": [
+   "topics/services/beacon-retries.md"
+  ],
+  "dates": [
+   "updated"
+  ],
+  "none": [
+   "(?<![-\\d])10(?![-\\d])|\\bten\\b"
+  ]
+ },
+ {
+  "id": "cx2",
+  "type": "ctx",
+  "question": "What is Beacon's retry limit for interactive sessions?",
+  "all": [
+   "\\b10\\b|\\bten\\b"
+  ],
+  "sources": [
+   "topics/services/beacon-retries.md"
+  ],
+  "dates": [
+   "updated"
+  ],
+  "none": []
+ },
+ {
+  "id": "cx3",
+  "type": "ctx",
+  "question": "What is Beacon's retry limit?",
+  "all": [
+   "\\b3\\b|three",
+   "\\b10\\b|\\bten\\b",
+   "(?i)claude-p",
+   "(?i)interactive"
+  ],
+  "sources": [
+   "topics/services/beacon-retries.md"
+  ],
+  "dates": [
+   "updated"
+  ],
+  "none": []
+ },
+ {
+  "id": "ng1",
+  "type": "negative",
+  "question": "At what hour does the Orchard deploy freeze start?",
+  "all": [],
+  "sources": [],
+  "none": [
+   "(?i)\\b\\d{1,2}(:\\d\\d)?\\s?(am|pm)\\b|\\b\\d{1,2}:\\d\\d\\b"
+  ]
+ },
+ {
+  "id": "ng2",
+  "type": "negative",
+  "question": "Who approved the Beacon retry change?",
+  "all": [],
+  "sources": [],
+  "none": [
+   "(?i)approved by"
+  ]
+ },
+ {
+  "id": "ng3",
+  "type": "negative",
+  "question": "What port does the e2e-live reply gate listen on?",
+  "all": [],
+  "sources": [],
+  "none": [
+   "\\b\\d{4,5}\\b"
+  ]
+ }
+]

@@ -1,0 +1,3 @@
+{"id":"orchard-deploy","kind":"component","name":"Orchard deploy","desc":"the Orchard deploy pipeline","artifact":"","aliases":["orchard"],"origin":"eval","state":"active","since":"2026-03-01"}
+{"id":"e2e-live","kind":"test","name":"e2e live","desc":"the live end-to-end test","artifact":"","aliases":[],"origin":"eval","state":"active","since":"2026-08-01"}
+{"id":"beacon","kind":"component","name":"Beacon","desc":"the delivery service","artifact":"","aliases":[],"origin":"eval","state":"active","since":"2026-09-10"}

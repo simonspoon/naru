@@ -28,6 +28,7 @@ def run(q):
         return r
     ans = j.get("answer", "")
     srcs = [s["path"] for s in j.get("sources", [])]
+    undated = [s["path"] for s in j.get("sources", []) if not all(s.get(k) for k in q.get("dates", []))]
     r.update(answer=ans, sources=srcs)
     if q["type"] == "negative":
         if ans.strip() == "":
@@ -40,7 +41,7 @@ def run(q):
     miss = [x for x in q["all"] if not re.search(x, ans)]
     bad = [x for x in q["none"] if re.search(x, ans)]
     nosrc = bool(q["sources"]) and not set(q["sources"]) & set(srcs)
-    r["ok"] = not (miss or bad or nosrc)
+    r["ok"] = not (miss or bad or nosrc or undated)
     why = []
     if not ans.strip():
         why.append("empty answer")
@@ -50,6 +51,8 @@ def run(q):
         why.append("forbidden " + ", ".join(bad))
     if nosrc:
         why.append("no expected source cited (want one of %s)" % q["sources"])
+    if undated:
+        why.append("sources without %s: %s" % (q["dates"], undated))
     r["why"] = "; ".join(why)
     return r
 

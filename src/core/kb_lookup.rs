@@ -193,7 +193,10 @@ pub fn context_text(answer: &kb::Answer) -> String {
     let notes = answer
         .sources
         .iter()
-        .map(|s| format!("- {} ({})", s.path, s.title))
+        .map(|s| match &s.updated {
+            Some(u) => format!("- {} ({}, updated {u})", s.path, s.title),
+            None => format!("- {} ({})", s.path, s.title),
+        })
         .collect::<Vec<_>>()
         .join("\n");
     format!(
@@ -436,6 +439,9 @@ mod tests {
             sources: vec![kb::Source {
                 path: "topics/deploy/key-rotation.md".into(),
                 title: "Deploy key rotation schedule".into(),
+                updated: Some("2026-10-01".into()),
+                first_seen: None,
+                last_seen: None,
             }],
         }
     }

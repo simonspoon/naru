@@ -122,7 +122,35 @@ so the model never writes `{…} ^id`:
   `status: superseded` with `until` and `superseded-at` today; the new claim
   lands right after it with `supersedes: ^old` and `old`'s `about` when it has
   one. Report `{op: supersede, path, bytes, old, claim}`; an unknown `old` is
-  `not_found`, other than one claim `validation`.
+  `not_found`, other than one claim `validation`. `old` may instead be the
+  path of a **legacy note** (one with no claim lines, `topics/<t>/<s>.md`;
+  naru task 3045): each unit of its body (paragraph, bullet with its
+  sub-bullets, fence) becomes a current claim of its own with a fresh id (a
+  leading `#` of a bullet dropped; a heading or fence stays plain text), and
+  only the unit sharing most words with the new claim is superseded (at least
+  30% of the new claim's words unless the note is one fact, else
+  `validation`, so the filer creates or appends instead); the new claim
+  follows it with `supersedes:` and that unit's `about` is the new claim's.
+  A note that already holds claim lines is `validation` (name the id); the
+  new claim's text already there is a `repeat`. The prompt: material that
+  changes a value a shown note states is a `supersede`, never a `skip`.
+- **No fact goes unwritten without a word** (naru task 3045). After each
+  chunk's ops are applied, every unit of its raw text is accounted for: a
+  shown note, or one the ops wrote, holds it with no hard detail missing
+  (`unheld_details`, numbers compared after normalising: `10-minute` =
+  `10 minutes`, `2,000` = `2000`; headings and units holding an attribute
+  line are never recovered), else it is filed anyway (appended to the shown plain
+  note it is about unless that would pass the note cap, else a note of its
+  own beside it; `recovered: true` on the
+  applied entry), whatever the model said (nothing, a skip lacking a number).
+  A unit no note is about is reported in the `kb.log` row's `not_written:
+  [{text, reason}]` (at most 10 per add, the rest counted in
+  `not_written_more`) and the raw text stays in
+  `arrivals/`; the row always carries `model_ops`, the ops the model
+  answered. Checked by `dropped_facts_silent=0` in `scripts/kb-check.sh`.
+- A created note whose title is empty, the slug, or slug-shaped gets one from
+  its first claim's text, cut at a word boundary to 120 characters; the asked
+  op's tags are kept.
 - `link {src, dst, type}`: adds `type: ^dst` to `src`'s attribute line (`type`
   one of the 6 edges). Both must be claim lines the KB holds (an edge to a
   missing id is `not_found`, never written), no self-link; an edge already
@@ -554,12 +582,12 @@ file can be deleted at any time, and is never backed up or migrated.
   instead, so the next read rebuilds it rather than serve stale rows.
   A read (`kb claims`, the filer's subject list) rebuilds it first when it is
   missing, a symlink, not a database, of another `user_version`
-  (`CLAIM_INDEX_VERSION`, 2) or **stale**: its `source` table holds a stamp
+  (`CLAIM_INDEX_VERSION`, 3) or **stale**: its `source` table holds a stamp
   of every note file's name, size and mtime and `vocab/entities.jsonl`'s,
   taken before the build (naru task 3044), so a note changed, added or removed
   by hand, or a kb seeded by copying files, is read at once.
 - Tables: `claim (n, id, note, seq, entity, property, text, kind, status,
-  valid_from, valid_until, ev)`: one row per claim `parse_claims` gives
+  valid_from, valid_until, ev, recorded, superseded_at)`: one row per claim `parse_claims` gives
   whose text is not blank (so an old free-body note is one row, with no id or
   `about`); `text` is the bullet with its prose lines; `seq` its place in the
   note. `ctx (claim, key, value)`: one row per ctx value, `claim` = `claim.n`.
@@ -569,16 +597,19 @@ file can be deleted at any time, and is never backed up or migrated.
   `entity (id, kind, name, desc, aliases, state)` from the vocabulary
   (`aliases` a JSON array). `claim_fts` (FTS5, rowid = `claim.n`): the
   claim's `text`, `about` and `entity` (the about entity's name and aliases).
-  The filer's subject list reads `claim_fts`; nothing reads `edge` yet (`kb
-  ask` stays on the notes until step 5).
+  The filer's subject list reads `claim_fts`; `kb ask` and the automatic
+  lookup read `claim`, `ctx`, `entity` and the `supersedes`, `refines` and
+  `depends-on` rows of `edge` (naru task 3045, `kb ask` below).
 - `naru kb claims --about <entity|entity#property>` prints a bare array of
   the claims with that subject (an entity alone: every property), in note
   path then body order, each `{id, note, about, text, ctx: {key: [values]},
   from, until, status, kind, ev, links: {type: [claim ids]}}`. An unknown
   entity, or a kb that does not exist (which a read never creates), is an
   empty array; an `--about` that is not a name (or ends in `#`)
-  is `validation`. The entity is resolved first (`--about send-message`
-  reads `sendmessage`).
+  is `validation`. The entity is resolved first, by id, name or alias, as on
+  the write side (`--about send-message` and `--about "claude -p"` read
+  their entities; naru task 3045): only a name that is neither an id nor
+  resolvable and not a valid name stays `validation`.
 - Checked by `index_rebuild_mismatch`: `NARU_KB_INDEX=<kb copy> cargo test
   --lib kb_index_rebuild -- --ignored --nocapture` compares the row counts
   with the parse, deletes `index.db` and checks the rebuild gives the same
@@ -594,7 +625,11 @@ actually shown to the model. Outcomes:
 
 - an empty kb, no keyword hit, or a model that says the notes do not answer:
   `{"answer": "", "sources": []}`, exit 0 (the first two make no model call);
-- an answer with at least one real source: `{"answer", "sources": [{"path", "title"}]}`;
+- an answer with at least one real source: `{"answer", "sources": [{"path",
+  "title", "updated", "first_seen", "last_seen"}]}`: `updated` is the note's
+  front-matter `updated`, `first_seen` / `last_seen` the oldest and newest row
+  of `sightings.jsonl` for the note's id (null when it has none, or when the
+  file cannot be read: dates are best effort and never fail an ask);
 - an answer citing no real note, or a failed call, or a missing `claude`:
   `unavailable` (exit 1).
 
@@ -631,6 +666,117 @@ in a shell variable?". Before, the first made no model call, and the second
 showed the model eight notes without the rm one. Both now show the rm-hook note
 first, and the strict prompt judges it nearby-but-different. The lookup
 answers both.
+
+### Asking over claims (naru task 3045)
+
+`kb ask` and the automatic lookup read **claims** from `index.db` (rebuilt first
+when missing or stale, `claim_index`), not whole notes; an old free-body note is
+one claim, so over a kb with no claim lines the choice is what it was.
+
+1. **Selection** (`rank_claims`): the IDF scoring below, with a claim as the
+   document. Its head is its note's title, tags and path plus its `about` and
+   the entity's name and aliases; its body is its text and prose; `df` is
+   over claims. The same keywords, floor (1 for ask, 0 for lookup) and hit
+   caps (2 in the head counting triple, 3 in the body). Ranked claims are
+   grouped (`pick_groups`) by **subject**: a claim with an `about` joins the
+   group of that `entity#property` (across notes), any other claim the group
+   of its note. The best 8 groups are kept (`ASK_NOTES`); a later claim of a
+   kept group joins it. Session siblings (below) add the claims of their notes
+   after the first 3 groups.
+2. **One hop** (`expand`): from every claim chosen, the claims on the other end
+   of a `supersedes`, `refines` or `depends-on` edge, in either direction
+   (a hit that was superseded pulls its superseder, a superseder pulls what it
+   supersedes) join their subject's group, or a group at the end. One hop, not
+   a closure.
+3. **Folding** (`render_groups`): a claim that a shown claim supersedes (its
+   chain followed to the newest shown) is not listed; it is one line under
+   that claim, `was: <old text> until <until, else ev, else superseded-at>
+   [note: <path>]`. A superseded claim whose superseder is not shown is listed
+   flagged `[superseded until <date>]`.
+4. **Prompt layout.** Budgets are unchanged: 3 KiB per group, 12 KiB for the
+   section (counted on the DATA bodies). A group of plain claims (a legacy
+   note) is the old layout plus a dates line:
+
+   ```
+   ### topics/pets/cat.md
+   Dates: note updated 2026-09-01; first seen 2026-09-02T10:00:00Z; last seen 2026-09-02T10:00:00Z
+   <<<DATA
+   The cat is named Miso.
+   DATA>>>
+   ```
+
+   A group of claims about a subject lists each claim after its qualifiers,
+   `[ctx: ...]` first (only the keys present), then the note it came from and
+   its dates:
+
+   ```
+   ### about: e2e-live#reply-min
+   <<<DATA
+   [note: topics/e2e/new.md] [dates: from 2026-10-10; recorded 2026-10-11; note updated 2026-10-11]
+   - The e2e-live reply gate is 0.002 minutes.
+     was: The e2e-live reply gate is 0.005 minutes. until 2026-10-10 [note: topics/e2e/old.md]
+   [ctx: session=claude-p] [note: topics/e2e/new.md] [dates: from 2026-10-12; note updated 2026-10-11]
+   - Under claude-p the gate is skipped.
+   DATA>>>
+   ```
+
+   `ASK_PROMPT` carries `claim_rules!`: it says how to read these tags, to cite
+   note paths exactly as in a heading or a `[note: ...]` tag, to keep the ctx
+   qualifier of a claim that carries a `[ctx: ...]` tag (and to mention no
+   context at all for one without, so a free-body note's answer never opens
+   "Everywhere:"), never to present a `was:` or `[superseded ...]` value as
+   current, to prefer the newer of two conflicting current claims (later
+   `from`, else `recorded`, else the note's later updated / last seen), and to
+   give a date or age only when claims conflict, a value was superseded or the
+   question is about the current state. The strict "answer only what was
+   asked" rule comes last and outranks the rest: a neighbouring value, or a
+   different part of a service the notes never mention, is no answer, and an
+   unstated thing gets an empty answer, never "the notes do not say X" plus
+   something else. Sources are checked against the notes rendered in the
+   prompt, as above.
+
+   **The lookup's prompt differs** (naru task 3045): it is HEAD's
+   `LOOKUP_PROMPT` word for word, plus `LOOKUP_CLAIMS_NOTE` (tags may appear,
+   cite the `[note: path]` tag, a `was:` line or `[superseded ...]` is an old
+   value and never current, mention a ctx only when a claim has one) inserted
+   ahead of the `fit` sentence **only when a shown note holds claims**; over
+   free-body notes the text is unchanged. It carries **no dates**: no `Dates:`
+   line and no `[dates: ...]` tag. With them, and with the long claim rules
+   before the `fit` sentence, the model set `fit` to `weak` far more often (a
+   replay probe, "Desktop parity: tiled panes with tabs like the web app",
+   went from 3/4 injected at HEAD to 0/4; after the fix probes on 4 titles
+   injected 16/16). The lookup's sources still carry `updated`, `first_seen`
+   and `last_seen`, and the hook's context shows `updated` per cited note.
+5. **Equivalence**: `NARU_KB_ASK_EQ=<kb copy> cargo test --release --lib
+   kb_ask_ranking_equivalence -- --ignored --nocapture` compares the notes
+   `rank_claims` + `pick_groups` choose with `prefilter_idf`'s, in order, for
+   every 25th note's title at both floors (notes with an empty body, which have
+   no claim row, left out of the old list); on a copy of the real kb (all
+   free body notes, one empty-body note added) 206 questions gave `diffs=0`. Ties break by note path as a
+   string, as `prefilter_idf` does.
+6. **Hardening**: a note's `updated` and a sighting's `ts` are free text, and
+   dates reach the prompt outside a DATA fence (the `Dates:` line), the
+   answer's sources and the hook's context, so only a date-shaped value
+   (`safe_date`: `YYYY-MM-DD`, optionally `T`, digits, `:`, `-`, `+`, `.`,
+   `Z`, at most 32 chars) is shown, else none. A group heading shows only name
+   characters. Pulled and folded claims: a claim that carries older values is
+   listed first in its group, so the per-item cut never takes it before an
+   unrelated claim; `was:` lines run newest first down the `supersedes` chain;
+   a `supersedes` cycle is listed plainly, never folded. After the pull the
+   groups still number at most 8: a pulled claim joins its subject's group or
+   is dropped when there is no free slot. A cited path must be one that
+   appears in the prompt after the 3 KiB and 12 KiB cuts (`ask_prompt` returns
+   them), not just one that was chosen. `N` in the IDF counts every note,
+   an empty-body note included (it can never be shown: it has no claim row).
+7. **The lookup never waits on the kb lock**: `claim_index_nowait` uses a
+   fresh `index.db`; else rebuilds only if `try_lock` gets the lock; else, with
+   the lock held elsewhere, uses the existing index even if stale; with none,
+   the lookup answers empty. `kb ask` keeps the blocking rebuild. Measured on a
+   copy of the real kb (2,574 notes, release): a cold rebuild 114 ms, loading
+   the claims 1 ms, reading `sightings.jsonl` 4 ms.
+8. **Dates**: `sightings.jsonl` is read once per ask, after the choice and
+   best effort: a file that cannot be read gives null `first_seen` /
+   `last_seen`, never an error (the file is 1.4 MB on the real kb).
 
 ### Session siblings (naru task 2576)
 
@@ -679,6 +825,18 @@ questions (got vs why) and writes `<out>/<label>.json`. Env: `NARU_BIN`
 (default `target/release/naru`, rebuild after changing `kb.rs`), `EVAL_OUT`,
 `EVAL_JOBS`. Not part of any gate.
 
+`KB_EVAL_SET=claims scripts/kb-eval.sh [label]` runs the **claim-format set**
+(`scripts/kb-eval/claims/`: 5 fictional notes with real claim lines and a
+`vocab/entities.jsonl`, 10 questions in `questions.json`), kept apart so the
+41-question numbers below stay comparable. It holds two notes of different ages
+that disagree (an Orchard deploy freeze on Fridays, then Thursdays), a value
+claim that `supersedes` an older one (`e2e-live#reply-min` 0.002 over 0.005),
+a ctx-qualified pair (Beacon's retry limit per session type, whose answer must
+keep the qualifier) and 3 negatives. A question may carry `"dates": ["updated"]`:
+every cited source must then have that key non-null (`run.py`; absent, scoring
+is unchanged). A `none` pattern for an old value ignores a sentence that says
+it was old.
+
 Before/after the prefilter stemming + 8 notes + prompt change (41 questions;
 haiku is not fully deterministic, a second after-run was identical):
 
@@ -720,7 +878,8 @@ The script only pipes Claude Code's payload into `naru kb hook`, which:
 - runs the **lookup** (`kb::lookup_with`, naru task 2553), not the ordinary
   `kb ask`: the strict ask prompt ("answer only what was asked") returned
   empty for task titles, so 0 of 246 lookups injected anything. The lookup
-  differs from `kb ask` in three ways (naru task 2662 gave `kb ask` the same
+  differs from `kb ask` in three ways (since naru task 3045 both read
+  claims, grouped and folded as in "Asking over claims" (but with no dates in its prompt, and HEAD's prompt text unless a shown note holds claims); naru task 2662 gave `kb ask` the same
   prefilter, each weight raised by 1, so there only the weights differ):
   - an **IDF-weighted prefilter**: each keyword scores
     `ln((N+1)/(df+1)) x (3 x min(title/tags/path hits, 2) + min(body hits, 3))`,
@@ -745,8 +904,8 @@ The script only pipes Claude Code's payload into `naru kb hook`, which:
   the cap — about 0.25 s on a 1,000-note kb, though a locked db can add up to
   its 5 s busy timeout;
 - when the answer cites real notes, prints the hook's `additionalContext`: the
-  answer cut to 150 words, the cited note paths and titles (however short
-  the answer), and how to read one —
+  answer cut to 150 words, the cited note paths, titles and `updated` dates
+  (however short the answer), and how to read one —
   framed as data from earlier sessions, not instructions. No answer, no
   keyword hit, an error or the timeout inject nothing; it always exits 0, so a
   prompt is never blocked;

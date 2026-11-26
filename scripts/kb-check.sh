@@ -838,4 +838,92 @@ run 0 "$MESA" kb claims --about sendmessage#addressing
 [ "$(jq -c '[.[].id] | index("c-beef") != null' <<<"$STDOUT")" = "true" ] || fail "a hand edit must make index.db stale: $STDOUT"
 ok "claims: supersede marks ^c-90d1 superseded with until and chains the new claim; link adds refines; missing old/dst refused; a hand edit is read at once; $STATS"
 
+# ---- no fact goes unwritten without a word (naru task 3045) ----
+# dropped_facts_silent: the facts of the added texts that are in no note and
+# not in the report's not_written. A legacy (no claim ids) note holds the old
+# value; the model answers nothing, a skip of a note lacking the value, then
+# nothing again for a fact no note is about.
+mkdir -p "$KB/topics/audio"
+cat > "$KB/topics/audio/ambient-retention.md" <<'NOTE'
+---
+title: Ambient transcripts: naru-audio keeps 2 minutes
+tags: ambient, transcripts, retention
+updated: 2026-10-15T03:48:22Z
+---
+Ambient transcripts are kept 2 minutes before naru-audio drops them.
+NOTE
+cat > "$KB/topics/audio/wake-word-limit.md" <<'NOTE'
+---
+title: Wake word phrase length
+tags: wake, phrase
+updated: 2026-10-15T03:48:22Z
+---
+Wake word phrases are limited to 20 chars.
+NOTE
+SILENT=0
+N=$(job_count)
+stage add '{"ops":[]}'
+run 0 "$MESA" kb add Ambient transcripts are now kept 10 minutes instead of 2.
+wait_jobs $((N + 1))
+LAST=$(tail -1 "$JOBLOG")
+jq -e '.model_ops == 0 and (.applied | length) == 1 and .applied[0].recovered == true' <<<"$LAST" >/dev/null || fail "a zero-op chunk with a note about it must be filed and logged with model_ops 0: $LAST"
+grep -q '10 minutes' "$KB/topics/audio/ambient-retention.md" || { SILENT=$((SILENT + 1)); echo "silent: ambient: $LAST" >&2; }
+N=$(job_count)
+stage add '{"ops":[{"op":"skip","topic":"audio","slug":"wake-word-limit","title":"","tags":[],"claims":[{"text":"Wake word phrases are limited.","about":"","ctx":{},"kind":"","ev":""}],"old":"","src":"","dst":"","type":""}]}'
+run 0 "$MESA" kb add Wake word phrases are limited to 60 chars.
+wait_jobs $((N + 1))
+LAST=$(tail -1 "$JOBLOG")
+grep -rq "60 chars" "$KB/topics/audio" || { SILENT=$((SILENT + 1)); echo "silent: wake words 60 chars: $LAST" >&2; }
+N=$(job_count)
+stage add '{"ops":[]}'
+run 0 "$MESA" kb add The zirconium widget calibrator needs a manual reset each Thursday evening.
+wait_jobs $((N + 1))
+LAST=$(tail -1 "$JOBLOG")
+jq -e '(.not_written | length) == 1 and (.not_written[0].reason | length) > 0 and .model_ops == 0' <<<"$LAST" >/dev/null || { SILENT=$((SILENT + 1)); echo "silent: widget: $LAST" >&2; }
+[ "$SILENT" = 0 ] || fail "dropped_facts_silent=$SILENT"
+ok "dropped_facts_silent=0: zero ops recovers the ambient fact into its note, a skip lacking 60 chars still files it, a fact no note is about is reported in not_written; model_ops logged"
+
+# a model that paraphrases a correct claim must not also get a recovered copy
+cat > "$KB/topics/audio/ambient-cap.md" <<'NOTE'
+---
+title: Ambient transcript cap
+tags: ambient, cap
+updated: 2026-10-15T03:48:22Z
+---
+Ambient transcripts keep at most 1000 entries.
+NOTE
+N=$(job_count)
+stage add '{"ops":[{"op":"append","topic":"audio","slug":"ambient-cap","title":"","tags":[],"claims":[{"text":"Ambient transcripts keep at most 2,000 entries, each for a 10-minute window.","about":"","ctx":{},"kind":"","ev":""}],"old":"","src":"","dst":"","type":""}]}'
+run 0 "$MESA" kb add Ambient transcripts keep at most 2000 entries, each for 10 minutes.
+wait_jobs $((N + 1))
+LAST=$(tail -1 "$JOBLOG")
+FP=$(jq '[.applied[] | select(.recovered == true)] | length' <<<"$LAST")
+[ "$FP" = 0 ] && [ "$(jq '.applied | length' <<<"$LAST")" = 1 ] || fail "recovered_false_positive=$FP: $LAST"
+ok "recovered_false_positive=0: a paraphrased correct claim (2,000 / 10-minute) is filed once, never recovered beside"
+
+# supersede of a legacy multi-fact note by path; read-side aliases (naru task 3045)
+cat > "$KB/topics/audio/voice-limits.md" <<'NOTE'
+---
+title: Voice limits
+tags: voice, limits
+updated: 2026-10-15T03:48:22Z
+---
+- Wake word phrases are limited to 20 chars.
+- Speaker enrollment needs 30 seconds of speech.
+- The mic gate closes after 5 seconds of silence.
+NOTE
+N=$(job_count)
+stage add '{"ops":[{"op":"supersede","topic":"","slug":"","title":"","tags":[],"claims":[{"text":"Wake word phrases may be up to 80 chars.","about":"bash#wake-limit","ctx":{},"kind":"value","ev":""}],"old":"topics/audio/voice-limits.md","src":"","dst":"","type":""}]}'
+run 0 "$MESA" kb add wake words are now 80 chars
+wait_jobs $((N + 1))
+LAST=$(tail -1 "$JOBLOG")
+jq -e '[.applied[].op] == ["supersede"] and (.failed | length) == 0' <<<"$LAST" >/dev/null || fail "legacy supersede: $LAST"
+run 0 "$MESA" kb claims --about bash#wake-limit
+[ "$(jq -c '[.[] | [.status, (.until != null), .links.supersedes != null]]' <<<"$STDOUT")" = '[["superseded",true,false],["current",false,true]]' ] || fail "only the replaced unit is superseded and chained: $STDOUT"
+[ "$(grep -c "status: superseded" "$KB/topics/audio/voice-limits.md")" = 1 ] && [ "$(grep -c 'status: current' "$KB/topics/audio/voice-limits.md")" = 3 ] || fail "2 other facts stay current, plus the new one: $(cat "$KB/topics/audio/voice-limits.md")"
+run 0 "$MESA" kb claims --about "Send Message#addressing"
+[ "$(jq -c '[.[].id] | index("c-90d1") != null' <<<"$STDOUT")" = "true" ] || fail "a spelled name must resolve to its entity: $STDOUT"
+run 1 "$MESA" kb claims --about "Not A Name!"
+ok "legacy supersede converts the plain note to a superseded claim with a chained successor; claims --about resolves a name, an unresolvable non-name is validation"
+
 echo "kb-check: $CHECKS checks passed"
