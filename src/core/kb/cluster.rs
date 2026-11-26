@@ -251,6 +251,624 @@ fn refresh_about(root: &Path, id: &str) {
     }
 }
 
+/// The words by which a claim's own text names the kind of session it holds
+/// in (the `ctx` `session` values), for a claim whose `ctx` names none.
+const SESSION_WORDS: [(&str, &[&str]); 5] = [
+    (
+        "claude-bg",
+        &[
+            "claude --bg",
+            "background task",
+            "running task",
+            "task session",
+            "todo-watcher",
+        ],
+    ),
+    ("claude-p", &["claude -p", "supervisor"]),
+    ("subagent", &["subagent"]),
+    (
+        "live-voice",
+        &[
+            "live agent",
+            "live voice",
+            "live session",
+            "naru live",
+            "naru-live",
+        ],
+    ),
+    ("workflow-node", &["workflow node", "agent node"]),
+];
+
+/// The session kinds a claim holds in: its `ctx` `session` values, else the
+/// kinds its own text names ([`SESSION_WORDS`]), else none (any session).
+pub(super) fn effective_sessions(ctx: &[(String, Vec<String>)], text: &str) -> Vec<String> {
+    if let Some((_, v)) = ctx.iter().find(|(k, v)| k == "session" && !v.is_empty()) {
+        return v.clone();
+    }
+    let low = text.to_lowercase();
+    SESSION_WORDS
+        .iter()
+        .filter(|(_, words)| words.iter().any(|w| low.contains(w)))
+        .map(|(kind, _)| kind.to_string())
+        .collect()
+}
+
+/// The session values of claims `a` and `b` when each holds in session kinds
+/// of its own and the two share none: such claims are both true, each in its
+/// scope, so one never supersedes or contradicts the other.
+pub(super) fn session_scopes(root: &Path, a: &str, b: &str) -> Option<(Vec<String>, Vec<String>)> {
+    let of = |id: &str| -> Option<Vec<String>> {
+        let m = fresh_meta(root, id).ok()?;
+        let card = claim_card(root, id)?;
+        Some(effective_sessions(
+            &m.ctx,
+            card["text"].as_str().unwrap_or(""),
+        ))
+    };
+    let (va, vb) = (of(a)?, of(b)?);
+    (!va.is_empty() && !vb.is_empty() && !va.iter().any(|v| vb.contains(v))).then_some((va, vb))
+}
+
+/// Whether a text speaks of the present state as a change (`now`, `no longer`).
+fn says_now(text: &str) -> bool {
+    let low = text.to_lowercase();
+    low.contains("no longer")
+        || low
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|w| w == "now")
+}
+
+/// Whether `supersedes(a over b)` runs against the wording: `b` says `now`,
+/// `a` does not, and `a`'s text did not reach its note after `b`'s.
+pub(super) fn older_says_now(root: &Path, a: &str, b: &str) -> bool {
+    let card = |id: &str| claim_card(root, id).map(|c| with_src(root, c));
+    let (Some(ca), Some(cb)) = (card(a), card(b)) else {
+        return false;
+    };
+    let text = |c: &Value| c["text"].as_str().unwrap_or("").to_string();
+    let src = |c: &Value| c["src"].as_str().unwrap_or("").to_string();
+    says_now(&text(&cb)) && !says_now(&text(&ca)) && src(&ca) <= src(&cb)
+}
+
+/// A claim of a cluster as the rules read it.
+struct Held {
+    id: String,
+    note: String,
+    /// The note this one was split off from by a migration, else `note`.
+    origin: String,
+    /// The claim with its prose.
+    text: String,
+    /// The word ids and the fixed tokens of the fact (the claim without its
+    /// prose) and of the whole text.
+    fact_words: (Vec<u32>, Vec<String>),
+    text_words: (Vec<u32>, Vec<String>),
+    meta: ClaimMeta,
+    ts: String,
+}
+
+/// The path of the note each split-off note (by id) came from: the `split`
+/// rows of `sightings.jsonl` (`kb migrate-claims`).
+fn split_origins(root: &Path) -> std::collections::HashMap<String, String> {
+    let text = fs::read_to_string(root.join("sightings.jsonl")).unwrap_or_default();
+    text.lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|v| v["op"] == "split")
+        .filter_map(|v| {
+            Some((
+                v["note"].as_str()?.to_string(),
+                v["path"].as_str()?.to_string(),
+            ))
+        })
+        .collect()
+}
+
+/// Every claim (any status) of the notes in `paths`, in note order.
+fn held_claims(root: &Path, paths: &[String]) -> Vec<Held> {
+    let seen = read_sightings(root).unwrap_or_default();
+    let mut out = Vec::new();
+    let mut ids = Default::default();
+    let origins = split_origins(root);
+    for path in paths {
+        let Ok(p) = read_parsed(root, path) else {
+            continue;
+        };
+        let origin = origins.get(&p.id).unwrap_or(path).clone();
+        for c in parse_claims(&p.body) {
+            let Some(m) = c.meta else { continue };
+            let text = format!("{}\n{}", c.text, c.prose);
+            out.push(Held {
+                fact_words: (word_ids(&c.text, &mut ids), fixed_tokens(&c.text)),
+                text_words: (word_ids(&text, &mut ids), fixed_tokens(&text)),
+                id: m.id.clone(),
+                note: path.clone(),
+                origin: origin.clone(),
+                ts: source_ts(&seen, &p, &text),
+                text,
+                meta: m,
+            });
+        }
+    }
+    out
+}
+
+/// The tokens of a text that a restatement may not change: every token with
+/// a digit and every negation.
+fn fixed_tokens(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = text
+        .to_lowercase()
+        .split(|c: char| !(c.is_alphanumeric() || c == '.' || c == '\''))
+        .map(|w| w.trim_matches('.').to_string())
+        .filter(|w| {
+            w.chars().any(|c| c.is_ascii_digit())
+                || w.ends_with("n't")
+                || ["not", "no", "never", "cannot", "without", "none"].contains(&w.as_str())
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The slugs of the notes a text names, as `<path>/<slug>.md` or `[[slug]]`.
+fn note_slugs(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = text
+        .split(|c: char| c.is_whitespace() || "`()'\",".contains(c))
+        .filter_map(|w| w.trim_end_matches(['.', ';', ':']).strip_suffix(".md"))
+        .filter_map(|w| w.rsplit('/').next())
+        .map(String::from)
+        .collect();
+    out.extend(
+        text.split("[[")
+            .skip(1)
+            .filter_map(|r| r.split_once("]]"))
+            .map(|(slug, _)| slug.trim().to_string()),
+    );
+    out.retain(|s| valid_name(s));
+    out
+}
+
+/// The code spans (`` `x` ``) of a text.
+fn code_spans(text: &str) -> Vec<&str> {
+    text.split('`')
+        .skip(1)
+        .step_by(2)
+        .filter(|s| !s.trim().is_empty())
+        .collect()
+}
+
+/// One statement twice: the shorter text's words are nearly all in the
+/// longer ([`RESTATED`]), most of the longer's in the shorter
+/// ([`RESTATED_BACK`]), the shorter states no number the longer lacks and
+/// the two negate alike. Judged on the facts, then on the whole claims.
+fn restated(x: &Held, y: &Held) -> bool {
+    let negations = |t: &[String]| -> Vec<String> {
+        t.iter()
+            .filter(|w| !w.chars().any(|c| c.is_ascii_digit()))
+            .cloned()
+            .collect()
+    };
+    [
+        (&x.fact_words, &y.fact_words),
+        (&x.text_words, &y.text_words),
+    ]
+    .iter()
+    .any(|(a, b)| {
+        let (short, long) = if a.0.len() <= b.0.len() {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        let both = short
+            .0
+            .iter()
+            .filter(|w| long.0.binary_search(w).is_ok())
+            .count() as f64;
+        short.0.len() >= FOLD_MIN_WORDS
+            && both / short.0.len() as f64 >= RESTATED
+            && both / long.0.len() as f64 >= RESTATED_BACK
+            && short.1.iter().all(|t| long.1.contains(t))
+            && negations(&short.1) == negations(&long.1)
+    })
+}
+
+const RESTATED: f64 = 0.9;
+const RESTATED_BACK: f64 = 0.6;
+/// The share of a claim's words a stale-note pointer must hold to mean it.
+const POINTED: f64 = 0.3;
+/// How a claim that states what held before a change begins.
+const BEFORE_WORDS: [&str; 4] = ["before this", "before that", "before the fix", "previously"];
+const STALE_WORDS: [&str; 5] = [
+    "out of date",
+    "outdated",
+    "is stale",
+    "no longer true",
+    "no longer holds",
+];
+
+/// The rule relations that need no model (naru task 3047): what the claims of
+/// one cluster say about each other by their own text, status, dates and the
+/// links already made. `late` gives the rules that build on those links.
+fn rule_relations(held: &[Held], late: bool) -> (Vec<Value>, Vec<Value>) {
+    use std::collections::HashMap;
+    let (mut abouts, mut rels): (Vec<Value>, Vec<Value>) = (Vec::new(), Vec::new());
+    let at: HashMap<&str, usize> = held
+        .iter()
+        .enumerate()
+        .map(|(i, h)| (h.id.as_str(), i))
+        .collect();
+    let edge = |h: &Held, kind: &str| -> Vec<String> {
+        h.meta
+            .edges
+            .iter()
+            .filter(|(e, _)| e == kind)
+            .flat_map(|(_, v)| v.iter().cloned())
+            .collect()
+    };
+    // The claims joined to each claim by same-as, either way.
+    let mut same: Vec<Vec<usize>> = vec![Vec::new(); held.len()];
+    for (i, h) in held.iter().enumerate() {
+        for d in edge(h, "same-as") {
+            if let Some(&j) = at.get(d.as_str()) {
+                same[i].push(j);
+                same[j].push(i);
+            }
+        }
+    }
+    let same_group = |i: usize| -> HashSet<usize> {
+        let (mut seen, mut todo) = (HashSet::new(), vec![i]);
+        while let Some(x) = todo.pop() {
+            if seen.insert(x) {
+                todo.extend(same[x].iter().copied());
+            }
+        }
+        seen
+    };
+    let supersedes = |i: usize, j: usize| edge(&held[i], "supersedes").contains(&held[j].id);
+    let rel = |kind: &str, a: &Held, b: &Held, rule: &str| {
+        json!({"kind": kind, "a": a.id, "b": b.id, "key": "", "a_values": [], "b_values": [],
+               "why": "", "rule": rule})
+    };
+    if late {
+        // A claim that is the same fact as a superseded one is superseded by
+        // the same newer claim.
+        for (i, x) in held.iter().enumerate() {
+            if !is_current(&x.meta) {
+                continue;
+            }
+            // Only a direct same-as: a chain of loose restatements is not one fact.
+            let group = same_group(i);
+            let newer = same[i]
+                .iter()
+                .filter(|&&j| held[j].meta.status.as_deref() == Some("superseded"))
+                .flat_map(|&j| (0..held.len()).filter(move |&z| supersedes(z, j)))
+                .find(|&z| {
+                    !group.contains(&z)
+                        && is_current(&held[z].meta)
+                        && held[z].meta.from >= x.meta.from
+                        && ctx_overlap(&held[z].meta.ctx, &x.meta.ctx)
+                });
+            if let Some(z) = newer {
+                rels.push(rel("supersedes", &held[z], x, "same-as-superseded"));
+            }
+        }
+        // Two claims of one note and one subject retired by the same claim:
+        // a note is written in order, so the later one replaced the earlier
+        // (3600, then 7200, then the 7 days that retired both).
+        for (i, x) in held.iter().enumerate() {
+            for (j, y) in held.iter().enumerate().skip(i + 1) {
+                let old = |h: &Held| h.meta.status.as_deref() == Some("superseded");
+                if y.note != x.note
+                    || x.meta.about.is_none()
+                    || y.meta.about != x.meta.about
+                    || !old(x)
+                    || !old(y)
+                    || same_group(i).contains(&j)
+                {
+                    continue;
+                }
+                let over = |k: usize| (0..held.len()).filter(move |&z| supersedes(z, k));
+                let linked = supersedes(i, j) || supersedes(j, i);
+                if !linked && over(i).any(|z| z != j && supersedes(z, j)) {
+                    rels.push(rel("supersedes", y, x, "note-order"));
+                }
+            }
+        }
+        return (abouts, rels);
+    }
+    for (i, x) in held.iter().enumerate() {
+        // The same statement twice (a paragraph copied into two notes).
+        let group = if is_current(&x.meta) {
+            same_group(i)
+        } else {
+            HashSet::new()
+        };
+        for (j, y) in held.iter().enumerate().skip(i + 1) {
+            if !is_current(&x.meta) || !is_current(&y.meta) || group.contains(&j) {
+                continue;
+            }
+            if !restated(x, y) {
+                continue;
+            }
+            let (new, old) = if y.ts < x.ts { (x, y) } else { (y, x) };
+            if let (Some(a), true) = (&old.meta.about, new.meta.about != old.meta.about) {
+                abouts.push(json!({"id": new.id, "about": a}));
+            }
+            rels.push(rel("same-as", new, old, "restated"));
+        }
+        // An unverified claim and a current claim of another note, of a later
+        // day (`from`: a split-off note has no arrival rows of its own), on
+        // the same subject: the evidence came in. When the doubt was given a
+        // subject of its own, the subject is that of a claim of its note and
+        // the later claim must share the doubt's words ([`POINTED`]).
+        if x.meta.status.as_deref() == Some("unverified") && x.meta.about.is_some() {
+            let after = |c: &&Held| {
+                is_current(&c.meta)
+                    && c.note != x.note
+                    && c.meta.from > x.meta.from
+                    && ctx_overlap(&c.meta.ctx, &x.meta.ctx)
+            };
+            let entity = |h: &Held| -> Option<String> {
+                let about = h.meta.about.as_deref()?;
+                about.split('#').next().map(String::from)
+            };
+            let mates: Vec<&Option<String>> = held
+                .iter()
+                .filter(|h| h.note == x.note && entity(h) == entity(x))
+                .map(|h| &h.meta.about)
+                .collect();
+            let later = held
+                .iter()
+                .filter(after)
+                .filter(|c| c.meta.about == x.meta.about)
+                .min_by(|a, b| a.meta.from.cmp(&b.meta.from))
+                .or_else(|| {
+                    held.iter()
+                        .filter(after)
+                        .filter(|c| mates.contains(&&c.meta.about))
+                        .map(|c| (word_share(&c.text, &x.text), c))
+                        .filter(|(share, _)| *share >= POINTED)
+                        .max_by(|a, b| a.0.total_cmp(&b.0))
+                        .map(|(_, c)| c)
+                });
+            if let Some(c) = later {
+                rels.push(rel("supersedes", c, x, "evidence"));
+            }
+        }
+        // "Before this, ..." beside a claim of the same note that says `now`:
+        // the note states the old state and what replaced it.
+        let start = x.text.trim_start_matches("- ").to_lowercase();
+        if is_current(&x.meta) && BEFORE_WORDS.iter().any(|w| start.starts_with(w)) {
+            let beside = [i.checked_sub(1), Some(i + 1)]
+                .into_iter()
+                .flatten()
+                .filter_map(|k| held.get(k).map(|h| (k, h)))
+                .find(|(_, h)| {
+                    h.note == x.note
+                        && is_current(&h.meta)
+                        && says_now(&h.text)
+                        && entity_of(h).is_some()
+                        && entity_of(h) == entity_of(x)
+                });
+            if let Some((k, h)) = beside
+                && !supersedes(k, i)
+            {
+                rels.push(rel("supersedes", h, x, "before-now"));
+            }
+        }
+        // A claim saying another note is out of date: the first claim of its
+        // own note about the same thing replaces what that note says.
+        let low = x.text.to_lowercase();
+        if !STALE_WORDS.iter().any(|w| low.contains(w)) || !is_current_or_marked(&x.meta) {
+            continue;
+        }
+        // The named note and the notes split off from it (`origin`).
+        let named: Vec<&str> = held
+            .iter()
+            .filter(|h| {
+                h.note != x.note
+                    && h.origin != x.origin
+                    && parse_rel(&h.origin).is_some_and(|(_, slug)| {
+                        // A slug two notes share names neither (a note moves
+                        // between topics, so the path's topic is not held to).
+                        let shared = held.iter().any(|o| {
+                            o.origin != h.origin
+                                && parse_rel(&o.origin).is_some_and(|(_, s)| s == slug)
+                        });
+                        !shared
+                            && (x.text.contains(&format!("/{slug}.md"))
+                                || x.text.contains(&format!("[[{slug}]]")))
+                    })
+            })
+            .map(|h| h.note.as_str())
+            .collect();
+        let target = held
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| {
+                named.contains(&t.note.as_str())
+                    && t.meta.status.as_deref() != Some("refuted")
+                    && t.meta.from <= x.meta.from
+            })
+            .map(|(j, t)| (word_share(&x.text, &t.text), j))
+            .filter(|(share, _)| *share >= POINTED)
+            .max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)));
+        let Some((_, j)) = target else { continue };
+        let t = &held[j];
+        let spans = code_spans(&t.text);
+        let fix = held
+            .iter()
+            .enumerate()
+            .find(|(k, f)| {
+                f.note == x.note
+                    && *k != i
+                    && is_current(&f.meta)
+                    && !forbids(&f.text)
+                    && code_spans(&f.text).iter().any(|s| spans.contains(s))
+            })
+            .map(|(k, _)| k);
+        // The pointer may have been split off into a note of its own: then
+        // the first such claim of its day and entity in another note.
+        let entity = |h: &Held| -> Option<String> {
+            let about = h.meta.about.as_deref()?;
+            about.split('#').next().map(String::from)
+        };
+        let fix = fix
+            .or_else(|| {
+                held.iter().position(|f| {
+                    f.note != x.note
+                        && f.note != t.note
+                        && is_current(&f.meta)
+                        && f.meta.from == x.meta.from
+                        && !forbids(&f.text)
+                        && entity(f).is_some()
+                        && (entity(f) == entity(x) || entity(f) == entity(t))
+                        && code_spans(&f.text).iter().any(|s| spans.contains(s))
+                })
+            })
+            .unwrap_or(i);
+        if !supersedes(fix, j) && !same_group(fix).contains(&j) {
+            rels.push(rel("supersedes", &held[fix], t, "stale-note"));
+        }
+    }
+    (abouts, rels)
+}
+
+/// Whether a claim is a prohibition ("Don't ...", "Do not ...", "Never ..."):
+/// it says what not to do, so it is not what replaced a stale statement.
+fn forbids(text: &str) -> bool {
+    let start = text.trim_start_matches("- ").to_lowercase();
+    ["don't", "do not", "never"]
+        .iter()
+        .any(|w| start.starts_with(w))
+}
+
+/// The entity of a claim's `about`.
+fn entity_of(h: &Held) -> Option<String> {
+    let about = h.meta.about.as_deref()?;
+    about.split('#').next().map(String::from)
+}
+
+/// A pointer claim counts whatever status the rewrite gave it, bar refuted.
+fn is_current_or_marked(m: &ClaimMeta) -> bool {
+    m.status.as_deref() != Some("refuted")
+}
+
+/// **scoped-apart**: a claim superseded by one that holds in other session
+/// kinds (their `ctx` `session` values share none, e.g. scoped after a note's
+/// own `replaces` was written) was never replaced by it: the edge is removed,
+/// and the claim is current again unless another claim supersedes it too.
+fn scoped_apart(root: &Path, notes: &[String]) -> Result<Vec<Value>> {
+    let held = held_claims(root, notes);
+    let sessions = |h: &Held| -> Vec<String> {
+        h.meta
+            .ctx
+            .iter()
+            .find(|(k, _)| k == "session")
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default()
+    };
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for z in &held {
+        for (_, olds) in z.meta.edges.iter().filter(|(e, _)| e == "supersedes") {
+            for x in held.iter().filter(|x| olds.contains(&x.id)) {
+                let (sz, sx) = (sessions(z), sessions(x));
+                if !sz.is_empty() && !sx.is_empty() && !sz.iter().any(|v| sx.contains(v)) {
+                    pairs.push((z.id.clone(), x.id.clone()));
+                }
+            }
+        }
+    }
+    if pairs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let _lock = lock(root)?;
+    let root = root.canonicalize()?;
+    let mut out = Vec::new();
+    for (z, x) in &pairs {
+        edit_claim_meta(&root, z, "kb-cluster", &|m| {
+            for (e, v) in m.edges.iter_mut() {
+                if e == "supersedes" {
+                    v.retain(|i| i != x);
+                }
+            }
+            m.edges.retain(|(_, v)| !v.is_empty());
+        })?;
+        out.push(json!({"kind": "different-scope", "a": z, "b": x, "rule": "scoped-apart"}));
+    }
+    // With the edges gone: a claim no claim of the kb supersedes any more is
+    // current again.
+    let mut still: HashSet<String> = HashSet::new();
+    for (_, _, p) in parsed_notes(&root)? {
+        for c in parse_claims(&p.body) {
+            for (e, v) in c.meta.iter().flat_map(|m| m.edges.iter()) {
+                if e == "supersedes" {
+                    still.extend(v.iter().cloned());
+                }
+            }
+        }
+    }
+    let mut olds: Vec<&String> = pairs.iter().map(|(_, x)| x).collect();
+    olds.sort();
+    olds.dedup();
+    for x in olds.into_iter().filter(|x| !still.contains(*x)) {
+        edit_claim_meta(&root, x, "kb-cluster", &|m| {
+            if m.status.as_deref() == Some("superseded") {
+                m.status = Some("current".into());
+                m.until = None;
+                m.superseded_at = None;
+            }
+        })?;
+    }
+    let _ = rebuild_index(&root);
+    Ok(out)
+}
+
+/// Applies the rule relations of one cluster ([`rule_relations`]): what was
+/// applied, each entry naming its `rule`.
+fn settle(root: &Path, notes: &[String]) -> Result<Vec<Value>> {
+    let mut out = Vec::new();
+    // A note a stale-note pointer names joins the picture, wherever it is.
+    let mut notes = notes.to_vec();
+    let pointed: Vec<String> = held_claims(root, &notes)
+        .iter()
+        .filter(|h| {
+            let low = h.text.to_lowercase();
+            STALE_WORDS.iter().any(|w| low.contains(w))
+        })
+        .flat_map(|h| note_slugs(&h.text))
+        .collect();
+    if !pointed.is_empty() {
+        let origins = split_origins(root);
+        for (path, _, p) in parsed_notes(root)? {
+            let origin = origins.get(&p.id).unwrap_or(&path);
+            let named = parse_rel(origin).is_some_and(|(_, slug)| pointed.contains(&slug));
+            if named && !notes.contains(&path) {
+                notes.push(path);
+            }
+        }
+    }
+    let notes = &notes;
+    for round in 0..4 {
+        let held = held_claims(root, notes);
+        let ids: HashSet<String> = held.iter().map(|h| h.id.clone()).collect();
+        let (abouts, rels) = rule_relations(&held, round > 0);
+        if abouts.is_empty() && rels.is_empty() {
+            if round > 0 {
+                break;
+            }
+            continue;
+        }
+        let (rw, ap, _, _) = apply(root, &ids, &json!({"claims": abouts, "relations": rels}))?;
+        if round > 0 && ap.is_empty() {
+            break;
+        }
+        out.extend(rw);
+        out.extend(ap);
+    }
+    out.extend(scoped_apart(root, notes)?);
+    Ok(out)
+}
+
 /// Applies one cluster answer under the kb lock. Every `about` is validated
 /// as the filer's is (`claim_about`); a relation is written whatever the
 /// status of the older claim (an unverified one, or one that still reads
@@ -296,16 +914,45 @@ fn apply(root: &Path, ids: &HashSet<String>, answer: &Value) -> Result<Applied> 
             bare(r["a"].as_str().unwrap_or("")),
             bare(r["b"].as_str().unwrap_or("")),
         );
-        let entry = json!({"kind": kind, "a": a, "b": b});
+        if a == b || !ids.contains(&a) || !ids.contains(&b) {
+            failed.push(
+                json!({"kind": kind, "a": a, "b": b, "error": "names a claim that was not shown"}),
+            );
+            continue;
+        }
+        // The deterministic rules: claims of two session kinds are scoped,
+        // never retired by one another, and wording that marks the older
+        // claim as the later one turns a supersedes round.
+        let mut r = r.clone();
+        let (mut kind, mut a, mut b) = (kind, a, b);
+        let mut rule = r["rule"].as_str().map(String::from);
+        if rule.is_some() {
+            if kind == "supersedes" && session_scopes(&root, &a, &b).is_some() {
+                failed.push(json!({"kind": kind, "a": a, "b": b, "rule": rule,
+                    "error": "the claims hold in different session kinds"}));
+                continue;
+            }
+        } else if matches!(kind.as_str(), "supersedes" | "contradicts")
+            && let Some((va, vb)) = session_scopes(&root, &a, &b)
+        {
+            kind = "different-scope".into();
+            r["key"] = json!("session");
+            r["a_values"] = json!(va);
+            r["b_values"] = json!(vb);
+            rule = Some("session-kinds".into());
+        } else if kind == "supersedes" && older_says_now(&root, &a, &b) {
+            std::mem::swap(&mut a, &mut b);
+            rule = Some("now-wording".into());
+        }
+        let mut entry = json!({"kind": kind, "a": a, "b": b});
+        if let Some(rule) = &rule {
+            entry["rule"] = json!(rule);
+        }
         let fail = |failed: &mut Vec<Value>, e: String| {
             let mut f = entry.clone();
             f["error"] = json!(e);
             failed.push(f);
         };
-        if a == b || !ids.contains(&a) || !ids.contains(&b) {
-            fail(&mut failed, "names a claim that was not shown".into());
-            continue;
-        }
         let result: Result<()> = (|| {
             let (ma, mb) = (fresh_meta(&root, &a)?, fresh_meta(&root, &b)?);
             match kind.as_str() {
@@ -523,9 +1170,32 @@ pub fn cluster_pass(
                 }
             }
         }
+        match settle(root, &notes) {
+            Ok(rules) => entry["rules"] = json!(rules),
+            Err(e) => {
+                if let Some(f) = entry["failed"].as_array_mut() {
+                    f.push(json!({"error": format!("rules: {e}")}));
+                }
+            }
+        }
         report.push(entry);
     }
     Ok((report, contradicts))
+}
+
+/// [`settle`] over all of `seeds`' notes at once (after the label pass, whose
+/// labels the rules build on, and across the clusters: a restatement or a
+/// stale-note pointer does not need similar notes): what was applied.
+pub fn settle_all(
+    root: &Path,
+    seeds: &HashSet<String>,
+    joined: &[Vec<String>],
+) -> Result<Vec<Value>> {
+    let mut notes: Vec<String> = seeds.iter().cloned().collect();
+    notes.extend(joined.iter().flatten().cloned());
+    notes.sort();
+    notes.dedup();
+    settle(root, &notes)
 }
 
 #[cfg(test)]
@@ -587,6 +1257,223 @@ mod tests {
         assert_eq!(get("c-aaaaaa").status.as_deref(), Some("current"));
     }
 
+    fn note_at(root: &Path, slug: &str, id: &str, updated: &str, body: &str) {
+        fs::create_dir_all(root.join("topics/t")).unwrap();
+        let text = render(id, slug, &[], &[], &[], updated, body);
+        fs::write(root.join(format!("topics/t/{slug}.md")), text).unwrap();
+    }
+
+    fn claim(id: &str, text: &str, attrs: &str) -> String {
+        format!("- {text}\n  {{about: {attrs}}} ^{id}")
+    }
+
+    #[test]
+    fn claims_of_two_session_kinds_are_scoped_and_now_wording_turns_a_supersedes() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("kb");
+        note(
+            &root,
+            "a",
+            "11111111-1111-4111-8111-111111111111",
+            &[
+                claim("c-aaaaaa", "Messages sent to an already-running task are only delivered, not read.", "x#delivery; from: 2026-10-01; status: current; kind: fact"),
+                claim("c-bbbbbb", "Messages sent to a still-running helper arrive immediately.", "x#delivery; ctx: session=claude-p; from: 2026-10-01; status: current; kind: fact"),
+                claim("c-cccccc", "Each notebook has a 500-word budget.", "x#budget; from: 2026-10-01; status: current; kind: value"),
+                claim("c-dddddd", "The budget is now 1000 words.", "x#budget; from: 2026-10-01; status: current; kind: value"),
+                claim("c-eeeeee", "The helper keeps its old instructions.", "x#delivery; from: 2026-10-01; status: current; kind: fact"),
+            ]
+            .join("\n\n"),
+        );
+        let ids: HashSet<String> = ["c-aaaaaa", "c-bbbbbb", "c-cccccc", "c-dddddd", "c-eeeeee"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let answer = json!({"claims": [], "relations": [
+            rel("supersedes", "c-bbbbbb", "c-aaaaaa", json!({})),
+            rel("supersedes", "c-cccccc", "c-dddddd", json!({})),
+            // names no session kind of its own: not guarded
+            rel("supersedes", "c-bbbbbb", "c-eeeeee", json!({})),
+        ]});
+        let (_, ap, fl, _) = apply(&root, &ids, &answer).unwrap();
+        assert!(fl.is_empty(), "{fl:?}");
+        assert_eq!(ap[0]["kind"], "different-scope", "{ap:?}");
+        assert_eq!(ap[0]["rule"], "session-kinds");
+        assert_eq!(
+            ap[1],
+            json!({"kind": "supersedes", "a": "c-dddddd", "b": "c-cccccc", "rule": "now-wording"})
+        );
+        assert!(ap[2].get("rule").is_none(), "{ap:?}");
+        let get = |id: &str| fresh_meta(&root.canonicalize().unwrap(), id).unwrap();
+        let (a, b) = (get("c-aaaaaa"), get("c-bbbbbb"));
+        assert_eq!(a.status.as_deref(), Some("current"));
+        assert_eq!(
+            a.ctx,
+            vec![("session".to_string(), vec!["claude-bg".to_string()])]
+        );
+        assert_eq!(
+            b.ctx,
+            vec![("session".to_string(), vec!["claude-p".to_string()])]
+        );
+        assert!(
+            !b.edges
+                .iter()
+                .any(|(e, v)| e == "supersedes" && v.contains(&"c-aaaaaa".to_string()))
+        );
+        assert_eq!(get("c-cccccc").status.as_deref(), Some("superseded"));
+        assert_eq!(get("c-dddddd").status.as_deref(), Some("current"));
+        assert_eq!(get("c-eeeeee").status.as_deref(), Some("superseded"));
+    }
+
+    #[test]
+    fn the_rules_link_restatements_evidence_stale_notes_and_same_as_of_a_superseded_claim() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("kb");
+        let cur = "from: 2026-10-01; status: current; kind: fact";
+        note_at(
+            &root,
+            "old",
+            "11111111-1111-4111-8111-111111111111",
+            "2026-10-01T00:00:00Z",
+            &[
+                claim("c-a1a1", "The override exists (`WAKE_CONFIG`) but the wake tests don't use it.", &format!("x#override; {cur}")),
+                claim("c-a2a2", "It was not rerun on the prior commit, so whether it predates the change is open.", "x#baseline; from: 2026-10-01; status: unverified; kind: status"),
+                claim("c-a3a3", "The reply bar in the harness script is 0.002 RMS, measured over the loudest second after the gate opens.", &format!("x#bar; {cur}")),
+                claim("c-a4a4", "The handoff point is 80,000 tokens.", "x#handoff; from: 2026-10-01; until: 2026-11-01; status: superseded; kind: value"),
+                claim("c-a5a5", "A live agent hands off at about 80,000 tokens.", &format!("x#handoff; {cur}; same-as: ^c-a4a4")),
+                claim("c-a6a6", "The wake tests need the committed recording.", &format!("x#recording; {cur}")),
+                claim("c-acac", "The agent shut down after 3600 seconds idle.", "x#idle; from: 2026-10-01; until: 2026-11-01; status: superseded; kind: value"),
+                claim("c-adad", "The idle limit was raised to 7200 seconds.", "x#idle; from: 2026-10-01; until: 2026-11-01; status: superseded; kind: value"),
+                claim("c-aeae", "The idle limit is 7 days.", &format!("x#idle; {cur}; supersedes: ^c-acac, ^c-adad")),
+                claim("c-a9a9", "A wake now adds the wake line as a turn.", &format!("x#wake; {cur}")),
+                claim("c-aaaa", "Before this, serve only ran workflows on a wake.", &format!("x#wake-old; {cur}")),
+                claim("c-a7a7", "The muted input test fails in the test run.", &format!("x#muted; {cur}")),
+                claim("c-a8a8", "The muted input test was not rerun on the prior commit, so whether it fails there is open.", "x#muted-doubt; from: 2026-10-01; status: unverified; kind: status"),
+            ]
+            .join("\n\n"),
+        );
+        note_at(
+            &root,
+            "new",
+            "22222222-2222-4222-8222-222222222222",
+            "2026-11-01T00:00:00Z",
+            &[
+                claim("c-b0b0", "The wake tests fail when the real config sets wake words.", &format!("x#failure; {cur}")),
+                claim("c-b1b1", "Set `WAKE_CONFIG` once in `serve_with`.", &format!("x#fix; {cur}")),
+                claim("c-b2b2", "`topics/t/old.md` says the wake tests don't use the override. That is out of date.", &format!("x#stale; {cur}")),
+                claim("c-b3b3", "The test fails on the baseline commit too.", "x#baseline; from: 2026-11-01; status: current; kind: fact"),
+                claim("c-b4b4", "The reply bar in the harness script is 0.002 RMS, measured over the loudest second after the gate opens, and it must clear the floor.", &format!("x#bar; {cur}")),
+                claim("c-b5b5", "The handoff default is 150,000.", &format!("x#handoff; {cur}; supersedes: ^c-a4a4")),
+                claim("c-b7b7", "The muted input test fails on the prior commit too.", "x#muted; from: 2026-11-01; status: current; kind: fact"),
+                claim("c-b6b6", "The reply bar in the harness script is 0.005 RMS, measured over the loudest second after the gate opens.", &format!("x#oldbar; {cur}")),
+            ]
+            .join("\n\n"),
+        );
+        // the pointer reaches `old` though only `new` is named
+        let done = settle(
+            &root,
+            &["topics/t/new.md".to_string(), "topics/t/old.md".to_string()],
+        )
+        .unwrap();
+        let rules: Vec<(String, String, String)> = done
+            .iter()
+            .map(|r| {
+                let s = |k: &str| r[k].as_str().unwrap_or("").to_string();
+                (s("rule"), s("a"), s("b"))
+            })
+            .collect();
+        let has = |rule: &str, a: &str, b: &str| rules.contains(&(rule.into(), a.into(), b.into()));
+        assert!(has("stale-note", "c-b1b1", "c-a1a1"), "{rules:?}");
+        assert!(has("evidence", "c-b3b3", "c-a2a2"), "{rules:?}");
+        assert!(has("restated", "c-b4b4", "c-a3a3"), "{rules:?}");
+        assert!(has("same-as-superseded", "c-b5b5", "c-a5a5"), "{rules:?}");
+        // another number is another statement
+        assert!(
+            !rules
+                .iter()
+                .any(|(r, a, b)| r == "restated" && (a == "c-b6b6" || b == "c-b6b6")),
+            "{rules:?}"
+        );
+        // a doubt with a subject of its own, by its note-mate's subject and its words
+        assert!(has("evidence", "c-b7b7", "c-a8a8"), "{rules:?}");
+        assert!(has("before-now", "c-a9a9", "c-aaaa"), "{rules:?}");
+        assert!(has("note-order", "c-adad", "c-acac"), "{rules:?}");
+        assert_eq!(rules.len(), 7, "{rules:?}");
+        let get = |id: &str| fresh_meta(&root.canonicalize().unwrap(), id).unwrap();
+        for id in ["c-a1a1", "c-a2a2", "c-a5a5"] {
+            assert_eq!(get(id).status.as_deref(), Some("superseded"), "{id}");
+        }
+        assert_eq!(get("c-a3a3").status.as_deref(), Some("current"));
+        // a second pass finds nothing left to do
+        assert!(
+            settle(&root, &["topics/t/new.md".to_string()])
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_claim_superseded_across_session_kinds_is_current_again() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("kb");
+        note(
+            &root,
+            "a",
+            "11111111-1111-4111-8111-111111111111",
+            &[
+                claim("c-aaaaaa", "Messages are only delivered, not read.", "x#delivery; ctx: session=claude-bg; from: 2026-10-01; until: 2026-10-01; status: superseded; kind: fact"),
+                claim("c-bbbbbb", "Messages arrive immediately.", "x#delivery; ctx: session=claude-p, live-voice; from: 2026-10-01; status: current; kind: fact; supersedes: ^c-aaaaaa"),
+            ]
+            .join("\n\n"),
+        );
+        let done = settle(&root, &["topics/t/a.md".to_string()]).unwrap();
+        assert_eq!(done.len(), 1, "{done:?}");
+        assert_eq!(done[0]["rule"], "scoped-apart");
+        let get = |id: &str| fresh_meta(&root.canonicalize().unwrap(), id).unwrap();
+        let a = get("c-aaaaaa");
+        assert_eq!(a.status.as_deref(), Some("current"));
+        assert_eq!(a.until, None);
+        assert!(get("c-bbbbbb").edges.is_empty());
+        assert!(
+            settle(&root, &["topics/t/a.md".to_string()])
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_stale_note_pointer_reaches_a_note_outside_the_cluster() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("kb");
+        let cur = "from: 2026-10-01; status: current; kind: fact";
+        note_at(
+            &root,
+            "old",
+            "11111111-1111-4111-8111-111111111111",
+            "2026-10-01T00:00:00Z",
+            &claim(
+                "c-a1a1",
+                "The wake tests don't use the override.",
+                &format!("x#override; {cur}"),
+            ),
+        );
+        note_at(
+            &root,
+            "new",
+            "22222222-2222-4222-8222-222222222222",
+            "2026-11-01T00:00:00Z",
+            &claim(
+                "c-b2b2",
+                "[[old]] says the wake tests don't use the override, which is outdated.",
+                &format!("x#stale; {cur}"),
+            ),
+        );
+        let done = settle(&root, &["topics/t/new.md".to_string()]).unwrap();
+        assert_eq!(done.len(), 1, "{done:?}");
+        // no claim of the note shares a code span: the pointer itself supersedes
+        assert_eq!(done[0]["a"], "c-b2b2");
+        assert_eq!(done[0]["b"], "c-a1a1");
+    }
+
     #[test]
     fn an_answer_unifies_subjects_and_supersedes_current_and_unverified_claims() {
         let d = tempfile::tempdir().unwrap();
@@ -601,7 +1488,7 @@ mod tests {
             &root,
             "b",
             "22222222-2222-4222-8222-222222222222",
-            "- The default is 150,000 (live.handoff-tokens).\n  {about: x#default; ctx: session=claude-p; from: 2026-10-20; status: current; kind: value} ^c-cccccc\n\n- Both sessions see it.\n  {about: x#shared; ctx: session=claude-p; from: 2026-10-20; status: current; kind: fact} ^c-dddddd",
+            "- The default is 150,000 (live.handoff-tokens).\n  {about: x#default; ctx: session=claude-bg; from: 2026-10-20; status: current; kind: value} ^c-cccccc\n\n- Both sessions see it.\n  {about: x#shared; ctx: session=claude-bg; from: 2026-10-20; status: current; kind: fact} ^c-dddddd",
         );
         let ids: HashSet<String> = ["c-aaaaaa", "c-bbbbbb", "c-cccccc", "c-dddddd"]
             .iter()
@@ -620,7 +1507,7 @@ mod tests {
                 rel("supersedes", "c-aaaaaa", "c-cccccc", json!({})),
                 rel("different-scope", "c-dddddd", "c-cccccc", json!({"key": "session", "a_values": ["live-voice"], "b_values": ["claude-p"]})),
                 rel("supersedes", "c-cccccc", "c-zzzzzz", json!({})),
-                rel("contradicts", "c-aaaaaa", "c-dddddd", json!({})),
+                rel("contradicts", "c-aaaaaa", "c-bbbbbb", json!({})),
             ],
         });
         let (rw, ap, fl, co) = apply(&root, &ids, &answer).unwrap();

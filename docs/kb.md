@@ -1129,7 +1129,7 @@ under a stub `claude`, `non_contradicts_in_conflicts_txt=0`, and a second
 `naru kb migrate-claims [--paths <path>...] [--limit <n>]` rewrites notes that
 hold no claim line into claim lines (the phase A gate of the claims plan; the
 code is `src/core/kb/migrate.rs`). Prints `{backup, migrated: [{path, paths,
-claims, warnings?}], skipped, failed, clusters, labels, contradicts, errors,
+claims, warnings?}], skipped, failed, clusters, labels, rules, contradicts, errors,
 model_calls: {migrate, cluster, label, confirm}}`. `errors` lists a pass that
 failed after notes were written (the report, with the backup path, is always
 printed); `warnings` a log, sighting or index write that failed after the
@@ -1161,10 +1161,13 @@ note itself was written.
   and the older becomes `superseded` with `until` = the newer's `from` (not before its own) and
   `superseded-at` today. An answer with no subject, over 8 subjects or 60
   claims, an empty text, an unknown status, a duplicate key or a `replaces`
-  that names no earlier claim is refused. **Every hard detail is kept**: every hard
+  that names no earlier claim is refused. A claim with no `about` is refused (no later pass would see it), and a
+  claim whose answer names no session but whose own words do (`SESSION_WORDS`,
+  below) gets that `ctx` `session`. A refused answer is asked for again, with the
+  refusal named in the prompt in Naru's own fixed words (never a value of the answer; three answers per note at most), then the note is `failed`. **Every hard detail is kept**: every hard
   detail of the original body (numbers, code spans, paths, flags, names; not
-  negations) must be in the rewrite, else the model is asked once more with
-  the missing list, and then the note is `failed` (`{path, error}`).
+  negations) must be in the rewrite, else the model is asked again with
+  the missing list (three answers per note at most), and then the note is `failed` (`{path, error}`).
   A failed note is left byte for byte as it was, and an entity its claims
   invented (`NEW:`) is appended to `vocab/entities.jsonl` only when the note is
   written (planning uses a copy of the vocabulary; the append is under the kb
@@ -1206,7 +1209,7 @@ note itself was written.
   newer's `from`, never before its own `from`; `same-as` and `refines` add the edge (nothing is
   removed); `different-scope` writes the ctx values only when the two contexts
   then no longer overlap; a `contradicts` is confirmed first (below). A refused item is in the
-  cluster's `failed`. `clusters` is `[{notes, rewrites, applied, failed}]`
+  cluster's `failed`. `clusters` is `[{notes, rewrites, applied, failed, rules}]`
   and `model_calls.cluster` counts its calls. The front-matter `about:` list
   of a note whose claim's `about` changed is rewritten to its claims'
   subjects.
@@ -1228,6 +1231,60 @@ note itself was written.
   there), except `same`, which here only links `same-as` and removes no claim
   line, so no wording of the original notes is lost. `labels` has one entry per pair (`{a, b, about, label, applied,
   path, error}`); `contradicts` is `[{a, b, why}]` from both steps.
+- **Rules** (no model; `rule_relations` and `apply` in
+  `src/core/kb/cluster.rs`). Haiku is not deterministic, so what the claims
+  say by their own text, status, source times and links is decided by Naru. Two
+  guard every relation before it is written, in the cluster step, the pair
+  step and the note's own `replaces`: **session-kinds**: a `supersedes` or a
+  `contradicts` between claims that hold in session kinds of their own, sharing
+  none, is written as `different-scope` on `session` instead (a claim's kinds
+  are its `ctx` `session` values, else the kinds its own words name:
+  `SESSION_WORDS`, e.g. "running task" is `claude-bg`, "supervisor" is
+  `claude-p`, "live agent" is `live-voice`; a claim that names none holds
+  anywhere and is not guarded; the kinds are written to both claims' ctx); **now-wording**: a `supersedes` whose older
+  claim says `now` or `no longer`, whose newer does not, and whose newer did
+  not arrive later, is turned round. Neither rewrites a relation a rule below
+  made (one of those across session kinds is refused, in `failed`). Seven run
+  in `settle`, once per cluster after its answers (over that cluster) and once more after the pair step (over every
+  note of the run, plus any note a stale-note pointer names); each `settle` applies restated, evidence,
+  stale-note and before-now first, then same-as-superseded and note-order over the result (up to three rounds),
+  then scoped-apart: **restated**:
+  two current claims that are one statement (90% of the shorter's words in the
+  longer, 60% back, at least 8 words, no number of the shorter missing from the
+  longer, the same negations; judged on the facts, then with their prose) get
+  `same-as`, and the later one the earlier's `about`; **evidence**: an
+  `unverified` claim is superseded by the earliest current claim of a later
+  `from` day in another note with the same `about` and an overlapping ctx (when none has it,
+  by the later claim that shares most of its words, at least 30%, and has the
+  `about` of a claim of the doubt's own note and entity); **stale-note**: a
+  claim that names another note (`<path>/<slug>.md` or `[[slug]]`) and says it
+  is out of date, outdated or stale retires the claim of that note (or of a note split off from it) it shares
+  most words with (at least 30%; never one with a later `from` than the
+  pointer; the note is found by its slug, since notes move between topics, and
+  a slug two notes share names neither), superseded by the first current claim of the
+  pointer's own note that shares a code span with it and is not a prohibition
+  ("Don't", "Do not", "Never") (for a pointer split off into a note of its
+  own: the first such claim of the pointer's `from` day and its or the
+  target's entity in another note), else by the pointer;
+  **before-now**: a current claim that begins "Before this", "Before that",
+  "Before the fix" or "Previously" is superseded by the claim next to it in
+  its note (the one before, else the one after) that says `now` and has the
+  same entity;
+  **note-order**: two superseded claims of one note and one `about`, both
+  retired by the same claim and joined by no supersedes or same-as, are chained in note order (the
+  later supersedes the earlier);
+  **scoped-apart**: a `supersedes` edge between claims whose `ctx` `session`
+  values share none (scoped after the edge was written, e.g. by a note's own
+  `replaces`) is removed, and the older claim is current again unless a claim anywhere in the kb
+  still supersedes it;
+  **same-as-superseded**: a current claim with a direct `same-as` edge to or
+  from a superseded one, and a ctx overlapping the newer claim's, is superseded by the same current claim, when that one's `from` is not earlier.
+  Each is an ordinary relation (same edits, same `kb-cluster` sightings, so
+  the same undo) and is listed with its `rule` in the cluster's `rules` and in
+  the report's `rules`; a guarded relation carries `rule` in `applied`, a pair
+  entry in `labels`. A claim's source time is that of its arrival row (create,
+  append, skip, supersede) only: the row of a later attribute edit holds the
+  same text and is never its date.
 - **Gate.** `scripts/kb-conflict-fixture.sh <kb-dir>` copies the 25 notes of
   the 6 false-conflict groups of the 2026-11-24 cleanup (paths and note ids in
   the script, a moved note found by its id) into a throwaway kb, seeds the

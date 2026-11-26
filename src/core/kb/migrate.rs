@@ -4,12 +4,17 @@
 //! migrated claims joined (the `kb conflicts` labels). A child of `kb`, so it
 //! reuses the filer's validation and rendering as they are.
 
-use super::cluster::{apply_relations, cluster_pass};
+use super::cluster::{
+    apply_relations, cluster_pass, effective_sessions, older_says_now, session_scopes, settle_all,
+};
 use super::*;
 
 /// The most subjects one note may be split into, and claims it may hold.
 const SUBJECTS_MAX: usize = 8;
 const CLAIMS_MAX: usize = 60;
+/// The answers one note is asked for at most: a refused or lossy one is
+/// asked for again with what was wrong.
+const MIGRATE_TRIES: usize = 3;
 /// Calls the label pass makes at most.
 pub const LABEL_CALLS_MAX: usize = 150;
 
@@ -84,11 +89,16 @@ fn claim_day(rows: &[Sighting], text: &str, fallback: &str) -> String {
         .unwrap_or_else(|| fallback.to_string())
 }
 
-/// The full `ts` of the sighting row that best matches `text` (see
-/// [`claim_day`]).
+/// The full `ts` of the arrival row (a create, append, skip or supersede)
+/// that best matches `text` (see [`claim_day`]).
 fn claim_ts(rows: &[Sighting], text: &str) -> Option<String> {
     let mut best: Option<(f64, &str)> = None;
     for r in rows {
+        // Only an arrival dates a text: the row of a later edit of the claim's
+        // attribute line (a label, a cluster relation) holds the same text.
+        if !["create", "append", "skip", "supersede"].contains(&r.op.as_str()) {
+            continue;
+        }
         let Some(t) = r.text.as_deref().filter(|t| !t.trim().is_empty()) else {
             continue;
         };
@@ -215,6 +225,7 @@ fn migrate_prompt(
     subjects: &str,
     entities: &str,
     lost: &[String],
+    refused: &str,
 ) -> std::result::Result<String, String> {
     let mut p = format!("{MIGRATE_PROMPT}\n\n## The note to rewrite (path: {path})\n<<<DATA\n");
     p.push_str(&fence(&format!(
@@ -223,6 +234,13 @@ fn migrate_prompt(
     )));
     p.push_str("\nDATA>>>\n\n");
     let mut tail = String::new();
+    if !refused.is_empty() {
+        // Naru's own words (a fixed set of refusals), so not DATA.
+        tail.push_str(&format!(
+            "## Your previous answer was refused: {}. Answer again, in full, without that fault. Every claim needs an `about` (entity#property).\n\n",
+            one_line(refused, 200)
+        ));
+    }
     if !lost.is_empty() {
         tail.push_str(
             "## Details your previous answer dropped (put each back, in the claim it belongs to)\n<<<DATA\n",
@@ -304,6 +322,17 @@ fn plan_answer(
                 ev: c["ev"].as_str().unwrap_or("").to_string(),
             };
             let mut meta = claim_meta_in(None, entities, &raw).map_err(io)?;
+            // A migrated claim always has a subject: one with none is seen by
+            // no later pass (clusters, pairs, rules).
+            if meta.about.is_none() {
+                return Err("a claim has no about (entity#property)".into());
+            }
+            // A claim whose own words name the session kind it holds in is
+            // scoped to it (`SESSION_WORDS`), when the answer names none.
+            let kinds = effective_sessions(&meta.ctx, text);
+            if !kinds.is_empty() {
+                set_ctx(&mut meta.ctx, "session", kinds);
+            }
             let cday = claim_day(rows, text, day);
             meta.from = Some(cday.clone());
             meta.recorded = Some(cday);
@@ -374,6 +403,26 @@ fn plan_answer(
             .find(|&i| flat[i].0 == *replaces)
             .ok_or_else(|| format!("replaces {replaces:?} names no earlier claim"))?;
         let (ns, nc) = at[j];
+        // Claims of two session kinds are each true in its own: no replace.
+        let (os, oc) = at[i];
+        let kinds = |c: &Claim| {
+            let ctx = c.meta.as_ref().map(|m| m.ctx.clone()).unwrap_or_default();
+            effective_sessions(&ctx, &format!("{}\n{}", c.text, c.prose))
+        };
+        let (kn, ko) = (kinds(&plan[ns].claims[nc]), kinds(&plan[os].claims[oc]));
+        if !kn.is_empty() && !ko.is_empty() && !kn.iter().any(|k| ko.contains(k)) {
+            for ((s, c), k) in [((ns, nc), kn), ((os, oc), ko)] {
+                if let Some(m) = plan[s].claims[c].meta.as_mut() {
+                    set_ctx(&mut m.ctx, "session", k);
+                    // The older was called superseded for this replace alone.
+                    if (s, c) == (os, oc) && m.status.as_deref() == Some("superseded") {
+                        m.status = None;
+                        m.superseded_at = None;
+                    }
+                }
+            }
+            continue;
+        }
         let newer_from = plan[ns].claims[nc]
             .meta
             .as_ref()
@@ -381,7 +430,6 @@ fn plan_answer(
         if let Some(m) = plan[ns].claims[nc].meta.as_mut() {
             add_edge(m, "supersedes", &ids[i]);
         }
-        let (os, oc) = at[i];
         if let Some(m) = plan[os].claims[oc].meta.as_mut() {
             if m.status.as_deref() != Some("refuted") {
                 m.status = Some("superseded".into());
@@ -455,8 +503,9 @@ fn migrated(p: &Parsed) -> bool {
     parse_claims(&p.body).iter().any(|c| c.meta.is_some())
 }
 
-/// The model's rewrite of one note, validated, with at most one retry when
-/// the first answer dropped a hard detail. `calls` counts the model calls.
+/// The model's rewrite of one note, validated; an answer that is refused or
+/// drops a hard detail is asked for again ([`MIGRATE_TRIES`] answers at most).
+/// `calls` counts the model calls.
 fn rewrite_plan(
     root: &Path,
     o: &Orig,
@@ -470,7 +519,8 @@ fn rewrite_plan(
     let entities = entity_shortlist(root, &note_text, &subjects);
     let subject_lines = subject_examples(root, &note_text, &subjects);
     let mut lost: Vec<String> = Vec::new();
-    for attempt in 0..2 {
+    let mut refused = String::new();
+    for attempt in 0..MIGRATE_TRIES {
         let prompt = migrate_prompt(
             &o.path,
             &o.parsed.title,
@@ -478,6 +528,7 @@ fn rewrite_plan(
             &subject_lines,
             &entities,
             &lost,
+            &refused,
         )?;
         *calls += 1;
         let answer = call(&prompt, MIGRATE_SCHEMA)?;
@@ -486,12 +537,28 @@ fn rewrite_plan(
         let mut ents = vocab_list(root).unwrap_or_default();
         let base = ents.len();
         let mut taken = claim_ids(root).map_err(|e| e.to_string())?;
-        let plan = plan_answer(&mut ents, &mut taken, day, rows, &answer)?;
+        // An answer Naru refuses is asked for once more (haiku is not
+        // deterministic), then the note fails.
+        let plan = match plan_answer(&mut ents, &mut taken, day, rows, &answer) {
+            Ok(plan) => plan,
+            Err(e) if attempt + 1 < MIGRATE_TRIES => {
+                // Only Naru's fixed words reach the next prompt: a refusal
+                // that quotes a value of the answer is named without it.
+                refused = if e.contains('"') {
+                    "a claim's status, key or replaces was not valid".into()
+                } else {
+                    e
+                };
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        refused.clear();
         let now_lost = lost_details(&o.parsed.body, &plan);
         if now_lost.is_empty() {
             return Ok((plan, ents[base..].to_vec()));
         }
-        if attempt == 1 {
+        if attempt + 1 == MIGRATE_TRIES {
             return Err(format!(
                 "the rewrite dropped {}",
                 now_lost
@@ -888,7 +955,7 @@ pub fn migrate_claims(
     }
     let mut out = json!({
         "backup": null, "migrated": [], "skipped": skipped, "failed": [],
-        "labels": [], "contradicts": [], "errors": [], "model_calls": {"migrate": 0, "label": 0, "confirm": 0},
+        "labels": [], "rules": [], "contradicts": [], "errors": [], "model_calls": {"migrate": 0, "label": 0, "confirm": 0},
     });
     if chosen.is_empty() && again.is_empty() {
         return Ok(out);
@@ -947,8 +1014,8 @@ pub fn migrate_claims(
     let mut errors: Vec<String> = Vec::new();
     let mut cluster_calls = 0;
     let mut confirm_calls = 0;
+    let seeds: HashSet<String> = joined.iter().flatten().cloned().collect();
     if !mine.is_empty() {
-        let seeds: HashSet<String> = joined.iter().flatten().cloned().collect();
         match cluster_pass(
             root,
             &seeds,
@@ -1001,6 +1068,23 @@ pub fn migrate_claims(
             continue;
         };
         let mut line = line;
+        if (line["label"] == "contradicts" || line["label"] == "supersedes")
+            && let Some((va, vb)) = session_scopes(root, &id(&a), &id(&b))
+        {
+            let mut values = serde_json::Map::new();
+            values.insert(id(&a), json!(va));
+            values.insert(id(&b), json!(vb));
+            line = json!({"a": id(&a), "b": id(&b), "label": "different-scope", "key": "session", "values": values});
+            entry["rule"] = json!("session-kinds");
+        }
+        if line["label"] == "supersedes" {
+            let newer = line["claim"].as_str().unwrap_or("").to_string();
+            let older = if newer == id(&a) { id(&b) } else { id(&a) };
+            if older_says_now(root, &newer, &older) {
+                line["claim"] = json!(older);
+                entry["rule"] = json!("now-wording");
+            }
+        }
         if line["label"] == "contradicts" {
             // Only a contradiction is shown to a person: confirm it first.
             confirm_calls += 1;
@@ -1050,6 +1134,13 @@ pub fn migrate_claims(
         }
         labels.push(entry);
     }
+    // The rules once more, over what the labels linked.
+    if !mine.is_empty() {
+        match settle_all(root, &seeds, &joined) {
+            Ok(r) => out["rules"] = json!(r),
+            Err(e) => errors.push(format!("rules: {e}")),
+        }
+    }
     out["labels"] = json!(labels);
     out["contradicts"] = json!(contradicts);
     out["model_calls"]["label"] = json!(label_calls);
@@ -1061,6 +1152,36 @@ pub fn migrate_claims(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_claim_is_dated_by_its_arrival_row_never_by_a_later_edit_row() {
+        let row = |ts: &str, op: &str, text: &str| Sighting {
+            ts: ts.into(),
+            op: op.into(),
+            source: None,
+            session: None,
+            machine: None,
+            arrival: None,
+            text: Some(text.into()),
+            backfilled: false,
+        };
+        let rows = [
+            row(
+                "2026-10-15T04:00:00Z",
+                "append",
+                "The handoff point is hard-coded at 80,000 tokens in the code.",
+            ),
+            row(
+                "2026-11-26T11:00:00Z",
+                "kb-cluster",
+                "- The handoff point is hard-coded at 80,000 tokens.",
+            ),
+        ];
+        assert_eq!(
+            claim_ts(&rows, "- The handoff point is hard-coded at 80,000 tokens.").as_deref(),
+            Some("2026-10-15T04:00:00Z")
+        );
+    }
 
     fn kb() -> (tempfile::TempDir, PathBuf) {
         let d = tempfile::tempdir().unwrap();

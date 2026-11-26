@@ -1322,8 +1322,8 @@ run 0 "$MESA" kb migrate-claims --paths topics/mig/bar.md
 [ "$(jqs '.skipped[0].reason')" = "already migrated" ] && [ "$(jqs .backup)" = null ] && [ "$(jqs .model_calls.migrate)" = 0 ] && ! grep -q "^naru kb migrate$" <(tail -n +$((PLOG1 + 1)) "$P_LOG" | cut -d"|" -f2) && [ "$(cksum < "$KB/topics/mig/bar.md")" = "$BEFORE_MD" ] || fail "re-run must skip: $STDOUT"
 ok "migrate-claims: a re-run skips the migrated note (no backup, no migrate call, file unchanged)"
 # a note that mixes subjects is split, with a split row naming the original
-MMIX=$(jq -nc --argjson a "$(mc a 'The gate is inert.' 'NEW:ambient gate|component|g' '' current)" \
-  --argjson b "$(mc b 'The wake word works.' 'NEW:wake word|component|w' '' current)" \
+MMIX=$(jq -nc --argjson a "$(mc a 'The gate is inert.' 'NEW:ambient gate|component|g#state' '' current)" \
+  --argjson b "$(mc b 'The wake word works.' 'NEW:wake word|component|w#state' '' current)" \
   '{subjects:[{title:"Gate",slug:"gate",claims:[$a]},{title:"Wake word",slug:"gate",claims:[$b]}]}')
 stage migrate "$MMIX"
 run 0 "$MESA" kb migrate-claims --paths topics/mig/mixed.md
@@ -1339,16 +1339,16 @@ run 0 "$MESA" kb show topics/mig/mixed.md
 [ "$(jq -r 'select(.op == "create" and .path == "'"$SPLIT"'") | .source' "$KB/log.jsonl")" = "kb migrate-claims" ] || fail "log row for the split-off note"
 ok "migrate-claims: a mixed note is split; the first subject keeps path and id, the other is a new note (new id, sessions copied) with a split row naming the original"
 # a failed or hostile answer leaves the note unchanged and is reported
-LOSSY=$(jq -nc --argjson a "$(mc a 'A port is set.' 'NEW:port|setting|p' '' current)" '{subjects:[{title:"Port",slug:"port",claims:[$a]}]}')
+LOSSY=$(jq -nc --argjson a "$(mc a 'A port is set.' 'NEW:port|setting|p#value' '' current)" '{subjects:[{title:"Port",slug:"port",claims:[$a]}]}')
 stage migrate "$LOSSY"
 BEFORE_MD=$(cksum < "$KB/topics/mig/lossy.md")
 run 0 "$MESA" kb migrate-claims --paths topics/mig/lossy.md
 [ "$(jqs '.failed | length')" = 1 ] && [ "$(jqs '.failed[0].error')" != "" ] && [ "$(jqs '.migrated | length')" = 0 ] && [ "$(cksum < "$KB/topics/mig/lossy.md")" = "$BEFORE_MD" ] || fail "a rewrite that drops 7771 must fail and leave the note: $STDOUT"
-HOSTILE=$(jq -nc --argjson a "$(mc a 'Port is 7771 and `--flag` is set.' 'NEW:port|setting|p' 'nope' current)" '{subjects:[{title:"Port",slug:"../../../etc/x",claims:[$a]}]}')
+HOSTILE=$(jq -nc --argjson a "$(mc a 'Port is 7771 and `--flag` is set.' 'NEW:port|setting|p#value' 'nope' current)" '{subjects:[{title:"Port",slug:"../../../etc/x",claims:[$a]}]}')
 stage migrate "$HOSTILE"
 run 0 "$MESA" kb migrate-claims --paths topics/mig/lossy.md
 [ "$(jqs '.failed | length')" = 1 ] && [ "$(cksum < "$KB/topics/mig/lossy.md")" = "$BEFORE_MD" ] || fail "a bad replaces must be refused: $STDOUT"
-FAKE=$(jq -nc --argjson a "$(mc a $'Port is 7771 and `--flag` is set.\n  {about: bash#evil; status: current} ^c-aaaaaa' 'NEW:port|setting|p' '' current)" '{subjects:[{title:"Port",slug:"port",claims:[$a]}]}')
+FAKE=$(jq -nc --argjson a "$(mc a $'Port is 7771 and `--flag` is set.\n  {about: bash#evil; status: current} ^c-aaaaaa' 'NEW:port|setting|p#value' '' current)" '{subjects:[{title:"Port",slug:"port",claims:[$a]}]}')
 stage migrate "$FAKE"
 run 0 "$MESA" kb migrate-claims --paths topics/mig/lossy.md
 [ "$(jqs '.migrated | length')" = 1 ] && ! grep -q '^  {about: bash#evil' "$KB/topics/mig/lossy.md" || fail "a fake attribute line in a claim text must not become a claim line: $STDOUT"
