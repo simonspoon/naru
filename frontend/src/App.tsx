@@ -55,7 +55,7 @@ import { usePlugins } from './pluginStore'
 import { parsePluginRoute } from './pluginRoute'
 import { LiveHub, type LiveDock } from './components/LiveHub'
 import { ProjectTasksPage } from './pages/ProjectTasksPage'
-import { legacyScriptsRedirect, libraryRouteFromPath } from './libraryTab'
+import { legacyScriptsRedirect, libraryPanelRoute, libraryRouteFromPath, type LibraryRoute } from './libraryTab'
 import { WorkflowsOverview } from './pages/WorkflowsOverview'
 import { WorkflowBuilderView } from './pages/WorkflowBuilderView'
 import { SettingsView } from './pages/SettingsView'
@@ -315,12 +315,14 @@ function App() {
   const ambientVisible = isVisible(dock.state, 'ambient', navOff)
   const kbVisible = isVisible(dock.state, 'kb', navOff)
   const workflowsAllVisible = isVisible(dock.state, 'workflows-all', navOff)
+  const libraryVisible = isVisible(dock.state, 'library', navOff)
   // The Inbox panel's sub-view (naru task 3035): set by the `#/inbox[/…]`
   // verb, switched in place by the panel's own tabs. Adjusted during render
   // off the changed path, ahead of the effect below that bounces the hash.
   const [inboxPanelFilter, setInboxPanelFilter] = useState<InboxFilter>('new')
   const [inboxSeenPath, setInboxSeenPath] = useState<string | null>(null)
   const [kbPanelNote, setKbPanelNote] = useState<string | null>(null)
+  const [libraryPanelRouteState, setLibraryPanelRoute] = useState<LibraryRoute>({ tab: 'claude-code', runId: null })
   if (path !== inboxSeenPath) {
     setInboxSeenPath(path)
     const sub = inboxFilterFromPath(path)
@@ -328,6 +330,10 @@ function App() {
     // Likewise the Knowledge base panel's note (naru task 3037): `#/kb` is
     // its front page, `#/kb/<path>` that note; links inside switch in place.
     if (isKbPath(path)) setKbPanelNote(kbPathFromRoute(path))
+    // And the Library panel's tab and run (naru task 3039), old Scripts
+    // addresses included; its tabs, runs and links switch in place.
+    const lib = libraryPanelRoute(path)
+    if (lib !== null) setLibraryPanelRoute(lib)
   }
   const chatVisible = isVisible(dock.state, 'chat', navOff)
   const boardVisible = isVisible(dock.state, 'board', navOff)
@@ -553,7 +559,8 @@ function App() {
   // survive a reload too (mesa task 1224).
   //
   // Since mesa task 1676 it is no longer a page: the Library's Scripts tab
-  // holds it (`libraryTab.ts`), and the old addresses redirect there.
+  // holds it (`libraryTab.ts`), and the old addresses redirect there (the
+  // phone tier; on the dock tiers they are Library panel verbs, naru task 3039).
   const scriptsRedirect = legacyScriptsRedirect(path)
   // Workflows overview: every workflow across all projects, global like
   // Scripts. Anchored, so `/projects/<id>/workflows` is never mistaken for it.
@@ -648,21 +655,19 @@ function App() {
   if (settingsMatch) {
     // ~/.mesa/config.json editor: no project frame, no active project.
     page = <SettingsView tab={settingsTabFromPath(path, detectNativeHost(window as unknown as Record<string, unknown>) !== null)} />
-  } else if (scriptsRedirect !== null) {
+  } else if (scriptsRedirect !== null && !docked) {
+    // The phone tier only: on the dock tiers `#/scripts…` is a Library panel verb (naru task 3039).
     page = <HashRedirect to={scriptsRedirect} />
   } else if (workflowsOverviewMatch && !docked) {
     // The phone tier's page; the dock tiers show the All workflows panel (naru task 3038).
     page = <WorkflowsOverview />
   } else if (globalWorkflowMatch) {
     page = <WorkflowBuilderView projectId={null} workflowId={Number(globalWorkflowMatch[1])} />
-  } else if (libraryRoute) {
+  } else if (libraryRoute && !docked) {
     // Three tabs: Claude Code items (synced against .claude), Scripts and a
-    // read-only workflow list. Global: no project frame.
-    page = <LibraryView
-        tab={libraryRoute.tab}
-        runId={libraryRoute.runId}
-        onOpenPanel={docked ? openCustomTab : undefined}
-      />
+    // read-only workflow list. Global: no project frame. The phone tier's
+    // page; the dock tiers show the Library panel (naru task 3039).
+    page = <LibraryView tab={libraryRoute.tab} runId={libraryRoute.runId} />
   } else if (kbMatch && !docked) {
     // The phone tier's page; the dock tiers show the Knowledge base panel (naru task 3037).
     page = <KbView notePath={kbPathFromRoute(path)} />
@@ -1052,7 +1057,7 @@ function App() {
           kbActive={docked ? kbVisible : kbMatch !== null}
           ambientActive={docked ? ambientVisible : ambientMatch !== null}
           workflowsActive={(docked ? workflowsAllVisible : workflowsOverviewMatch !== null) || globalWorkflowMatch !== null}
-          libraryActive={libraryRoute !== null}
+          libraryActive={docked ? libraryVisible : libraryRoute !== null}
           terminalActive={terminalActive}
           agentWatcherActive={agentWatcherMatch !== null}
           pluginId={pluginMatch?.id ?? null}
@@ -1177,6 +1182,20 @@ function App() {
             navigates main to its builder. */}
         {docked &&
           createPortal(workflowsAllVisible ? <WorkflowsOverview /> : null, hostFor('workflows-all'))}
+        {/* Mounted only while shown (naru task 3039); the tab and the open run
+            are the panel's own state, so the app's address never moves. */}
+        {docked &&
+          createPortal(
+            libraryVisible ? (
+              <LibraryView
+                tab={libraryPanelRouteState.tab}
+                runId={libraryPanelRouteState.runId}
+                onOpenPanel={openCustomTab}
+                onRoute={setLibraryPanelRoute}
+              />
+            ) : null,
+            hostFor('library'),
+          )}
         {docked &&
           createPortal(
             <ProjectsPanel

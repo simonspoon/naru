@@ -57,3 +57,18 @@ export function legacyScriptsRedirect(path: string): string | null {
   if (!m) return null
   return m[1] ? libraryRunHref(Number(m[1])) : libraryTabHref('scripts')
 }
+
+/** The Library route a hash path names on the dock tiers (naru task 3039):
+ *  its own `#/library…` routes and the retired Scripts addresses that
+ *  redirect into it. `null` for any other path. */
+export function libraryPanelRoute(path: string): LibraryRoute | null {
+  const legacy = legacyScriptsRedirect(path)
+  return libraryRouteFromPath(legacy !== null ? legacy.slice(1) : path)
+}
+
+/** The Library route a link inside the Library panel opens in place, or
+ *  `null` for a link that leaves the Library (a project, a workflow). */
+export function libraryLinkTarget(href: string | null | undefined): LibraryRoute | null {
+  if (!href?.startsWith('#')) return null
+  return libraryPanelRoute(href.slice(1))
+}

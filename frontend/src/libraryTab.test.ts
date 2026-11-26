@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   legacyScriptsRedirect,
+  libraryLinkTarget,
+  libraryPanelRoute,
   libraryRouteFromPath,
   libraryRunHref,
   libraryTabHref,
@@ -41,5 +43,22 @@ describe('hrefs and the legacy redirect', () => {
     expect(legacyScriptsRedirect('/scripts')).toBe('#/library/scripts')
     expect(legacyScriptsRedirect('/scripts/runs/9')).toBe('#/library/scripts/runs/9')
     expect(legacyScriptsRedirect('/library')).toBeNull()
+  })
+})
+
+describe('library panel routes (naru task 3039)', () => {
+  it('names the tab or run of a Library path or an old Scripts address', () => {
+    expect(libraryPanelRoute('/library/workflows')).toEqual({ tab: 'workflows', runId: null })
+    expect(libraryPanelRoute('/scripts')).toEqual({ tab: 'scripts', runId: null })
+    expect(libraryPanelRoute('/scripts/runs/4')).toEqual({ tab: 'scripts', runId: 4 })
+    expect(libraryPanelRoute('/kb')).toBeNull()
+  })
+  it('opens Library links in place and leaves every other link alone', () => {
+    expect(libraryLinkTarget('#/library/scripts/runs/9')).toEqual({ tab: 'scripts', runId: 9 })
+    expect(libraryLinkTarget('#/library')).toEqual({ tab: 'claude-code', runId: null })
+    expect(libraryLinkTarget('#/workflows/3')).toBeNull()
+    expect(libraryLinkTarget('#/projects/2')).toBeNull()
+    expect(libraryLinkTarget('https://example.com')).toBeNull()
+    expect(libraryLinkTarget(null)).toBeNull()
   })
 })

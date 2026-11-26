@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useRef, useState, type MouseEvent } from 'react'
 import {
   adoptLibraryHook,
   applyLibrarySync,
@@ -116,8 +116,10 @@ import type { Project } from '../types/Project'
 import { useFetch } from '../useFetch'
 import {
   LIBRARY_TABS,
+  libraryLinkTarget,
   libraryTabHref,
   libraryTabLabel,
+  type LibraryRoute,
   type LibraryTab,
 } from '../libraryTab'
 import { ScriptsView } from './ScriptsView'
@@ -1962,15 +1964,37 @@ export function LibraryView({
   tab,
   runId,
   onOpenPanel,
+  onRoute,
 }: {
   tab: LibraryTab
   runId: number | null
   /** Opens a custom panel as a dock tab; absent when the dock is not showing
    * (the phone tier), which hides the "open as panel" button. */
   onOpenPanel?: (itemKey: string, label: string) => void
+  /** Set in the Library dock panel (naru task 3039): the tab and run are the
+   * panel's own state, so a tab, a run or a plain click on a Library link
+   * switches in place and the app's address never moves. Absent on the page,
+   * where they are the hash. */
+  onRoute?: (route: LibraryRoute) => void
 }) {
+  function go(href: string) {
+    const target = onRoute ? libraryLinkTarget(href) : null
+    if (target) onRoute!(target)
+    // A same-document hash move, as setting `location.hash` is.
+    else window.location.assign(href)
+  }
+
+  function follow(e: MouseEvent) {
+    if (!onRoute || e.defaultPrevented || e.button !== 0) return
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
+    const target = libraryLinkTarget((e.target as Element).closest('a')?.getAttribute('href'))
+    if (!target) return
+    e.preventDefault()
+    onRoute(target)
+  }
+
   return (
-    <div className="library-tabs-page">
+    <div className="library-tabs-page" onClick={follow}>
       <h1>Library</h1>
       <div className="tabs">
         {LIBRARY_TABS.map((t) => (
@@ -1978,7 +2002,7 @@ export function LibraryView({
             key={t}
             className={t === tab ? 'active' : ''}
             onClick={() => {
-              if (t !== tab || runId !== null) window.location.hash = libraryTabHref(t)
+              if (t !== tab || runId !== null) go(libraryTabHref(t))
             }}
           >
             {libraryTabLabel(t)}
@@ -1988,7 +2012,7 @@ export function LibraryView({
       {tab === 'claude-code' ? (
         <LibraryItemsTab onOpenPanel={onOpenPanel} />
       ) : tab === 'scripts' ? (
-        <ScriptsView runId={runId} />
+        <ScriptsView runId={runId} go={go} />
       ) : (
         <WorkflowsOverview embedded />
       )}

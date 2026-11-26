@@ -30,9 +30,10 @@ import {
   type SplitNode,
 } from './lib/paneTree'
 import { isKbPath } from './kbFilter'
+import { libraryPanelRoute } from './libraryTab'
 import { PLUGIN_ID } from './pluginRoute'
 
-export type BasePanelId = 'main' | 'chat' | 'board' | 'agents' | 'terminal' | 'workflows' | 'watcher' | 'audio' | 'projects' | 'inbox' | 'ambient' | 'kb' | 'workflows-all'
+export type BasePanelId = 'main' | 'chat' | 'board' | 'agents' | 'terminal' | 'workflows' | 'watcher' | 'audio' | 'projects' | 'inbox' | 'ambient' | 'kb' | 'workflows-all' | 'library'
 
 /** One agent's detail opened from the Agents panel's card list (naru task
  *  2313): `agent:<pane id>`, the pane id being the one `AgentSidebar` mints
@@ -63,7 +64,7 @@ export type PluginPanelInfo = { id: PluginPanelId; label: string }
 
 export type PanelId = BasePanelId | AgentPanelId | CustomPanelId | PluginPanelId
 
-export const PANEL_IDS: readonly BasePanelId[] = ['main', 'chat', 'board', 'agents', 'terminal', 'workflows', 'watcher', 'audio', 'projects', 'inbox', 'ambient', 'kb', 'workflows-all']
+export const PANEL_IDS: readonly BasePanelId[] = ['main', 'chat', 'board', 'agents', 'terminal', 'workflows', 'watcher', 'audio', 'projects', 'inbox', 'ambient', 'kb', 'workflows-all', 'library']
 
 const LABELS: Record<BasePanelId, string> = {
   main: 'Main',
@@ -79,6 +80,7 @@ const LABELS: Record<BasePanelId, string> = {
   ambient: 'Ambient',
   kb: 'Knowledge base',
   'workflows-all': 'All workflows',
+  library: 'Library',
 }
 
 /** Hashes that reveal a dock panel on the dock tiers and then put the hash
@@ -88,7 +90,10 @@ const LABELS: Record<BasePanelId, string> = {
  *  the Ambient panel (naru task 3036). `#/kb` and every `#/kb/<note path>`
  *  reveal the Knowledge base panel (naru task 3037), on the note the hash
  *  names (`kbPathFromRoute`). `#/workflows` reveals the All workflows panel
- *  (naru task 3038); a builder (`#/workflows/<id>`) stays a page. */
+ *  (naru task 3038); a builder (`#/workflows/<id>`) stays a page. Every
+ *  `#/library…` route and the retired `#/scripts[/runs/<id>]` reveal the
+ *  Library panel (naru task 3039), on the tab or run the hash names
+ *  (`libraryPanelRoute`). */
 const PANEL_VERBS: Record<string, BasePanelId> = {
   '/terminal': 'terminal',
   '/agent-watcher': 'watcher',
@@ -103,6 +108,7 @@ const PANEL_VERBS: Record<string, BasePanelId> = {
 /** The panel a hash path reveals on the dock tiers, or null for a page. */
 export function panelVerb(path: string): BasePanelId | null {
   if (isKbPath(path)) return 'kb'
+  if (libraryPanelRoute(path) !== null) return 'library'
   return Object.hasOwn(PANEL_VERBS, path) ? PANEL_VERBS[path] : null
 }
 

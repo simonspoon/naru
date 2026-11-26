@@ -19,6 +19,7 @@ or Rust surface.
 | `ambient` | `AmbientView`: what the ambient listener heard (naru task 3036, "Ambient panel" below); mounted only while visible; starts closed in every preset |
 | `kb` | `KbView`, titled "Knowledge base": the open note is the panel's own state (naru task 3037, "Knowledge base panel" below); mounted only while visible; starts closed in every preset |
 | `workflows-all` | `WorkflowsOverview`, titled "All workflows": every workflow across all projects (naru task 3038, "All workflows panel" below); mounted only while visible; starts closed in every preset |
+| `library` | `LibraryView`, titled "Library": its tab and open script run are the panel's own state (naru task 3039, "Library panel" below); mounted only while visible; starts closed in every preset |
 | `audio` | `AudioAdminPanel` (naru task 2676): naru-audio's own admin page (`<daemon>/admin`) in an iframe; Naru rebuilds none of it. Starts closed in every preset; reopen it from the `⋯` menu. See "Audio panel" below |
 
 The live orb is **not** a panel (naru task 1798; it was one, `orb`, from mesa
@@ -198,6 +199,23 @@ row, or creating one) navigates main to the builder (`#/workflows/<id>`,
 open. The collapsed rail shows it as ◈. Mounted only while visible, so a hidden
 panel does not poll the list. The phone tier, with no dock, keeps the page.
 
+## Library panel (naru task 3039)
+
+The Library (`LibraryView`, `#/library`) is the built-in `library` panel on the
+dock tiers, titled "Library". Every Library address is a panel verb:
+`#/library`, `#/library/scripts`, `#/library/workflows`,
+`#/library/scripts/runs/<id>` and the retired `#/scripts[/runs/<id>]` each
+reveal the panel on the tab or run the hash names (`libraryTab.ts::libraryPanelRoute`)
+and the hash goes back, so the nav row, the Go to palette's Library and Scripts
+entries and the `⋯` menu open it. The tab and the open run are panel state:
+inside the panel a tab, starting or closing a run, or a plain click on a run
+chip switches in place (`LibraryView` `onRoute`, `libraryLinkTarget`) and the
+app hash never moves; a modified click follows the href, and links that leave
+the Library (a workflow) navigate main as before. "Open as panel" on a
+panel-kind row opens its custom tab from inside the panel. The collapsed rail
+shows it as ▤. Mounted only while visible. The phone tier, with no dock, keeps
+the page (and the `#/scripts` redirect), without "open as panel".
+
 ## Audio panel (naru task 2676)
 
 The `audio` panel embeds naru-audio's admin UI (voice clones, samples,
@@ -321,8 +339,8 @@ a group's front tab, and every opener goes through the dock.
 - `navigate` reveals the main panel; so does any route change. `#/live`
   reveals the chat panel.
 - `#/terminal`, `#/agent-watcher`, `#/projects`, `#/inbox[/read|/archived]`,
-  `#/ambient`, `#/kb[/<note path>]` and `#/workflows` are verbs like `#/live`: each reveals its panel (terminal / watcher /
-  projects / ambient / workflows-all, inbox on the named sub-view, or kb on the named note) and the hash goes back to where the
+  `#/ambient`, `#/kb[/<note path>]`, `#/workflows` and `#/library[/…]` (with `#/scripts[/runs/<id>]`) are verbs like `#/live`: each reveals its panel (terminal / watcher /
+  projects / ambient / workflows-all, inbox on the named sub-view, kb on the named note, or library on the named tab or run) and the hash goes back to where the
   person was.
 - `collapse-sidebars` collapses the nav and closes the agents panel (remembering
   its spot); `expand-sidebars` expands the nav and reveals agents.

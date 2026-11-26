@@ -12420,10 +12420,11 @@ select.library-model-badge {
   padding: 0.75rem;
 }
 
-/* The Knowledge base and All workflows as dock panels (naru tasks 3037,
-   3038): each scrolls in its box. */
+/* The Knowledge base, All workflows and Library as dock panels (naru tasks
+   3037, 3038, 3039): each scrolls in its box. */
 .dock-host > .kb-page,
-.dock-host > .workflows-overview {
+.dock-host > .workflows-overview,
+.dock-host > .library-tabs-page {
   flex: 1;
   min-width: 0;
   min-height: 0;

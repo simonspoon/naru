@@ -80,6 +80,7 @@ describe('presets', () => {
       expect(groupOf(s, 'ambient')).toBeNull()
       expect(groupOf(s, 'kb')).toBeNull()
       expect(groupOf(s, 'workflows-all')).toBeNull()
+      expect(groupOf(s, 'library')).toBeNull()
       expect(groupOf(s, 'main')).not.toBeNull()
     }
   })
@@ -149,6 +150,24 @@ describe('all workflows panel (naru task 3038)', () => {
     expect(panelVerb('/workflows')).toBe('workflows-all')
     expect(panelVerb('/workflows/12')).toBeNull()
     expect(panelVerb('/projects/2/workflows/12')).toBeNull()
+  })
+})
+
+describe('library panel (naru task 3039)', () => {
+  it('is a built-in panel titled Library, in the panels menu', () => {
+    expect(PANEL_IDS).toContain('library')
+    expect(panelLabel('library')).toBe('Library')
+    expect(panelEntries(talk()).find((e) => e.id === 'library')).toMatchObject({ label: 'Library', where: 'closed' })
+  })
+  it('is revealed by #/library (the nav row and palette address), every tab, a run and the old Scripts addresses', () => {
+    expect(panelVerb('/library')).toBe('library')
+    expect(panelVerb('/library/scripts')).toBe('library')
+    expect(panelVerb('/library/workflows')).toBe('library')
+    expect(panelVerb('/library/scripts/runs/7')).toBe('library')
+    expect(panelVerb('/scripts')).toBe('library')
+    expect(panelVerb('/scripts/runs/7')).toBe('library')
+    expect(panelVerb('/libraryx')).toBeNull()
+    expect(panelVerb('/projects/2/library')).toBeNull()
   })
 })
 

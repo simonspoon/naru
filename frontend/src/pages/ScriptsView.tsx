@@ -269,7 +269,17 @@ function ScriptForm({
  * save is that gate refusing a rebound or cross-site page, not a bug
  * (docs/scripts.md).
  */
-export function ScriptsView({ runId }: { runId: number | null }) {
+export function ScriptsView({
+  runId,
+  go = (href) => {
+    window.location.hash = href
+  },
+}: {
+  runId: number | null
+  /** Moves to a Library address: the hash on the page, the panel's own state
+   *  in the Library dock panel (naru task 3039). */
+  go?: (href: string) => void
+}) {
   const { data: scripts, error, refetch } = useFetch(() => listScripts(), 'scripts')
   // For the project picker: the run cwd comes from the chosen project's
   // `local_path`, resolved server-side and never sent from here.
@@ -332,7 +342,7 @@ export function ScriptsView({ runId }: { runId: number | null }) {
 
   function closeRun() {
     setOpening(null)
-    if (runId !== null) window.location.hash = libraryTabHref('scripts')
+    if (runId !== null) go(libraryTabHref('scripts'))
   }
 
   if (openScript !== null) {
@@ -350,7 +360,7 @@ export function ScriptsView({ runId }: { runId: number | null }) {
           cwd={cwdFor(openScript, projects ?? [])}
           runId={runId}
           onRunStarted={(id) => {
-            window.location.hash = runHref(id)
+            go(runHref(id))
             refetchRuns()
           }}
           onClose={closeRun}
