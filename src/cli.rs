@@ -3692,6 +3692,28 @@ EXAMPLES
         #[arg(long)]
         limit: Option<usize>,
     },
+    /// Rewrite notes with no claim line into claim lines, then label the claim pairs they join
+    ///
+    /// Backs the kb up first (`cp -R` to `<naru home>/kb-backups/kb-<UTC
+    /// stamp>`), then makes one model call per note: a note that mixes
+    /// subjects is split into one note per subject (the first keeps the path
+    /// and id), `from`/`recorded` come from the note's own history, never the
+    /// model. A note whose answer fails validation is left as it was and
+    /// reported in `failed`. A re-run skips migrated notes. Then clusters of
+    /// similar notes get canonical subjects and relations (`clusters`) and the
+    /// remaining claim pairs are labeled (`labels`); a contradiction is
+    /// confirmed by a second call before it is reported. Prints `{backup,
+    /// migrated: [{path, paths, claims}], skipped, failed, clusters, labels,
+    /// contradicts, errors, model_calls: {migrate, cluster, label, confirm}}`.
+    MigrateClaims {
+        /// Migrate these notes (`topics/<topic>/<slug>.md`) instead of every
+        /// unmigrated one; an unknown path is `not_found`, nothing written
+        #[arg(long, num_args = 1.., value_name = "PATH")]
+        paths: Vec<String>,
+        /// Migrate at most this many notes
+        #[arg(long)]
+        limit: Option<usize>,
+    },
     /// Report how useful the automatic lookups were
     ///
     /// Reads `<kb>/lookups.jsonl` for the last `--days` days and each injected
@@ -8828,6 +8850,39 @@ fn run_kb(cmd: KbCmd) -> Result<()> {
                 std::process::exit(2);
             }
         },
+        KbCmd::MigrateClaims { paths, limit } => {
+            let store = Store::open_default()?;
+            let prompts = crate::core::library::prompts(&store)?;
+            let dir = config::workspace_dir().to_string_lossy().into_owned();
+            let home = directories::BaseDirs::new()
+                .map(|d| d.home_dir().to_path_buf())
+                .unwrap_or_default();
+            let backups = config::dot_dir_in(&home).join("kb-backups");
+            let ask = |name: &'static str| {
+                let (prompts, dir) = (prompts.clone(), dir.clone());
+                move |prompt: &str, schema: &str| {
+                    crate::core::llm::complete_structured(
+                        config::KB,
+                        None,
+                        name,
+                        prompt,
+                        schema,
+                        Some(kb::MODEL),
+                        &prompts,
+                        &dir,
+                        std::time::Duration::from_secs(180),
+                    )
+                }
+            };
+            let report = kb::migrate_claims(
+                &root,
+                &backups,
+                &kb::MigrateOpts { paths, limit },
+                &mut ask("naru kb migrate"),
+                &mut ask("naru kb label"),
+            )?;
+            print_json(&report);
+        }
         KbCmd::Hook => run_kb_hook(&root),
         KbCmd::Usage { days } => print_json(&crate::core::kb_lookup::usage(&root, days)),
     }

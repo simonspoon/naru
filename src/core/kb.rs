@@ -36,6 +36,10 @@ use serde_json::{Value, json};
 
 use crate::core::{Error, Result, config, env};
 
+mod cluster;
+mod migrate;
+pub use migrate::{LABEL_SCHEMA, MIGRATE_SCHEMA, MigrateOpts, migrate_claims};
+
 /// The model every kb call uses.
 pub const MODEL: &str = "haiku";
 /// Most topics (folders) the kb holds.
@@ -1402,12 +1406,33 @@ fn resolve_entity(entities: &[Entity], name: &str) -> Option<String> {
     hits.next().is_none().then(|| first.id.clone())
 }
 
+/// Appends `e` to `vocab/entities.jsonl`.
+fn append_entity(root: &Path, e: &Entity) -> Result<()> {
+    let file = entities_file(root)?;
+    fs::create_dir_all(root.join("vocab"))?;
+    append_row(
+        &file,
+        serde_json::to_string(e).map_err(std::io::Error::from)?,
+    )
+}
+
 /// A claim's `about` from the filer's `entity#property`: the entity resolved
 /// ([`resolve_entity`]) or, for `NEW:<name>|<kind>|<why>`, an existing one
 /// that name resolves to or a new entity appended to `vocab/entities.jsonl`
 /// with `origin: model` (and pushed onto `entities`). The property is
 /// [`kebab`]-cased. `None` when either part is missing or the entity unknown.
 fn claim_about(root: &Path, entities: &mut Vec<Entity>, about: &str) -> Result<Option<String>> {
+    claim_about_in(Some(root), entities, about)
+}
+
+/// [`claim_about`] that writes no entity to the vocabulary when `root` is
+/// `None`: a `NEW:` entity is only pushed onto `entities`, for the caller to
+/// append when it keeps the claim (naru task 3047).
+fn claim_about_in(
+    root: Option<&Path>,
+    entities: &mut Vec<Entity>,
+    about: &str,
+) -> Result<Option<String>> {
     let Some((entity, prop)) = about.trim().rsplit_once('#') else {
         return Ok(None);
     };
@@ -1444,12 +1469,9 @@ fn claim_about(root: &Path, entities: &mut Vec<Entity>, about: &str) -> Result<O
                         state: "active".into(),
                         since: now_iso().chars().take(10).collect(),
                     };
-                    let file = entities_file(root)?;
-                    fs::create_dir_all(root.join("vocab"))?;
-                    append_row(
-                        &file,
-                        serde_json::to_string(&e).map_err(std::io::Error::from)?,
-                    )?;
+                    if let Some(root) = root {
+                        append_entity(root, &e)?;
+                    }
                     entities.push(e);
                     Some(id)
                 }
@@ -1574,6 +1596,15 @@ fn claim_from_text(
 /// A filer claim's attributes, the id left empty: `about`, `ctx`, `kind`
 /// and `ev` validated, `from`/`recorded` today, `status: current`.
 fn claim_meta_of(root: &Path, entities: &mut Vec<Entity>, c: &RawClaim) -> Result<ClaimMeta> {
+    claim_meta_in(Some(root), entities, c)
+}
+
+/// [`claim_meta_of`] without writing a `NEW:` entity when `root` is `None`.
+fn claim_meta_in(
+    root: Option<&Path>,
+    entities: &mut Vec<Entity>,
+    c: &RawClaim,
+) -> Result<ClaimMeta> {
     let today: String = now_iso().chars().take(10).collect();
     let ev: String = one_line(&c.ev, 160)
         .replace(['{', '}'], " ")
@@ -1584,7 +1615,7 @@ fn claim_meta_of(root: &Path, entities: &mut Vec<Entity>, c: &RawClaim) -> Resul
     let kind = c.kind.trim().to_lowercase();
     Ok(ClaimMeta {
         id: String::new(),
-        about: claim_about(root, entities, &c.about)?,
+        about: claim_about_in(root, entities, &c.about)?,
         ctx: claim_ctx_of(&c.ctx),
         from: Some(today.clone()),
         recorded: Some(today),
@@ -6075,11 +6106,23 @@ fn conflict_label(
         "supersedes" => {
             let (newer, older) = named()?;
             let day: String = now_iso().chars().take(10).collect();
+            // The older claim ends when the newer one begins, when that is
+            // known (naru task 3047), else today.
+            let until = fresh_meta(root, &newer)?
+                .from
+                .filter(|d| d.len() == 10 && d.as_str() <= day.as_str())
+                .unwrap_or_else(|| day.clone());
+            // Never before the older claim began.
+            let until = match fresh_meta(root, &older)?.from {
+                Some(f) if f.len() == 10 && f > until => f,
+                _ => until,
+            };
             let first = edit_claim_meta(root, &newer, "conflict-supersedes", &|m| {
                 add_edge(m, "supersedes", &older)
             })?;
             let second = edit_claim_meta(root, &older, "conflict-supersedes", &|m| {
-                retire(m, &day, None)
+                retire(m, &day, None);
+                m.until = Some(until.clone());
             })?;
             put(json!({"path": first["path"], "paths": [first["path"], second["path"]]}));
         }

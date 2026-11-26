@@ -1100,7 +1100,9 @@ claim that is gone, a malformed line or an unknown label is a `failed` entry
   `removed: false`).
 - `refines`: `claim` gets `refines: ^other`.
 - `supersedes`: `claim` is the newer: it gets `supersedes: ^older`, the older
-  becomes superseded with `until` and `superseded-at` today.
+  becomes superseded with `until` = the newer's `from` (today when it has
+  none or a later one, and never before the older claim's own `from`; naru
+  task 3047) and `superseded-at` today.
 - `different-scope`: `key` is a ctx key and `values` maps claim ids to values
   (validated like the filer's ctx: off-list values dropped; an id other than
   `a`/`b` or no legal value is `failed`). The key's values are written on the
@@ -1121,6 +1123,121 @@ cleanup"). Checked by `scripts/kb-check.sh`: a fixture with one pair per label
 and a disjoint-ctx pair gives exactly 5 candidates, the workflow's own nodes run
 under a stub `claude`, `non_contradicts_in_conflicts_txt=0`, and a second
 `--candidates` lists only the contradicting pair.
+
+## `kb migrate-claims` (naru task 3047)
+
+`naru kb migrate-claims [--paths <path>...] [--limit <n>]` rewrites notes that
+hold no claim line into claim lines (the phase A gate of the claims plan; the
+code is `src/core/kb/migrate.rs`). Prints `{backup, migrated: [{path, paths,
+claims, warnings?}], skipped, failed, clusters, labels, contradicts, errors,
+model_calls: {migrate, cluster, label, confirm}}`. `errors` lists a pass that
+failed after notes were written (the report, with the backup path, is always
+printed); `warnings` a log, sighting or index write that failed after the
+note itself was written.
+
+- **Backup first.** `cp -R` of the whole kb to `<naru home>/kb-backups/kb-<UTC
+  YYYYmmdd-HHMMSS>` (`-2`, `-3` for a second run in the same second), taken
+  under the kb lock and checked by its note count; the path is `backup`
+  (`null` when nothing is to migrate). Undo: copy it back over the kb.
+- **Selection.** `--paths` names the notes (a path that is not a note is
+  `not_found` and nothing is written, no backup); without it, every note with
+  no claim line (and a body) in path order. `--limit` caps the notes tried.
+  A note that already holds a claim line is `skipped` (`already migrated`), so
+  a re-run is idempotent: no backup, no model call, no write.
+- **One model call per note**, session `naru kb migrate`, haiku, through
+  `llm::complete_structured` as `kb ask` does (`migrate_claims` takes a `&mut
+  Call` per pass). The prompt holds the note, DATA-fenced, and the filer's own
+  subject and entity lists for it (`nearest_subjects`, `entity_shortlist`)
+  under `AGENT_PROMPT_MAX`; it teaches the six `session` values. The answer is
+  `subjects: [{title, slug, claims: [{key, text, about, ctx, kind, ev, status,
+  replaces}]}]` (`MIGRATE_SCHEMA`).
+- **Validation is the filer's** (`claim_meta_of`, `claim_from_text`: Claims
+  above). `from` and `recorded` are the day of the sightings row of the note whose
+  text best matches the claim (at least 60% of the claim's words, the earliest
+  such row on a tie: a note is appended to long after it was created), else of
+  the note's earliest row, else its `updated` day, never the model's; ids are Naru's. A claim the note
+  says is stale is `superseded` / `refuted` / `unverified` (`status`); a
+  claim with `replaces: <key of an earlier claim>` gets `supersedes: ^older`
+  and the older becomes `superseded` with `until` = the newer's `from` (not before its own) and
+  `superseded-at` today. An answer with no subject, over 8 subjects or 60
+  claims, an empty text, an unknown status, a duplicate key or a `replaces`
+  that names no earlier claim is refused. **Every hard detail is kept**: every hard
+  detail of the original body (numbers, code spans, paths, flags, names; not
+  negations) must be in the rewrite, else the model is asked once more with
+  the missing list, and then the note is `failed` (`{path, error}`).
+  A failed note is left byte for byte as it was, and an entity its claims
+  invented (`NEW:`) is appended to `vocab/entities.jsonl` only when the note is
+  written (planning uses a copy of the vocabulary; the append is under the kb
+  lock). Keys are scoped to a subject (a key may restart in the next one; `replaces` takes the nearest earlier claim with that key). The prompt shows each nearby subject with the start of a claim under it. Naming notes already migrated in `--paths` skips them (no migrate call, no backup, no write) but still runs the cluster and label passes on them, so a run cut short there is finished by running it again.
+- **Write.** One subject: the note is rewritten in place (same path, id,
+  sessions, tags; the title the model gives, which the prompt keeps unless the
+  note says it is stale). Several: the first subject keeps the original path
+  and id, each other becomes a new note in the same topic (free slug, new id,
+  the original's sessions and tags) and gets a sightings row `{op: "split",
+  note: <new id>, from: <original id>, into: <new id>, path: <original path>}`
+  (the shape of the `merge` alias row; it is not an alias, so the original's
+  sightings stay with the original). New files are written first and removed
+  when a later write fails; each write is atomic with a `log.jsonl` row
+  (`migrate` for the original, `create` for a split-off note) and refuses to
+  leave a claim line that does not read back. `INDEX.md` and `index.db` are
+  rebuilt after each note, so the next prompt shows the subjects just written.
+- **Subject-cluster pass** (`src/core/kb/cluster.rs`), in two steps. First the
+  clusters: the connected components of `kb dupes` at 0.2 (the old conflict
+  threshold) plus the notes that came from one note, holding a note of this
+  run. One call per cluster (session `naru kb label`, schema with `claims` and
+  `relations`; a cluster too big for one prompt is split by entity; at most 60
+  calls) shows every current or unverified claim (id, note, `about`, status,
+  ctx, `from`, `ev`, text, DATA-fenced) and asks for (a) a canonical `about`
+  for each claim that needs one, a property already used in the cluster where
+  the fact is the same, and (b) relations `{kind, a, b, key, a_values,
+  b_values, why}`: `supersedes` (`a` newer), `same-as`, `refines`,
+  `different-scope`, `contradicts`. The prompt spells out which session
+  values a running background task, `claude --bg` and its subagents
+  (`claude-bg`, `subagent`) and a headless `claude -p` session, the supervisor
+  and the live voice (`claude-p`, `live-voice`) are. Naru validates each
+  `about` as the filer does (`claim_about`; an unknown entity is refused) and
+  rewrites it in place, then applies the relations itself, one atomic edit
+  each with a `kb-cluster` sighting holding the attribute line before and
+  after: a supersedes is written whatever the status of the older claim (one
+  that still reads current, or `unverified`), unless the older claim already
+  reaches the newer over `supersedes` edges (a cycle of any length) or the
+  newer one is refuted; the older one is retired first and the edge added
+  second (rolled back if the edge write fails), and it ends `until` the
+  newer's `from`, never before its own `from`; `same-as` and `refines` add the edge (nothing is
+  removed); `different-scope` writes the ctx values only when the two contexts
+  then no longer overlap; a `contradicts` is confirmed first (below). A refused item is in the
+  cluster's `failed`. `clusters` is `[{notes, rewrites, applied, failed}]`
+  and `model_calls.cluster` counts its calls. The front-matter `about:` list
+  of a note whose claim's `about` changed is rewritten to its claims'
+  subjects.
+  **Confirmation.** Only a contradiction is shown to a person, so a
+  `contradicts` from either step gets one more call (session `naru kb label`,
+  `model_calls.confirm`) showing both claims with dates and evidence: a later
+  date, task or commit number or wording like now, fixed, since or
+  considered safe makes it SUPERSEDES, each true in its own context
+  DIFFERENT-SCOPE, a cause or caveat REFINES; it is reported only when the
+  confirmation also says CONTRADICTS, else the confirmation's label is applied
+  (a pair entry then has `overturned: "contradicts"`).
+  Then the pairs: over the claim pairs (`kb conflicts --candidates`, kind
+  claims) that contain a claim written by this run, one pair at a time
+  (recomputed after every apply, at most 150 calls, session `naru kb label`):
+  the 5-way label of the cleanup workflow's step 10 (`LABEL_PROMPT`, kept in
+  Rust beside it), asked as a short `reasoning` and one line in `answer`,
+  parsed in Rust into the `kb conflicts --apply` line and applied with
+  `conflicts_apply` (so every label is written, logged and reversible as
+  there), except `same`, which here only links `same-as` and removes no claim
+  line, so no wording of the original notes is lost. `labels` has one entry per pair (`{a, b, about, label, applied,
+  path, error}`); `contradicts` is `[{a, b, why}]` from both steps.
+- **Gate.** `scripts/kb-conflict-fixture.sh <kb-dir>` copies the 25 notes of
+  the 6 false-conflict groups of the 2026-11-24 cleanup (paths and note ids in
+  the script, a moved note found by its id) into a throwaway kb, seeds the
+  vocabulary, runs `migrate-claims` with real haiku and `kb conflicts
+  --candidates`, and prints `contradicts=<n>` (claim pairs left plus
+  contradicts reported), `unmigrated=<n>`, each group's claims and every
+  supersedes chain per `about`, to grade the six expected outcomes by hand
+  (`<kb-dir>` is only read). `scripts/kb-check.sh` covers the command with a
+  stub: a rewrite in place with a `replaces` chain, a re-run, a split with
+  its row, a lossy and a hostile answer, an unknown path and the label pass.
 
 ## `kb dupes` / `kb merge` (naru task 2277)
 

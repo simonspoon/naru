@@ -95,8 +95,12 @@ if [ "$1" = "-p" ]; then
     *" ask") KEY=ask ;;
     *" add") KEY=add ;;
     *" lookup") KEY=ask ;;
+    *" migrate") KEY=migrate ;;
+    *" label") KEY=label ;;
     *) KEY=other ;;
   esac
+  # The subject-cluster call (session `naru kb label`) is the one whose schema has `relations`.
+  case "$SCHEMA" in *'"relations"'*) KEY=cluster ;; esac
   echo "$(pwd)|$NAME|$MODEL" >> "$STUB_DIR/../p.log"
   printf '%s' "${NARU_KB_SKIP:-}" > "$STUB_DIR/skip-$KEY"
   [ -e "$STUB_DIR/slow" ] && sleep 30
@@ -112,6 +116,21 @@ if [ "$1" = "-p" ]; then
   if [ "$KEY" = add ] && [ -e "$STUB_DIR/add-dynamic" ]; then
     SUM=$(printf '%s' "$PROMPT" | cksum | cut -d' ' -f1)
     printf '{"type":"result","subtype":"success","is_error":false,"result":"","structured_output":{"ops":[{"op":"create","topic":"bulk","slug":"c%s","title":"bulk %s","tags":["bulk"],"body":"body %s"}]}}\n' "$SUM" "$SUM" "$SUM"
+    exit 0
+  fi
+  if [ "$KEY" = label ] && { [ -e "$STUB_DIR/label-contra" ] || [ -e "$STUB_DIR/label-contra-hold" ]; }; then
+    # A pair is labeled CONTRADICTS; its confirmation call ("A labeler said ...") answers
+    # SUPERSEDES the second claim, unless label-contra-hold keeps the contradiction.
+    NEWER=$(printf '%s' "$PROMPT" | sed -n 's/^=== \(c-[0-9a-f]*\) .*/\1/p' | sed -n 2p)
+    ANS="CONTRADICTS: they disagree"
+    if [ ! -e "$STUB_DIR/label-contra-hold" ] && printf '%s' "$PROMPT" | grep -q 'A labeler said'; then ANS="SUPERSEDES $NEWER"; fi
+    printf '{"type":"result","subtype":"success","is_error":false,"result":"","structured_output":{"reasoning":"x","answer":"%s"}}\n' "$ANS"
+    exit 0
+  fi
+  if [ "$KEY" = label ] && [ -e "$STUB_DIR/label-dynamic" ]; then
+    # SUPERSEDES the second claim of the pair (the prompt's second `=== c-... ===` header).
+    NEWER=$(printf '%s' "$PROMPT" | sed -n 's/^=== \(c-[0-9a-f]*\) .*/\1/p' | sed -n 2p)
+    printf '{"type":"result","subtype":"success","is_error":false,"result":"","structured_output":{"answer":"SUPERSEDES ^%s"}}\n' "$NEWER"
     exit 0
   fi
   if [ ! -e "$STUB_DIR/$KEY.json" ]; then
@@ -1254,5 +1273,148 @@ PHRASES
 ok "conflicts: DENIED rejects 8 self-denials and keeps 11 real conflicts (contrast, numbers, 'conflict resolution', compatible-only-if)"
 KB=$OLD_KB
 export NARU_KB_DIR="$KB"
+
+# ---- kb migrate-claims: notes become claim lines (naru task 3047) ----
+# A kb of its own; the stub answers `naru kb migrate` from a staged
+# migrate.json and `naru kb label` with SUPERSEDES for the second claim.
+OLD_KB=$KB
+OLD_HOME=${NARU_HOME:-}
+KB="$TMP/kb-mig"
+export NARU_KB_DIR="$KB" NARU_HOME="$TMP/mig-home"
+mkdir -p "$KB/topics/mig"
+mnote() { # mnote <slug> <id> <body>
+  printf -- '---\nid: %s\ntitle: Note %s\ntags: mig, old\nsessions: s-one\nupdated: 2026-10-01T00:00:00Z\n---\n%s\n' "$2" "$1" "$3" > "$KB/topics/mig/$1.md"
+}
+mc() { # mc <key> <text> <about> <replaces> <status> -> one claim as JSON
+  jq -nc --arg k "$1" --arg t "$2" --arg a "$3" --arg r "$4" --arg s "$5" \
+    '{key:$k,text:$t,about:$a,ctx:{project:[],session:["claude --bg"],platform:[],machine:[]},kind:"value",ev:"task 1",status:$s,replaces:$r}'
+}
+BAR='The reply bar was 0.005 (task 2109). It is now 0.002 (commit 8e4fea3).'
+mnote bar 11111111-1111-4111-8111-111111111111 "$BAR"
+mnote bar-copy 11111111-1111-4111-8111-222222222222 "$BAR"
+mnote mixed 22222222-2222-4222-8222-222222222222 'The gate is inert. The wake word works.'
+mnote lossy 33333333-3333-4333-8333-333333333333 'Port is 7771 and `--flag` is set.'
+MBAR=$(jq -nc --argjson a "$(mc a 'The reply bar was 0.005 (task 2109).' 'NEW:reply bar|setting|x#reply-min' '' current)" \
+  --argjson b "$(mc b 'It is now 0.002 (commit 8e4fea3).' 'NEW:reply bar|setting|x#reply-min' a current)" \
+  '{subjects:[{title:"Reply bar",slug:"reply-bar",claims:[$a,$b]}]}')
+stage migrate "$MBAR"
+PLOG0=$(wc -l < "$P_LOG" | tr -d ' ')
+run 0 "$MESA" kb migrate-claims --paths topics/mig/bar.md
+[ "$(jqs '.migrated | length')" = 1 ] && [ "$(jqs '.migrated[0].claims')" = 2 ] && [ "$(jqs '.failed | length')" = 0 ] || fail "migrate: $STDOUT"
+BACKUP=$(jqs .backup)
+case "$BACKUP" in "$NARU_HOME/kb-backups/kb-"*) ;; *) fail "backup path: $BACKUP" ;; esac
+[ -f "$BACKUP/topics/mig/bar.md" ] && ! grep -q '\^c-' "$BACKUP/topics/mig/bar.md" || fail "backup must hold the note as it was"
+[ "$(tail -n +$((PLOG0 + 1)) "$P_LOG" | cut -d'|' -f2 | grep -c '^naru kb migrate$')" = 1 ] || fail "one migrate call per note"
+grep -q '<<<DATA' "$STUB_DIR/prompt-migrate" && grep -q 'claude -p' "$STUB_DIR/prompt-migrate" && grep -q 'claude --bg' "$STUB_DIR/prompt-migrate" || fail "the prompt must fence the note and teach the session values"
+run 0 "$MESA" kb show topics/mig/bar.md
+[ "$(jqs .id)" = 11111111-1111-4111-8111-111111111111 ] && [ "$(jqs '.sessions | join(",")')" = s-one ] || fail "id and sessions kept: $STDOUT"
+run 0 "$MESA" kb claims --about reply-bar
+[ "$(jqs 'length')" = 2 ] || fail "claims: $STDOUT"
+[ "$(jqs '[.[] | select(.status == "superseded")] | length')" = 1 ] && [ "$(jqs '[.[] | select(.links.supersedes)] | length')" = 1 ] || fail "replaces becomes a supersedes edge and a superseded older claim: $STDOUT"
+[ "$(jqs '[.[] | select(.from == "2026-10-01")] | length')" = 2 ] || fail "from is the note's own day, not the model's: $STDOUT"
+grep -q 'ctx: session=claude-bg' "$KB/topics/mig/bar.md" || fail "ctx session written"
+jq -e 'select(.op == "migrate" and .path == "topics/mig/bar.md")' "$KB/log.jsonl" >/dev/null || fail "log row"
+ok "migrate-claims: one note rewritten in place (id, sessions kept; replaces -> supersedes edge, older superseded; from from the note's own day), backup taken, one call"
+# an idempotent re-run: skipped, no backup, no call
+PLOG1=$(wc -l < "$P_LOG" | tr -d ' ')
+BEFORE_MD=$(cksum < "$KB/topics/mig/bar.md")
+run 0 "$MESA" kb migrate-claims --paths topics/mig/bar.md
+[ "$(jqs '.skipped[0].reason')" = "already migrated" ] && [ "$(jqs .backup)" = null ] && [ "$(jqs .model_calls.migrate)" = 0 ] && ! grep -q "^naru kb migrate$" <(tail -n +$((PLOG1 + 1)) "$P_LOG" | cut -d"|" -f2) && [ "$(cksum < "$KB/topics/mig/bar.md")" = "$BEFORE_MD" ] || fail "re-run must skip: $STDOUT"
+ok "migrate-claims: a re-run skips the migrated note (no backup, no migrate call, file unchanged)"
+# a note that mixes subjects is split, with a split row naming the original
+MMIX=$(jq -nc --argjson a "$(mc a 'The gate is inert.' 'NEW:ambient gate|component|g' '' current)" \
+  --argjson b "$(mc b 'The wake word works.' 'NEW:wake word|component|w' '' current)" \
+  '{subjects:[{title:"Gate",slug:"gate",claims:[$a]},{title:"Wake word",slug:"gate",claims:[$b]}]}')
+stage migrate "$MMIX"
+run 0 "$MESA" kb migrate-claims --paths topics/mig/mixed.md
+[ "$(jqs '.migrated[0].paths | length')" = 2 ] && [ "$(jqs '.migrated[0].paths[0]')" = topics/mig/mixed.md ] || fail "split paths: $STDOUT"
+SPLIT=$(jqs '.migrated[0].paths[1]')
+[ "$SPLIT" != topics/mig/mixed.md ] || fail "the second subject needs its own path"
+run 0 "$MESA" kb show "$SPLIT"
+SPLIT_ID=$(jqs .id)
+[ "$SPLIT_ID" != 22222222-2222-4222-8222-222222222222 ] && [ "$(jqs '.sessions | join(",")')" = s-one ] || fail "the split-off note has a new id and the sessions: $STDOUT"
+jq -e --arg n "$SPLIT_ID" 'select(.op == "split" and .note == $n and .into == $n and .from == "22222222-2222-4222-8222-222222222222" and .path == "topics/mig/mixed.md")' "$KB/sightings.jsonl" >/dev/null || fail "split row missing: $(tail -3 "$KB/sightings.jsonl")"
+run 0 "$MESA" kb show topics/mig/mixed.md
+[ "$(jqs .id)" = 22222222-2222-4222-8222-222222222222 ] && ! grep -q 'wake word works' "$KB/topics/mig/mixed.md" && grep -q 'wake word works' "$KB/$SPLIT" || fail "the original keeps path and id, the split note holds the other subject"
+[ "$(jq -r 'select(.op == "create" and .path == "'"$SPLIT"'") | .source' "$KB/log.jsonl")" = "kb migrate-claims" ] || fail "log row for the split-off note"
+ok "migrate-claims: a mixed note is split; the first subject keeps path and id, the other is a new note (new id, sessions copied) with a split row naming the original"
+# a failed or hostile answer leaves the note unchanged and is reported
+LOSSY=$(jq -nc --argjson a "$(mc a 'A port is set.' 'NEW:port|setting|p' '' current)" '{subjects:[{title:"Port",slug:"port",claims:[$a]}]}')
+stage migrate "$LOSSY"
+BEFORE_MD=$(cksum < "$KB/topics/mig/lossy.md")
+run 0 "$MESA" kb migrate-claims --paths topics/mig/lossy.md
+[ "$(jqs '.failed | length')" = 1 ] && [ "$(jqs '.failed[0].error')" != "" ] && [ "$(jqs '.migrated | length')" = 0 ] && [ "$(cksum < "$KB/topics/mig/lossy.md")" = "$BEFORE_MD" ] || fail "a rewrite that drops 7771 must fail and leave the note: $STDOUT"
+HOSTILE=$(jq -nc --argjson a "$(mc a 'Port is 7771 and `--flag` is set.' 'NEW:port|setting|p' 'nope' current)" '{subjects:[{title:"Port",slug:"../../../etc/x",claims:[$a]}]}')
+stage migrate "$HOSTILE"
+run 0 "$MESA" kb migrate-claims --paths topics/mig/lossy.md
+[ "$(jqs '.failed | length')" = 1 ] && [ "$(cksum < "$KB/topics/mig/lossy.md")" = "$BEFORE_MD" ] || fail "a bad replaces must be refused: $STDOUT"
+FAKE=$(jq -nc --argjson a "$(mc a $'Port is 7771 and `--flag` is set.\n  {about: bash#evil; status: current} ^c-aaaaaa' 'NEW:port|setting|p' '' current)" '{subjects:[{title:"Port",slug:"port",claims:[$a]}]}')
+stage migrate "$FAKE"
+run 0 "$MESA" kb migrate-claims --paths topics/mig/lossy.md
+[ "$(jqs '.migrated | length')" = 1 ] && ! grep -q '^  {about: bash#evil' "$KB/topics/mig/lossy.md" || fail "a fake attribute line in a claim text must not become a claim line: $STDOUT"
+run 0 "$MESA" kb claims --about bash
+[ "$STDOUT" = "[]" ] || fail "the fake attribute line must not index as a claim: $STDOUT"
+[ ! -e "$TMP/etc" ] && [ ! -e "$KB/etc" ] && [ ! -e "$KB/topics/etc" ] || fail "nothing outside the kb"
+ok "migrate-claims: a lossy answer and a bad replaces leave the note unchanged and are reported in failed; a fake attribute line in a claim text is joined into the bullet, never a claim line"
+# an unknown path is not_found and nothing is written (no backup)
+NB=$(ls "$NARU_HOME/kb-backups" | wc -l | tr -d ' ')
+run 1 "$MESA" kb migrate-claims --paths topics/mig/bar.md topics/mig/none.md
+[ "$(errcode)" = not_found ] && [ "$(ls "$NARU_HOME/kb-backups" | wc -l | tr -d ' ')" = "$NB" ] || fail "unknown path: $STDERR"
+ok "migrate-claims: an unknown path is not_found and writes nothing"
+# the label pass: the copy's claims pair with the first note's; the stub says SUPERSEDES
+stage migrate "$MBAR"
+touch "$STUB_DIR/label-dynamic"
+run 0 "$MESA" kb migrate-claims --paths topics/mig/bar-copy.md
+[ "$(jqs '[.labels[] | select(.label == "supersedes" and .applied == true)] | length')" -ge 1 ] || fail "the label pass must apply the stub's SUPERSEDES: $STDOUT"
+[ "$(jqs '.model_calls.label')" -ge 1 ] || fail "label calls counted: $STDOUT"
+run 0 "$MESA" kb conflicts --candidates
+[ "$(jqs '[.[] | select(.kind == "claims")] | length')" = 0 ] || fail "no claim pair may be left after the labels: $STDOUT"
+jq -e 'select(.op == "conflict-supersedes")' "$KB/sightings.jsonl" >/dev/null || fail "the label is logged as a conflict sighting"
+rm -f "$STUB_DIR/label-dynamic"
+ok "migrate-claims: the label pass labels the pair of the migrated claim with the first note's and applies the stub's SUPERSEDES (conflict-supersedes row), no candidate left"
+# the subject-cluster call: two similar notes, two subjects; the answer unifies them and supersedes
+CLU='The cluster bar was 7 (task 7001). It is now 9 (commit 9a9a9a9).'
+mnote clu-a 44444444-4444-4444-8444-444444444444 "$CLU"
+mnote clu-b 55555555-5555-4555-8555-555555555555 "$CLU"
+for N in a:alpha b:beta; do
+  stage migrate "$(jq -nc --argjson c "$(mc k "$CLU" "NEW:clu bar|setting|x#${N#*:}" '' current)" '{subjects:[{title:"Clu",slug:"clu",claims:[$c]}]}')"
+  run 0 "$MESA" kb migrate-claims --paths "topics/mig/clu-${N%%:*}.md"
+  [ "$(jqs '.migrated | length')" = 1 ] || fail "migrate clu-${N%%:*}: $STDOUT"
+done
+[ "$(jqs '.clusters | length')" = 1 ] && [ "$(jqs '.model_calls.cluster')" -ge 1 ] || fail "the second note's run must make a cluster call: $STDOUT"
+run 0 "$MESA" kb claims --about clu-bar
+CA=$(jqs '[.[] | select(.about == "clu-bar#alpha")][0].id')
+CB=$(jqs '[.[] | select(.about == "clu-bar#beta")][0].id')
+[ -n "$CA" ] && [ -n "$CB" ] && [ "$CA" != null ] || fail "the two subjects: $STDOUT"
+stage cluster "$(jq -nc --arg a "$CA" --arg b "$CB" '{claims:[{id:$b,about:"clu-bar#alpha"},{id:"c-ffffff",about:"clu-bar#alpha"}],relations:[{kind:"supersedes",a:$b,b:$a,key:"",a_values:[],b_values:[],why:""},{kind:"supersedes",a:$a,b:"c-ffffff",key:"",a_values:[],b_values:[],why:""}]}')"
+run 0 "$MESA" kb migrate-claims --paths topics/mig/clu-a.md topics/mig/clu-b.md
+[ "$(jqs '.skipped | length')" = 2 ] && [ "$(jqs '[.clusters[].applied[]] | length')" = 1 ] && [ "$(jqs '[.clusters[].rewrites[]] | length')" = 1 ] && [ "$(jqs '[.clusters[].failed[]] | length')" -ge 1 ] || fail "the cluster answer: one about rewritten, one relation applied, the unknown id refused: $STDOUT"
+run 0 "$MESA" kb claims --about clu-bar#alpha
+[ "$(jqs 'length')" = 2 ] && [ "$(jqs '[.[] | select(.status == "superseded")] | length')" = 1 ] && [ "$(jqs '[.[] | select(.links.supersedes)] | length')" = 1 ] || fail "after the cluster answer the two claims share an about and one supersedes the other: $STDOUT"
+jq -e 'select(.op == "kb-cluster" and (.before | type) == "string")' "$KB/sightings.jsonl" >/dev/null || fail "the cluster edits are logged with before/after"
+rm -f "$STUB_DIR/cluster.json"
+ok "migrate-claims: the subject-cluster call rewrites an about, applies a supersedes (the unknown id refused) and logs kb-cluster rows with before/after"
+# a CONTRADICTS label is confirmed before it is reported: overturned -> applied, held -> reported
+CON='The con bar is 3 (task 3001).'
+for N in con1-a con1-b con2-a con2-b; do mnote "$N" "$(printf '66666666-6666-4666-8666-%012d' "${#N}${RANDOM}")" "$CON"; done
+for P in con1:label-contra con2:label-contra-hold; do
+  touch "$STUB_DIR/${P#*:}"
+  stage migrate "$(jq -nc --argjson c "$(mc k "$CON" "NEW:${P%%:*} bar|setting|x#bar" '' current)" '{subjects:[{title:"Con",slug:"con",claims:[$c]}]}')"
+  run 0 "$MESA" kb migrate-claims --paths "topics/mig/${P%%:*}-a.md"
+  run 0 "$MESA" kb migrate-claims --paths "topics/mig/${P%%:*}-b.md"
+  case "${P%%:*}" in
+    con1)
+      [ "$(jqs '.contradicts | length')" = 0 ] && [ "$(jqs '.model_calls.confirm')" = 1 ] && [ "$(jqs '[.labels[] | select(.overturned == "contradicts" and .label == "supersedes" and .applied == true)] | length')" = 1 ] || fail "an overturned CONTRADICTS must be applied, not reported: $STDOUT"
+      run 0 "$MESA" kb claims --about con1-bar
+      [ "$(jqs '[.[] | select(.status == "superseded")] | length')" = 1 ] || fail "the confirmation's SUPERSEDES is applied: $STDOUT" ;;
+    con2)
+      [ "$(jqs '.contradicts | length')" = 1 ] && [ "$(jqs '.model_calls.confirm')" = 1 ] || fail "a confirmed CONTRADICTS is reported: $STDOUT" ;;
+  esac
+  rm -f "$STUB_DIR/${P#*:}"
+done
+ok "migrate-claims: a CONTRADICTS label gets one confirmation call; one overturned by it (SUPERSEDES) is applied and not reported, one it holds is reported (model_calls.confirm counted)"
+KB=$OLD_KB
+export NARU_KB_DIR="$KB"
+if [ -n "$OLD_HOME" ]; then export NARU_HOME="$OLD_HOME"; else unset NARU_HOME; fi
 
 echo "kb-check: $CHECKS checks passed"
