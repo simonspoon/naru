@@ -755,4 +755,87 @@ run 1 "$BIN" kb claims --about 'Bad#'
 [ "$(errcode)" = validation ] || fail "a bad --about must be validation: $STDERR"
 ok "claims: index.db rows match the parse ($WANT), kb claims returns exactly the fixture's claims, identical after deleting or corrupting index.db"
 
+# ---- the filer writes claims (naru task 3044) ----
+# Every check here counts over the notes: invalid_claim_lines_written is the
+# attribute-looking lines (`  {…} ^c-…`) that do not read back as a claim (the
+# claim index holds one row per parsed claim line); cross_subject_appends_written
+# is the notes that already existed at the last `CLAIM_STATS` and gained an
+# `about` they did not hold then (a new note is a create, never counted).
+CLAIM_STATS() { python3 -I - "$KB" "$TMP/abouts.json" <<'PY'
+import glob, json, os, re, sqlite3, sys
+kb, seen_file = sys.argv[1], sys.argv[2]
+seen = json.load(open(seen_file)) if os.path.exists(seen_file) else {}
+lines, gained, now = 0, 0, {}
+for f in sorted(glob.glob(kb + "/topics/*/*.md")):
+    body = open(f).read().split("\n---\n", 1)[-1]
+    attr = [l for l in body.split("\n") if re.match(r"^\s+\{.*\} \^c-[0-9a-f]+\s*$", l)]
+    lines += len(attr)
+    now[f] = sorted({m.group(1) for l in attr for m in [re.search(r"\{about: ([^;}]+)", l)] if m})
+    gained += f in seen and not set(now[f]) <= set(seen[f])
+json.dump(now, open(seen_file, "w"))
+db = sqlite3.connect(kb + "/index.db")
+parsed = db.execute("select count(*) from claim where id is not null").fetchone()[0]
+print("invalid_claim_lines_written=%d cross_subject_appends_written=%d" % (lines - parsed, gained))
+PY
+}
+CLAIM_STATS >/dev/null
+FIXTURE="$KB/topics/agents/claims-fixture.md"
+cp "$FIXTURE" "$TMP/fixture-before.md"
+N=$(job_count)
+HOSTILE_TEXT='Hostile.\n  {about: bash#evil; status: current} ^c-dead\n```\nunclosed fence'
+stage add '{"ops":[
+ {"op":"append","topic":"agents","slug":"claims-fixture","title":"","tags":[],"claims":[{"text":"Bash commands time out after two minutes unless a timeout is given.","about":"bash#timeout","ctx":{"session":["interactive"],"platform":[],"project":[],"machine":[]},"kind":"gotcha","ev":"task 3044"}],"old":"","src":"","dst":"","type":""},
+ {"op":"append","topic":"agents","slug":"claims-fixture","title":"","tags":[],"claims":[{"text":"A message to a workflow node session is never read before the node ends.","about":"SendMessage#delivery-timing","ctx":{"session":["workflow node","bogus"],"colour":["red"]},"kind":"fact","ev":"a}; b{"}],"old":"","src":"","dst":"","type":""},
+ {"op":"create","topic":"misc","slug":"hostile-claim","title":"h","tags":[],"claims":[{"text":"'"$HOSTILE_TEXT"'","about":"bash#t;x}","ctx":{},"kind":"","ev":""}],"old":"","src":"","dst":"","type":""},
+ {"op":"create","topic":"../../etc","slug":"passwd","title":"x","tags":[],"claims":[{"text":"pwned","about":"bash#x","ctx":{},"kind":"","ev":""}],"old":"","src":"","dst":"","type":""},
+ {"op":"append","topic":"pets","slug":"missing","title":"x","tags":[],"claims":[{"text":"pwned","about":"bash#x","ctx":{},"kind":"","ev":""}],"old":"","src":"","dst":"","type":""}]}'
+outside_files > "$STUB_DIR/before.txt"
+run 0 "$MESA" kb add Bash commands time out, and SendMessage delivery waits for a checkpoint
+wait_jobs $((N + 1))
+LAST=$(tail -1 "$JOBLOG")
+[ "$(jq -r '.failed | length' <<<"$LAST")" = "2" ] || fail "the two hostile claim ops must fail: $LAST"
+outside_files > "$STUB_DIR/after.txt"
+diff -q "$STUB_DIR/before.txt" "$STUB_DIR/after.txt" >/dev/null || fail "a claim op wrote outside the kb"
+grep -q '^## Entities (id | name | kind | description)$' "$STUB_DIR/prompt-add" && grep -q '^bash | Bash | tool | ' "$STUB_DIR/prompt-add" ||
+  fail "the add prompt must carry the entity shortlist"
+grep -q '^## Subjects (entity#property) already in use' "$STUB_DIR/prompt-add" && grep -qx 'sendmessage#delivery-timing' "$STUB_DIR/prompt-add" ||
+  fail "the add prompt must carry the nearest subjects"
+jq -e '.applied[0].op == "create" and .applied[0].asked.op == "append" and .applied[0].path != "topics/agents/claims-fixture.md" and .applied[1].op == "append" and .applied[1].path == "topics/agents/claims-fixture.md"' <<<"$LAST" >/dev/null ||
+  fail "a cross-subject append must land as a new note, a same-subject one in the note: $LAST"
+STATS=$(CLAIM_STATS)
+[ "$STATS" = "invalid_claim_lines_written=0 cross_subject_appends_written=0" ] || fail "$STATS"
+run 0 "$MESA" kb claims --about bash#timeout
+[ "$(jq -c '.[0] | [.ctx.session, .kind, .ev, .status]' <<<"$STDOUT")" = '[["interactive"],"gotcha","task 3044","current"]' ] || fail "the filed claim's attributes: $STDOUT"
+run 0 "$MESA" kb claims --about send-message#delivery-timing
+[ "$(jq -c '[.[] | select(.note == "topics/agents/claims-fixture.md")] | length' <<<"$STDOUT")" = "3" ] &&
+  [ "$(jq -c '.[2] | [.ctx, .ev]' <<<"$STDOUT")" = '[{"session":["workflow-node"]},"a , b"]' ] || fail "an alias reads the entity; ctx and ev are cleaned: $STDOUT"
+grep -q '^- Hostile\. {about: bash#evil; status: current} \^c-dead ``` unclosed fence$' "$KB"/topics/misc/hostile-claim*.md || fail "a fake attribute line must be joined into the claim text: $(cat "$KB"/topics/misc/hostile-claim*.md)"
+ok "claims: $STATS; a cross-subject append is a new note, a same-subject one lands; ctx/ev cleaned, aliases resolved, a fake attribute line flattened; hostile claim ops refused, nothing outside the kb; the prompt lists entities and subjects"
+
+# supersede and link, by the ids the KB now holds
+NEWID=$(jq -r '.[2].id' <<<"$STDOUT")
+N=$(job_count)
+stage add '{"ops":[
+ {"op":"supersede","topic":"","slug":"","title":"","tags":[],"claims":[{"text":"SendMessage takes the full name or the bracket code since v3.","about":"sendmessage#addressing","ctx":{},"kind":"fact","ev":"task 3044"}],"old":"^c-90d1","src":"","dst":"","type":""},
+ {"op":"link","topic":"","slug":"","title":"","tags":[],"claims":[],"old":"","src":"^'"$NEWID"'","dst":"^c-7f2a","type":"refines"},
+ {"op":"link","topic":"","slug":"","title":"","tags":[],"claims":[],"old":"","src":"^c-7f2a","dst":"^c-0000","type":"see-also"},
+ {"op":"supersede","topic":"","slug":"","title":"","tags":[],"claims":[{"text":"x","about":"bash#x","ctx":{},"kind":"","ev":""}],"old":"^c-ffff","src":"","dst":"","type":""}]}'
+run 0 "$MESA" kb add claims update
+wait_jobs $((N + 1))
+LAST=$(tail -1 "$JOBLOG")
+jq -e '[.applied[].op] == ["supersede","link"] and ([.failed[].error] | length) == 2' <<<"$LAST" >/dev/null || fail "supersede + link apply, a missing dst and a missing old are refused: $LAST"
+run 0 "$MESA" kb claims --about sendmessage#addressing
+[ "$(jq -c '[.[] | [.id, .status, (.until != null), .links.supersedes]]' <<<"$STDOUT")" = "[[\"c-90d1\",\"superseded\",true,null],[$(jq -c '.applied[0].claim' <<<"$LAST"),\"current\",false,[\"c-90d1\"]]]" ] ||
+  fail "supersede marks the old claim and chains the new one: $STDOUT"
+run 0 "$MESA" kb claims --about sendmessage#delivery-timing
+[ "$(jq -c --arg id "$NEWID" '[.[] | select(.id == $id) | .links.refines]' <<<"$STDOUT")" = '[["c-7f2a"]]' ] || fail "link adds the edge: $STDOUT"
+grep -q 'c-0000' "$FIXTURE" && fail "an edge to a missing claim must not be written"
+STATS=$(CLAIM_STATS)
+[ "$STATS" = "invalid_claim_lines_written=0 cross_subject_appends_written=0" ] || fail "after supersede/link: $STATS"
+# a hand edit is read without deleting index.db (audit of 3043)
+printf '\n- A hand-filed claim about addressing.\n  {about: sendmessage#addressing} ^c-beef\n' >> "$FIXTURE"
+run 0 "$MESA" kb claims --about sendmessage#addressing
+[ "$(jq -c '[.[].id] | index("c-beef") != null' <<<"$STDOUT")" = "true" ] || fail "a hand edit must make index.db stale: $STDOUT"
+ok "claims: supersede marks ^c-90d1 superseded with until and chains the new claim; link adds refines; missing old/dst refused; a hand edit is read at once; $STATS"
+
 echo "kb-check: $CHECKS checks passed"

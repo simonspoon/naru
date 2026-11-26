@@ -53,8 +53,10 @@ scorer), then the rest in path order — the full text of the best 8 of those
 matches (naru task 2833, below), and the raw text; the model is told to
 file under a listed topic and to name a new one only when none fits (naru task
 2830: the first 6 KiB of a large index used to be one topic, so the filer kept
-inventing topics). The answer is `{ops: [{op, topic, slug, title, tags, body}]}`
-(`op` is `create`, `append` or `skip`), at most 5 per call. **The model never touches a file.** For every op Naru:
+inventing topics). Since naru task 3044 the prompt also carries the nearest
+subjects and an entity shortlist, and the answer is claims (Claims, below):
+`{ops: [{op, topic, slug, title, tags, claims, old, src, dst, type}]}` (`op`
+is `create`, `append`, `skip`, `supersede` or `link`), at most 5 per call. **The model never touches a file.** For every op Naru:
 
 - checks `topic`/`slug` against the pattern, builds the path itself, refuses a
   symlink at `topics/`, the topic folder or the note, and checks the canonical
@@ -71,6 +73,70 @@ inventing topics). The answer is `{ops: [{op, topic, slug, title, tags, body}]}`
   carries the real path and `"redirected_from": "<asked topic>"`;
 - writes the file atomically and logs it, all under the `flock`, then rebuilds
   `INDEX.md`.
+
+### Claims (naru task 3044)
+
+`create`, `append` and `skip` carry `claims: [{text, about, ctx, kind, ev}]`
+instead of a free body; Naru writes each as a claim line (Claim lines, below),
+so the model never writes `{…} ^id`:
+
+- `text`: the first line is the bullet (a leading `- ` is not doubled), the
+  other non-blank lines its prose, indented two spaces, with a fence the prose
+  leaves open closed. A text that would not parse back as exactly that claim,
+  or with a prose line that looks like an attribute line (`{…} ^c-…`), is
+  joined onto one bullet line; an empty one is dropped.
+- `about`: `entity#property`. The entity is resolved against
+  `vocab/entities.jsonl` (an id, else an id, name or alias with the same key
+  once lowercased without spaces and `-_./`; an id beats an alias, an alias two
+  entities share names neither). `NEW:<name>|<kind>|<why>` reuses the entity
+  `name` resolves to, else appends one (`id` the name kebab-cased, `kind` one of
+  the 9 or `component`, `desc` the why, `origin: model`; step 11 replaces this
+  with a pending pile). The property is kebab-cased (lowercase, other runs
+  `-`, at most 60). An unknown entity or a missing part files the claim with
+  no `about`.
+- `ctx: {project, session, platform, machine}` (lists): other keys are
+  dropped, and so are values off the lists (a session may be given by an alias,
+  `claude --bg` → `claude-bg`); `project` is kebab-cased, `machine` must be
+  `[A-Za-z0-9._-]`. `kind` off its list is dropped; `ev` is cut to one line of
+  160 with `{`, `}` → space and `;` → `,`. Naru adds `from` and `recorded`
+  (today), `status: current` and a fresh id.
+- An op's claims are filed **one subject at a time**: grouped by `about`, each
+  group goes through the op as if alone (so a `create` with two subjects makes
+  two notes, the second under a free slug), and its report entry is its own.
+- **Same-subject rule**: a group is appended — by an `append`, by Dedupe at the
+  door's near-duplicate redirect, or by a `skip` that turns out to lack the
+  fact — only to a note already holding a claim with its `about`; a group with
+  no `about` never is. Otherwise it is a `create` (`asked` records the
+  `append`), so a fact of another subject or context cannot land under an old
+  title. A `skip` stands whatever the note's subject; the carrying units a skip
+  folds in (naru task 2857) become claims with the group's attributes. An op
+  with a legacy `body` and no `claims` (no longer in the schema) is filed as
+  before, not held to the rule.
+- Every guard (near-duplicates, the drop test, `holds_restated`,
+  `unheld_details`, the negation check) compares claim **text**: attribute
+  lines are stripped first (`claim_view`), so a restated claim with a new id is
+  still a skip. A note written with a claim line that does not read back as
+  that claim is refused (`invalid_claim_lines_written` stays 0); a create's
+  subject joins the note's front matter `about`, an append's is unioned in.
+- `supersede {old: ^c-…, claims: [one]}`: the claim `old` (any note) becomes
+  `status: superseded` with `until` and `superseded-at` today; the new claim
+  lands right after it with `supersedes: ^old` and `old`'s `about` when it has
+  one. Report `{op: supersede, path, bytes, old, claim}`; an unknown `old` is
+  `not_found`, other than one claim `validation`.
+- `link {src, dst, type}`: adds `type: ^dst` to `src`'s attribute line (`type`
+  one of the 6 edges). Both must be claim lines the KB holds (an edge to a
+  missing id is `not_found`, never written), no self-link; an edge already
+  there writes nothing (`repeat`). Both ops log a `supersede`/`link` row and a
+  sighting.
+- The prompt adds, inside DATA fences: **subjects in use nearest the
+  material** (up to 20 `entity#property` of the claims best matching its
+  keywords in `index.db`'s FTS, every term a quoted prefix phrase so no
+  punctuation, operator word or unicode is query syntax), and an **entity
+  shortlist** (up to 25 `id | name | kind | description`: the subjects'
+  entities, then those whose id, name or an alias of 3+ characters the
+  material mentions as a word). Each list takes at most 2 KiB of what the
+  prompt has left after one closest note, so the prompt stays within
+  `AGENT_PROMPT_MAX`.
 
 ### Dedupe at the door (naru task 2833)
 
@@ -370,9 +436,9 @@ the notes are filed, the job still succeeds, the report carries
 A note body may hold **claim lines**: one fact per top-level bullet, with an
 attribute line right under it. This is step 1 of the claims plan: Naru reads
 and writes the format (`parse_claims` / `render_claims` in
-`src/core/kb.rs`); no op or prompt produces claims yet, the claim index
-(step 3, below) is the only reader, and the web viewer shows the attribute
-line as plain text.
+`src/core/kb.rs`); since step 4 (naru task 3044) the filer writes claims
+(`kb add`, Claims, above), the claim index (step 3, below) reads them, and
+the web viewer shows the attribute line as plain text.
 
 ```
 - Messages to a running background task are read only at its next checkpoint.
@@ -387,9 +453,8 @@ line as plain text.
   `supersedes`, `refines`, `same-as`, `contradicts`, `depends-on`, `see-also`.
   No value may hold `;`, `{` or `}`.
 - `about`: `entity#property`. The entity is a name (`[a-z0-9][a-z0-9-]{0,39}`;
-  meant to be an id in `<kb>/vocab/entities.jsonl`, not yet checked), the
-  property free text
-  scoped inside it.
+  an id in `<kb>/vocab/entities.jsonl`, which the filer resolves it to), the
+  property free text scoped inside it (kebab-case as the filer writes it).
 - `ctx`: `key=value, value, key=value, …` with the keys `project`, `session`
   (`claude-p`, `claude-bg`, `subagent`, `interactive`, `live-voice`,
   `workflow-node`), `platform` (`macos`, `ios`, `android`, `linux`) and
@@ -425,14 +490,16 @@ Front matter may carry `about: [entity#property, …]` after `title:`, the
 note's subjects; it is written only when non-empty (as `about: [a, b]`,
 so a hand-spaced line is rewritten in that form) and kept by `append`, `skip`
 and `kb merge` (which unions the drops' subjects into the kept note's). `units()`, `fold_body`, `merge` and
-`dupes` are unchanged: an attribute line and its prose are indented, so they
-stay in their bullet's unit.
+`dupes` keep working by unit: an attribute line and its prose are indented, so they
+stay in their bullet's unit (`fold_body` compares units without their attribute
+lines since naru task 3044).
 
 ## Entity vocabulary (naru task 3042)
 
 `<kb>/vocab/entities.jsonl` is the list of entity ids a claim's `about` may
-name, so the ids do not drift. Step 2 of the claims plan: it is only a list;
-no prompt, op or check reads it yet. One JSON line per entity:
+name, so the ids do not drift. Step 2 of the claims plan; since step 4 (naru
+task 3044) the filer is shown a shortlist of it, resolves each claim's entity
+against it and appends its `NEW:` proposals (`origin: model`). One JSON line per entity:
 
 ```
 {"id":"kb-lookup","kind":"component","name":"kb_lookup","desc":"core module","artifact":"src/core/kb_lookup.rs","aliases":["kb_lookup"],"origin":"seed","state":"active","since":"2026-11-25"}
@@ -452,7 +519,9 @@ entities. Naru does not check hand-written lines; one that is not an entity
   `{added, total, skipped}` (`skipped`: names whose id is not a valid name).
   It never edits a line, so a second run adds 0 and a hand edit stands.
 - Seeds: the six session types (the claim line's `ctx` list, with
-  hand-written aliases, none of them another entity's id); the Claude Code
+  hand-written aliases, none of them another entity's id, nor one once
+  spaces and `-` are ignored: `naru live` is no longer a `live-voice` alias,
+  naru task 3044); the Claude Code
   tools `Agent`, `SendMessage`, `TaskStop`, `ListAgents`, `ToolSearch`,
   `Monitor`, `Bash`, `Read`, `Edit`, `Write`, `Skill`, `AskUserQuestion`,
   `WebFetch` and `WebSearch` (`kind: tool`, id the name in lowercase:
@@ -483,27 +552,33 @@ file can be deleted at any time, and is never backed up or migrated.
   kb lock, into a temp file renamed over the old one (`write_claim_index`).
   A failure there never fails the write it follows: `index.db` is removed
   instead, so the next read rebuilds it rather than serve stale rows.
-  `kb claims` rebuilds it first when it is missing, a symlink, not a database,
-  or of another `user_version` (`CLAIM_INDEX_VERSION`, 1). A note changed by
-  hand, or a kb seeded by copying files, is indexed at the next of those.
+  A read (`kb claims`, the filer's subject list) rebuilds it first when it is
+  missing, a symlink, not a database, of another `user_version`
+  (`CLAIM_INDEX_VERSION`, 2) or **stale**: its `source` table holds a stamp
+  of every note file's name, size and mtime and `vocab/entities.jsonl`'s,
+  taken before the build (naru task 3044), so a note changed, added or removed
+  by hand, or a kb seeded by copying files, is read at once.
 - Tables: `claim (n, id, note, seq, entity, property, text, kind, status,
   valid_from, valid_until, ev)`: one row per claim `parse_claims` gives
   whose text is not blank (so an old free-body note is one row, with no id or
   `about`); `text` is the bullet with its prose lines; `seq` its place in the
   note. `ctx (claim, key, value)`: one row per ctx value, `claim` = `claim.n`.
   `edge (src, dst, type)`: one row per linked claim id (`c-…`, no `^`).
+  `entity` is the claim's entity resolved through the vocabulary (an alias
+  is indexed as the entity it names; an unknown one as written).
   `entity (id, kind, name, desc, aliases, state)` from the vocabulary
   (`aliases` a JSON array). `claim_fts` (FTS5, rowid = `claim.n`): the
   claim's `text`, `about` and `entity` (the about entity's name and aliases).
-  No command reads `claim_fts` or `edge` yet (`kb ask` stays on the notes
-  until step 5).
+  The filer's subject list reads `claim_fts`; nothing reads `edge` yet (`kb
+  ask` stays on the notes until step 5).
 - `naru kb claims --about <entity|entity#property>` prints a bare array of
   the claims with that subject (an entity alone: every property), in note
   path then body order, each `{id, note, about, text, ctx: {key: [values]},
   from, until, status, kind, ev, links: {type: [claim ids]}}`. An unknown
   entity, or a kb that does not exist (which a read never creates), is an
   empty array; an `--about` that is not a name (or ends in `#`)
-  is `validation`. Aliases are not resolved yet.
+  is `validation`. The entity is resolved first (`--about send-message`
+  reads `sendmessage`).
 - Checked by `index_rebuild_mismatch`: `NARU_KB_INDEX=<kb copy> cargo test
   --lib kb_index_rebuild -- --ignored --nocapture` compares the row counts
   with the parse, deletes `index.db` and checks the rebuild gives the same

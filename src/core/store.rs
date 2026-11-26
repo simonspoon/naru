@@ -3930,7 +3930,22 @@ impl Store {
         // brand-new db needs a brief exclusive lock, and must be able to wait
         // on it rather than fail outright.
         conn.pragma_update(None, "busy_timeout", 5000)?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
+        // Another *process* converting the same brand-new db fails this
+        // pragma with SQLITE_BUSY at once, past the busy handler (see
+        // OPEN_LOCK): retry it for up to ~5s (naru task 3044; parallel
+        // `kb ask`s on a fresh db died "database is locked").
+        let mut tries = 0;
+        while let Err(e) = conn.pragma_update(None, "journal_mode", "WAL") {
+            let busy = matches!(
+                e.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+            );
+            tries += 1;
+            if !busy || tries >= 250 {
+                return Err(e.into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         conn.pragma_update(None, "foreign_keys", true)?;
         migrate(&conn)?;
         let mut store = Store {
