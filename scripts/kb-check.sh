@@ -1439,8 +1439,9 @@ wfnote() { # wfnote <slug> <body> : an unmigrated note
   printf -- '---\ntitle: Wf %s\ntags: wf\nupdated: 2026-10-15T03:48:22Z\n---\n%s\n' "$1" "$2" > "$KB/topics/wf/$1.md"
 }
 wfnote plain "The wf plain note holds one ordinary fact about the widget."
+perl -pi -e 's/^title: Wf plain/id: 11111111-1111-4111-8111-aaaaaaaaaaaa\ntitle: Wf plain/' "$KB/topics/wf/plain.md"
 wfnote claimed "x"
-printf -- '---\ntitle: Wf claimed\ntags: wf\nupdated: 2026-10-15T03:48:22Z\n---\n- The wf claimed note holds one claim.\n  {about: bash#wf-claimed; status: current} ^c-b001\n' > "$KB/topics/wf/claimed.md"
+printf -- '---\nid: 22222222-2222-4222-8222-bbbbbbbbbbbb\ntitle: Wf claimed\ntags: wf\nupdated: 2026-10-15T03:48:22Z\n---\n- The wf claimed note holds one claim.\n  {about: bash#wf-claimed; status: current} ^c-b001\n' > "$KB/topics/wf/claimed.md"
 WNODES=("1 Read settings" "2 Backup" "2a Migrate" "2b Start" "3 Find dup" "4 Pick keepers" "5 Merge" "6 Pick long" "7 Rewrite" "8 Apply safe" "9 Find conflict" "10 Judge" "11 Flag" "12 Pick notes" "13 Propose" "14 Apply safe moves" "15 Rebuild" "16 KB metrics" "17 Summary")
 wfrun() { # wfrun <input> -> every node in order; every node must succeed
   : > "$TMP/wf.out"
@@ -1521,10 +1522,13 @@ cat > "$TMP/fixture-stub.sh" <<STUB
 #!/usr/bin/env bash
 echo "\$1" > "$TMP/fixture-arg"; echo "\$NARU_BIN" > "$TMP/fixture-bin"
 echo "kb: x"
+# names the notes: 11111111-1111-4111-8111-aaaaaaaaaaaa
 case "\${FIXTURE_MODE:-ok}" in
-  ok) printf 'contradicts=0\nmigrated=25\nlossy=0\nfailed=0\npass_failed=0\nGATE: met\n';;
-  bad) printf 'contradicts=0\nmigrated=24\nlossy=0\nfailed=1\npass_failed=0\nGATE: NOT met\n'; exit 1;;
-  five) printf 'contradicts=3\nmigrated=25\nlossy=0\nfailed=0\npass_failed=0\nGATE: NOT met\n'; exit 1;;
+  ok) printf 'contradicts=0\nmigrated=1\nlossy=0\nfailed=0\npass_failed=0\nGATE: met\n';;
+  zero) printf 'contradicts=0\nmigrated=0\nlossy=0\nfailed=0\npass_failed=0\nGATE: NOT met\n'; exit 1;;
+  die) kill -KILL -- "-\$(ps -o pgid= -p \$\$ | tr -d ' ')";;
+  bad) printf 'contradicts=0\nmigrated=0\nlossy=0\nfailed=1\npass_failed=0\nGATE: NOT met\n'; exit 1;;
+  five) printf 'contradicts=3\nmigrated=1\nlossy=0\nfailed=0\npass_failed=0\nGATE: NOT met\n'; exit 1;;
   hang) echo \$\$ > "$TMP/fixture-hang-pid"; exec sleep 300;;
 esac
 STUB
@@ -1535,13 +1539,29 @@ grep -q "^fixture=skipped (script not found" "$WD/summary.txt" || fail "a missin
 [ "$(wfmetrics '.[-1].fixture_contradicts')" = null ] || fail "no fixture, no number"
 sleep 1.1
 wfrun "force=1 fixture=$TMP/fixture-stub.sh"
-grep -q '^fixture=ran contradicts=0 migrated=25 gate=met' "$WD/summary.txt" || fail "fixture ran: $(cat "$WD/summary.txt")"
-[ "$(cat "$TMP/fixture-arg")" = "$(. "$WD/settings.env"; echo "$BACKUP_DIR")" ] || fail "the fixture reads this run's pre-migration backup: $(cat "$TMP/fixture-arg")"
+grep -q '^fixture=ran contradicts=0 migrated=1 gate=met' "$WD/summary.txt" || fail "fixture ran: $(cat "$WD/summary.txt")"
+[ "$(cat "$TMP/fixture-arg")" = "$NARU_HOME/kb-cleanup/fixture-src" ] && [ -f "$NARU_HOME/kb-cleanup/fixture-src/topics/wf/plain.md" ] || fail "the fixture reads its frozen snapshot: $(cat "$TMP/fixture-arg")"
 [ "$(cat "$TMP/fixture-bin")" = "$TMP/wbin/naru" ] || fail "the fixture runs with the naru the workflow runs: $(cat "$TMP/fixture-bin")"
 [ "$(wfmetrics '.[-1].fixture_contradicts')" = 0 ] && [ "$(wfmetrics '.[-1].unchanged')" = false ] || fail "fixture_contradicts=0 recorded: $(tail -1 "$KB/metrics.jsonl")"
 sleep 1.1
 FIXTURE_MODE=five wfrun "force=1 fixture=$TMP/fixture-stub.sh"
 [ "$(wfmetrics '.[-1].fixture_contradicts')" = 3 ] || fail "a nonzero fixture count is recorded as it is: $(tail -1 "$KB/metrics.jsonl")"
+# the live note migrates later (a claim line appears in it): the snapshot still holds it unmigrated, and a
+# migrated=0 answer (everything skipped as already migrated) is incomplete, never a measurement
+printf -- '- Migrated now.\n  {about: bash#wf-plain; status: current} ^c-b003\n' >> "$KB/topics/wf/plain.md"
+! grep -q '\^c-' "$NARU_HOME/kb-cleanup/fixture-src/topics/wf/plain.md" || fail "the snapshot must stay unmigrated"
+sleep 1.1
+FIXTURE_MODE=zero wfrun "force=1 fixture=$TMP/fixture-stub.sh"
+grep -q '^fixture=incomplete contradicts=0 migrated=0 lossy=0 failed=0 of 1 notes' "$WD/summary.txt" && [ "$(wfmetrics '.[-1].fixture_contradicts')" = null ] || fail "migrated=0 of 1 is not a measurement: $(cat "$WD/summary.txt")"
+sleep 1.1
+FIXTURE_MODE=die wfrun "force=1 fixture=$TMP/fixture-stub.sh fixture_wait=2000"
+grep -q '^fixture=failed (the process ended without an exit status' "$WD/summary.txt" && [ "$(wfmetrics '.[-1].fixture_contradicts')" = null ] || fail "a killed fixture is fixture=failed, quickly: $(cat "$WD/summary.txt")"
+# no snapshot and the note already migrated: skipped
+rm -rf "$NARU_HOME/kb-cleanup/fixture-src"
+sleep 1.1
+wfrun "force=1 fixture=$TMP/fixture-stub.sh"
+grep -q '^fixture=skipped (no unmigrated snapshot: note 11111111-1111-4111-8111-aaaaaaaaaaaa already holds claim lines)' "$WD/summary.txt" || fail "no unmigrated copy to snapshot: $(cat "$WD/summary.txt")"
+sed -i '' '/\^c-b003/d; /Migrated now/d' "$KB/topics/wf/plain.md"
 sleep 1.1
 FIXTURE_MODE=bad wfrun "force=1 fixture=$TMP/fixture-stub.sh"
 grep -q '^fixture=incomplete' "$WD/summary.txt" && [ "$(wfmetrics '.[-1].fixture_contradicts')" = null ] || fail "a fixture with failed notes is reported and not recorded: $(cat "$WD/summary.txt")"
@@ -1549,8 +1569,9 @@ sleep 1.1
 FIXTURE_MODE=hang wfrun "force=1 fixture=$TMP/fixture-stub.sh fixture_wait=1"
 grep -q '^fixture=timeout' "$WD/summary.txt" && [ "$(wfmetrics '.[-1].fixture_contradicts')" = null ] || fail "a hung fixture times out, not fatal: $(cat "$WD/summary.txt")"
 HP=$(cat "$TMP/fixture-hang-pid")
+for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$HP" 2>/dev/null || break; sleep 0.3; done
 kill -0 "$HP" 2>/dev/null && fail "the timed-out fixture must be ended (pid $HP)"
-ok "kb cleanup fixture: a missing script is fixture=skipped; the stub ran on the pre-migration backup with the workflow's naru and fixture_contradicts is recorded (0 and 3); a fixture with failed notes is not recorded; a hung one is ended at fixture_wait"
+ok "kb cleanup fixture: a missing script is fixture=skipped; the stub ran on a frozen unmigrated snapshot with the workflow's naru, a migrated=0 answer and a killed fixture are not measurements, no unmigrated copy is skipped and fixture_contradicts is recorded (0 and 3); a fixture with failed notes is not recorded; a hung one is ended at fixture_wait"
 
 # 7. merge and simplify leave a migrated note alone
 BIGBODY=$(head -c 3000 /dev/zero | tr '\0' 'w')

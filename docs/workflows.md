@@ -1310,18 +1310,28 @@ only `~/.naru-dev`; backups go to `<home>/kb-backups/`, run files to
   the repo, not in the install, so name it: input `fixture=<path>` (no spaces or
   commas) or `NARU_KB_FIXTURE`; with neither, or a path that is not a file,
   the report says `fixture=skipped (...)` and the metrics line has
-  `fixture_contradicts: null`. It reads this run's **pre-migration backup**
-  (`$BACKUP_DIR`), not the live kb: the batch may already have migrated some of
-  its 25 notes, and it works in its own throwaway kb, so it never takes the kb
-  lock. It runs with `NARU_BIN` set to the `naru` the workflow itself resolves
-  (`command -v naru`), in its own session. Step 16 collects it, waiting only for what
-  is left of `fixture_wait` (input, default 2700 s, capped at 2800; the step's
-  timeout is 3000 s) since it started; it overlaps all the other steps. Reported
-  as `fixture=ran contradicts=<n> migrated=<n> gate=<verdict>` (the number goes
-  into the metrics line), `fixture=incomplete ...` (its migration failed a note
-  or a pass: the count would be understated, so nothing is recorded),
-  `fixture=failed` (no `contradicts=` line) or `fixture=timeout` (it is
-  ended). None of them is fatal.
+  `fixture_contradicts: null`. It never reads the live kb: the batch migrates its
+  25 notes over the nights, and `migrate-claims` skips a migrated note, so a later
+  fixture would measure nothing. It reads a **frozen snapshot** of those notes
+  (found by the ids named in the script) plus `sightings.jsonl`, kept in
+  `<home>/kb-cleanup/fixture-src`, taken from the run's pre-migration backup the
+  first time none of them holds a claim line. With no snapshot and no unmigrated
+  copy to take one from (a note missing or already migrated) the report says
+  `fixture=skipped (no unmigrated snapshot: ...)`. It works in its own throwaway
+  kb, so it never takes the kb lock, and runs with `NARU_BIN` set to the `naru`
+  the workflow itself resolves (`command -v naru`), in its own session with a
+  3300 s watchdog; step 17 also ends it if it is still running. Step 16 collects
+  it, waiting only for what is left of `fixture_wait` (input, default 2700 s,
+  capped at 2800; the step's timeout is 3000 s) since it started, and stops
+  waiting at once when its process group is gone; it overlaps all the other
+  steps. Reported as `fixture=ran contradicts=<n> migrated=<n> gate=<verdict>`
+  (the number goes into the metrics line, only when migrated + lossy + failed
+  equals the notes it names and failed and pass_failed are 0),
+  `fixture=incomplete ...` (otherwise: the count would be understated, nothing is
+  recorded), `fixture=failed` (no `contradicts=` line, or killed) or
+  `fixture=timeout` (it is ended). None of them is fatal. `migrate-pending`
+  stays 1 while a batch migrated notes; notes it only tried and left unchanged
+  are skipped by `migrate-claims` itself until they change.
 - **Only real contradictions (naru task 3046).** Step 9 runs `naru kb
   conflicts --candidates --threshold $CONFLICT_THRESHOLD --limit
   $CONFLICT_BATCH` into `conflict-candidates.json` (docs/kb.md, "`kb
