@@ -693,13 +693,19 @@ jq -r .id "$ENTITIES" | sort > "$TMP/ids"
 {
   # `--help` text, not the clap tree the seeder walks.
   "$BIN" --help | sed -n '/^Commands:/,/^Options:/p' | sed -n 's/^  \([a-z][a-z-]*\) .*/\1/p' | grep -vx help
-  for f in src/core/*.rs; do basename "$f" .rs; done
+  for f in src/core/*.rs; do basename "$f" .rs; done | grep -vx mod
   ls crates
   ls "$KB/topics"
   printf '%s\n' claude-p claude-bg subagent interactive live-voice workflow-node
+  printf '%s\n' agent sendmessage taskstop listagents toolsearch monitor bash
 } | tr '_' '-' | sort -u > "$TMP/want"
 MISSING=$(comm -23 "$TMP/want" "$TMP/ids")
 [ -z "$MISSING" ] || fail "missing_seed_names: $MISSING"
+! grep -qx mod "$TMP/ids" || fail "vocab must not seed mod.rs"
+[ "$(jq -r 'select(.id == "sendmessage") | .kind' "$ENTITIES")" = tool ] || fail "SendMessage must be a tool entity"
+# no alias may be another entity's id
+ALIAS_IDS=$(jq -r '.id as $id | .aliases[] | select(. != $id)' "$ENTITIES" | sort -u | comm -12 - "$TMP/ids")
+[ -z "$ALIAS_IDS" ] || fail "aliases that are entity ids: $ALIAS_IDS"
 LINES=$(wc -l < "$ENTITIES" | tr -d ' ')
 run 0 "$BIN" kb vocab seed --repo "$REPO"
 [ "$(jqs .added)" = 0 ] && [ "$(wc -l < "$ENTITIES" | tr -d ' ')" = "$LINES" ] || fail "a second vocab seed must append nothing: $STDOUT"
@@ -707,6 +713,46 @@ jq -c 'select(.id == "kb") | .desc = "edited"' "$ENTITIES" >> "$ENTITIES.edit"
 cat "$ENTITIES.edit" >> "$ENTITIES"
 run 0 "$BIN" kb vocab list
 [ "$(jqs length)" = "$LINES" ] && [ "$(jqs '.[] | select(.id == "kb") | .desc')" = edited ] || fail "vocab list must give each id's latest line"
-ok "vocab: seed covers every command, core module, crate, topic and session type ($LINES ids, unique), a second seed adds 0, list takes the latest line"
+ok "vocab: seed covers every command, core module but mod, crate, topic, session type and the Claude Code tools ($LINES ids, unique, no alias an id), a second seed adds 0, list takes the latest line"
+
+# ---- claim index and kb claims (naru task 3043) ----
+SQL() { /usr/bin/sqlite3 "$KB/index.db" "select (select count(*) from claim)||' '||(select count(*) from edge)||' '||(select count(*) from ctx)||' '||(select count(*) from entity)||' '||(select count(*) from claim_fts)"; }
+mkdir -p "$KB/topics/agents"
+cat > "$KB/topics/agents/claims-fixture.md" <<'NOTE'
+---
+title: Claims fixture
+tags: fixture
+updated: 2026-11-25
+---
+Messaging, as seen from agents.
+
+- Messages to a running background task are read only at its next checkpoint.
+  {about: sendmessage#delivery-timing; ctx: session=claude-bg, subagent; from: 2026-10-22; status: current; kind: fact; ev: task 2681; refs: claude-bg; supersedes: ^c-1b3e} ^c-7f2a
+  Do not assume a mid-task change took effect.
+- Messages to a still-running helper of a headless session arrive at once.
+  {about: sendmessage#delivery-timing; ctx: session=claude-p; status: superseded; see-also: ^c-7f2a, ^c-90d1} ^c-1b3e
+- SendMessage needs the full listed session name.
+  {about: sendmessage#addressing; kind: gotcha} ^c-90d1
+NOTE
+NOTES=$("$BIN" kb list | jq length)
+run 0 "$BIN" kb vocab seed --repo "$REPO"
+[ -f "$KB/index.db" ] || fail "vocab seed must rebuild index.db"
+# every other note is one plain claim; the fixture is a paragraph and 3 claim lines
+IDS=$(jq -r .id "$ENTITIES" | sort -u | wc -l | tr -d ' ')
+WANT="$((NOTES + 3)) 3 3 $IDS $((NOTES + 3))"
+[ "$(SQL)" = "$WANT" ] || fail "index_rebuild_mismatch: rows $(SQL), want $WANT"
+run 0 "$BIN" kb claims --about sendmessage#delivery-timing
+[ "$(jq -c '[.[].id]' <<<"$STDOUT")" = '["c-7f2a","c-1b3e"]' ] || fail "kb claims about sendmessage#delivery-timing: $STDOUT"
+[ "$(jq -c '.[0] | [.note, .ctx.session, .links.supersedes, .status, .from]' <<<"$STDOUT")" = '["topics/agents/claims-fixture.md",["claude-bg","subagent"],["c-1b3e"],"current","2026-10-22"]' ] || fail "kb claims fields: $STDOUT"
+FIRST=$STDOUT
+rm "$KB/index.db"
+run 0 "$BIN" kb claims --about sendmessage#delivery-timing
+[ "$STDOUT" = "$FIRST" ] && [ "$(SQL)" = "$WANT" ] || fail "index_rebuild_mismatch after deleting index.db: rows $(SQL)"
+echo garbage > "$KB/index.db"
+run 0 "$BIN" kb claims --about sendmessage
+[ "$(jq -c '[.[].id]' <<<"$STDOUT")" = '["c-7f2a","c-1b3e","c-90d1"]' ] && [ "$(SQL)" = "$WANT" ] || fail "a corrupt index.db must be rebuilt: $STDOUT"
+run 1 "$BIN" kb claims --about 'Bad#'
+[ "$(errcode)" = validation ] || fail "a bad --about must be validation: $STDERR"
+ok "claims: index.db rows match the parse ($WANT), kb claims returns exactly the fixture's claims, identical after deleting or corrupting index.db"
 
 echo "kb-check: $CHECKS checks passed"

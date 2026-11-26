@@ -3659,6 +3659,17 @@ EXAMPLES
     /// The entity vocabulary claims' `about` names, `<kb>/vocab/entities.jsonl`
     #[command(subcommand)]
     Vocab(KbVocabCmd),
+    /// List the claims about an entity from the derived `<kb>/index.db`: a bare array
+    ///
+    /// Each claim is `{id, note, about, text, ctx, from, until, status, kind,
+    /// ev, links}`, in note path then body order. `--about` is an entity id
+    /// (every property) or `entity#property` (that one). A missing, corrupt or
+    /// older `index.db` is rebuilt from the notes first.
+    Claims {
+        /// `entity` or `entity#property`, e.g. `sendmessage#delivery-timing`
+        #[arg(long)]
+        about: String,
+    },
     /// Report how useful the automatic lookups were
     ///
     /// Reads `<kb>/lookups.jsonl` for the last `--days` days and each injected
@@ -8769,6 +8780,7 @@ fn run_kb(cmd: KbCmd) -> Result<()> {
             print_json(&kb::vocab_seed(&root, &repo, &tree)?)
         }
         KbCmd::Vocab(KbVocabCmd::List) => print_json(&kb::vocab_list(&root)?),
+        KbCmd::Claims { about } => print_json(&kb::claims(&root, &about)?),
         KbCmd::Hook => run_kb_hook(&root),
         KbCmd::Usage { days } => print_json(&crate::core::kb_lookup::usage(&root, days)),
     }

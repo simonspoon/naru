@@ -1200,9 +1200,11 @@ fn id_taken(root: &Path, id: &str, except: &[&str]) -> Result<bool> {
         .any(|(path, _, p)| p.id == id && !except.contains(&path.as_str())))
 }
 
-/// Rewrites `INDEX.md` from the files.
+/// Rewrites `INDEX.md` and the claim index (`index.db`) from the files.
 fn rebuild_index(root: &Path) -> Result<()> {
-    write_atomic(&root.join("INDEX.md"), &index_text(&scan(root)?))
+    write_atomic(&root.join("INDEX.md"), &index_text(&scan(root)?))?;
+    refresh_claim_index(root);
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -2831,8 +2833,27 @@ const SESSION_ALIASES: [&[&str]; CTX_SESSIONS.len()] = [
     &["claude --bg", "background session", "background agent"],
     &["sub-agent", "Agent tool agent"],
     &["interactive session", "terminal session"],
-    &["live voice", "naru live", "naru-live"],
+    &["live voice", "naru live"],
     &["workflow node", "workflow prompt node"],
+];
+
+/// The Claude Code tools a note may be about, as the tool list spells them;
+/// each one's id is its name in lowercase.
+const CLAUDE_TOOLS: [&str; 14] = [
+    "Agent",
+    "SendMessage",
+    "TaskStop",
+    "ListAgents",
+    "ToolSearch",
+    "Monitor",
+    "Bash",
+    "Read",
+    "Edit",
+    "Write",
+    "Skill",
+    "AskUserQuestion",
+    "WebFetch",
+    "WebSearch",
 ];
 
 /// A candidate seed: `name` as its artifact spells it. Its id is that name
@@ -2886,11 +2907,13 @@ pub fn vocab_list(root: &Path) -> Result<Vec<Entity>> {
 
 /// `kb vocab seed`: appends an entity for every seed name whose id the file
 /// does not hold yet, so it never edits a line and a second run adds nothing.
-/// Names are read from `repo` (a Naru checkout: `src/core/*.rs`, `crates/*`),
-/// the kb's topic folders, `cli` (`(command path, about)`, from the CLI's own
-/// command tree), [`config::setting_keys`] and [`CTX_SESSIONS`]. Names with
-/// the same id are one entity: the first of session type, command, setting,
-/// crate, module, topic names its kind and the rest only add aliases.
+/// Names are read from `repo` (a Naru checkout: `src/core/*.rs` but `mod.rs`,
+/// `crates/*`), the kb's topic folders, `cli` (`(command path, about)`, from
+/// the CLI's own command tree), [`config::setting_keys`], [`CTX_SESSIONS`]
+/// and [`CLAUDE_TOOLS`]. Names with the same id are one entity: the first of
+/// session type, tool, command, setting, crate, module, topic names its kind
+/// and the rest only add aliases. The claim index is rebuilt after, since it
+/// holds the entities.
 pub fn vocab_seed(root: &Path, repo: &Path, cli: &[(String, String)]) -> Result<Value> {
     let core = repo.join("src/core");
     if !core.join("kb.rs").is_file() || !repo.join("crates").is_dir() {
@@ -2903,6 +2926,16 @@ pub fn vocab_seed(root: &Path, repo: &Path, cli: &[(String, String)]) -> Result<
     for (name, aliases) in CTX_SESSIONS.iter().zip(SESSION_ALIASES) {
         let mut e = seed("session-type", name, "session type", "hand-written".into());
         e.aliases = aliases.iter().map(|a| a.to_string()).collect();
+        seeds.push(e);
+    }
+    for name in CLAUDE_TOOLS {
+        let mut e = seed(
+            "tool",
+            name,
+            "Claude Code tool",
+            "claude-code tool list".into(),
+        );
+        e.id = name.to_lowercase();
         seeds.push(e);
     }
     for (path, about) in cli {
@@ -2927,7 +2960,7 @@ pub fn vocab_seed(root: &Path, repo: &Path, cli: &[(String, String)]) -> Result<
         }
     }
     for file in sorted_names(&core)? {
-        if let Some(stem) = file.strip_suffix(".rs") {
+        if let Some(stem) = file.strip_suffix(".rs").filter(|s| *s != "mod") {
             let artifact = format!("src/core/{file}");
             seeds.push(seed("component", stem, "core module", artifact));
         }
@@ -2984,7 +3017,240 @@ pub fn vocab_seed(root: &Path, repo: &Path, cli: &[(String, String)]) -> Result<
         )?;
         added += 1;
     }
+    refresh_claim_index(root);
     Ok(json!({"added": added, "total": held.len() + added, "skipped": skipped}))
+}
+
+// ---- claim index (naru task 3043, docs/kb.md "Claim index") -------------
+
+/// `index.db`'s `user_version`. The file is derived and disposable: a file
+/// with another version (or none, or not a database) is rebuilt, never
+/// migrated.
+const CLAIM_INDEX_VERSION: i64 = 1;
+
+const CLAIM_INDEX_SCHEMA: &str = "
+CREATE TABLE claim (
+    n INTEGER PRIMARY KEY, id TEXT, note TEXT NOT NULL, seq INTEGER NOT NULL,
+    entity TEXT, property TEXT, text TEXT NOT NULL, kind TEXT, status TEXT,
+    valid_from TEXT, valid_until TEXT, ev TEXT
+);
+CREATE INDEX claim_about ON claim(entity, property);
+CREATE TABLE ctx (claim INTEGER NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL);
+CREATE INDEX ctx_claim ON ctx(claim);
+CREATE TABLE edge (src TEXT NOT NULL, dst TEXT NOT NULL, type TEXT NOT NULL);
+CREATE INDEX edge_src ON edge(src);
+CREATE TABLE entity (
+    id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, desc TEXT NOT NULL,
+    aliases TEXT NOT NULL, state TEXT NOT NULL
+);
+CREATE VIRTUAL TABLE claim_fts USING fts5(text, about, entity);
+";
+
+/// Writes `<kb>/index.db` from the notes and the entity vocabulary: one
+/// `claim` row per claim [`parse_claims`] gives that is not blank (so an old
+/// free-body note is one row), its `ctx` values, one `edge` row per linked
+/// claim id, the `entity` rows and `claim_fts` (the claim's text, `about`, and
+/// the entity's name and aliases; rowid = `claim.n`). Built in a temp file
+/// and renamed over the old one, so a reader never sees half an index. Run
+/// under the kb lock.
+fn write_claim_index(root: &Path) -> Result<()> {
+    let notes = parsed_notes(root)?;
+    let entities = vocab_list(root).unwrap_or_default();
+    let tmp = root.join(format!(".index.db.tmp{}", std::process::id()));
+    let _ = fs::remove_file(&tmp);
+    let built = (|| -> Result<()> {
+        let mut db = rusqlite::Connection::open(&tmp)?;
+        db.execute_batch("PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF;")?;
+        db.execute_batch(CLAIM_INDEX_SCHEMA)?;
+        db.pragma_update(None, "user_version", CLAIM_INDEX_VERSION)?;
+        let tx = db.transaction()?;
+        let mut names = std::collections::HashMap::new();
+        {
+            let mut put = tx.prepare(
+                "INSERT INTO entity (id, kind, name, desc, aliases, state) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?;
+            for e in &entities {
+                let aliases = serde_json::to_string(&e.aliases).map_err(std::io::Error::from)?;
+                put.execute(rusqlite::params![
+                    e.id, e.kind, e.name, e.desc, aliases, e.state
+                ])?;
+                let mut name = e.name.clone();
+                for a in &e.aliases {
+                    name.push(' ');
+                    name.push_str(a);
+                }
+                names.insert(e.id.as_str(), name);
+            }
+        }
+        let mut claim = tx.prepare(
+            "INSERT INTO claim (id, note, seq, entity, property, text, kind, status, valid_from, valid_until, ev)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        )?;
+        let mut fts = tx.prepare(
+            "INSERT INTO claim_fts (rowid, text, about, entity) VALUES (?1, ?2, ?3, ?4)",
+        )?;
+        let mut ctx = tx.prepare("INSERT INTO ctx (claim, key, value) VALUES (?1, ?2, ?3)")?;
+        let mut edge = tx.prepare("INSERT INTO edge (src, dst, type) VALUES (?1, ?2, ?3)")?;
+        for (path, _, p) in &notes {
+            let claims = parse_claims(&p.body);
+            for (seq, c) in claims
+                .iter()
+                .filter(|c| !c.text.trim().is_empty())
+                .enumerate()
+            {
+                let m = c.meta.clone().unwrap_or_default();
+                let (entity, property) = match m.about.as_deref().and_then(|a| a.split_once('#')) {
+                    Some((e, prop)) => (Some(e), Some(prop)),
+                    None => (None, None),
+                };
+                let text = if c.prose.is_empty() {
+                    c.text.clone()
+                } else {
+                    format!("{}\n{}", c.text, c.prose)
+                };
+                let id = (!m.id.is_empty()).then_some(m.id.as_str());
+                claim.execute(rusqlite::params![
+                    id, path, seq as i64, entity, property, text, m.kind, m.status, m.from,
+                    m.until, m.ev
+                ])?;
+                let n = tx.last_insert_rowid();
+                let name = entity.and_then(|e| names.get(e)).map_or("", String::as_str);
+                fts.execute(rusqlite::params![
+                    n,
+                    text,
+                    m.about.as_deref().unwrap_or(""),
+                    name
+                ])?;
+                for (key, vals) in &m.ctx {
+                    for v in vals {
+                        ctx.execute(rusqlite::params![n, key, v])?;
+                    }
+                }
+                for (kind, dsts) in &m.edges {
+                    for dst in dsts {
+                        edge.execute(rusqlite::params![m.id, dst, kind])?;
+                    }
+                }
+            }
+        }
+        drop((claim, fts, ctx, edge));
+        tx.commit()?;
+        Ok(())
+    })();
+    let done = built.and_then(|()| Ok(fs::rename(&tmp, root.join("index.db"))?));
+    if done.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    done
+}
+
+/// [`write_claim_index`] as a side effect of a write that already happened:
+/// it never fails the write. On a failure `index.db` is removed, so the next
+/// `kb claims` rebuilds it rather than read stale rows.
+fn refresh_claim_index(root: &Path) {
+    if write_claim_index(root).is_err() {
+        let _ = fs::remove_file(root.join("index.db"));
+    }
+}
+
+/// A read-only connection to `index.db`, rebuilding it first (under the kb
+/// lock) when it is missing, a symlink, not a database or of another
+/// [`CLAIM_INDEX_VERSION`].
+fn claim_index(root: &Path) -> Result<rusqlite::Connection> {
+    let path = root.join("index.db");
+    let open = || -> Option<rusqlite::Connection> {
+        if is_symlink(&path) || !path.is_file() {
+            return None;
+        }
+        let db = rusqlite::Connection::open_with_flags(
+            &path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .ok()?;
+        let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0)).ok()?;
+        let tables = db
+            .prepare("SELECT * FROM claim, ctx, edge, entity, claim_fts")
+            .is_ok();
+        (version == CLAIM_INDEX_VERSION && tables).then_some(db)
+    };
+    if let Some(db) = open() {
+        return Ok(db);
+    }
+    {
+        let _lock = lock(root)?;
+        if open().is_none() {
+            write_claim_index(root)?;
+        }
+    }
+    open().ok_or_else(|| Error::Validation("index.db could not be rebuilt".into()))
+}
+
+/// `kb claims --about <entity>` or `<entity#property>`: the claims with that
+/// subject from `index.db`, in note path then body order, each as `{id, note,
+/// about, text, ctx: {key: [values]}, from, until, status, kind, ev, links:
+/// {type: [claim ids]}}`.
+pub fn claims(root: &Path, about: &str) -> Result<Vec<Value>> {
+    let (entity, property) = match about.split_once('#') {
+        Some((e, p)) => (e, Some(p)),
+        None => (about, None),
+    };
+    if !valid_name(entity) || property.is_some_and(|p| p.is_empty()) {
+        return Err(Error::Validation(format!(
+            "--about must be an entity id or entity#property, not {about:?}"
+        )));
+    }
+    if !root.is_dir() {
+        return Ok(Vec::new());
+    }
+    let db = claim_index(root)?;
+    let mut rows = db.prepare(
+        "SELECT n, id, note, entity, property, text, kind, status, valid_from, valid_until, ev
+         FROM claim WHERE entity = ?1 AND (?2 IS NULL OR property = ?2) ORDER BY note, seq",
+    )?;
+    let mut ctx = db.prepare("SELECT key, value FROM ctx WHERE claim = ?1 ORDER BY rowid")?;
+    let mut edge = db.prepare("SELECT type, dst FROM edge WHERE src = ?1 ORDER BY rowid")?;
+    let found = rows
+        .query_map(rusqlite::params![entity, property], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                json!({
+                    "id": r.get::<_, Option<String>>(1)?,
+                    "note": r.get::<_, String>(2)?,
+                    "about": format!("{}#{}", r.get::<_, String>(3)?, r.get::<_, String>(4)?),
+                    "text": r.get::<_, String>(5)?,
+                    "kind": r.get::<_, Option<String>>(6)?,
+                    "status": r.get::<_, Option<String>>(7)?,
+                    "from": r.get::<_, Option<String>>(8)?,
+                    "until": r.get::<_, Option<String>>(9)?,
+                    "ev": r.get::<_, Option<String>>(10)?,
+                }),
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    // `(key, value)` rows as `{key: [values]}`, in row order.
+    fn grouped(stmt: &mut rusqlite::Statement, key: &dyn rusqlite::ToSql) -> Result<Value> {
+        let mut map = serde_json::Map::new();
+        for pair in stmt.query_map([key], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })? {
+            let (k, v) = pair?;
+            if let Value::Array(vals) = map.entry(k).or_insert_with(|| json!([])) {
+                vals.push(json!(v));
+            }
+        }
+        Ok(Value::Object(map))
+    }
+    let mut out = Vec::new();
+    for (n, id, mut c) in found {
+        c["ctx"] = grouped(&mut ctx, &n)?;
+        c["links"] = match &id {
+            Some(id) => grouped(&mut edge, id)?,
+            None => json!({}),
+        };
+        out.push(c);
+    }
+    Ok(out)
 }
 
 // ---- backfilling sessions from the log (naru task 2577) -----------------
@@ -6642,6 +6908,272 @@ A free paragraph before the claims.
         merge(&root, "topics/a/k.md", &["topics/a/d.md".to_string()]).unwrap();
         let text = fs::read_to_string(root.join("topics/a/k.md")).unwrap();
         assert_eq!(parse_note(&text, "k").about, ["x#y", "z#w"]);
+    }
+
+    /// A note of claim lines for the claim index tests: 4 claims (3 with an
+    /// attribute line), a plain paragraph, 3 links, 3 ctx values.
+    const CLAIM_FIXTURE: &str = "Messaging, as seen from agents.
+
+- Messages to a running background task are read only at its next checkpoint.
+  {about: sendmessage#delivery-timing; ctx: session=claude-bg, subagent; from: 2026-10-22; status: current; kind: fact; ev: task 2681; refs: claude-bg; supersedes: ^c-1b3e} ^c-7f2a
+  Do not assume a mid-task change took effect.
+- Messages to a still-running helper of a headless session arrive at once.
+  {about: sendmessage#delivery-timing; ctx: session=claude-p; status: superseded; see-also: ^c-7f2a, ^c-90d1} ^c-1b3e
+- SendMessage needs the full listed session name.
+  {about: sendmessage#addressing; kind: gotcha} ^c-90d1
+- A bullet with no attribute line.";
+
+    fn claim_kb() -> (tempfile::TempDir, PathBuf) {
+        let (d, root) = kb();
+        let dir = root.join("topics/agents");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("messaging.md"),
+            render("", "Messaging", &[], &[], &[], "2026-11-25", CLAIM_FIXTURE),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("old.md"),
+            render(
+                "",
+                "Old",
+                &[],
+                &[],
+                &[],
+                "",
+                "Free body.\n\nTwo paragraphs.",
+            ),
+        )
+        .unwrap();
+        fs::create_dir_all(root.join("vocab")).unwrap();
+        let e = seed("tool", "SendMessage", "Claude Code tool", "list".into());
+        let e = Entity {
+            id: "sendmessage".into(),
+            aliases: vec!["send message".into()],
+            ..e
+        };
+        fs::write(
+            root.join("vocab/entities.jsonl"),
+            serde_json::to_string(&e).unwrap() + "\n",
+        )
+        .unwrap();
+        (d, root)
+    }
+
+    fn index_count(root: &Path, table: &str) -> i64 {
+        let db = rusqlite::Connection::open(root.join("index.db")).unwrap();
+        db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap()
+    }
+
+    fn claim_ids_of(v: &[Value]) -> Vec<String> {
+        v.iter()
+            .map(|c| c["id"].as_str().unwrap_or("").to_string())
+            .collect()
+    }
+
+    #[test]
+    fn claim_index_rows_match_the_parse() {
+        let (_d, root) = claim_kb();
+        write_claim_index(&root).unwrap();
+        // messaging.md: the paragraph, 3 claim lines, the plain bullet; old.md: 1.
+        assert_eq!(index_count(&root, "claim"), 6);
+        assert_eq!(index_count(&root, "edge"), 3);
+        assert_eq!(index_count(&root, "ctx"), 3);
+        assert_eq!(index_count(&root, "entity"), 1);
+        assert_eq!(index_count(&root, "claim_fts"), 6);
+        let db = rusqlite::Connection::open(root.join("index.db")).unwrap();
+        let hit: String = db
+            .query_row(
+                "SELECT c.id FROM claim_fts f JOIN claim c ON c.n = f.rowid WHERE claim_fts MATCH 'checkpoint'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(hit, "c-7f2a");
+        let by_alias: i64 = db
+            .query_row(
+                "SELECT count(*) FROM claim_fts WHERE claim_fts MATCH 'entity:message'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(by_alias, 3, "the entity's name and aliases are indexed");
+        let edges: Vec<(String, String, String)> = db
+            .prepare("SELECT src, dst, type FROM edge ORDER BY rowid")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(
+            edges,
+            [
+                ("c-7f2a".into(), "c-1b3e".into(), "supersedes".into()),
+                ("c-1b3e".into(), "c-7f2a".into(), "see-also".into()),
+                ("c-1b3e".into(), "c-90d1".into(), "see-also".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn kb_claims_filters_by_subject() {
+        let (_d, root) = claim_kb();
+        let timing = claims(&root, "sendmessage#delivery-timing").unwrap();
+        assert_eq!(claim_ids_of(&timing), ["c-7f2a", "c-1b3e"]);
+        let c = &timing[0];
+        assert_eq!(c["note"], "topics/agents/messaging.md");
+        assert_eq!(c["about"], "sendmessage#delivery-timing");
+        assert_eq!(
+            c["text"],
+            "- Messages to a running background task are read only at its next checkpoint.\n  Do not assume a mid-task change took effect."
+        );
+        assert_eq!(c["ctx"], json!({"session": ["claude-bg", "subagent"]}));
+        assert_eq!(c["links"], json!({"supersedes": ["c-1b3e"]}));
+        assert_eq!(
+            (c["from"].as_str(), c["until"].as_str()),
+            (Some("2026-10-22"), None)
+        );
+        assert_eq!(
+            (c["status"].as_str(), c["kind"].as_str(), c["ev"].as_str()),
+            (Some("current"), Some("fact"), Some("task 2681"))
+        );
+        assert_eq!(
+            timing[1]["links"],
+            json!({"see-also": ["c-7f2a", "c-90d1"]})
+        );
+        assert_eq!(
+            claim_ids_of(&claims(&root, "sendmessage").unwrap()),
+            ["c-7f2a", "c-1b3e", "c-90d1"]
+        );
+        assert!(claims(&root, "sendmessage#nothing").unwrap().is_empty());
+        assert!(claims(&root, "unknown").unwrap().is_empty());
+        let (_e, none) = kb();
+        assert!(claims(&none, "sendmessage").unwrap().is_empty());
+        assert!(!none.exists(), "a read never creates the kb");
+        for bad in ["", "Send", "a#", "#x", "a b#c"] {
+            assert!(
+                matches!(claims(&root, bad), Err(Error::Validation(_))),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_missing_corrupt_or_older_claim_index_is_rebuilt() {
+        let (_d, root) = claim_kb();
+        let first = claims(&root, "sendmessage").unwrap();
+        assert!(root.join("index.db").is_file(), "the first read builds it");
+        let counts = |root: &Path| {
+            ["claim", "ctx", "edge", "entity", "claim_fts"].map(|t| index_count(root, t))
+        };
+        let want = counts(&root);
+        fs::remove_file(root.join("index.db")).unwrap();
+        assert_eq!(claims(&root, "sendmessage").unwrap(), first);
+        assert_eq!(counts(&root), want);
+        fs::write(root.join("index.db"), "not a database").unwrap();
+        assert_eq!(claims(&root, "sendmessage").unwrap(), first);
+        let db = rusqlite::Connection::open(root.join("index.db")).unwrap();
+        db.pragma_update(None, "user_version", CLAIM_INDEX_VERSION + 1)
+            .unwrap();
+        db.execute("DELETE FROM claim", []).unwrap();
+        drop(db);
+        assert_eq!(claims(&root, "sendmessage").unwrap(), first);
+        assert_eq!(counts(&root), want);
+        let leftovers: Vec<String> = sorted_names(&root)
+            .unwrap()
+            .into_iter()
+            .filter(|n| n.contains("tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
+
+    #[test]
+    fn applies_and_merges_rebuild_the_claim_index() {
+        let (_d, root) = kb();
+        let body = "- A fact.\n  {about: kb#fact; status: current} ^c-0a0a";
+        apply_ops(
+            &root,
+            &ops(json!([
+                create("rust", "one", body),
+                create("rust", "two", "Two.")
+            ])),
+            "t",
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(index_count(&root, "claim"), 2);
+        assert_eq!(claim_ids_of(&claims(&root, "kb#fact").unwrap()), ["c-0a0a"]);
+        merge(&root, "topics/rust/two.md", &["topics/rust/one.md".into()]).unwrap();
+        let after = claims(&root, "kb").unwrap();
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0]["note"], "topics/rust/two.md");
+        // An index that cannot be written never fails the apply, and is not left stale.
+        fs::remove_file(root.join("index.db")).unwrap();
+        fs::create_dir_all(root.join("index.db/x")).unwrap();
+        let r = apply_ops(
+            &root,
+            &ops(json!([create("rust", "three", "Three.")])),
+            "t",
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(r["applied"].as_array().unwrap().len(), 1, "{r}");
+    }
+
+    /// The claim index against a kb copy (naru task 3043):
+    /// `NARU_KB_INDEX=<kb copy> cargo test --lib kb_index_rebuild -- --ignored
+    /// --nocapture`. Rows must equal what the parse gives, and a rebuild after
+    /// deleting `index.db` must give the same rows and `kb claims` output.
+    #[test]
+    #[ignore]
+    fn kb_index_rebuild() {
+        let root = PathBuf::from(std::env::var("NARU_KB_INDEX").unwrap());
+        let (mut want_claims, mut want_edges, mut want_ctx) = (0i64, 0i64, 0i64);
+        let mut abouts = std::collections::BTreeSet::new();
+        for (_, _, p) in parsed_notes(&root).unwrap() {
+            for c in parse_claims(&p.body)
+                .iter()
+                .filter(|c| !c.text.trim().is_empty())
+            {
+                want_claims += 1;
+                if let Some(m) = &c.meta {
+                    want_edges += m.edges.iter().map(|(_, d)| d.len() as i64).sum::<i64>();
+                    want_ctx += m.ctx.iter().map(|(_, v)| v.len() as i64).sum::<i64>();
+                    if let Some(a) = &m.about {
+                        abouts.insert(a.clone());
+                        abouts.insert(a.split_once('#').unwrap().0.to_string());
+                    }
+                }
+            }
+        }
+        let want_entities = vocab_list(&root).unwrap().len() as i64;
+        let counts =
+            || ["claim", "edge", "ctx", "entity", "claim_fts"].map(|t| index_count(&root, t));
+        let outputs =
+            || -> Vec<Vec<Value>> { abouts.iter().map(|a| claims(&root, a).unwrap()).collect() };
+        {
+            let _lock = lock(&root).unwrap();
+            write_claim_index(&root).unwrap();
+        }
+        let (built, out) = (counts(), outputs());
+        fs::remove_file(root.join("index.db")).unwrap();
+        let (rebuilt, out2) = (outputs(), counts());
+        let want = [
+            want_claims,
+            want_edges,
+            want_ctx,
+            want_entities,
+            want_claims,
+        ];
+        let mismatch = (built != want) as u32 + (out2 != built) as u32 + (rebuilt != out) as u32;
+        println!(
+            "claims={want_claims} edges={want_edges} ctx={want_ctx} entities={want_entities} abouts={} built={built:?} rebuilt={out2:?} index_rebuild_mismatch={mismatch}",
+            abouts.len()
+        );
+        assert_eq!(mismatch, 0);
     }
 
     /// The acceptance measure for naru task 3041 over a copy of a real kb:

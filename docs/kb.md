@@ -28,6 +28,7 @@ predates the rename; `NARU_KB_DIR` / `MESA_KB_DIR` overrides it):
 | `spool/<id>.json` | the add's origin, `{source, session, machine}`, written beside the text (naru task 2841); moves with it |
 | `arrivals/<id>.md`, `arrivals/<id>.json` | the raw text of every clean add, byte for byte, and its origin sidecar, moved here from the spool under the kb lock (naru task 2841; about 5 MB a month). A sightings row's `arrival` names its file; a backfilled row's `arrival` is null (no raw text kept), and a row from an add made before this existed names a file that is not there. Nothing reads it back |
 | `vocab/entities.jsonl` | the entity vocabulary (see Entity vocabulary below) |
+| `index.db` | the claim index, SQLite, **derived** from the notes and the vocabulary wherever `INDEX.md` is regenerated; disposable, never backed up or migrated (see Claim index below) |
 | `.lock` | the `flock` that serialises applies |
 | `lookups.jsonl` | one line per automatic lookup (below) |
 | `lookups-seen/<session id>` | an empty marker: that session has had its one lookup |
@@ -369,8 +370,9 @@ the notes are filed, the job still succeeds, the report carries
 A note body may hold **claim lines**: one fact per top-level bullet, with an
 attribute line right under it. This is step 1 of the claims plan: Naru reads
 and writes the format (`parse_claims` / `render_claims` in
-`src/core/kb.rs`), but no op, prompt, index or command produces or uses
-claims yet, and the web viewer shows the attribute line as plain text.
+`src/core/kb.rs`); no op or prompt produces claims yet, the claim index
+(step 3, below) is the only reader, and the web viewer shows the attribute
+line as plain text.
 
 ```
 - Messages to a running background task are read only at its next checkpoint.
@@ -440,7 +442,7 @@ The file is **append-only**: to edit an entity, append a new line with its id;
 the last line of an id wins. `kind` is one of a closed list of 9:
 `component`, `cli`, `setting`, `session-type`, `tool`, `path`, `crate`,
 `test`, `external` (the seeds use `component`, `cli`, `setting`,
-`session-type` and `crate`). Commits, tasks, people and dates are never
+`session-type`, `tool` and `crate`). Commits, tasks, people and dates are never
 entities. Naru does not check hand-written lines; one that is not an entity
 (a missing field, bad JSON) is ignored.
 
@@ -450,21 +452,63 @@ entities. Naru does not check hand-written lines; one that is not an entity
   `{added, total, skipped}` (`skipped`: names whose id is not a valid name).
   It never edits a line, so a second run adds 0 and a hand edit stands.
 - Seeds: the six session types (the claim line's `ctx` list, with
-  hand-written aliases); every visible command and subcommand of the CLI
+  hand-written aliases, none of them another entity's id); the Claude Code
+  tools `Agent`, `SendMessage`, `TaskStop`, `ListAgents`, `ToolSearch`,
+  `Monitor`, `Bash`, `Read`, `Edit`, `Write`, `Skill`, `AskUserQuestion`,
+  `WebFetch` and `WebSearch` (`kind: tool`, id the name in lowercase:
+  `sendmessage`, naru task 3043); every visible command and subcommand of the CLI
   (`kind: cli`, `task create` → `task-create`); config keys
   (`serve.port` → `serve-port`) of the `watchers`, `serve`, `speech`,
   `listen`, `audio`, `live` and `guard` sections, which list their keys in
   `src/core/config.rs` (`commands`, `appearance`, `ambient`, `notify`,
   `decide`, `keymap` and `pricing` keys keep no list and are **not** seeded);
-  every `crates/*` crate; every `src/core/*.rs` stem and every kb topic
-  folder (`component`).
+  every `crates/*` crate; every `src/core/*.rs` stem but `mod` and every kb
+  topic folder (`component`).
 - An id is the name with `_`, `.` and spaces turned into `-`, since `about`
   takes only a name; a name with `_` is kept as an alias. Names with one id
   are one entity (the `library` command, module and topic): its kind is the
-  first of session type, command, setting, crate, module, topic. So the
+  first of session type, tool, command, setting, crate, module, topic. So the
   `workflow node` command group is the `workflow-node` session type.
 - `naru kb vocab list` prints a bare array of each id's latest line, sorted
   by id.
+
+## Claim index (naru task 3043)
+
+`<kb>/index.db` is a SQLite index of the claims, derived from the files the
+way `INDEX.md` is (step 3 of the claims plan). The notes stay the truth: the
+file can be deleted at any time, and is never backed up or migrated.
+
+- **Rebuilt** from every note and `vocab/entities.jsonl` after each apply
+  (`kb add` and the hook's add jobs), `kb merge` and `kb vocab seed`, under the
+  kb lock, into a temp file renamed over the old one (`write_claim_index`).
+  A failure there never fails the write it follows: `index.db` is removed
+  instead, so the next read rebuilds it rather than serve stale rows.
+  `kb claims` rebuilds it first when it is missing, a symlink, not a database,
+  or of another `user_version` (`CLAIM_INDEX_VERSION`, 1). A note changed by
+  hand, or a kb seeded by copying files, is indexed at the next of those.
+- Tables: `claim (n, id, note, seq, entity, property, text, kind, status,
+  valid_from, valid_until, ev)`: one row per claim `parse_claims` gives
+  whose text is not blank (so an old free-body note is one row, with no id or
+  `about`); `text` is the bullet with its prose lines; `seq` its place in the
+  note. `ctx (claim, key, value)`: one row per ctx value, `claim` = `claim.n`.
+  `edge (src, dst, type)`: one row per linked claim id (`c-…`, no `^`).
+  `entity (id, kind, name, desc, aliases, state)` from the vocabulary
+  (`aliases` a JSON array). `claim_fts` (FTS5, rowid = `claim.n`): the
+  claim's `text`, `about` and `entity` (the about entity's name and aliases).
+  No command reads `claim_fts` or `edge` yet (`kb ask` stays on the notes
+  until step 5).
+- `naru kb claims --about <entity|entity#property>` prints a bare array of
+  the claims with that subject (an entity alone: every property), in note
+  path then body order, each `{id, note, about, text, ctx: {key: [values]},
+  from, until, status, kind, ev, links: {type: [claim ids]}}`. An unknown
+  entity, or a kb that does not exist (which a read never creates), is an
+  empty array; an `--about` that is not a name (or ends in `#`)
+  is `validation`. Aliases are not resolved yet.
+- Checked by `index_rebuild_mismatch`: `NARU_KB_INDEX=<kb copy> cargo test
+  --lib kb_index_rebuild -- --ignored --nocapture` compares the row counts
+  with the parse, deletes `index.db` and checks the rebuild gives the same
+  rows and `kb claims` output; `scripts/kb-check.sh` does the same on a claim
+  fixture.
 
 ## `kb ask`
 
