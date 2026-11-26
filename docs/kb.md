@@ -1046,10 +1046,12 @@ time budget is unchanged. The web routes return the same objects.
 ## `kb conflicts` (naru task 3046)
 
 A whole-note answer `CONFLICT: <paths> - <why>` whose own `<why>` denies a
-conflict ("no real conflict", "not incompatible", "do not contradict", "are
-compatible / complementary", "ignore this", "mostly duplicative"; the
-`DENIES` pattern in step 10 of `kb_cleanup_workflow.json`, a `grep -Ei`) is
-treated as `OK` (naru task 3047): not in `conflicts.txt`, keyed in
+conflict ("no real conflict", "not incompatible", "do not contradict",
+"ignore this"; the `DENIED` function in step 10 of `kb_cleanup_workflow.json`,
+a `grep -Ei`, each phrase ending at a word boundary) is treated as `OK` (naru
+task 3047). An answer that also states a contrast (two different numbers, or
+while, but, whereas, otherwise, versus, however, although, contradicts,
+`says…says`) is never rejected, and "conflict resolution" is not a denial: not in `conflicts.txt`, keyed in
 `conflict-ok.txt`, and its line kept in `conflict-rejected.txt` for audit. An
 answer that states a disagreement ("X says 0.005 while Y says 0.002") is
 reported as before. Checked by `self_denying_in_conflicts_txt=0` in

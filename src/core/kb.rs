@@ -3074,7 +3074,7 @@ const SAME_FACT: f64 = 0.4;
 
 /// What a supersede retires without an `about` match (naru task 3047): a
 /// current claim with no `about` that states the superseded claim's value
-/// (the numbers the old claim holds, [`numbers_and_words`] so "two" is 2) and
+/// (the numbers the old claim holds, [`quantities`] so "two minutes" is 2) and
 /// is about its subject (at least [`SAME_FACT`] of its words are in the old
 /// claim), and does not state a number only the new claim holds.
 struct Restated {
@@ -3085,16 +3085,17 @@ struct Restated {
 
 impl Restated {
     fn new(old: &str, new: &str) -> Self {
-        let (o, n) = (numbers_and_words(old), numbers_and_words(new));
-        // The numbers the new claim drops; when it only mentions them as the
-        // contrast ("10 minutes, not 2"), all the old claim's.
+        let (o, n) = (quantities(old), quantities(new));
+        let fresh: Vec<String> = n.iter().filter(|x| !o.contains(x)).cloned().collect();
+        // The numbers the new claim drops; when it has a new number and only
+        // mentions them as the contrast ("10 minutes, not 2"), all the old
+        // claim's. A new claim that keeps the old number changes no value.
         let mut value: Vec<String> = o.iter().filter(|x| !n.contains(x)).cloned().collect();
-        if value.is_empty() {
+        if value.is_empty() && !fresh.is_empty() {
             value = o.clone();
         }
         value.sort();
         value.dedup();
-        let fresh = n.iter().filter(|x| !o.contains(x)).cloned().collect();
         Self {
             old: old.to_string(),
             value,
@@ -3103,7 +3104,7 @@ impl Restated {
     }
 
     fn states(&self, text: &str) -> bool {
-        let nums = numbers_and_words(text);
+        let nums = quantities(text);
         !self.value.is_empty()
             && self.value.iter().all(|v| nums.contains(v))
             && !self.fresh.iter().any(|f| nums.contains(f))
@@ -3630,6 +3631,31 @@ fn numbers_and_words(text: &str) -> Vec<String> {
     for w in text.to_lowercase().split(|c: char| !c.is_alphabetic()) {
         if let Some(i) = WORDS.iter().position(|x| *x == w) {
             out.push(i.to_string());
+        }
+    }
+    out
+}
+
+/// Words after a spelled number that make it a quantity ("two minutes"), so
+/// the "one" of "only one writer" is not a value.
+const UNIT_WORDS: [&str; 16] = [
+    "minute", "second", "hour", "day", "week", "month", "year", "token", "word", "char", "line",
+    "time", "retry", "attempt", "ms", "pass",
+];
+
+/// [`numbers_of`] plus the number words zero to twenty, but only those
+/// followed by a unit word ([`UNIT_WORDS`], any ending): the quantities a
+/// claim states (naru task 3047).
+fn quantities(text: &str) -> Vec<String> {
+    let mut out = numbers_of(text);
+    let lower = text.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_alphabetic())
+        .filter(|w| !w.is_empty())
+        .collect();
+    for pair in words.windows(2) {
+        if UNIT_WORDS.iter().any(|u| pair[1].starts_with(u)) {
+            out.extend(numbers_and_words(pair[0]));
         }
     }
     out
@@ -11774,6 +11800,28 @@ A free paragraph before the claims.
         // The subject without the value, and a claim already stating the new one.
         assert!(!r.states("Ambient listening keeps transcripts in memory for an hour."));
         assert!(!r.states("Ambient listening keeps transcripts in memory for 10 minutes."));
+        // A new claim keeping the old number changes no value; a spelled
+        // "one" that is no quantity is no value.
+        assert!(
+            !Restated::new(
+                "- Transcripts stay 2 minutes in memory.",
+                "- Transcripts stay 2 minutes in memory, encrypted."
+            )
+            .states("- Transcripts stay 2 minutes in memory.")
+        );
+        let r = Restated::new(
+            "- Only one writer holds the lock for two minutes.",
+            "- Only one writer holds the lock for ten minutes.",
+        );
+        assert_eq!(r.value, ["2"]);
+        assert!(
+            Restated::new(
+                "- Only one writer holds the lock.",
+                "- Several writers hold the lock."
+            )
+            .value
+            .is_empty()
+        );
         // A claim whose old value has no number retires nothing by content.
         assert!(
             !Restated::new("- The wake word is on.", "- The wake word is off.")

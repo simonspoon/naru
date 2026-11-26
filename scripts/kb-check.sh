@@ -1223,6 +1223,35 @@ grep -q 'z1 says 0.005 while z2 says 0.002' "$CLEAN/conflicts.txt" || fail "a re
 grep -q 'no real conflict' "$CLEAN/conflict-rejected.txt" && grep -q 'topics/mix/n1.md topics/mix/n2.md' "$CLEAN/conflict-ok.txt" || fail "a self-denying answer is recorded as rejected and ok: $(cat "$CLEAN/conflict-rejected.txt")"
 ok "conflicts: whole-note answers: self_denying_in_conflicts_txt=$SD (listed in conflict-rejected.txt), the real one is reported; a cluster of 1 unmigrated note beside a migrated one is no candidate"
 
+# DENIED (the node's own text): self-denials are rejected, real conflicts with a contrast or a lookalike phrase are kept (task 3047)
+DENIED_SH=$(node "10 Judge conflicts" | sed -n '/^# DENIED-BEGIN/,/^# DENIED-END/p')
+[ -n "$DENIED_SH" ] || fail "node 10 has no DENIED block"
+while IFS='|' read -r want why; do
+  [ -n "$why" ] || continue
+  if bash -euc "$DENIED_SH"$'\n''DENIED "$1"' _ "$why"; then got=deny; else got=keep; fi
+  [ "$got" = "$want" ] || fail "DENIED: want $want, got $got: $why"
+done <<'PHRASES'
+deny|There is no real conflict between them
+deny|They are not incompatible, just different
+deny|no; ignore this, the conflict check is below
+deny|This is not a conflict, they say the same
+deny|The notes do not contradict each other
+deny|The notes don't conflict
+deny|No actual contradiction exists
+deny|There is no disagreement between topics/a/n1.md and topics/a/n2.md
+keep|A says 0.005 while B says 0.002
+keep|A says keep 2 minutes but B says keep 10 minutes
+keep|These values are not compatible
+keep|The notes disagree on the port: 7777 versus 7770
+keep|They are incompatible: one says always, the other never
+keep|A says timeout is 5s while B says 30s; there is no consensus and no conflict resolution noted
+keep|B is consistent with the old design but contradicts A on retention
+keep|Both mostly duplicate but A says port 7777 and B says 7770
+keep|they are compatible only if per-session, otherwise direct contradiction
+keep|B does not conflict with rollback journal but requires DELETE mode
+keep|There is no conflict resolution step, so A and B stay at odds
+PHRASES
+ok "conflicts: DENIED rejects 8 self-denials and keeps 11 real conflicts (contrast, numbers, 'conflict resolution', compatible-only-if)"
 KB=$OLD_KB
 export NARU_KB_DIR="$KB"
 
