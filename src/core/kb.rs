@@ -1161,8 +1161,20 @@ pub fn show(root: &Path, path: &str) -> Result<Note> {
 
 // ---- writing -------------------------------------------------------------
 
+/// A held `flock` on `kb/.lock`. Drop unlocks explicitly rather than only
+/// closing: a child forked by another thread and not yet exec'd shares the
+/// open file description, so a close alone leaves the lock held and a
+/// following `try_lock` fails (naru task 3068).
+struct KbLock(File);
+
+impl Drop for KbLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// Exclusive `flock` on `kb/.lock`, held until dropped.
-fn lock(root: &Path) -> Result<File> {
+fn lock(root: &Path) -> Result<KbLock> {
     fs::create_dir_all(root)?;
     let f = OpenOptions::new()
         .create(true)
@@ -1170,7 +1182,7 @@ fn lock(root: &Path) -> Result<File> {
         .write(true)
         .open(root.join(".lock"))?;
     f.lock()?;
-    Ok(f)
+    Ok(KbLock(f))
 }
 
 fn write_atomic(path: &Path, data: &str) -> Result<()> {
@@ -5840,6 +5852,7 @@ fn claim_index_nowait(root: &Path) -> Option<rusqlite::Connection> {
         .open(root.join(".lock"))
         .ok()?;
     if f.try_lock().is_ok() {
+        let _lock = KbLock(f);
         if open_claim_index(root, true).is_none() && write_claim_index(root).is_err() {
             return None;
         }
