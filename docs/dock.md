@@ -24,8 +24,26 @@ or Rust surface.
 | `audio` | `AudioAdminPanel` (naru task 2676): naru-audio's own admin page (`<daemon>/admin`) in an iframe; Naru rebuilds none of it. Starts closed in every preset; reopen it from the `⋯` menu. See "Audio panel" below |
 
 The live orb is **not** a panel (naru task 1798; it was one, `orb`, from mesa
-task 1574): see "The nav's orb" below. Each panel appears at most once. The phone tier (`usePhoneTier()`) is **not**
+task 1574): see "The nav's orb" below. Each panel appears at most once, except a multi-instance kind (Terminal, below). The phone tier (`usePhoneTier()`) is **not**
 docked and keeps its drawers, tab bar and the old live aside unchanged.
+
+## Multi-instance panels (naru task 3071)
+
+A kind in `MULTI_INSTANCE_PANELS` (`dockLayout.ts`; only `terminal` so far)
+may be open more than once. Its own id is the first instance; each further one
+is `<kind>:<n>` with n >= 2 (`terminal:2`), titled "Terminal 2". While the kind
+is open, the `⋯` menu lists its next instance after the closed panels
+(`newInstancePanels`: the smallest free n), opened by a click or dragged where
+it should go like any row; with the kind closed, the menu reopens the kind
+itself as before, and `#/terminal` still reveals the first instance. An
+instance drags, docks, stacks and goes into the nav like any panel and is
+saved in the layout, so the arrangement survives a reload (the shells, as for
+the first Terminal, are fresh after one). A close forgets it: no last spot,
+never listed as closed, and its number is free again. Each instance is a
+`TerminalPage` with its own global shell (`instance` prop, scoped by the panel
+id in `lib/terminalShells.ts`); one leaving the dock — its × or a layout switch
+— takes its shell with it (`closeTerminalInstance`). Another kind opts in by
+joining the list and rendering one body per `panelInstances(state, kind)`.
 
 ## The nav is hidden by default on the desktop tiers (naru task 2805)
 

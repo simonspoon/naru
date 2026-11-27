@@ -14,6 +14,10 @@ import {
   customPanels,
   isCustomPanelId,
   isDockPanelId,
+  isInstancePanelId,
+  newInstancePanels,
+  nextInstanceId,
+  panelInstances,
   openCustomPanel,
   openAgentPanel,
   panelLabel,
@@ -782,5 +786,58 @@ describe('plugin panel tabs (naru task 3024)', () => {
     }
     const cleaned = applyPluginPanelsToStore(withTab, [])
     for (const l of cleaned.layouts) expect(pluginPanels(l.state)).toEqual([])
+  })
+})
+
+describe('multi-instance panels (naru task 3071)', () => {
+  const talk = () => PRESETS.talk.make()
+
+  it('only terminal:<n>, n >= 2, is an instance id', () => {
+    expect(isInstancePanelId('terminal:2')).toBe(true)
+    expect(isInstancePanelId('terminal:17')).toBe(true)
+    for (const bad of ['terminal', 'terminal:1', 'terminal:0', 'terminal:02', 'terminal:x', 'chat:2', 'terminal:'])
+      expect(isInstancePanelId(bad)).toBe(false)
+    expect(isDockPanelId('terminal:3')).toBe(true)
+    expect(panelLabel('terminal:3')).toBe('Terminal 3')
+  })
+
+  it('the menu offers the next free instance only while Terminal is open', () => {
+    const s = talk()
+    expect(newInstancePanels(s)).toEqual(['terminal:2'])
+    const two = revealPanel(s, nextInstanceId(s, 'terminal'))
+    expect(groupOf(two, 'terminal:2')).not.toBeNull()
+    expect(newInstancePanels(two)).toEqual(['terminal:3'])
+    expect(closedPanels(two)).not.toContain('terminal:2')
+    // Closing the first instance makes it a closed panel again; no new one is offered.
+    const noBase = closePanel(two, 'terminal')
+    expect(closedPanels(noBase)).toContain('terminal')
+    expect(newInstancePanels(noBase)).toEqual([])
+  })
+
+  it('opens four terminals, each its own tab, arranged by drops', () => {
+    let s = talk()
+    for (let i = 0; i < 3; i++) s = revealPanel(s, nextInstanceId(s, 'terminal'))
+    expect(panelInstances(s, 'terminal').sort()).toEqual(['terminal', 'terminal:2', 'terminal:3', 'terminal:4'])
+    s = dropPanel(s, 'terminal:3', groupOf(s, 'terminal:2')!, 'bottom')
+    s = dropPanel(s, 'terminal:4', groupOf(s, 'terminal:2')!, 'center')
+    expect(new Set(panelInstances(s, 'terminal').map((p) => groupOf(s, p))).size).toBe(3)
+  })
+
+  it('a closed instance is forgotten, and its number is reused', () => {
+    let s = revealPanel(talk(), 'terminal:2')
+    s = dropPanel(s, 'terminal:2', groupOf(s, 'chat')!, 'left')
+    s = closePanel(s, 'terminal:2')
+    expect(groupOf(s, 'terminal:2')).toBeNull()
+    expect(s.lastSpot['terminal:2']).toBeUndefined()
+    expect(nextInstanceId(s, 'terminal')).toBe('terminal:2')
+  })
+
+  it('instances survive a save and reload', () => {
+    let s = talk()
+    s = revealPanel(s, 'terminal:2')
+    s = dockToNav(s, 'terminal:3')
+    const back = parseState(JSON.parse(JSON.stringify(s)))!
+    expect(groupOf(back, 'terminal:2')).toBe(groupOf(s, 'terminal:2'))
+    expect(inNav(back, 'terminal:3')).toBe(true)
   })
 })

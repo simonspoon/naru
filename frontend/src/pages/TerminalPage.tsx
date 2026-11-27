@@ -1,24 +1,8 @@
 import { useState } from 'react'
 import { newSplitId } from '../lib/paneTree'
 import { PtySlot } from '../components/PtySlot'
+import { scopeKey, shellIds } from '../lib/terminalShells'
 import { LiveFocus } from './LiveFocus'
-
-// Per-scope shell ids, surviving this component's own unmount (mesa task
-// 524). The global page (`scope === 'global'`) is mounted permanently in
-// `App.tsx` and never needs this, but the project Terminal tab renders
-// inside `<main>`'s routed content, so navigating to another tab unmounts
-// it. The shell survives that already — its `PtyTerminal` lives in the
-// always-mounted `PtyPool`, keyed by this id, and a `PtySlot` merely
-// relocates its container (see `ptyPool.ts`) — but the id itself is plain
-// component state, which would be minted fresh on the way back and orphan
-// the still-running shell. Keeping it here, keyed by scope, is what makes
-// "navigate away and back" on a project tab behave like the global page's
-// visibility toggle.
-const shellIds = new Map<string, string>()
-
-function scopeKey(projectId: number | null): string {
-  return projectId === null ? 'global' : `project:${projectId}`
-}
 
 // Omitted project = the global `$HOME` shell endpoint, unchanged. A project
 // scope passes its id straight through; the server resolves the cwd from
@@ -49,12 +33,16 @@ function scopeEndpoint(projectId: number | null): string {
  * project's `local_path`) and which scope's shell id it restores from
  * `shellIds`. Ids are globally unique, so the flat pool namespace needs no
  * scope awareness.
+ *
+ * `instance` (naru task 3071) is a further Terminal dock panel's id
+ * (`terminal:2`): a global shell of its own, scoped by that id.
  */
 export function TerminalPage({
   projectId = null,
   active = true,
-}: { projectId?: number | null; active?: boolean } = {}) {
-  const scope = scopeKey(projectId)
+  instance = null,
+}: { projectId?: number | null; active?: boolean; instance?: string | null } = {}) {
+  const scope = scopeKey(projectId, instance)
   const endpoint = scopeEndpoint(projectId)
   // Restore this scope's shell if it has one (the tab was open before), else
   // mint one. Callers render this with `key={scope}`, so a scope change is a

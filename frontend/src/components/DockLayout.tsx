@@ -4,6 +4,7 @@ import {
   activateTab,
   activeLayout,
   closedPanels,
+  newInstancePanels,
   closePanel,
   deleteLayout,
   missingBuiltins,
@@ -358,6 +359,9 @@ export function DockBar({
   const current = activeLayout(store)
   const plugins = usePluginPanels()
   const closed = useMemo(() => closedPanels(state, plugins), [state, plugins])
+  // Under the closed panels, a new instance of each multi-instance kind already
+  // open (naru task 3071: "Terminal 2"), opened or dragged like a closed one.
+  const rows = useMemo(() => [...closed, ...newInstancePanels(state)], [closed, state])
   // Unsent ink pins the board in place, so the arrangement may not change
   // under it: no switching, saving or resetting while it is held.
   const frozen = locked.size > 0
@@ -590,7 +594,7 @@ export function DockBar({
         {menuOpen && (
           <div className={`dock-menu-list${menuDrag ? ' dragging' : ''}`} role="menu">
             {closed.length === 0 && <div className="dock-menu-empty">Every panel is open</div>}
-            {closed.map((p) => (
+            {rows.map((p) => (
               // A div, not a <button>: Firefox does not start a drag from a button.
               <div
                 key={p}

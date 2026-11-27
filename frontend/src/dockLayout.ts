@@ -63,7 +63,18 @@ export type PluginPanelId = `plugin:${string}`
 /** One installed plugin's panel, as the plugin list reports it. */
 export type PluginPanelInfo = { id: PluginPanelId; label: string }
 
-export type PanelId = BasePanelId | AgentPanelId | CustomPanelId | PluginPanelId
+/** Panel kinds that may be open more than once (naru task 3071). The kind's
+ *  own id is its first instance; each further one is `<kind>:<n>` (n >= 2,
+ *  `terminal:2`), titled "<Label> n". Only Terminal opts in so far. */
+export const MULTI_INSTANCE_PANELS = ['terminal'] as const satisfies readonly BasePanelId[]
+export type MultiInstancePanel = (typeof MULTI_INSTANCE_PANELS)[number]
+
+/** A further instance of a multi-instance kind (naru task 3071). Saved like a
+ *  fixed panel (it survives a reload), but a close forgets it: no last spot,
+ *  never in the reopen list; the menu offers the kind's next instance instead. */
+export type InstancePanelId = `${MultiInstancePanel}:${number}`
+
+export type PanelId = BasePanelId | AgentPanelId | CustomPanelId | PluginPanelId | InstancePanelId
 
 export const PANEL_IDS: readonly BasePanelId[] = ['main', 'chat', 'board', 'agents', 'terminal', 'workflows', 'watcher', 'audio', 'projects', 'inbox', 'ambient', 'kb', 'workflows-all', 'library', 'settings']
 
@@ -124,6 +135,7 @@ export function panelLabel(id: PanelId, state?: DockState): string {
   // The manifest title once the plugin list has answered (`applyPluginPanels`
   // writes it into `labels`); the id until then.
   if (isPluginPanelId(id)) return state?.labels?.[id] ?? id.slice('plugin:'.length)
+  if (isInstancePanelId(id)) return `${LABELS[instanceKind(id)]} ${id.slice(id.indexOf(':') + 1)}`
   return LABELS[id]
 }
 
@@ -144,6 +156,38 @@ export function isPluginPanelId(value: unknown): value is PluginPanelId {
   return typeof value === 'string' && value.startsWith('plugin:') && PLUGIN_ID.test(value.slice('plugin:'.length))
 }
 
+export function isInstancePanelId(value: unknown): value is InstancePanelId {
+  if (typeof value !== 'string') return false
+  const at = value.indexOf(':')
+  if (at < 0 || !(MULTI_INSTANCE_PANELS as readonly string[]).includes(value.slice(0, at))) return false
+  const n = value.slice(at + 1)
+  return /^[1-9]\d*$/.test(n) && Number(n) >= 2
+}
+
+/** The kind an instance belongs to (`terminal:2` → `terminal`). */
+export function instanceKind(id: InstancePanelId): MultiInstancePanel {
+  return id.slice(0, id.indexOf(':')) as MultiInstancePanel
+}
+
+/** Every open instance of `kind` — the kind's own id included — docked
+ *  anywhere, in no particular order. */
+export function panelInstances(state: DockState, kind: MultiInstancePanel): (MultiInstancePanel | InstancePanelId)[] {
+  const out: (MultiInstancePanel | InstancePanelId)[] = []
+  const mine = (t: PanelId) => t === kind || (isInstancePanelId(t) && instanceKind(t) === kind)
+  for (const g of Object.values(state.groups)) for (const t of g.tabs) if (mine(t)) out.push(t as MultiInstancePanel | InstancePanelId)
+  for (const p of state.nav) if (mine(p)) out.push(p as MultiInstancePanel | InstancePanelId)
+  return out
+}
+
+/** The id a new instance of `kind` gets: the smallest `<kind>:<n>` (n >= 2)
+ *  not docked anywhere. */
+export function nextInstanceId(state: DockState, kind: MultiInstancePanel): InstancePanelId {
+  const open = new Set<PanelId>(panelInstances(state, kind))
+  let n = 2
+  while (open.has(`${kind}:${n}`)) n += 1
+  return `${kind}:${n}`
+}
+
 /** A tab that exists only while open: an agent tab or a custom panel. */
 export function isTransientPanelId(value: unknown): value is AgentPanelId | CustomPanelId {
   return isAgentPanelId(value) || isCustomPanelId(value)
@@ -152,13 +196,13 @@ export function isTransientPanelId(value: unknown): value is AgentPanelId | Cust
 /** Anything a tab may be dragged as: a fixed panel, an agent tab, a custom
  *  panel or a plugin's panel. */
 export function isDockPanelId(value: unknown): value is PanelId {
-  return isPanelId(value) || isAgentPanelId(value) || isCustomPanelId(value) || isPluginPanelId(value)
+  return isPanelId(value) || isAgentPanelId(value) || isCustomPanelId(value) || isPluginPanelId(value) || isInstancePanelId(value)
 }
 
-/** What a saved layout may hold: a fixed panel or a plugin's panel (the other
- *  two families are transient). */
-function isSavedPanelId(value: unknown): value is BasePanelId | PluginPanelId {
-  return isPanelId(value) || isPluginPanelId(value)
+/** What a saved layout may hold: a fixed panel, a plugin's panel or a further
+ *  instance of a multi-instance kind (the other two families are transient). */
+function isSavedPanelId(value: unknown): value is BasePanelId | PluginPanelId | InstancePanelId {
+  return isPanelId(value) || isPluginPanelId(value) || isInstancePanelId(value)
 }
 
 export function pluginPanelId(pluginId: string): PluginPanelId {
@@ -246,10 +290,18 @@ export function isVisible(state: DockState, panel: PanelId, navCollapsed = false
 }
 
 /** Panels docked nowhere: what the reopen menu lists. The built-ins, then the
- *  installed plugins' panels (`plugins`, from `GET /api/plugins`). */
+ *  installed plugins' panels (`plugins`, from `GET /api/plugins`). A further
+ *  instance is never closed-but-listed: see `newInstancePanels`. */
 export function closedPanels(state: DockState, plugins: readonly PluginPanelInfo[] = []): PanelId[] {
   const all: PanelId[] = [...PANEL_IDS, ...plugins.map((p) => p.id)]
   return all.filter((p) => groupOf(state, p) === null && !inNav(state, p))
+}
+
+/** What the panels menu offers beside the closed panels (naru task 3071): for
+ *  each multi-instance kind that is already open, its next instance — a new
+ *  one, never a reopened one. A closed kind is in `closedPanels` instead. */
+export function newInstancePanels(state: DockState): InstancePanelId[] {
+  return MULTI_INSTANCE_PANELS.filter((k) => groupOf(state, k) !== null || inNav(state, k)).map((k) => nextInstanceId(state, k))
 }
 
 export type PanelEntry = { id: BasePanelId; label: string; where: 'nav' | 'dock' | 'closed'; open: boolean }
@@ -374,7 +426,9 @@ export function dockToNav(state: DockState, panel: PanelId, index?: number): Doc
 }
 
 export function closePanel(state: DockState, panel: PanelId): DockState {
-  if (isTransientPanelId(panel)) {
+  // A further instance (naru task 3071) is forgotten on close like a transient
+  // tab: the menu opens a fresh one rather than reopening it.
+  if (isTransientPanelId(panel) || isInstancePanelId(panel)) {
     if (groupOf(state, panel) === null && !inNav(state, panel)) return state
     const gid = groupOf(state, panel)
     let next = withoutPanel(state, panel)
@@ -384,7 +438,7 @@ export function closePanel(state: DockState, panel: PanelId): DockState {
     const left = g && g.active === panel ? g.tabs[g.tabs.indexOf(panel) - 1] : undefined
     if (gid !== null && left !== undefined && next.groups[gid]) next = activateTab(next, gid, left)
     const labels = { ...next.labels }
-    delete labels[panel]
+    if (isTransientPanelId(panel)) delete labels[panel]
     // A drag may have left it a spot (`dropPanel`, `dockToNav`); it has none.
     const lastSpot = { ...next.lastSpot }
     delete lastSpot[panel]

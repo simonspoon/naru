@@ -19,9 +19,11 @@ import {
   agentPanels,
   customPanelId,
   customPanels,
+  isInstancePanelId,
   isVisible,
   openAgentPanel,
   openCustomPanel,
+  panelInstances,
   panelVerb,
   pluginPanelId,
   pluginPanels,
@@ -62,6 +64,7 @@ import { SettingsView } from './pages/SettingsView'
 import { isSettingsPath, settingsTabFromPath, type SettingsTab } from './settingsTab'
 import { detectNativeHost } from './nativeHost'
 import { TerminalPage } from './pages/TerminalPage'
+import { closeTerminalInstance } from './lib/terminalShells'
 import { isNavLinkClick, loadMainCollapsed, saveMainCollapsed } from './mainCollapse'
 import { loadNavHidden, saveNavHidden } from './navHidden'
 import { buildStatuses } from './projectStatus'
@@ -341,6 +344,15 @@ function App() {
   }
   const chatVisible = isVisible(dock.state, 'chat', navOff)
   const boardVisible = isVisible(dock.state, 'board', navOff)
+  // Further Terminal panels (naru task 3071), each its own shell. One that
+  // leaves the dock — its × or a layout switch — takes its shell with it.
+  const terminalInstancesKey = panelInstances(dock.state, 'terminal').filter(isInstancePanelId).sort().join(' ')
+  const terminalInstances = useMemo(() => (terminalInstancesKey === '' ? [] : terminalInstancesKey.split(' ')), [terminalInstancesKey])
+  const openTerminalInstances = useRef<string[]>([])
+  useEffect(() => {
+    for (const id of openTerminalInstances.current) if (!terminalInstances.includes(id)) closeTerminalInstance(id)
+    openTerminalInstances.current = terminalInstances
+  }, [terminalInstances])
   const agentTabs = useMemo(
     () => agentPanels(dock.state).map((id) => ({ id, visible: isVisible(dock.state, id, navOff) })),
     [dock.state, navOff],
@@ -1140,6 +1152,14 @@ function App() {
         {createPortal(<main>{page}</main>, hostFor('main'))}
         {docked &&
           createPortal(<TerminalPage active={terminalVisible} />, hostFor('terminal'))}
+        {docked &&
+          terminalInstances.map((id) =>
+            createPortal(
+              <TerminalPage instance={id} active={isVisible(dock.state, id as PanelId, navOff)} />,
+              hostFor(id as PanelId),
+              id,
+            ),
+          )}
         {docked &&
           createPortal(
             <AgentSidebar
