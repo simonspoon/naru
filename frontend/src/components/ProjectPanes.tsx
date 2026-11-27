@@ -146,8 +146,8 @@ function ViewPane({
 
 /**
  * Renders one split node's direct children as a flex row/column, recursing
- * into nested splits — the project-page analog of `TerminalPage.tsx`'s
- * `TerminalSplitView`, minus the dnd-kit sortable wiring (a pane is moved with
+ * into nested splits — the project-page analog of `AgentSidebar.tsx`'s
+ * `SplitNodeView`, minus the dnd-kit sortable wiring (a pane is moved with
  * the same native tab drag that opens one).
  *
  * Declared at module scope for the same reason that one is: a divider drag

@@ -503,7 +503,7 @@ twice.
   gained the narrow query for this, under that module's standing rule of one
   `MediaQueryList` **per tier** and never a second for the same one
   (`docs/mobile.md`). It is in JS rather than CSS for the same reason the
-  terminal's pane tree is: the split is a React data structure, and a CSS rule
+  Agent sidebar's pane tree is: the split is a React data structure, and a CSS rule
   could only *hide* the second pane, leaving state whose meaning no longer
   matches the screen. The strip scrolls horizontally at every width rather than
   wrapping — a wrapping strip changes height as tabs open, which moves the file

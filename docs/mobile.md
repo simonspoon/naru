@@ -371,7 +371,9 @@ models pushed its own age off the card. They wrap at this tier.
 Three surfaces share one component tree — the global Terminal page
 (`#/terminal`), the project Terminal tab (`#/projects/:id/terminal`) and the
 Agent sidebar's attached panes — and none of them had a phone rule before mesa
-task 560. All numbers below were measured at 390×844 against the release
+task 560. (The Terminal page and tab have been a single shell with no split
+since naru task 3070, so the pane-count rules below now apply to the Agent
+sidebar only.) All numbers below were measured at 390×844 against the release
 binary.
 
 ### The fourth viewport unit
@@ -426,11 +428,12 @@ unmeasured claim, not a fix.
 
 A 390px screen has no room for a split: two side-by-side xterms are ~23
 columns each, and every affordance the split UI has — divider drag, pane grip,
-drop zones — is a pointer gesture with no touch equivalent. So both PTY
-surfaces render exactly one pane here (`SoloShellPane` / `SoloAgentPane`,
-deliberate siblings of the sortable versions since `useSortable` requires a
-`DndContext` and the point is that there isn't one), and the Terminal page
-hides `+ new shell`, the only control that can mint a second.
+drop zones — is a pointer gesture with no touch equivalent. So the Agent
+sidebar renders exactly one pane here (`SoloAgentPane`, a deliberate sibling
+of the sortable version since `useSortable` requires a `DndContext` and the
+point is that there isn't one). The Terminal page needs none of this: since
+naru task 3070 it is one shell with no split, no `+ new shell` and no
+`SoloShellPane`, at every width.
 
 This is the one place the "prefer a CSS rule, keep the breakpoint out of JS"
 rule is broken on purpose, and `usePhoneTier()` in `phoneTier.ts` — a
@@ -446,11 +449,11 @@ hidden-but-connected shell is a process the user can neither see nor reach.
 **The pane tree is left intact, not pruned.** The unrendered leaves keep their
 sockets open in `PtyPool` with their containers simply detached — the same
 state a mid-reparent leaf is in for one commit — so widening past 600px
-restores the whole layout. Pruning would have to kill them, and a Terminal-page
-shell has no server-side session to reattach to. Verified: three panes carrying
-distinct typed markers, narrowed to 390 (one rendered, header still reading
-"3 panes", zero detached panes emitting frames), widened back to 1440 — all
-three markers present, zero "shell closed" banners. The pane shown is the
+restores the whole layout. Pruning would have to kill them, and a closed
+session is expensive to bring back. (This was verified on the Terminal page
+before naru task 3070 removed its tree: three panes carrying distinct typed
+markers, narrowed to 390, widened back to 1440 — all three markers present,
+zero "shell closed" banners.) The pane shown is the
 **last** leaf, so that the Agent sidebar's rule is the same sentence: over
 there the newest pane is the one you just tapped in the session list.
 
@@ -493,9 +496,10 @@ repeats, stays at 1.
   project header and tabs plus 64px of `main` padding leave 112px of a 400px
   shell, i.e. a 1-row terminal — the prompt is visible (bottom 296 against a
   keyboard at 400) but little else is. `--tab-viewport-min`'s 256px floor is
-  dropped for this one surface, and the duplicate `.terminal-page-header` is
-  hidden here (the project tab strip above it already reads "Terminal"), which
-  is what bought the prompt its place on screen. The global `#/terminal` page
+  dropped for this one surface, and the Terminal
+  page's own header was hidden here (the project tab strip above it already
+  read "Terminal"), which is what bought the prompt its place on screen; naru
+  task 3070 removed that header outright. The global `#/terminal` page
   is the phone surface: same keyboard, 182px of terminal, 14 rows. Closing the
   rest of the gap means hiding the project chrome on focus, which is its own
   change.
@@ -614,7 +618,7 @@ Checks worth re-running after any change to this surface:
    `-` row sits directly above its `+` row. Re-run the same three at 1440px
    and assert the diff is back to four columns with zero hidden cells — that
    is the check that catches a phone rule leaking out of its media block.
-8. Open `#/terminal`: one pane, full width, no `+ new shell`. Then simulate a
+8. Open `#/terminal`: one shell filling the panel, no header, no `+ new shell`. Then simulate a
    keyboard and count PTY frames — this check has no shortcut, because
    `100dvh` looks correct right up until a keyboard exists. Chrome cannot
    raise one, so shadow the height and fire the event the app listens on:

@@ -782,8 +782,9 @@ already use.
   `claude attach` scrollback and connection with no reconnect banner. Built
   primarily for the Terminal page's stronger requirement (there's no
   background session to reconnect to there, so the pre-fix behavior was an
-  unrecoverable process kill, not just a lost scrollback); fixed here as an
-  incidental consequence of sharing the same mechanism.
+  unrecoverable process kill, not just a lost scrollback; the page itself is a
+  single shell since naru task 3070 and no longer reorganizes); fixed here as
+  an incidental consequence of sharing the same mechanism.
 - The list poll itself pauses while collapsed (`pollMs` only set when
   expanded) — nobody can see the list, and each poll costs a `claude agents`
   subprocess; reopening triggers an immediate one-off fetch.

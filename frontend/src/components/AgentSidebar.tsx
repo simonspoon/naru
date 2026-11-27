@@ -677,9 +677,8 @@ function SoloChildPane({
 /**
  * The phone tier's whole pane UI (mesa task 560) — one attached agent, no
  * grip, no divider, no drag context. Sibling of `AgentPane` rather than a
- * prop on it for the same reason `SoloShellPane` is a sibling of `ShellPane`
- * on the Terminal page: `useSortable` needs an enclosing `DndContext`, and
- * the point of this path is that there isn't one.
+ * prop on it: `useSortable` needs an enclosing `DndContext`, and the point
+ * of this path is that there isn't one.
  */
 function SoloAgentPane({
   agentId,

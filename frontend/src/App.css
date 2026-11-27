@@ -3706,26 +3706,23 @@ body.live-panel-ratio-resizing {
   width: 1em;
 }
 
-/* Terminal page (mesa task 395): a full-height pane-tree page reusing the
-   `.agent-sidebar-pane*`/`.agent-sidebar-panes*` chrome below as-is — same
-   pane-tree engine (`frontend/src/lib/paneTree.ts`), same visual chrome.
-   Mounted as its own `.main-slot-pane` sibling of `main` (mesa task 396),
-   not inside `main` itself, so it carries its own padding/scroll rather
-   than inheriting `main`'s. */
+/* Terminal page (mesa task 395): one shell's `PtySlot` filling the whole
+   panel edge to edge — no header, no pane chrome, no padding (naru task
+   3070). Mounted as its own `.main-slot-pane` sibling of `main` (mesa task
+   396), not inside `main` itself, so it does not inherit `main`'s padding. */
 .terminal-page {
   display: flex;
   flex-direction: column;
   flex: 1;
   min-width: 0;
   min-height: 0;
-  overflow-y: auto;
-  padding: 1rem 1.5rem 3rem;
+  overflow: hidden;
 }
 
 /* The project Terminal tab (mesa task 524) renders the same page inside the
    project frame's own scroll container, which already supplies the padding
    and is a plain block flow — `flex: 1` has nothing to grow against there,
-   so the pane body would collapse to zero height. Bound it to the same
+   so the shell slot would collapse to zero height. Bound it to the same
    viewport box the other project tabs use (--tab-viewport-*, shared with
    the Files/Agents layouts) instead. */
 .terminal-page-embedded {
@@ -3733,27 +3730,6 @@ body.live-panel-ratio-resizing {
   overflow-y: hidden;
   height: var(--tab-viewport-height);
   min-height: var(--tab-viewport-min);
-}
-
-.terminal-page-header {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-  margin-bottom: 0.75rem;
-}
-
-.terminal-page-header h2 {
-  margin: 0;
-}
-
-.terminal-page-body {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-}
-
-.terminal-page-body .agent-sidebar-panes {
-  flex: 1;
 }
 
 /* One split node's own direct children, rendered as a flex container —
@@ -7537,9 +7513,9 @@ body.live-panel-ratio-resizing {
     z-index: 2;
   }
 
-  /* The single pane both PTY surfaces render at this tier (mesa task 560's
-     `SoloShellPane` / `SoloAgentPane`) has no `useSortable`, so it carries
-     none of the inline `flexGrow`/`flexBasis`/`min*` a `ShellPane` gets — and
+  /* The single pane the Agent sidebar renders at this tier (mesa task 560's
+     `SoloAgentPane`) has no `useSortable`, so it carries
+     none of the inline `flexGrow`/`flexBasis`/`min*` an `AgentPane` gets — and
      without them it is a `flex: 0 1 auto` item that sizes to its content,
      which for an xterm inside a `flex: 1` slot means zero height. Stated once
      here rather than inlined twice in TSX; the desktop path's inline styles
@@ -7564,16 +7540,6 @@ body.live-panel-ratio-resizing {
      with no keyboard the height is unchanged at 556px. */
   .terminal-page-embedded {
     min-height: 0;
-  }
-
-  /* Every row this header holds is already on screen or gone: the project
-     tab strip directly above it reads "Terminal", `+ new shell` is not
-     rendered at this tier, and the pane count is one by construction. It was
-     ~40px of a 112px box with the keyboard up — the difference between one
-     row of terminal and four. The GLOBAL page keeps its header; there the
-     `<h2>` is the only thing naming the surface. */
-  .terminal-page-embedded .terminal-page-header {
-    display: none;
   }
 
   .kanban {

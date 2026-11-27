@@ -5,7 +5,7 @@ import * as ptyPool from '../lib/ptyPool'
 /**
  * Tree-position placeholder for one leaf's PTY (mesa task 399 /
  * .scratch/arch.md §6.2). Renders AT the leaf's actual position in
- * `AgentPane`'s / `ShellPane`'s tree — but as a purely imperative mount
+ * `AgentPane`'s tree (or the Terminal page's one shell) — but as a purely imperative mount
  * point: it never has React-rendered children of its own. Its
  * `useLayoutEffect` moves the leaf's stable pool container (owned by
  * `PtyPool`, `./PtyPool.tsx`) into this slot's own div via `appendChild`,

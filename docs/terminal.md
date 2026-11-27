@@ -1,14 +1,14 @@
-# Terminal (shell panes)
+# Terminal (shell)
 
 The **Terminal** page is a global nav entry (`#/terminal`,
-left `Sidebar` link next to Inbox) showing a pane-tree of real interactive
-shells — plain `$SHELL` processes at `~/.mesa/workspace`, not `claude attach`
+left `Sidebar` link next to Inbox) showing one real interactive
+shell — plain `$SHELL` processes at `~/.mesa/workspace`, not `claude attach`
 sessions.
 Unlike Agents, there is no server-side session registry: every websocket
 connection to the backend endpoint spawns a **new** shell process and dies
-with it, and the client owns the pane tree's shape entirely in its own state.
+with it, and the client owns which shell it shows entirely in its own state.
 Mounted once, permanently, in `App.tsx` — never resolved into `<main>` — so
-navigating to another page and back never disturbs an open pane.
+navigating to another page and back never disturbs the open shell.
 
 - `GET /api/terminal/attach?cols=<u16>&rows=<u16>[&project=<i64>]` upgrades to
   a **WebSocket bridged onto a real shell in a PTY** (`terminal_attach` in
@@ -19,7 +19,7 @@ navigating to another page and back never disturbs an open pane.
   Spawn command resolution: `$SHELL` env var, falling back to `/bin/sh`;
   `TERM=xterm-256color`. No path id — each connection is its own shell, so
   there's nothing to select. Closing the socket (from either side) kills that
-  connection's shell process only; other open panes are unaffected.
+  connection's shell process only; other open shells are unaffected.
 - **cwd is `~/.mesa/workspace`, or a project's folder with `?project=<id>`**
   (the project Terminal tab, below). The workspace is `config::workspace_dir()`,
   created on demand: Claude Code never persists folder trust for the home
@@ -45,7 +45,7 @@ navigating to another page and back never disturbs an open pane.
   isn't granting a new class of access, just a different shell for the same
   already-gated caller.
 - One posture note worth calling out explicitly: because the Terminal page is
-  always mounted (below) and seeds one shell pane by default, a workspace shell
+  always mounted (below) and seeds one shell by default, a workspace shell
   spawns on **every app load, on any route** — not only once the user
   actually navigates to `#/terminal`. It's gated by the exact same
   `require_agent_access` check as ever; what's changed is that reaching the
@@ -53,26 +53,23 @@ navigating to another page and back never disturbs an open pane.
 - No new error codes — denials are `require_agent_access`'s existing
   `validation`/403 shapes, unchanged.
 
-## Pane-tree UI
+## Single-shell UI
 
-Panes live in the same split-tree model as the Agent sidebar
-(`frontend/src/lib/paneTree.ts`, extracted out of `AgentSidebar.tsx` and
-shared by both surfaces) — a leaf is one pane, a split is an ordered list of
-children each carrying a `ratio` and an orientation (`row`/`column`). The
-Terminal page seeds one shell leaf on mount; since only a drag-to-split
-creates new leaves in the shared tree engine and there's no session picker to
-open one from, a page-header `+ new shell` button mints and appends a fresh
-leaf directly to root (the one deliberate addition beyond the tree engine
-itself). Resize (divider drag), split (drag a pane onto another's edge), and
-rearrange (drag a pane's grip to reorder within its split, or to another
-split's center to move across) work identically to the Agent sidebar's model
-— see `docs/agents.md`'s "Layout" section for the full drag/drop-zone
-mechanics, which this page reuses unchanged. Each pane's shell lifecycle is
-independent: opening several panes runs distinct, concurrently-progressing
-shells, and a pane's explicit **close** button kills only its own process,
-leaving every other open pane's process and output untouched.
+Since naru task 3070 the page renders exactly **one** shell `PtySlot` filling
+the whole panel: no page header (the old "Terminal" `h2`, pane count and
+`+ new shell` button), no per-pane header (drag grip, "shell" label, `close`
+button) and no padding. The split/drag/resize pane-tree engine that used to
+sit here — `ShellPane`, `SoloShellPane`, `TerminalSplitView` and the per-scope
+tree map — is gone from `TerminalPage.tsx`; `frontend/src/lib/paneTree.ts`
+itself stays, still used by the Agent sidebar, the dock and the project panes
+(`docs/agents.md`). One page, one shell: the global page, the docked Terminal
+panel and the project Terminal tab all render the same thing.
 
-**Pane font stack.** Every embedded terminal — Terminal-page panes, the
+**Closing a shell** is typing `exit` in it. PtyTerminal's existing "shell
+closed" banner then offers **reconnect**, which opens a fresh shell in the
+same slot. There is no close button.
+
+**Font stack.** Every embedded terminal — the Terminal page's shell, the
 per-project Terminal tab, and the Agent sidebar's `claude attach` panes —
 renders through the one xterm.js component `PtyTerminal.tsx`, which is the
 **only** place the family list is named: `"Share Tech Mono", "Pure Nerd Font",
@@ -94,14 +91,14 @@ unmounts on every navigation) — the same pattern the Agent sidebar already
 uses. Whichever of `<main>`/`<TerminalPage>` isn't the active route is
 toggled with `visibility: hidden`, never `display: none` and never a
 conditional render, since a `display:none` box collapses to zero size and
-breaks `FitAddon.fit()`'s layout read for any pane resized while hidden (a
+breaks `FitAddon.fit()`'s layout read for a shell resized while hidden (a
 browser-window resize while the user is on a different page, for instance).
-The result: navigating away from Terminal and back leaves every open pane's
+The result: navigating away from Terminal and back leaves the open shell's
 websocket, PTY, and xterm scrollback completely untouched — no reconnect, no
 PTY restart, verified via `ps` (same PIDs before/after) and a live command
 (e.g. `sleep 300`) continuing exactly where it was.
 
-**A pane's flex chain must carry `min-width: 0`, not just `min-height: 0`**
+**A terminal's flex chain must carry `min-width: 0`, not just `min-height: 0`**
 (mesa task 552). `.agent-terminal` and `.agent-terminal-screen` — the two
 boxes `PtyTerminal` renders, shared by this page and the Agent sidebar — are
 flex items, and a flex item defaults to `min-width: auto`, i.e. it refuses to
@@ -123,25 +120,16 @@ still stormed at 89, since its own parent still refused to shrink. The
 mirror of the `display: none` trap above — that one collapses the measured
 box to zero, this one pins it too wide.
 
-**At the phone tier there is no split at all** (mesa task 560). Both this page
-and the Agent sidebar render a single pane below 600px — `SoloShellPane` here,
-`SoloAgentPane` there, plain siblings of the sortable versions rather than a
-prop on them, since `useSortable` requires an enclosing `DndContext` and the
-whole point is that there isn't one. `+ new shell` is not rendered, so the
-tree cannot grow past the seeded leaf.
+**The phone tier needs no special case on this page** (naru task 3070). With
+a single shell there is no split to collapse, so the `SoloShellPane` that
+mesa task 560 added here is gone, and the phone tier renders the same one
+slot as every other width. The Agent sidebar still renders a single pane
+below 600px (`SoloAgentPane`) and still leaves its tree unpruned, for the
+reason that applies to it alone: pruning would kill live sessions' sockets
+(`docs/agents.md`, `docs/mobile.md`, including the on-screen-keyboard sizing
+and the measured frame counts).
 
-The tree itself is **not** pruned to match. The unrendered leaves keep their
-sockets open in `PtyPool` with their containers detached, exactly as a leaf is
-for one commit mid-reparent, so widening past 600px restores the layout with
-every shell's scrollback intact (verified with distinct per-pane markers across
-a 1440 → 390 → 1440 round trip). Pruning would have to kill them, and — as the
-`PtySlot`/`PtyPool` section below says — a shell killed on this surface is
-unrecoverable. This is also why it cannot be a CSS rule: `display: none` on a
-live pane is the same zero-size-box trap the `visibility` toggle above avoids.
-See `docs/mobile.md` for the rest, including the on-screen-keyboard sizing and
-the measured frame counts.
-
-**Counting a pane's outbound resize frames.** The measurement behind mesa task
+**Counting a terminal's outbound resize frames.** The measurement behind mesa task
 552's number, and the one any change to the resize path owes: hook the socket
 from inside the page and read `window.__sent`.
 
@@ -161,23 +149,21 @@ climbing sequence (`…,52,54,55,56`) is `FitAddon` converging — expected afte
 font-size change, and the signature of the task-552 feedback loop if it appears
 after a plain width change.
 
-**Surviving a split or move, not just navigation.** A drag-to-edge split or a
-cross-split move reparents a leaf under a freshly-minted split-node id, which
-would otherwise remount every leaf in that subtree — including its live
-terminal — since React's keyed reconciliation only compares siblings within
-one parent's array. Each pane's terminal is therefore never rendered directly
-at its tree position; instead it's portaled once into a stable, pool-owned
-DOM container (`frontend/src/lib/ptyPool.ts` + the always-mounted `PtyPool`
-component + a `PtySlot` placeholder at each tree position, shared verbatim
-with the Agent sidebar) that a tree position merely relocates via
-`appendChild` whenever it mounts there. Only an explicit pane close removes
-an entry from the pool; a plain reparent never does, so splitting or moving
-an already-running pane preserves its process, scrollback, and cursor state
-exactly as if it had never moved. This mechanism is what makes the Terminal
-page's split/move safe at all (there is no backing session to reconnect to,
-unlike `claude attach` — a killed shell here is unrecoverable), and it fixed
-the Agent sidebar's own equivalent scrollback-loss issue as an incidental
-consequence of being shared.
+**Surviving a remount, not just navigation.** The terminal is never rendered
+directly where the page puts it; it is portaled once into a stable,
+pool-owned DOM container (`frontend/src/lib/ptyPool.ts` + the always-mounted
+`PtyPool` component + a `PtySlot` placeholder where the shell shows, shared
+verbatim with the Agent sidebar) that the slot merely relocates via
+`appendChild` whenever it mounts. That is what lets the project Terminal tab,
+which unmounts on every tab switch, come back to the same running process,
+scrollback and cursor state (below), and it is what the Agent sidebar relies
+on for its drag-to-split and cross-split moves (the reparenting a leaf under a
+freshly-minted split id would otherwise remount). A plain remount never
+removes an entry from the pool; on this page nothing does — `exit` then
+**reconnect** reuses the same pool id, and a shell left closed stays in the
+pool until reload. There is no
+backing session to reconnect to, unlike `claude attach` — a killed shell here
+is unrecoverable, which is why `reconnect` opens a fresh one.
 
 ## Project Terminal tab
 
@@ -185,45 +171,47 @@ consequence of being shared.
 project tab beside Files, with its shells rooted in that project's
 `local_path` instead of `~/.mesa/workspace`. One optional `projectId` prop is
 the whole difference: it picks the endpoint (`?project=<id>`, so the *server* resolves
-the folder) and the scope key. Everything else — the tree engine, the
-drag/split/resize model, `PtySlot`/`PtyPool`, `+ new shell` — is the global
+the folder) and the scope key. Everything else — the single shell slot,
+`PtySlot`/`PtyPool`, the `exit` + `reconnect` close path — is the global
 page's code unchanged.
 
-- **Every scope keeps its own pane tree**, in a module-level `Map` in
-  `TerminalPage.tsx` keyed `global` / `project:<id>`. Unlike the global page,
-  the tab is inside `<main>`'s routed content and therefore *unmounts* when
-  you switch tabs. The panes' shells survive that on their own (they live in
-  the always-mounted `PtyPool`, and a detached pool container is relocated,
-  never recreated) — but the tree's *shape* is plain component state, which
-  would reset to one fresh leaf and orphan every still-running pane. The map
-  is what closes that gap; `ProjectTasksPage` renders the page with
-  `key={`project-${projectId}`}` so switching projects is a fresh mount that
-  restores the new scope's own tree. There is deliberately **no**
-  second permanent mount and no `visibility` toggle for this surface: the
-  pool already provides the process-level persistence that motivated the
-  global page's permanent mount.
+- **Every scope remembers its own shell**, in a module-level `shellIds` `Map`
+  in `TerminalPage.tsx` keyed `global` / `project:<id>` and holding that
+  scope's one shell's pool id (naru task 3070; it replaced the per-scope
+  `trees` map of pane trees). Unlike the global page, the tab is inside
+  `<main>`'s routed content and therefore *unmounts* when you switch tabs.
+  The shell survives that on its own (it lives in the always-mounted
+  `PtyPool`, and a detached pool container is relocated, never recreated) —
+  but the id is plain component state, which would reset to a fresh shell and
+  orphan the still-running one. The map is what closes that gap;
+  `ProjectTasksPage` renders the page with `key={`project-${projectId}`}` so
+  switching projects is a fresh mount that restores the new scope's own shell.
+  There is deliberately **no** second permanent mount and no `visibility`
+  toggle for this surface: the pool already provides the process-level
+  persistence that motivated the global page's permanent mount.
 - **Sizing**: the embedded page adds `.terminal-page-embedded`, which drops
-  the standalone padding/scroll and binds the pane body to the same
+  the standalone scroll and binds the shell to the same
   `--tab-viewport-*` box the Files/Agents layouts use — inside the project
-  frame's block flow, `flex: 1` has nothing to grow against and the panes
+  frame's block flow, `flex: 1` has nothing to grow against and the shell
   would otherwise collapse to zero height. Above 860px that box is no longer
   the window: the project frame is a `height: 100%` flex column there and
   rebinds `--tab-viewport-*` to the room the title and tab strip leave (task
   875), so the shell reaches the bottom of the project view rather than
   stopping 18rem short of it. At the phone tier this box drops
-  `--tab-viewport-min`'s 256px floor and hides its own
-  `.terminal-page-header`: with an on-screen keyboard up the tab has 112px to
-  work with, and the floor alone put the prompt back under the keyboard
-  (`docs/mobile.md`). The global page keeps its header.
+  `--tab-viewport-min`'s 256px floor: with an on-screen keyboard up the tab
+  has 112px to work with, and the floor alone put the prompt back under the
+  keyboard (`docs/mobile.md`). There is no page header to hide any more
+  (naru task 3070 removed `.terminal-page-header` along with its
+  phone-tier rule).
 - **A project with no `local_path`** shows the Files/Git tabs' "no linked
-  folder" placeholder instead of a pane tree, so the dead case is a quiet
+  folder" placeholder instead of a shell, so the dead case is a quiet
   empty state, not a socket that opens and immediately closes. A
   `local_path` that is set but no longer a directory is left to the server's
-  own `validation` rejection (the pane shows its "shell closed" banner) —
-  there's no tree/status call on this tab to read that rung from.
+  own `validation` rejection (the terminal shows its "shell closed" banner) —
+  there's no status call on this tab to read that rung from.
 - The `'a'` create-task shortcut reaches this tab like every other project
   view (task 811), and `shouldIgnoreShortcut`'s `.xterm`/`.agent-terminal`
   rule is now the only thing standing between it and a keystroke meant for a
   shell — it used to be the second of two, behind a Board-only listener. A
-  typed `a` still lands in the pane; `a` with focus outside every pane opens
+  typed `a` still lands in the shell; `a` with focus outside it opens
   the create-task modal over the tab, which is the point.
