@@ -63,7 +63,7 @@ import { TerminalPage } from './TerminalPage'
 //
 // `onOpen` is read through a ref so the listener is bound once, not
 // re-subscribed on every render by a caller-side closure.
-function useCreateTaskShortcut(onOpen: () => void, keymap: Keymap) {
+function useCreateTaskShortcut(onOpen: () => void, keymap: Keymap, enabled: boolean) {
   const latest = useRef(onOpen)
   useEffect(() => {
     latest.current = onOpen
@@ -75,7 +75,7 @@ function useCreateTaskShortcut(onOpen: () => void, keymap: Keymap) {
       // chord is bare, so it is still suppressed exactly where it was, and a
       // rebind to a real chord is claimed from a text field the way a chord
       // should be.
-      if (!matchesShortcut('create-task', e, keymap)) return
+      if (!enabled || !matchesShortcut('create-task', e, keymap)) return
       latest.current()
     }
     // Bound on keyup, not keydown (mesa task 817). The create form autoFocuses
@@ -85,7 +85,7 @@ function useCreateTaskShortcut(onOpen: () => void, keymap: Keymap) {
     // for keyup lets the whole keystroke land on the (non-editable) view first.
     window.addEventListener('keyup', onKey)
     return () => window.removeEventListener('keyup', onKey)
-  }, [keymap])
+  }, [keymap, enabled])
 }
 
 export function ProjectTasksPage({
@@ -102,6 +102,7 @@ export function ProjectTasksPage({
   custom,
   createTask,
   onProjectsChanged,
+  keysActive = true,
 }: {
   projectId: number
   taskId: number | null
@@ -144,6 +145,9 @@ export function ProjectTasksPage({
   // ephemeral local state (spec Assumption 2), not URL-persisted.
   createTask: boolean
   onProjectsChanged: () => void
+  // False for a project tab beside the one the address is on (naru task
+  // 3073): two tabs side by side must not both open a create form on 'a'.
+  keysActive?: boolean
 }) {
   // Create-form panel state is ephemeral (spec Assumption 2); the task
   // panel is URL-driven via `taskId`. Latest action wins: opening a task
@@ -287,7 +291,7 @@ export function ProjectTasksPage({
   // Called unconditionally, ahead of the early error return, per the rules of
   // hooks. `openCreate` is a hoisted function declaration, so referencing it
   // from here is fine.
-  useCreateTaskShortcut(openCreate, useKeymap())
+  useCreateTaskShortcut(openCreate, useKeymap(), keysActive)
 
   if (error) return <p className="error">{error}</p>
 

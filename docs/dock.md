@@ -21,6 +21,7 @@ or Rust surface.
 | `workflows-all` | `WorkflowsOverview`, titled "All workflows": every workflow across all projects (naru task 3038, "All workflows panel" below); mounted only while visible; starts closed in every preset |
 | `library` | `LibraryView`, titled "Library": its tab and open script run are the panel's own state (naru task 3039, "Library panel" below); mounted only while visible; starts closed in every preset |
 | `settings` | `SettingsView`, titled "Settings": its tab is the panel's own state (naru task 3040, "Settings panel" below); mounted only while visible; starts closed in every preset |
+| `project:<id>` | `ProjectTasksPage` for one project, opened by any project route (naru task 3073, "Project tabs" below); transient |
 | `audio` | `AudioAdminPanel` (naru task 2676): naru-audio's own admin page (`<daemon>/admin`) in an iframe; Naru rebuilds none of it. Starts closed in every preset; reopen it from the `⋯` menu. See "Audio panel" below |
 
 The live orb is **not** a panel (naru task 1798; it was one, `orb`, from mesa
@@ -164,6 +165,35 @@ following the link (a modified click still follows the `href` to the page,
 and the rail icon is marked `open` like a built-in's). The phone tier, with no
 dock, keeps the link; the Go to palette's Dashboard entry does the same. This is the pattern for turning a main page into a
 dockable panel one at a time.
+
+## Project tabs (naru task 3073)
+
+On the dock tiers opening a project no longer replaces the Main panel's page:
+every project route (`#/projects/<id>` and each of its views, tasks, workflows,
+create-task — `projectTabs.ts::projectPageRoute`) opens that project as its own
+tab, `project:<id>`, in Main's group right after Main and any project tabs
+already there, in front (`openProjectPanel`; with Main in the nav or closed it
+goes on the root's right). Opening an open project only brings its tab
+forward, so a project never opens twice. The tab shows the project's name cut
+to 25 characters with an ellipsis (`projectTabLabel`); its hover title has the
+full name (`panelFullLabel`), and the label follows a rename
+(`applyProjectNames`, on every project-list poll). Like an agent tab it is
+transient: never in `PANEL_IDS` (not in the `⋯` menu or the rail), a close
+records no spot and hands the front to the tab on its left, and `parseState`
+drops it — a reload reopens only the project the address is on. It drags,
+splits and stacks like any panel, so two projects can sit side by side.
+
+The address stays the router. A tab shows the last project address it was on
+(App's `projectTabHashes`), so its own links and views move it, not Main.
+Bringing a project tab forward (a click, or the tab left in front by a close)
+puts the address on that tab's view; bringing Main forward puts Main's address
+back; closing the tab the address is on replaces the address with Main's. Main
+keeps the latest address that is a Main page (`useMainHash`: never a project
+view, a panel verb or `#/live`), or "Select a project." when the page loaded
+on a project and has been on no Main page since. A tab body is mounted only
+while shown, and only the tab the address is on takes the create-task `a` key
+(`keysActive`). A project tab docked in the nav does not move the address. The
+phone tier, with no dock, keeps the project page in main.
 
 ## Inbox panel (naru task 3035)
 

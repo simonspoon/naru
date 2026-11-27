@@ -17,16 +17,20 @@ import { DockSlot } from './components/DockSlot'
 import { useDockStore } from './useDockStore'
 import {
   agentPanels,
+  applyProjectNames,
   customPanelId,
   customPanels,
   isInstancePanelId,
   isVisible,
   openAgentPanel,
   openCustomPanel,
+  openProjectPanel,
   panelInstances,
   panelVerb,
   pluginPanelId,
   pluginPanels,
+  projectPanelId,
+  projectPanels,
   revealNeedsNav,
   type AgentPanelId,
   type PanelId,
@@ -57,6 +61,7 @@ import { usePlugins } from './pluginStore'
 import { parsePluginRoute } from './pluginRoute'
 import { LiveHub, type LiveDock } from './components/LiveHub'
 import { ProjectTasksPage } from './pages/ProjectTasksPage'
+import { projectPageRoute } from './projectTabs'
 import { legacyScriptsRedirect, libraryPanelRoute, libraryRouteFromPath, type LibraryRoute } from './libraryTab'
 import { WorkflowsOverview } from './pages/WorkflowsOverview'
 import { WorkflowBuilderView } from './pages/WorkflowBuilderView'
@@ -228,6 +233,18 @@ function useCommandPaletteShortcut(onOpen: () => void, keymap: Keymap) {
   }, [onOpen, keymap])
 }
 
+// The latest `hash` that is a Main page (naru task 3073): the Main panel's
+// address while a project tab holds the real one. A project view, a panel verb
+// or `#/live` is never recorded — on the dock tiers none of them is Main's
+// page. Null when the page loaded on one and has been on no Main page since.
+function useMainHash(hash: string): string | null {
+  const { path } = splitHashQuery(hash)
+  const record = projectPageRoute(path) === null && panelVerb(path) === null && path !== '/live'
+  const [main, setMain] = useState<string | null>(record ? hash : null)
+  if (record && main !== hash) setMain(hash)
+  return record ? hash : main
+}
+
 function isPanelVerb(hash: string): boolean {
   return panelVerb(hash) !== null
 }
@@ -342,6 +359,23 @@ function App() {
     // And the Settings panel's tab (naru task 3040); its strip switches in place.
     if (isSettingsPath(path)) setSettingsPanelTab(settingsTabFromPath(path, detectNativeHost(window as unknown as Record<string, unknown>) !== null))
   }
+  // Docked, a project route opens that project as its own tab (naru task
+  // 3073, docs/dock.md "Project tabs") and the Main panel keeps the page it
+  // had: `mainHash` is the latest Main page address (`useMainHash`; null
+  // while the page has loaded on one and been nowhere else), and the page
+  // matches below read it. Each project tab shows the last address it was on
+  // (`projectTabHashes`), so its links and views move it, not Main.
+  const projectRoute = docked ? projectPageRoute(path) : null
+  // The project the address is on: on the dock tiers, the project tab it
+  // opened.
+  const activeProjectId = projectPageRoute(path)?.projectId ?? null
+  const mainHash = useMainHash(hash)
+  const pageHash = projectRoute === null ? hash : mainHash
+  const pagePath = splitHashQuery(pageHash ?? '').path
+  const [projectTabHashes, setProjectTabHashes] = useState<Record<number, string>>({})
+  if (projectRoute !== null && projectTabHashes[projectRoute.projectId] !== hash) {
+    setProjectTabHashes({ ...projectTabHashes, [projectRoute.projectId]: hash })
+  }
   const chatVisible = isVisible(dock.state, 'chat', navOff)
   const boardVisible = isVisible(dock.state, 'board', navOff)
   // Further Terminal panels (naru task 3071), each its own shell. One that
@@ -381,6 +415,16 @@ function App() {
     [dockReveal, setNavOff],
   )
   const revealProjects = useCallback(() => reveal('projects'), [reveal])
+  // Opens a project's tab, or brings it forward; its label follows the
+  // project list (`applyProjectNames` below).
+  const openProjectTab = useCallback(
+    (id: number) => {
+      const p = projectPanelId(id)
+      if (revealNeedsNav(dockStateRef.current, p, navOffRef.current)) setNavOff(false)
+      dockUpdate((s) => openProjectPanel(s, p, s.labels?.[p] ?? `Project ${id}`))
+    },
+    [dockUpdate, setNavOff],
+  )
   const openDashboard = useCallback(() => reveal(pluginPanelId(CC_PLUGIN_ID)), [reveal])
   const liveDock = useMemo<LiveDock | null>(
     () =>
@@ -446,7 +490,10 @@ function App() {
     const first = dockSeenPath.current === null
     dockSeenPath.current = path
     const verb = panelVerb(path)
-    if (first && !verb) return
+    // A project route opens its tab even on the first run: project tabs are
+    // not saved, so a reload on one has to open it again.
+    const project = projectPageRoute(path)
+    if (first && !verb && !project) return
     if (verb) {
       bounced.current = true
       reveal(verb)
@@ -458,8 +505,9 @@ function App() {
       bounced.current = false
       return
     }
-    reveal('main')
-  }, [path, hash, docked, reveal])
+    if (project) openProjectTab(project.projectId)
+    else reveal('main')
+  }, [path, hash, docked, reveal, openProjectTab])
   // `useState(isPhone)` above decides the nav drawer's state once, at mount,
   // and nothing re-decided it afterwards (mesa task 562; the flaw predates the
   // hoist to App and was filed against Sidebar.tsx, where it used to live).
@@ -509,6 +557,34 @@ function App() {
     `projects-app-${navVersion}`,
     { pollMs: 5000 },
   )
+  // Project tabs (naru task 3073) are titled by their project's current name.
+  useEffect(() => {
+    if (allProjects) dockUpdate((s) => applyProjectNames(s, allProjects))
+  }, [allProjects, dock.state, dockUpdate])
+  // The address follows the project tab brought forward — a click on it, or
+  // the tab left in front by a close — so the nav, the Workflows panel and the
+  // links inside the tab read the project on screen. Main brought forward puts
+  // main's address back, and so does closing the tab the address is on.
+  const projectTabsSeen = useRef<{ open: Set<PanelId>; front: Set<PanelId> } | null>(null)
+  useEffect(() => {
+    const open = new Set<PanelId>(projectPanels(dock.state))
+    const front = new Set<PanelId>(Object.values(dock.state.groups).map((g) => g.active))
+    const seen = projectTabsSeen.current
+    projectTabsSeen.current = { open, front }
+    if (!docked || seen === null) return
+    const raised = [...front].find((p) => !seen.front.has(p) && (p === 'main' || open.has(p)))
+    // A close replaces the address, so Back never reopens the closed tab.
+    const here = activeProjectId === null ? null : projectPanelId(activeProjectId)
+    const closed = here !== null && seen.open.has(here) && !open.has(here)
+    let to: string | null = null
+    if (raised !== undefined && raised !== 'main') {
+      const id = Number(raised.slice('project:'.length))
+      to = projectTabHashes[id] ?? `/projects/${id}`
+    } else if (closed || (raised === 'main' && here !== null)) to = mainHash ?? '/'
+    if (to === null || to === hash) return
+    if (closed) window.location.replace(`#${to}`)
+    else window.location.hash = `#${to}`
+  }, [dock.state, docked, projectTabHashes, hash, mainHash, activeProjectId])
   const { data: statusTasks } = useFetch(
     () =>
       Promise.all([listTasks({ status: 'todo' }), listTasks({ status: 'in_progress' })]).then(
@@ -523,7 +599,7 @@ function App() {
     [statusTasks, statusGit],
   )
   const [creatingProject, setCreatingProject] = useState(false)
-  const openNewProject = useCallback(() => setCreatingProject(true), [])
+  const openNewProject = useCallback(() => setCreatingProject(true), [setCreatingProject])
   const toggleNav = useCallback(() => setNavOff(!navOff), [setNavOff, navOff])
   const openPalette = useCallback(() => setPaletteOpen(true), [])
   // Which build am I looking at? No `pollMs`: a running server's version
@@ -561,12 +637,12 @@ function App() {
   // capture group 1 names the slice to show, and its absence is the "New"
   // triage queue, so the plain `#/inbox` URL every existing link uses still
   // lands where it always did.
-  const inboxFilter = inboxFilterFromPath(path)
+  const inboxFilter = inboxFilterFromPath(pagePath)
   // Settings: global, above projects like the Inbox — the config file it edits
   // is per-machine, not per-project. The optional segment is the page's tab
   // (`settingsTab.ts`, mesa task 1140); anchored, so `/projects/<id>/settings`
   // below is never mistaken for it.
-  const settingsMatch = /^\/settings(?:\/([^/]+))?$/.exec(path)
+  const settingsMatch = /^\/settings(?:\/([^/]+))?$/.exec(pagePath)
   // Scripts: global too. A script may bind a project (whose `local_path` is
   // then the run's cwd), but it is not a project tab — an unbound one runs in
   // $HOME and belongs to no project at all.
@@ -577,90 +653,45 @@ function App() {
   // Since mesa task 1676 it is no longer a page: the Library's Scripts tab
   // holds it (`libraryTab.ts`), and the old addresses redirect there (the
   // phone tier; on the dock tiers they are Library panel verbs, naru task 3039).
-  const scriptsRedirect = legacyScriptsRedirect(path)
+  const scriptsRedirect = legacyScriptsRedirect(pagePath)
   // Workflows overview: every workflow across all projects, global like
   // Scripts. Anchored, so `/projects/<id>/workflows` is never mistaken for it.
-  const workflowsOverviewMatch = /^\/workflows$/.exec(path)
+  const workflowsOverviewMatch = /^\/workflows$/.exec(pagePath)
   // One global (project-less) workflow, opened from the overview or Library.
-  const globalWorkflowMatch = /^\/workflows\/(\d+)$/.exec(path)
+  const globalWorkflowMatch = /^\/workflows\/(\d+)$/.exec(pagePath)
   // Library: global too, same reasoning as Scripts — a project-scoped item
   // binds a project, but the page itself is not a project tab.
-  const libraryRoute = libraryRouteFromPath(path)
+  const libraryRoute = libraryRouteFromPath(pagePath)
   // Terminal is not resolved into `page` (see below) — it's a permanent
   // sibling mount alongside `main`/`AgentSidebar` (mesa task 396,
   // .scratch/arch.md §4.3), toggled via `visibility` so panes and their
   // websockets survive navigating away and back. This match only drives
   // that visibility toggle and the nav's active-link highlight.
-  const terminalMatch = /^\/terminal$/.exec(path)
-  const agentWatcherMatch = /^\/agent-watcher$/.exec(path)
+  const terminalMatch = /^\/terminal$/.exec(pagePath)
+  const agentWatcherMatch = /^\/agent-watcher$/.exec(pagePath)
   // The Projects panel (naru task 2808): a verb on the dock tiers, a page on the phone.
-  const projectsPanelMatch = /^\/projects$/.exec(path)
+  const projectsPanelMatch = /^\/projects$/.exec(pagePath)
   // Knowledge base viewer (naru task 1928): #/kb, and #/kb/<note path>.
-  const kbMatch = /^\/kb(?:\/.+)?$/.exec(path)
+  const kbMatch = /^\/kb(?:\/.+)?$/.exec(pagePath)
   // What ambient hears (naru task 2375): the nav's listening badge opens it.
-  const ambientMatch = /^\/ambient$/.exec(path)
+  const ambientMatch = /^\/ambient$/.exec(pagePath)
   // Hidden UI-template gallery (naru task 1932): by address only, no nav entry.
-  const templatesMatch = /^\/templates$/.exec(path)
+  const templatesMatch = /^\/templates$/.exec(pagePath)
   // A plugin's page (naru task 3024, docs/plugins.md section 5): #/p/<id> and
   // #/p/<id>/<rest>, `rest` going to the frame as `naru.route`.
-  const pluginMatch = parsePluginRoute(path)
+  const pluginMatch = parsePluginRoute(pagePath)
   const terminalActive = terminalMatch !== null
   // The CC Dashboard now lives in the `cc-dashboard` plugin: the retired
   // `#/cc…` addresses redirect, and the root decides its landing (`Landing`).
-  const ccRedirect = ccRedirectHash(hash)
-  const rootMatch = path === '/'
+  const ccRedirect = ccRedirectHash(pageHash ?? '')
+  const rootMatch = pagePath === '/'
   // The whiteboards a live session pushed (naru task 3025), moved out of the
   // CC session detail because they need the app's live routes.
-  const liveBoardsMatch = /^\/live\/sessions\/(\d+)\/boards$/.exec(path)
-  const workflowMatch = /^\/projects\/(\d+)\/workflows\/(\d+)$/.exec(path)
-  const workflowListMatch = /^\/projects\/(\d+)\/workflows$/.exec(path)
-  const gitMatch = /^\/projects\/(\d+)\/git$/.exec(path)
-  const filesMatch = /^\/projects\/(\d+)\/files$/.exec(path)
-  const artifactsMatch = /^\/projects\/(\d+)\/artifacts$/.exec(path)
-  // Distinct from `terminalMatch` above: this one is a project tab rendered
-  // inside `main`'s project frame (like Files/Git), not the permanently
-  // mounted global page.
-  const projectTerminalMatch = /^\/projects\/(\d+)\/terminal$/.exec(path)
-  const dashboardMatch = /^\/projects\/(\d+)\/dashboard$/.exec(path)
-  // The project's OWN settings tab (folder / parent / archive) — distinct
-  // from `settingsMatch` above, which is the global config.json editor.
-  const projectSettingsMatch = /^\/projects\/(\d+)\/settings$/.exec(path)
-  // The project's own pane layout (mesa task 843) — the tab a tab-into-the-
-  // main-area drag creates. URL-driven like every other project tab; the tree
-  // it shows is machine-local (`projectPanes.ts`), and a project with no
-  // remembered tree renders the Board here instead.
-  const projectCustomMatch = /^\/projects\/(\d+)\/custom(?:\/tasks\/(\d+))?$/.exec(path)
-  // Route the command palette's "Create task in <project>" entry navigates
-  // to; ProjectTasksPage opens the create-task form on arrival and returns
-  // to the plain project route once the form is closed or saved (spec
-  // Assumption 2: the create panel itself stays ephemeral local state).
-  const createTaskMatch = /^\/projects\/(\d+)\/create-task$/.exec(path)
-  const projectMatch = /^\/projects\/(\d+)(?:\/tasks\/(\d+))?$/.exec(path)
-  const legacyTaskMatch = /^\/tasks\/(\d+)$/.exec(path)
-  const activeProjectId = workflowMatch
-    ? Number(workflowMatch[1])
-    : workflowListMatch
-      ? Number(workflowListMatch[1])
-      : gitMatch
-        ? Number(gitMatch[1])
-        : filesMatch
-          ? Number(filesMatch[1])
-          : artifactsMatch
-            ? Number(artifactsMatch[1])
-            : projectTerminalMatch
-              ? Number(projectTerminalMatch[1])
-              : dashboardMatch
-                ? Number(dashboardMatch[1])
-                : projectSettingsMatch
-                  ? Number(projectSettingsMatch[1])
-                  : projectCustomMatch
-                    ? Number(projectCustomMatch[1])
-                    : createTaskMatch
-                      ? Number(createTaskMatch[1])
-                      : projectMatch
-                        ? Number(projectMatch[1])
-                        : null
-
+  const liveBoardsMatch = /^\/live\/sessions\/(\d+)\/boards$/.exec(pagePath)
+  // Every project view (`projectTabs.ts`): the project tab's views, also
+  // the phone tier's page.
+  const pageRoute = projectPageRoute(pagePath)
+  const legacyTaskMatch = /^\/tasks\/(\d+)$/.exec(pagePath)
   // Remember the project route as the latest recent one for the header's
   // switcher (naru task 2805); ids that vanish later are skipped on read.
   useEffect(() => {
@@ -687,7 +718,7 @@ function App() {
     page = <LibraryView tab={libraryRoute.tab} runId={libraryRoute.runId} />
   } else if (kbMatch && !docked) {
     // The phone tier's page; the dock tiers show the Knowledge base panel (naru task 3037).
-    page = <KbView notePath={kbPathFromRoute(path)} />
+    page = <KbView notePath={kbPathFromRoute(pagePath)} />
   } else if (ambientMatch && !docked) {
     // The phone tier's page; the dock tiers show the Ambient panel (naru task 3036).
     page = <AmbientView />
@@ -710,223 +741,11 @@ function App() {
     page = <Landing revealProjects={docked ? revealProjects : null} />
   } else if (liveBoardsMatch) {
     page = <LiveSessionBoardsPage liveSessionId={Number(liveBoardsMatch[1])} />
-  } else if (workflowMatch) {
-    // Single board: in-place workflow view inside the project page frame.
-    page = (
-      <ProjectTasksPage
-        projectId={Number(workflowMatch[1])}
-        taskId={null}
-        workflows
-        workflowId={Number(workflowMatch[2])}
-        git={false}
-        files={false}
-        artifacts={false}
-        terminal={false}
-        dashboard={false}
-        settings={false}
-        custom={false}
-        createTask={false}
-        onProjectsChanged={() => setNavVersion((v) => v + 1)}
-      />
-    )
-  } else if (workflowListMatch) {
-    // Boards index: in-place workflows view inside the project page frame.
-    page = (
-      <ProjectTasksPage
-        projectId={Number(workflowListMatch[1])}
-        taskId={null}
-        workflows
-        workflowId={null}
-        git={false}
-        files={false}
-        artifacts={false}
-        terminal={false}
-        dashboard={false}
-        settings={false}
-        custom={false}
-        createTask={false}
-        onProjectsChanged={() => setNavVersion((v) => v + 1)}
-      />
-    )
-  } else if (gitMatch) {
-    // Working-tree git view, in place inside the project page frame.
-    page = (
-      <ProjectTasksPage
-        projectId={Number(gitMatch[1])}
-        taskId={null}
-        workflows={false}
-        workflowId={null}
-        git
-        files={false}
-        artifacts={false}
-        terminal={false}
-        dashboard={false}
-        settings={false}
-        custom={false}
-        createTask={false}
-        onProjectsChanged={() => setNavVersion((v) => v + 1)}
-      />
-    )
-  } else if (filesMatch) {
-    // File tree + content viewer, in place inside the project page frame.
-    page = (
-      <ProjectTasksPage
-        projectId={Number(filesMatch[1])}
-        taskId={null}
-        workflows={false}
-        workflowId={null}
-        git={false}
-        files
-        artifacts={false}
-        terminal={false}
-        dashboard={false}
-        settings={false}
-        custom={false}
-        createTask={false}
-        onProjectsChanged={() => setNavVersion((v) => v + 1)}
-      />
-    )
-  } else if (artifactsMatch) {
-    // Agent-written pages for the project, in place inside the project page
-    // frame (mesa task 974).
-    page = (
-      <ProjectTasksPage
-        projectId={Number(artifactsMatch[1])}
-        taskId={null}
-        workflows={false}
-        workflowId={null}
-        git={false}
-        files={false}
-        artifacts
-        terminal={false}
-        dashboard={false}
-        settings={false}
-        custom={false}
-        createTask={false}
-        onProjectsChanged={() => setNavVersion((v) => v + 1)}
-      />
-    )
-  } else if (projectTerminalMatch) {
-    // Shell panes rooted at the project's folder, in place inside the
-    // project page frame. Unlike the global Terminal page (a permanent
-    // sibling mount below), this one unmounts with the route — its panes'
-    // shells survive anyway, since every PtyTerminal lives in the
-    // always-mounted PtyPool and the pane tree is kept per scope by
-    // TerminalPage itself (mesa task 524).
-    page = (
-      <ProjectTasksPage
-        projectId={Number(projectTerminalMatch[1])}
-        taskId={null}
-        workflows={false}
-        workflowId={null}
-        git={false}
-        files={false}
-        artifacts={false}
-        terminal
-        dashboard={false}
-        settings={false}
-        custom={false}
-        createTask={false}
-        onProjectsChanged={() => setNavVersion((v) => v + 1)}
-      />
-    )
-  } else if (dashboardMatch) {
-    // Project-scoped CC dashboard, in place inside the project page frame.
-    page = (
-      <ProjectTasksPage
-        projectId={Number(dashboardMatch[1])}
-        taskId={null}
-        workflows={false}
-        workflowId={null}
-        git={false}
-        files={false}
-        artifacts={false}
-        terminal={false}
-        dashboard
-        settings={false}
-        custom={false}
-        createTask={false}
-        onProjectsChanged={() => setNavVersion((v) => v + 1)}
-      />
-    )
-  } else if (projectSettingsMatch) {
-    // Whole-project settings (folder / parent / archive), in place inside the
-    // project page frame like Git/Files (mesa task 682).
-    page = (
-      <ProjectTasksPage
-        projectId={Number(projectSettingsMatch[1])}
-        taskId={null}
-        workflows={false}
-        workflowId={null}
-        git={false}
-        files={false}
-        artifacts={false}
-        terminal={false}
-        dashboard={false}
-        settings
-        custom={false}
-        createTask={false}
-        onProjectsChanged={() => setNavVersion((v) => v + 1)}
-      />
-    )
-  } else if (projectCustomMatch) {
-    // The project's own pane layout, in place inside the project page frame
-    // like every other tab (mesa task 843).
-    page = (
-      <ProjectTasksPage
-        projectId={Number(projectCustomMatch[1])}
-        taskId={projectCustomMatch[2] ? Number(projectCustomMatch[2]) : null}
-        workflows={false}
-        workflowId={null}
-        git={false}
-        files={false}
-        artifacts={false}
-        terminal={false}
-        dashboard={false}
-        settings={false}
-        custom
-        createTask={false}
-        onProjectsChanged={() => setNavVersion((v) => v + 1)}
-      />
-    )
-  } else if (createTaskMatch) {
-    // Opens straight into the create-task form, in place inside the project
-    // page frame (Board view underneath) — see the route comment above.
-    page = (
-      <ProjectTasksPage
-        projectId={Number(createTaskMatch[1])}
-        taskId={null}
-        workflows={false}
-        workflowId={null}
-        git={false}
-        files={false}
-        artifacts={false}
-        terminal={false}
-        dashboard={false}
-        settings={false}
-        custom={false}
-        createTask
-        onProjectsChanged={() => setNavVersion((v) => v + 1)}
-      />
-    )
-  } else if (projectMatch) {
-    page = (
-      <ProjectTasksPage
-        projectId={Number(projectMatch[1])}
-        taskId={projectMatch[2] ? Number(projectMatch[2]) : null}
-        workflows={false}
-        workflowId={null}
-        git={false}
-        files={false}
-        artifacts={false}
-        terminal={false}
-        dashboard={false}
-        settings={false}
-        custom={false}
-        createTask={false}
-        onProjectsChanged={() => setNavVersion((v) => v + 1)}
-      />
-    )
+  } else if (pageRoute) {
+    // Every project view, in place inside the project page frame (the phone
+    // tier's page; on the dock tiers a project route opens its own tab,
+    // naru task 3073, and main keeps the page it had).
+    page = <ProjectTasksPage {...pageRoute} onProjectsChanged={() => setNavVersion((v) => v + 1)} />
   } else if (legacyTaskMatch) {
     page = <LegacyTaskRedirect taskId={Number(legacyTaskMatch[1])} />
   } else {
@@ -1180,6 +999,27 @@ function App() {
           pluginPanels(dock.state).map((id) =>
             createPortal(<PluginShell id={id.slice('plugin:'.length)} surface="panel" />, hostFor(id), id),
           )}
+        {/* One per project tab (naru task 3073), on the view its address
+            names; mounted only while shown, like the Inbox panel. Only the
+            tab the address is on takes the create-task key. */}
+        {docked &&
+          projectPanels(dock.state).map((id) => {
+            const pid = Number(id.slice('project:'.length))
+            const r = projectPageRoute(splitHashQuery(projectTabHashes[pid] ?? `/projects/${pid}`).path)
+            return createPortal(
+              r && isVisible(dock.state, id, navOff) ? (
+                <main>
+                  <ProjectTasksPage
+                    {...r}
+                    keysActive={pid === activeProjectId}
+                    onProjectsChanged={() => setNavVersion((v) => v + 1)}
+                  />
+                </main>
+              ) : null,
+              hostFor(id),
+              id,
+            )
+          })}
         {docked &&
           createPortal(<WorkflowsPanel projectId={activeProjectId} />, hostFor('workflows'))}
         {docked &&

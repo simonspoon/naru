@@ -51,6 +51,12 @@ import {
   serializeStore,
   setRatios,
   updateActive,
+  applyProjectNames,
+  openProjectPanel,
+  panelFullLabel,
+  projectPanelId,
+  projectPanels,
+  isProjectPanelId,
   type DockState,
 } from './dockLayout'
 
@@ -839,5 +845,71 @@ describe('multi-instance panels (naru task 3071)', () => {
     const back = parseState(JSON.parse(JSON.stringify(s)))!
     expect(groupOf(back, 'terminal:2')).toBe(groupOf(s, 'terminal:2'))
     expect(inNav(back, 'terminal:3')).toBe(true)
+  })
+})
+
+describe('project tabs (naru task 3073)', () => {
+  const a = projectPanelId(7)
+  const b = projectPanelId(12)
+  const long = 'A project name well over twenty-five characters'
+  it('opens beside Main in its group, in front; a second goes after the first', () => {
+    let s = openProjectPanel(talk(), a, 'naru')
+    consistent(s)
+    const gid = groupOf(s, 'main')!
+    expect(s.groups[gid].active).toBe(a)
+    s = openProjectPanel(s, b, 'vox')
+    consistent(s)
+    const at = s.groups[gid].tabs.indexOf('main')
+    expect(s.groups[gid].tabs.slice(at, at + 3)).toEqual(['main', a, b])
+    expect(projectPanels(s).sort()).toEqual([b, a].sort())
+  })
+  it('opening an open project only focuses it', () => {
+    let s = openProjectPanel(openProjectPanel(talk(), a, 'naru'), b, 'vox')
+    const gid = groupOf(s, 'main')!
+    s = openProjectPanel(s, a, 'naru')
+    consistent(s)
+    expect(s.groups[gid].active).toBe(a)
+    expect(projectPanels(s).filter((p) => p === a)).toHaveLength(1)
+  })
+  it('labels: cut to 25 characters with an ellipsis, the full name kept for the hover', () => {
+    const s = openProjectPanel(talk(), a, long)
+    expect(panelLabel(a, s)).toBe('A project name well over…')
+    expect([...panelLabel(a, s)]).toHaveLength(25)
+    expect(panelFullLabel(a, s)).toBe(long)
+    expect(panelLabel(projectPanelId(9))).toBe('Project 9')
+  })
+  it('closing forgets it and hands the front to the tab on its left', () => {
+    let s = openProjectPanel(openProjectPanel(talk(), a, 'naru'), b, 'vox')
+    s = closePanel(s, b)
+    consistent(s)
+    expect(projectPanels(s)).toEqual([a])
+    expect(s.groups[groupOf(s, 'main')!].active).toBe(a)
+    expect(s.lastSpot[b]).toBeUndefined()
+    expect(s.labels?.[b]).toBeUndefined()
+    expect(closedPanels(s)).not.toContain(b)
+    s = closePanel(s, a)
+    expect(s.groups[groupOf(s, 'main')!].active).toBe('main')
+  })
+  it('with Main closed it opens on the right', () => {
+    const s = openProjectPanel(closePanel(talk(), 'main'), a, 'naru')
+    consistent(s)
+    expect(groupOf(s, a)).not.toBeNull()
+  })
+  it('is transient: a reload drops it', () => {
+    const s = openProjectPanel(talk(), a, 'naru')
+    const back = parseState(JSON.parse(JSON.stringify(s)))
+    expect(back && projectPanels(back)).toEqual([])
+  })
+  it('is a dock panel id only for a positive integer', () => {
+    expect(isProjectPanelId('project:7')).toBe(true)
+    expect(isDockPanelId('project:7')).toBe(true)
+    for (const v of ['project:', 'project:0', 'project:x', 'project:07', 7]) expect(isProjectPanelId(v)).toBe(false)
+  })
+  it('applyProjectNames follows a rename and is a no-op otherwise', () => {
+    const s = openProjectPanel(talk(), a, 'Project 7')
+    const renamed = applyProjectNames(s, [{ id: 7, name: 'naru' }, { id: 8, name: 'other' }])
+    expect(panelFullLabel(a, renamed)).toBe('naru')
+    expect(renamed.labels?.[projectPanelId(8)]).toBeUndefined()
+    expect(applyProjectNames(renamed, [{ id: 7, name: 'naru' }])).toBe(renamed)
   })
 })

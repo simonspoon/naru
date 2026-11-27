@@ -13,6 +13,7 @@ import {
   isDockPanelId,
   PANEL_DRAG_MIME,
   PANEL_IDS,
+  panelFullLabel,
   panelLabel,
   renameLayout,
   resetLayout,
@@ -107,7 +108,7 @@ function DockGroupView({ id, ratio, ctx }: { id: string; ratio: number; ctx: Ctx
               }}
               onDragStart={(e) => beginPanelDrag(e, t)}
               onDragEnd={ctx.onDragEnd}
-              title={lock ? 'Unsent ink on the board holds it in place' : `Drag ${panelLabel(t, ctx.state)} to rearrange`}
+              title={lock ? 'Unsent ink on the board holds it in place' : `Drag ${panelFullLabel(t, ctx.state)} to rearrange`}
             >
               <span className="dock-grip" aria-hidden="true">
                 ⠿

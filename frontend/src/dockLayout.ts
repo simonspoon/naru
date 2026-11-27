@@ -33,6 +33,7 @@ import { isKbPath } from './kbFilter'
 import { libraryPanelRoute } from './libraryTab'
 import { isSettingsPath } from './settingsTab'
 import { PLUGIN_ID } from './pluginRoute'
+import { projectTabLabel } from './projectTabs'
 
 export type BasePanelId = 'main' | 'chat' | 'board' | 'agents' | 'terminal' | 'workflows' | 'watcher' | 'audio' | 'projects' | 'inbox' | 'ambient' | 'kb' | 'workflows-all' | 'library' | 'settings'
 
@@ -60,6 +61,13 @@ export type CustomPanelId = `panel:${string}`
  *  answered (never before: on load the list has not arrived). */
 export type PluginPanelId = `plugin:${string}`
 
+/** A project opened as its own tab (naru task 3073, "Project tabs" in
+ *  docs/dock.md): `project:<id>`. Transient like an agent tab: never in
+ *  `PANEL_IDS`, a close remembers no spot, and `parseState` drops it. Its
+ *  `labels` entry is the project's full name; the tab shows it cut to 25
+ *  characters (`panelLabel`), the hover title in full (`panelFullLabel`). */
+export type ProjectPanelId = `project:${number}`
+
 /** One installed plugin's panel, as the plugin list reports it. */
 export type PluginPanelInfo = { id: PluginPanelId; label: string }
 
@@ -74,7 +82,7 @@ export type MultiInstancePanel = (typeof MULTI_INSTANCE_PANELS)[number]
  *  never in the reopen list; the menu offers the kind's next instance instead. */
 export type InstancePanelId = `${MultiInstancePanel}:${number}`
 
-export type PanelId = BasePanelId | AgentPanelId | CustomPanelId | PluginPanelId | InstancePanelId
+export type PanelId = BasePanelId | AgentPanelId | CustomPanelId | PluginPanelId | InstancePanelId | ProjectPanelId
 
 export const PANEL_IDS: readonly BasePanelId[] = ['main', 'chat', 'board', 'agents', 'terminal', 'workflows', 'watcher', 'audio', 'projects', 'inbox', 'ambient', 'kb', 'workflows-all', 'library', 'settings']
 
@@ -136,7 +144,15 @@ export function panelLabel(id: PanelId, state?: DockState): string {
   // writes it into `labels`); the id until then.
   if (isPluginPanelId(id)) return state?.labels?.[id] ?? id.slice('plugin:'.length)
   if (isInstancePanelId(id)) return `${LABELS[instanceKind(id)]} ${id.slice(id.indexOf(':') + 1)}`
+  if (isProjectPanelId(id)) return projectTabLabel(panelFullLabel(id, state))
   return LABELS[id]
+}
+
+/** The label uncut: a project tab's full name (its hover title), else
+ *  `panelLabel`. */
+export function panelFullLabel(id: PanelId, state?: DockState): string {
+  if (isProjectPanelId(id)) return state?.labels?.[id] ?? `Project ${id.slice('project:'.length)}`
+  return panelLabel(id, state)
 }
 
 /** A fixed panel id — what a saved layout may hold. */
@@ -164,6 +180,10 @@ export function isInstancePanelId(value: unknown): value is InstancePanelId {
   return /^[1-9]\d*$/.test(n) && Number(n) >= 2
 }
 
+export function isProjectPanelId(value: unknown): value is ProjectPanelId {
+  return typeof value === 'string' && /^project:[1-9]\d*$/.test(value)
+}
+
 /** The kind an instance belongs to (`terminal:2` → `terminal`). */
 export function instanceKind(id: InstancePanelId): MultiInstancePanel {
   return id.slice(0, id.indexOf(':')) as MultiInstancePanel
@@ -188,15 +208,16 @@ export function nextInstanceId(state: DockState, kind: MultiInstancePanel): Inst
   return `${kind}:${n}`
 }
 
-/** A tab that exists only while open: an agent tab or a custom panel. */
-export function isTransientPanelId(value: unknown): value is AgentPanelId | CustomPanelId {
-  return isAgentPanelId(value) || isCustomPanelId(value)
+/** A tab that exists only while open: an agent tab, a custom panel or a
+ *  project tab. */
+export function isTransientPanelId(value: unknown): value is AgentPanelId | CustomPanelId | ProjectPanelId {
+  return isAgentPanelId(value) || isCustomPanelId(value) || isProjectPanelId(value)
 }
 
 /** Anything a tab may be dragged as: a fixed panel, an agent tab, a custom
  *  panel or a plugin's panel. */
 export function isDockPanelId(value: unknown): value is PanelId {
-  return isPanelId(value) || isAgentPanelId(value) || isCustomPanelId(value) || isPluginPanelId(value) || isInstancePanelId(value)
+  return isPanelId(value) || isAgentPanelId(value) || isCustomPanelId(value) || isPluginPanelId(value) || isInstancePanelId(value) || isProjectPanelId(value)
 }
 
 /** What a saved layout may hold: a fixed panel, a plugin's panel or a further
@@ -215,6 +236,10 @@ export function customPanelId(itemKey: string): CustomPanelId {
 
 export function agentPanelId(paneId: string): AgentPanelId {
   return `agent:${paneId}`
+}
+
+export function projectPanelId(projectId: number): ProjectPanelId {
+  return `project:${projectId}`
 }
 
 // The drag payload a panel tab travels as — its own type so a drag of
@@ -236,7 +261,7 @@ export type DockState = {
   nav: PanelId[]
   lastSpot: Partial<Record<PanelId, LastSpot>>
   /** Each open agent tab's label, set when it was opened (naru task 2313). */
-  labels?: Partial<Record<AgentPanelId | CustomPanelId | PluginPanelId, string>>
+  labels?: Partial<Record<AgentPanelId | CustomPanelId | PluginPanelId | ProjectPanelId, string>>
 }
 
 // --- Building blocks ---------------------------------------------------
@@ -504,6 +529,47 @@ export function openAgentPanel(state: DockState, panel: AgentPanelId, label: str
 export function openCustomPanel(state: DockState, panel: CustomPanelId, label: string): DockState {
   if (inNav(state, panel) || groupOf(state, panel) !== null) return revealPanel(state, panel)
   return { ...appendAtRight(state, panel), labels: { ...state.labels, [panel]: label } }
+}
+
+/**
+ * Opens a project tab (naru task 3073), or brings it to the front when it is
+ * already docked — opening a project twice never makes a duplicate. A new tab
+ * joins `anchor`'s group (Main's), right after it and any project tabs
+ * already beside it; with the anchor in the nav or closed it goes on the
+ * root's right. `name` is the project's full name.
+ */
+export function openProjectPanel(state: DockState, panel: ProjectPanelId, name: string, anchor: PanelId = 'main'): DockState {
+  if (inNav(state, panel) || groupOf(state, panel) !== null) return revealPanel(state, panel)
+  const labels = { ...state.labels, [panel]: name }
+  const gid = groupOf(state, anchor)
+  if (gid === null) return { ...appendAtRight(state, panel), labels }
+  const g = state.groups[gid]
+  let at = g.tabs.indexOf(anchor) + 1
+  while (at < g.tabs.length && isProjectPanelId(g.tabs[at])) at += 1
+  const tabs = [...g.tabs.slice(0, at), panel, ...g.tabs.slice(at)]
+  return { ...state, labels, groups: { ...state.groups, [gid]: { tabs, active: panel } } }
+}
+
+/** The project tabs docked anywhere, in no particular order. */
+export function projectPanels(state: DockState): ProjectPanelId[] {
+  const out: ProjectPanelId[] = []
+  for (const g of Object.values(state.groups)) for (const t of g.tabs) if (isProjectPanelId(t)) out.push(t)
+  for (const p of state.nav) if (isProjectPanelId(p)) out.push(p)
+  return out
+}
+
+/** Each open project tab's label set to its project's current name (a rename
+ *  follows). Returns the same object when nothing changes, so it can run on
+ *  every poll. */
+export function applyProjectNames(state: DockState, projects: readonly { id: number; name: string }[]): DockState {
+  const names = new Map(projects.map((p) => [projectPanelId(p.id), p.name]))
+  let labels: DockState['labels'] | null = null
+  for (const id of projectPanels(state)) {
+    const name = names.get(id)
+    if (name === undefined || state.labels?.[id] === name) continue
+    labels = { ...(labels ?? state.labels), [id]: name }
+  }
+  return labels === null ? state : { ...state, labels }
 }
 
 /** The custom panel tabs docked anywhere, in no particular order. */

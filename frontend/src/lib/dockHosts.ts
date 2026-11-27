@@ -40,7 +40,8 @@ export function hostFor(id: HostId): HTMLDivElement {
     // A custom panel's id carries a library item key (naru task 2613); a
     // plugin's panel carries the plugin id (naru task 3024); a further
     // instance carries its number (`terminal:2`, naru task 3071) and gets its
-    // kind's class.
+    // kind's class; a project tab (naru task 3073) carries its project id and
+    // gets `project`.
     el.className = `dock-host dock-host-${id.startsWith('agent:') ? 'agent' : id.startsWith('panel:') ? 'panel' : id.startsWith('plugin:') ? 'plugin' : id.split(':')[0]}`
     el.dataset.panel = id
     hosts.set(id, el)
