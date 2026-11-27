@@ -31,6 +31,22 @@ pub const DEV_GUARD_HOOK: &str = r##"#!/usr/bin/env bash
 # A guardrail, not a security boundary. Never fails a tool call otherwise.
 command -v jq >/dev/null 2>&1 || exit 0
 
+# Echo $1 with symlinks in its longest existing directory prefix resolved,
+# lower-cased: the macOS filesystem ignores case, so .../Application
+# Support/Naru is the real data dir too (naru task 2902).
+canon() {
+  local d="$1" rest="" r
+  case "$d" in /*)
+    if [ -L "$d" ] && r=$(readlink "$d"); then
+      case "$r" in /*) d="$r" ;; *) d="${d%/*}/$r" ;; esac
+    fi
+    while [ ! -d "$d" ]; do rest="/${d##*/}$rest"; d="${d%/*}"; [ -n "$d" ] || d=/; done
+    if r=$(cd -P "$d" 2>/dev/null && pwd -P); then [ "$r" = / ] && r=""; d="$r$rest"
+    else d="$1"; fi ;;
+  esac
+  printf '%s' "$d" | tr '[:upper:]' '[:lower:]'
+}
+
 # Is $1 (a path as typed: ~, $HOME, ${HOME} or absolute) a real data location?
 real_loc() {
   local p="$1" h="${HOME:-}"
@@ -41,7 +57,9 @@ real_loc() {
     '${HOME}'|'${HOME}/'*) p="$h${p#\$\{HOME\}}" ;;
   esac
   local r
+  p=$(canon "$p")
   for r in "$h/Library/Application Support/naru" "$h/Library/Application Support/mesa" "$h/.naru" "$h/.mesa"; do
+    r=$(canon "$r")
     case "$p" in "$r"|"$r"/*) return 0 ;; esac
   done
   return 1
@@ -279,6 +297,18 @@ mod tests {
                 true,
             ),
             ("export NARU_HOME=$HOME/.mesa; naru serve", &[], true),
+            (
+                "NARU_DB=\"$HOME/Library/Application Support/Naru/naru.db\" naru serve",
+                &[],
+                true,
+            ),
+            ("NARU_HOME=/H/.Naru naru serve", &[], true),
+            (
+                "naru serve",
+                &[("MESA_HOME", "/h/LIBRARY/application support/Mesa")],
+                true,
+            ),
+            ("NARU_HOME=/h/.Naru-dev naru serve", &[], false),
             ("naru serve", &[("NARU_DB", real)], true),
             (
                 "NARU_DB=/tmp/x/n.db naru serve",

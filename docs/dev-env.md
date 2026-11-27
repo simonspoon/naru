@@ -53,7 +53,8 @@ garbage stdin) and is a guardrail, not a security boundary: an obfuscated
 `target/release/naru serve`, `./…/mesa serve`) whose `NARU_DB`/`MESA_DB`/
 `NARU_HOME`/`MESA_HOME` — read from an assignment in the command, else from the
 hook's environment — is a real data location (`~/Library/Application
-Support/{naru,mesa}`, `~/.naru`, `~/.mesa`, spelled `~`, `$HOME` or absolute),
+Support/{naru,mesa}`, `~/.naru`, `~/.mesa`, spelled `~`, `$HOME` or absolute;
+compared case-insensitively and with symlinks resolved since naru task 2902),
 or when none of the four is set at all (it would open the real db). Fix: use
 `scripts/dev-env.sh`, or set `NARU_HOME` and `NARU_DB` to a temp dir. Plain CLI
 (`naru task list`, `naru live say`…) is never touched; other db-opening runs

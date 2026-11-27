@@ -86,6 +86,15 @@ allow "the naru-live agent" "$(bash_in 'cargo install --path .' naru-live)"
 unset MESA_DB MESA_CONFIG_FILE
 REALDB="$HOME/Library/Application Support/naru/naru.db"
 deny "serve with NARU_DB at the real db" "$(bash_in 'NARU_DB="$HOME/Library/Application Support/naru/naru.db" naru serve')"
+# naru task 2902: the filesystem ignores case, and a symlink can lead there
+deny "serve with NARU_DB under Application Support/Naru" "$(bash_in 'NARU_DB="$HOME/Library/Application Support/Naru/naru.db" naru serve')"
+mkdir -p "$HOME/Library/Application Support/naru"
+ln -s "$HOME/Library/Application Support" "$TMP/support-link"
+deny "serve with NARU_DB through a symlink to the real dir" "$(bash_in "NARU_DB=$TMP/support-link/naru/naru.db naru serve")"
+: >"$HOME/Library/Application Support/naru/naru.db"
+ln -s "$HOME/Library/Application Support/naru/naru.db" "$TMP/db-link"
+deny "serve with NARU_DB a symlink to the real db file" "$(bash_in "NARU_DB=$TMP/db-link naru serve")"
+allow "serve with NARU_HOME at ~/.Naru-dev" "$(bash_in 'NARU_HOME=~/.Naru-dev naru serve')"
 deny "bare serve, no NARU_HOME/NARU_DB" "$(bash_in 'naru serve')"
 (export NARU_DB="$REALDB"; deny "serve with env NARU_DB at the real db" "$(bash_in 'target/release/naru serve')")
 allow "serve with temp NARU_HOME+NARU_DB" "$(bash_in 'NARU_HOME=/tmp/x NARU_DB=/tmp/x/naru.db naru serve --port 7799')"
