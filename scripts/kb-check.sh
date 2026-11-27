@@ -104,6 +104,7 @@ if [ "$1" = "-p" ]; then
   echo "$(pwd)|$NAME|$MODEL" >> "$STUB_DIR/../p.log"
   printf '%s' "${NARU_KB_SKIP:-}" > "$STUB_DIR/skip-$KEY"
   [ -e "$STUB_DIR/slow" ] && sleep 30
+  [ -e "$STUB_DIR/slowish" ] && sleep 1
   if [ "$KEY" != add ] || [ ! -e "$STUB_DIR/add-dynamic" ]; then
     printf '%s\n' "${@:1:$# - 1}" > "$STUB_DIR/flags-$KEY"
     printf '%s' "$SCHEMA" > "$STUB_DIR/schema-$KEY"
@@ -1580,6 +1581,7 @@ run 0 "$MESA" kb migrate-claims --paths topics/lim/lossy.md
 jq -se 'map(select(.op == "migrate-lossy" and .path == "topics/lim/lossy.md")) | length == 1 and (.[0].hash | length) > 0 and (.[0].note | length) > 0' "$KB/log.jsonl" >/dev/null || fail "a lossy note gets a migrate-lossy row"
 run 0 "$MESA" kb metrics
 [ "$(jqs '.migrated_notes')" = 4 ] || fail "kb metrics counts only the notes written whole (4: l3 to l6): $STDOUT"
+rm -f "$KB/cluster-pending.json" # no cluster answer is staged here, so the cluster is waiting for a redo
 run 0 "$MESA" kb migrate-claims
 [ "$(jqs '.retry_skipped')" = 3 ] && [ "$(jqs '.backup')" = null ] && [ "$(jqs '.tried')" = 0 ] || fail "nothing left to try: l1, l2 and lossy are unchanged since they failed: $STDOUT"
 # a model outage is no verdict on the note: no migrate-failed row, tried again next run
@@ -1592,6 +1594,54 @@ rm -f "$STUB_DIR/fail"
 run 0 "$MESA" kb migrate-claims --limit 1
 [ "$(jqs '[.migrated[].path] | join(",")')" = "topics/lim/l7.md" ] || fail "the note an outage failed is tried again: $STDOUT"
 ok "migrate-claims: --limit counts only notes migrated whole (tried 4 of 3n=6), failed and lossy notes are logged (migrate-failed, migrate-lossy with a body hash), left unchanged, and skipped until edited; --paths always tries; kb metrics migrated_notes is lossless only"
+
+# ---- --budget bounds a slow model: what fit is kept, the rest is the next run's (naru task 3056) ----
+KB="$TMP/kb-budget"
+export NARU_KB_DIR="$KB" NARU_HOME="$TMP/budget-home"
+mkdir -p "$KB/topics/lim"
+for N in 1 2 3 4 5 6 7 8; do mnote "b$N" "77777777-7777-4777-8777-00000000000$N" 'The lim bar is 3.'; done
+stage migrate "$LIM"
+touch "$STUB_DIR/slowish"
+run 0 "$MESA" kb migrate-claims --budget 5
+rm -f "$STUB_DIR/slowish"
+M=$(jqs '.migrated | length'); U=$(jqs '.unreached')
+[ "$(jqs '.out_of_time')" = true ] && [ "$M" -ge 1 ] && [ "$U" -ge 1 ] && [ $((M + U)) = 8 ] && [ "$(jqs '.failed | length')" = 0 ] || fail "a slow batch stops taking notes inside its budget: $STDOUT"
+run 0 "$MESA" kb migrate-claims --budget 600
+[ "$(jqs '.migrated | length')" = "$U" ] && [ "$(jqs '.out_of_time')" = false ] && [ "$(jqs '.unreached')" = 0 ] || fail "the next run takes exactly the notes left: $STDOUT"
+[ "$(jq -s '[.[] | select(.op == "migrate")] | length' "$KB/log.jsonl")" = 8 ] && [ "$(jq -s '[.[] | select(.op == "migrate") | .path] | unique | length' "$KB/log.jsonl")" = 8 ] && [ "$(sed -n 's/^id: //p' "$KB"/topics/lim/b?.md | sort -u | wc -l | tr -d ' ')" = 8 ] || fail "no note migrated twice, every id kept"
+# a hung call ends with the budget, is no verdict on the note, and the command still succeeds
+mnote b9 77777777-7777-4777-8777-000000000009 'The lim bar is 3.'
+touch "$STUB_DIR/slow"
+T0=$SECONDS
+run 0 "$MESA" kb migrate-claims --budget 3
+rm -f "$STUB_DIR/slow"
+[ $((SECONDS - T0)) -lt 15 ] && [ "$(jqs '.out_of_time')" = true ] && [ "$(jqs '.migrated | length')" = 0 ] || fail "a call's timeout ends with the budget ($((SECONDS - T0)) s): $STDOUT"
+[ "$(jq -s '[.[] | select(.op == "migrate-failed")] | length' "$KB/log.jsonl")" = 0 ] || fail "a note cut by the budget is not logged as failed"
+ok "migrate-claims: --budget keeps what fit ($M of 8), the next run takes the other $U with 0 duplicates, and a hung call ends with the budget"
+
+# a cluster pass the budget cuts is kept in cluster-pending.json and redone by the next batch
+KB="$TMP/kb-budget-cluster"
+export NARU_KB_DIR="$KB" NARU_HOME="$TMP/budget-cluster-home"
+mkdir -p "$KB/topics/lim"
+for N in 1 2; do mnote "c$N" "66666666-6666-4666-8666-00000000000$N" 'The lim bar is 3.'; done
+stage cluster '{"claims":[],"relations":[]}'
+run 0 "$MESA" kb migrate-claims --budget 600
+[ "$(jqs '.migrated | length')" = 2 ] && [ "$(jqs '.cluster_pending')" = 0 ] || fail "setup: $STDOUT"
+printf '[["topics/lim/c1.md","topics/lim/c2.md"]]' > "$KB/cluster-pending.json"
+run 0 "$MESA" kb migrate-claims --budget 0
+[ "$(jqs '.cluster_pending')" = 1 ] && [ "$(jqs '.model_calls.cluster')" = 0 ] && [ "$(jqs '[.clusters[] | select(.cut)] | length')" = 1 ] && [ -s "$KB/cluster-pending.json" ] || fail "a cut cluster stays pending, with no call: $STDOUT"
+run 0 "$MESA" kb migrate-claims --budget 600
+[ "$(jqs '.model_calls.cluster')" -ge 1 ] && [ "$(jqs '.cluster_pending')" = 0 ] && [ "$(jqs '.migrated | length')" = 0 ] && [ ! -e "$KB/cluster-pending.json" ] || fail "the next batch redoes it, migrating nothing again: $STDOUT"
+# a redo whose call fails keeps the group; a group whose notes are gone is dropped, not kept for ever
+printf '[["topics/lim/c1.md","topics/lim/c2.md"]]' > "$KB/cluster-pending.json"
+touch "$STUB_DIR/fail"
+run 0 "$MESA" kb migrate-claims --budget 600
+rm -f "$STUB_DIR/fail"
+[ "$(jqs '.cluster_pending')" = 1 ] && [ "$(jqs '.backup')" != null ] && [ -s "$KB/cluster-pending.json" ] || fail "a failed call keeps the group pending, and a redo is backed up: $STDOUT"
+printf '[["topics/lim/gone1.md","topics/lim/gone2.md"]]' > "$KB/cluster-pending.json"
+run 0 "$MESA" kb migrate-claims --budget 600
+[ "$(jqs '.cluster_pending')" = 0 ] && [ ! -e "$KB/cluster-pending.json" ] || fail "a group with no note left is dropped: $STDOUT"
+ok "migrate-claims: a cluster the budget cut or a failed call left is redone by the next batch; a group with no note left is dropped"
 
 # ---- a restated pair keeps both abouts (naru task 3049) ----
 KB="$TMP/kb-restate"
@@ -1658,7 +1708,8 @@ migout 2 1 1
 wfrun ""
 grep -q '^SKIP=0' "$WD/settings.env" || fail "a first pass must run: $(cat "$WD/settings.env")"
 grep -q -- '--limit 50' "$STUB_DIR/migrate-args" || fail "the batch defaults to --limit 50: $(cat "$STUB_DIR/migrate-args")"
-grep -q '^migrate=ok migrated=2 lossy=1 failed=1 tried=4 errors=0 batch=50' "$WD/summary.txt" || fail "migrate summary: $(cat "$WD/summary.txt")"
+grep -q -- '--budget 1500' "$STUB_DIR/migrate-args" || fail "the batch is bounded to 1500 s: $(cat "$STUB_DIR/migrate-args")"
+grep -q '^migrate=ok migrated=2 lossy=1 failed=1 tried=4 errors=0 batch=50 out_of_time=false unreached=0' "$WD/summary.txt" || fail "migrate summary: $(cat "$WD/summary.txt")"
 [ "$(jq '.migrated | length' "$WD/migrate.json")" = 2 ] || fail "the report is kept as migrate.json"
 [ "$(cat "$WD/migrate-problems.txt")" = "$(printf 'lossy: topics/wf/l0.md\nfailed: topics/wf/f0.md: does not re-parse')" ] || fail "lossy and failed paths are logged: $(cat "$WD/migrate-problems.txt")"
 grep -q 'lossy: topics/wf/l0.md' "$TMP/wf.out" || fail "the node logs the problem paths"
@@ -1702,11 +1753,25 @@ grep -q '^migrate=failed' "$WD/summary.txt" || fail "a malformed report counts a
 rm -f "$STUB_DIR/migrate-rc"
 ok "kb cleanup: a failing migrate-claims (exit 1) or a malformed report is migrate=failed in the report and the pass still finishes, with its metrics line"
 
+# a batch that ran out of time before migrating anything still has work left (naru task 3056)
+for LEFT in '{unreached: 40, out_of_time: true}' '{cluster_pending: 2, out_of_time: true}'; do
+  sleep 1.1
+  migout 0 0 1
+  jq -c ". + $LEFT" "$STUB_DIR/migrate-out" > "$STUB_DIR/migrate-out.new" && mv "$STUB_DIR/migrate-out.new" "$STUB_DIR/migrate-out"
+  wfrun "force=1"
+  [ "$(cat "$NARU_HOME/kb-cleanup/migrate-pending")" = 1 ] || fail "$LEFT leaves migrate-pending=1"
+done
+ok "kb cleanup: notes unreached or clusters cut by the time budget keep migrate-pending set"
+
 # 5. settings: migrate=7 caps the batch, migrate=0 disables the step
 sleep 1.1
 migout 1 0 0; rm -f "$STUB_DIR/migrate-args"
-wfrun "force=1 migrate=7"
-grep -q -- '--limit 7' "$STUB_DIR/migrate-args" || fail "migrate=7: $(cat "$STUB_DIR/migrate-args")"
+wfrun "force=1 migrate=7 migrate_secs=90"
+grep -q -- '--limit 7 --budget 90' "$STUB_DIR/migrate-args" || fail "migrate=7 migrate_secs=90: $(cat "$STUB_DIR/migrate-args")"
+sleep 1.1
+rm -f "$STUB_DIR/migrate-args"
+wfrun "force=1 migrate_secs=9999"
+grep -q -- '--budget 1500' "$STUB_DIR/migrate-args" || fail "migrate_secs is capped under the step timeout: $(cat "$STUB_DIR/migrate-args")"
 sleep 1.1
 rm -f "$STUB_DIR/migrate-args"
 wfrun "force=1 migrate=0"

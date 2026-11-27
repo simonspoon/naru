@@ -1162,11 +1162,11 @@ under a stub `claude`, `non_contradicts_in_conflicts_txt=0`, and a second
 
 ## `kb migrate-claims` (naru task 3047)
 
-`naru kb migrate-claims [--paths <path>...] [--limit <n>]` rewrites notes that
+`naru kb migrate-claims [--paths <path>...] [--limit <n>] [--budget <secs>]` rewrites notes that
 hold no claim line into claim lines (the phase A gate of the claims plan; the
 code is `src/core/kb/migrate.rs`). Prints `{backup, migrated: [{path, paths,
 claims, warnings?}], lossy: [{path, paths, claims, dropped, warnings?}], tried, retry_skipped, skipped, failed, clusters, labels, rules, contradicts, resolved, errors,
-model_calls: {migrate, cluster, label, confirm}}`. `errors` lists a pass that
+out_of_time, unreached, model_calls: {migrate, cluster, label, confirm}}`. `errors` lists a pass that
 failed after notes were written (the report, with the backup path, is always
 printed); `warnings` a log, sighting or index write that failed after the
 note itself was written.
@@ -1187,6 +1187,22 @@ note itself was written.
   is how many were tried.
   A note that already holds a claim line is `skipped` (`already migrated`), so
   a re-run is idempotent: no backup, no model call, no write.
+- **Time budget** (naru task 3056). `--budget <secs>` bounds the whole run.
+  No new note is started past 60% of it (`unreached` counts the chosen notes left; they hold no
+  log row, so a later run takes them). The cluster and label passes get the
+  rest: no model call starts after the budget, each call's timeout ends with
+  it, and the label pass stops. The rules (no model) still run and the report
+  is printed; `out_of_time` is true when the budget cut anything. Without it
+  there is no limit. The cleanup workflow's step 2a passes
+  `migrate_secs` (default and cap 1500, inside the step's 1800 s timeout, past
+  which the whole run would fail). A cluster not done (`cut: true` in
+  `clusters`: the budget, the 60-call limit or a failed call) has its note paths kept in `<kb>/cluster-pending.json`
+  (`cluster_pending` counts the groups); the next batch (no `--paths`) redoes
+  them even with nothing left to migrate (a note moved or removed since is
+  dropped from its group). A contradiction there was no time to confirm is not
+  reported. Claim pairs left unlabeled stay candidates for the cleanup's
+  conflict step. Local work after the budget (index, rules) is not
+  interrupted.
 - **One model call per note**, session `naru kb migrate`, haiku, through
   `llm::complete_structured` as `kb ask` does (`migrate_claims` takes a `&mut
   Call` per pass). The prompt holds the note, DATA-fenced, and the filer's own

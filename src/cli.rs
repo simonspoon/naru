@@ -3704,7 +3704,8 @@ EXAMPLES
     /// remaining claim pairs are labeled (`labels`); a contradiction is
     /// confirmed by a second call before it is reported. Prints `{backup,
     /// migrated: [{path, paths, claims}], skipped, failed, clusters, labels,
-    /// contradicts, errors, model_calls: {migrate, cluster, label, confirm}}`.
+    /// contradicts, errors, out_of_time, unreached, model_calls: {migrate,
+    /// cluster, label, confirm}}`.
     MigrateClaims {
         /// Migrate these notes (`topics/<topic>/<slug>.md`) instead of every
         /// unmigrated one; an unknown path is `not_found`, nothing written
@@ -3713,6 +3714,11 @@ EXAMPLES
         /// Migrate until this many notes are written whole (at most 3x as many tried)
         #[arg(long)]
         limit: Option<usize>,
+        /// Seconds the run may take: no new note after 60% of it (`unreached`
+        /// are left for a later run), no model call after all of it, and a
+        /// call's timeout ends with it; `out_of_time` says it cut something
+        #[arg(long, value_name = "SECS")]
+        budget: Option<u64>,
     },
     /// Print the kb's early-warning numbers as one JSON object
     ///
@@ -8876,7 +8882,13 @@ fn run_kb(cmd: KbCmd) -> Result<()> {
                 std::process::exit(2);
             }
         },
-        KbCmd::MigrateClaims { paths, limit } => {
+        KbCmd::MigrateClaims {
+            paths,
+            limit,
+            budget,
+        } => {
+            let budget = budget.map(std::time::Duration::from_secs);
+            let start = std::time::Instant::now();
             let store = Store::open_default()?;
             let prompts = crate::core::library::prompts(&store)?;
             let dir = config::workspace_dir().to_string_lossy().into_owned();
@@ -8887,6 +8899,14 @@ fn run_kb(cmd: KbCmd) -> Result<()> {
             let ask = |name: &'static str| {
                 let (prompts, dir) = (prompts.clone(), dir.clone());
                 move |prompt: &str, schema: &str| {
+                    let mut timeout = std::time::Duration::from_secs(180);
+                    if let Some(b) = budget {
+                        let left = b.saturating_sub(start.elapsed());
+                        if left.is_zero() {
+                            return Err("not asked: the --budget time is used up".into());
+                        }
+                        timeout = timeout.min(left);
+                    }
                     crate::core::llm::complete_structured(
                         config::KB,
                         None,
@@ -8896,14 +8916,18 @@ fn run_kb(cmd: KbCmd) -> Result<()> {
                         Some(kb::MODEL),
                         &prompts,
                         &dir,
-                        std::time::Duration::from_secs(180),
+                        timeout,
                     )
                 }
             };
             let report = kb::migrate_claims(
                 &root,
                 &backups,
-                &kb::MigrateOpts { paths, limit },
+                &kb::MigrateOpts {
+                    paths,
+                    limit,
+                    budget,
+                },
                 &mut ask("naru kb migrate"),
                 &mut ask("naru kb label"),
             )?;

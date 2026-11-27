@@ -1255,13 +1255,22 @@ pub fn cluster_pass(
     call: &mut Call,
     calls: &mut usize,
     confirms: &mut usize,
+    stop: &dyn Fn() -> bool,
 ) -> Result<(Vec<Value>, Vec<Value>)> {
     let mut report = Vec::new();
     let mut contradicts = Vec::new();
     for notes in clusters(root, seeds, joined, CONFLICT_THRESHOLD)? {
         let mut entry = json!({"notes": notes, "rewrites": [], "applied": [], "failed": []});
+        // `cut`: not every call about this cluster was answered, for lack of
+        // time, of calls or of a model (naru task 3056): a later batch redoes it.
+        let mut cut = false;
         for chunk in chunks_of(shown_claims(root, &notes)) {
+            if stop() {
+                cut = true;
+                break;
+            }
             if *calls >= CLUSTER_CALLS_MAX {
+                cut = true;
                 break;
             }
             let body: String = chunk.iter().map(|s| s.line.as_str()).collect();
@@ -1270,6 +1279,7 @@ pub fn cluster_pass(
             let answer = match call(&prompt, CLUSTER_SCHEMA) {
                 Ok(a) => a,
                 Err(e) => {
+                    cut = true;
                     if let Some(f) = entry["failed"].as_array_mut() {
                         f.push(json!({"error": e}));
                     }
@@ -1297,8 +1307,18 @@ pub fn cluster_pass(
                     contradicts.push(c);
                     continue;
                 };
+                // No time to confirm it: not reported, the cluster is redone.
+                if stop() {
+                    cut = true;
+                    continue;
+                }
                 *confirms += 1;
-                let overturned = call(&confirm_prompt(&ca, &cb), LABEL_SCHEMA)
+                let answer = call(&confirm_prompt(&ca, &cb), LABEL_SCHEMA);
+                if answer.is_err() && stop() {
+                    cut = true;
+                    continue;
+                }
+                let overturned = answer
                     .ok()
                     .and_then(|v| label_line(v["answer"].as_str().unwrap_or(""), &a, &b))
                     .filter(|l| l["label"] != "contradicts")
@@ -1337,6 +1357,9 @@ pub fn cluster_pass(
                     f.push(json!({"error": format!("rules: {e}")}));
                 }
             }
+        }
+        if cut {
+            entry["cut"] = json!(true);
         }
         report.push(entry);
     }

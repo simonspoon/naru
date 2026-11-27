@@ -1290,13 +1290,21 @@ only `~/.naru-dev`; backups go to `<home>/kb-backups/`, run files to
   it costs one `kb metrics` (no model call) and keeps its files in the shared
   skip dir. A failing `kb metrics` writes `metrics=failed` and no line.
 - **Batch claim migration (naru task 3049).** Step 2a, after the backup, runs
-  `naru kb migrate-claims --limit $MIGRATE_BATCH` (input `migrate=50`, `0`
+  `naru kb migrate-claims --limit $MIGRATE_BATCH --budget <secs>` (input `migrate=50`, `0`
   disables) over the notes with no claim line. Its JSON report stays in the run
   dir as `migrate.json`; the pass report carries `migrate=ok migrated=<n>
-  lossy=<n> failed=<n> tried=<n> errors=<n> batch=<n>` (`tried` is their sum)
+  lossy=<n> failed=<n> tried=<n> errors=<n> batch=<n> out_of_time=<bool>
+  unreached=<n>` (`tried` is their sum)
   and the lossy and failed paths are logged and kept in `migrate-problems.txt`.
   A failing step (non-zero exit or a report without `migrated`) is
-  `migrate=failed` and never stops the pass. The conflict steps 9-11 run after
+  `migrate=failed` and never stops the pass. A CLI step that times out fails
+  the whole run, so the batch is time-bounded (naru task 3056): input
+  `migrate_secs` (default and cap 1500, under the step's 1800 s) is the
+  command's `--budget` (docs/kb.md), so a slow model migrates fewer notes
+  that night, keeps them, and the rest of the pass runs; a later pass takes
+  the others, and redoes the clusters the budget cut. `migrate-pending` is
+  also 1 while the report has `unreached` or `cluster_pending` above 0. The
+  conflict steps 9-11 run after
   it, so claim pairs the batch created are labelled the same night. Merge and
   simplify do not damage a migrated note: step 4 leaves a duplicate cluster
   holding a note with a claim line for review (`merge-review.txt`), step 6

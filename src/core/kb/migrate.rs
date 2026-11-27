@@ -4,6 +4,8 @@
 //! migrated claims joined (the `kb conflicts` labels). A child of `kb`, so it
 //! reuses the filer's validation and rendering as they are.
 
+use std::time::{Duration, Instant};
+
 use super::cluster::{
     apply_relations, cluster_pass, effective_sessions, older_says_now, same_day_unsignalled,
     session_scopes, settle_all,
@@ -71,7 +73,14 @@ const LABEL_PROMPT: &str = "Below are two claims from a knowledge base. They are
 pub struct MigrateOpts {
     pub paths: Vec<String>,
     pub limit: Option<usize>,
+    /// The time the run may take: no new note past [`NOTES_SHARE`] percent of
+    /// it, no label call past all of it.
+    pub budget: Option<Duration>,
 }
+
+/// The percent of `--budget` that notes may be started in; the rest is for the
+/// cluster and label passes over what was migrated.
+const NOTES_SHARE: u32 = 60;
 
 /// One note of the answer, as Naru will write it.
 struct Planned {
@@ -1158,6 +1167,27 @@ fn still_open(root: &Path, a: &str, b: &str) -> bool {
     live(&x) && live(&y) && !joins(&x, b) && !joins(&y, a)
 }
 
+/// The note groups whose cluster pass a `--budget` cut, `<kb>/cluster-pending.json`.
+const CLUSTER_PENDING: &str = "cluster-pending.json";
+
+fn read_cluster_pending(root: &Path) -> Vec<Vec<String>> {
+    fs::read_to_string(root.join(CLUSTER_PENDING))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn write_cluster_pending(root: &Path, groups: &[Vec<String>]) -> std::io::Result<()> {
+    let file = root.join(CLUSTER_PENDING);
+    if !groups.is_empty() {
+        return fs::write(file, json!(groups).to_string());
+    }
+    match fs::remove_file(file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 /// `kb migrate-claims` (naru task 3047): see docs/kb.md. `backups` is the
 /// folder the pre-migration copy goes in; `migrate` and `label` make the
 /// model calls (the sessions `naru kb migrate` and `naru kb label`).
@@ -1168,6 +1198,7 @@ pub fn migrate_claims(
     migrate: &mut Call,
     label: &mut Call,
 ) -> Result<Value> {
+    let start = Instant::now();
     let notes = parsed_notes(root)?;
     // The notes to migrate, nothing written until every path is known.
     let mut chosen: Vec<String> = Vec::new();
@@ -1216,15 +1247,43 @@ pub fn migrate_claims(
     if opts.limit == Some(0) {
         chosen.clear();
     }
+    // The clusters an earlier run's budget cut: a batch redoes them, whether
+    // or not it has a note of its own to migrate.
+    let mut pending = read_cluster_pending(root);
+    let mut redo: Vec<Vec<String>> = Vec::new();
+    if opts.paths.is_empty() && opts.limit != Some(0) {
+        for group in &pending {
+            let mut there = Vec::new();
+            for path in group {
+                let Ok(p) = read_parsed(root, path) else {
+                    continue;
+                };
+                again.extend(
+                    parse_claims(&p.body)
+                        .iter()
+                        .filter_map(|c| c.meta.as_ref().map(|m| m.id.clone())),
+                );
+                there.push(path.clone());
+            }
+            if !there.is_empty() {
+                redo.push(there);
+            }
+        }
+        // A group none of whose notes is left is nothing to redo.
+        if redo != pending {
+            write_cluster_pending(root, &redo)?;
+            pending = redo.clone();
+        }
+    }
     let mut out = json!({
         "backup": null, "migrated": [], "lossy": [], "skipped": skipped, "failed": [],
-        "tried": 0, "retry_skipped": retry_skipped,
+        "tried": 0, "retry_skipped": retry_skipped, "out_of_time": false, "unreached": 0, "cluster_pending": pending.len(),
         "labels": [], "rules": [], "contradicts": [], "errors": [], "model_calls": {"migrate": 0, "label": 0, "confirm": 0},
     });
     if chosen.is_empty() && again.is_empty() {
         return Ok(out);
     }
-    if !chosen.is_empty() {
+    if !chosen.is_empty() || !redo.is_empty() {
         out["backup"] = json!(backup(root, backups)?.to_string_lossy());
     }
     let seen = read_sightings(root)?;
@@ -1236,15 +1295,27 @@ pub fn migrate_claims(
         .filter(|s| s["reason"] == "already migrated")
         .filter_map(|s| s["path"].as_str().map(|p| vec![p.to_string()]))
         .collect();
+    let redone = !redo.is_empty();
+    joined.extend(redo);
     let mut calls = 0;
     // `--limit n` caps the notes migrated whole: further notes are tried in
     // path order until n are, at most 3n tried (a lossy or failed note is
     // left as it was and does not count).
     let mut tried = 0;
-    for path in &chosen {
+    // No note is started past the notes' share of the budget; one still being
+    // asked about runs on into the rest.
+    let notes_by = opts.budget.map(|b| b / 100 * NOTES_SHARE);
+    let mut out_of_time = false;
+    let mut unreached = 0;
+    for (i, path) in chosen.iter().enumerate() {
         if let Some(n) = opts.limit
             && (done.len() >= n || tried >= 3 * n)
         {
+            break;
+        }
+        if notes_by.is_some_and(|by| start.elapsed() >= by) {
+            out_of_time = true;
+            unreached = chosen.len() - i;
             break;
         }
         tried += 1;
@@ -1321,6 +1392,9 @@ pub fn migrate_claims(
     let mut cluster_calls = 0;
     let mut confirm_calls = 0;
     let seeds: HashSet<String> = joined.iter().flatten().cloned().collect();
+    let spent = || opts.budget.is_some_and(|b| start.elapsed() >= b);
+    // Kept until the pass over them returns: a failed pass drops nothing.
+    let mut cut: Option<Vec<Vec<String>>> = None;
     if !mine.is_empty() {
         match cluster_pass(
             root,
@@ -1329,12 +1403,36 @@ pub fn migrate_claims(
             label,
             &mut cluster_calls,
             &mut confirm_calls,
+            &spent,
         ) {
             Ok((report, co)) => {
+                cut = Some(
+                    report
+                        .iter()
+                        .filter(|e| e["cut"] == true)
+                        .filter_map(|e| serde_json::from_value(e["notes"].clone()).ok())
+                        .collect(),
+                );
                 out["clusters"] = json!(report);
                 contradicts.extend(co);
             }
             Err(e) => errors.push(format!("cluster pass: {e}")),
+        }
+    }
+    if let Some(mut left) = cut {
+        // A batch has just redone every pending group; named paths add to them.
+        if !redone {
+            left.extend(
+                pending
+                    .iter()
+                    .filter(|g| !left.contains(g))
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            );
+        }
+        match write_cluster_pending(root, &left) {
+            Ok(()) => out["cluster_pending"] = json!(left.len()),
+            Err(e) => errors.push(format!("cluster pending: {e}")),
         }
     }
     out["model_calls"]["cluster"] = json!(cluster_calls);
@@ -1342,6 +1440,9 @@ pub fn migrate_claims(
     let mut labels: Vec<Value> = Vec::new();
     let mut label_calls = 0;
     while label_calls < LABEL_CALLS_MAX && !mine.is_empty() {
+        if spent() {
+            break;
+        }
         let pairs = match claim_index(root).and_then(|db| claim_pairs(&db)) {
             Ok(p) => p,
             Err(e) => {
@@ -1403,10 +1504,22 @@ pub fn migrate_claims(
             line = json!({"a": id(&a), "b": id(&b), "label": "contradicts",
                 "why": "the same source day and nothing marks one value as the newer"});
         }
+        if line["label"] == "contradicts" && spent() {
+            // No time to confirm it: left a candidate, not reported.
+            entry["error"] = json!("not confirmed: the --budget time is used up");
+            labels.push(entry);
+            continue;
+        }
         if line["label"] == "contradicts" {
             // Only a contradiction is shown to a person: confirm it first.
             confirm_calls += 1;
-            if let Ok(v) = label(&confirm_prompt(&a, &b), LABEL_SCHEMA)
+            let confirmed = label(&confirm_prompt(&a, &b), LABEL_SCHEMA);
+            if confirmed.is_err() && spent() {
+                entry["error"] = json!("not confirmed: the --budget time is used up");
+                labels.push(entry);
+                continue;
+            }
+            if let Ok(v) = confirmed
                 && let Some(l2) = label_line(v["answer"].as_str().unwrap_or(""), &id(&a), &id(&b))
                 && l2["label"] != "contradicts"
                 && !guess(&l2)
@@ -1476,6 +1589,8 @@ pub fn migrate_claims(
         )
     });
     out["resolved"] = json!(resolved);
+    out["unreached"] = json!(unreached);
+    out["out_of_time"] = json!(out_of_time || opts.budget.is_some_and(|b| start.elapsed() >= b));
     out["labels"] = json!(labels);
     out["contradicts"] = json!(open);
     out["model_calls"]["label"] = json!(label_calls);
@@ -1645,6 +1760,7 @@ mod tests {
             &MigrateOpts {
                 paths: vec![path.clone()],
                 limit: None,
+                budget: None,
             },
             &mut call,
             &mut nolabel,
@@ -1690,6 +1806,7 @@ mod tests {
             &MigrateOpts {
                 paths: vec![path],
                 limit: None,
+                budget: None,
             },
             &mut call,
             &mut nolabel,
@@ -1718,6 +1835,7 @@ mod tests {
             &MigrateOpts {
                 paths: vec![path.clone()],
                 limit: None,
+                budget: None,
             },
             &mut call,
             &mut nolabel,
@@ -1777,6 +1895,7 @@ mod tests {
         let o = MigrateOpts {
             paths: vec![path.clone()],
             limit: None,
+            budget: None,
         };
         let r = migrate_claims(&root, &_d.path().join("bk"), &o, &mut call, &mut nolabel).unwrap();
         // refused twice with the reason, then taken as the model named it
@@ -1815,6 +1934,7 @@ mod tests {
         let o = MigrateOpts {
             paths: vec![path],
             limit: None,
+            budget: None,
         };
         let r = migrate_claims(&root, &_d.path().join("bk"), &o, &mut short, &mut nolabel).unwrap();
         assert_eq!((asked, r["failed"].clone()), (3, json!([])), "{r}");
@@ -1854,6 +1974,7 @@ mod tests {
         let o = MigrateOpts {
             paths: vec![path.clone()],
             limit: None,
+            budget: None,
         };
         let r = migrate_claims(&root, &_d.path().join("bk"), &o, &mut call, &mut nolabel).unwrap();
         assert_eq!(asked, 2, "{r}");
@@ -1902,6 +2023,7 @@ mod tests {
         let o = MigrateOpts {
             paths: vec![path.clone()],
             limit: None,
+            budget: None,
         };
         // drops 7771 and the flag, twice
         let mut lossy = |_: &str, _: &str| -> std::result::Result<Value, String> {
@@ -1942,6 +2064,7 @@ mod tests {
         let bad = MigrateOpts {
             paths: vec!["topics/t/none.md".into()],
             limit: None,
+            budget: None,
         };
         assert!(matches!(
             migrate_claims(&root, &bk, &bad, &mut empty, &mut nolabel),
