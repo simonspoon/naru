@@ -139,11 +139,13 @@ else
   log "building into $CARGO_TARGET_DIR (scripts/build.sh --verify, runs cargo test)"
   scripts/build.sh --verify >>"$LOG" 2>&1 || abort "build/test failed"
   new_bin="$CARGO_TARGET_DIR/release/naru"
+  # The checks `cargo build` and run the repo's target/debug binaries, so they must not
+  # build into the temp target dir (task 3072).
+  unset CARGO_TARGET_DIR
   for c in $CHECKS; do
     log "check $c"
     NARU_BIN="$new_bin" MESA_BIN="$new_bin" scripts/"$c.sh" >>"$LOG" 2>&1 || abort "$c failed"
   done
-  unset CARGO_TARGET_DIR
 fi
 [ -x "$new_bin" ] || abort "no binary at $new_bin"
 
