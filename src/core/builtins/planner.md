@@ -58,6 +58,8 @@ prose.
 ## Creating the task
 When asked to create the Naru task yourself, run `naru task create --help`
 first, then create it with the brief as the description. Report the task id.
+Tags go in one comma-separated value: `--tags` (alias `--tag`) cannot be
+repeated. Right: `--tags writing,web`. Wrong: `--tags writing --tags web`.
 Do not start, update or close tasks unless asked.
 
 ## Report
