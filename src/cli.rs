@@ -734,7 +734,9 @@ enum JobCmd {
 struct AskArgs {
     #[command(subcommand)]
     cmd: Option<AskCmd>,
-    /// The question (everything after the flags); quoting is optional
+    /// The question (everything after the flags); quoting is optional. A word
+    /// like `--task` here is refused and nothing is queued; to put such words
+    /// in the question, write `--` before the whole text
     #[arg(num_args = 0.., trailing_var_arg = true)]
     text: Vec<String>,
     /// The task being worked on
@@ -6605,10 +6607,35 @@ fn run_stage(cmd: StageCmd) -> Result<()> {
     Ok(())
 }
 
+/// The first word of an `ask` question that looks like a misplaced flag: `--`
+/// then a letter or digit, no whitespace before any `=` (a quoted sentence is
+/// text). Words after a `--` are literal.
+fn stray_ask_flag(text: &[String]) -> Option<&str> {
+    text.iter()
+        .map(String::as_str)
+        .take_while(|w| *w != "--")
+        .find(|w| {
+            let name = w.split('=').next().unwrap_or_default();
+            name.strip_prefix("--")
+                .is_some_and(|n| n.starts_with(|c: char| c.is_alphanumeric()))
+                && !name.contains(char::is_whitespace)
+        })
+}
+
 fn run_ask(args: AskArgs) -> Result<()> {
     let mut store = Store::open_default()?;
     match args.cmd {
         None => {
+            // clap eats a `--` that comes before the text, so only the raw
+            // argv shows it: one more there than in `text` makes it all literal.
+            let in_text = args.text.iter().filter(|w| *w == "--").count();
+            let escaped = std::env::args_os().filter(|a| a == "--").count() > in_text;
+            if !escaped && let Some(flag) = stray_ask_flag(&args.text) {
+                return Err(Error::Validation(format!(
+                    "`{flag}` is inside the question text: put flags before the text \
+                     (or `--` before the text to keep it as words); nothing was queued"
+                )));
+            }
             let session = args
                 .session
                 .or_else(|| std::env::var("CLAUDE_CODE_SESSION_ID").ok());
@@ -12776,6 +12803,31 @@ mod tests {
         assert!(Cli::try_parse_from(["naru", "ask", "list", "--status", "open"]).is_ok());
         assert!(Cli::try_parse_from(["naru", "ask", "answer", "3", "yes", "do"]).is_ok());
         assert!(Cli::try_parse_from(["naru", "ask", "answer", "3"]).is_err());
+    }
+
+    #[test]
+    fn ask_refuses_flags_inside_the_text() {
+        let stray = |words: &[&str]| {
+            let words: Vec<String> = words.iter().map(|w| w.to_string()).collect();
+            stray_ask_flag(&words).map(str::to_string)
+        };
+        for flag in [
+            "--task",
+            "--session",
+            "--notice",
+            "--choice",
+            "--quiet",
+            "--help",
+            "--choise",
+            "--task=5",
+            "--session=a b",
+        ] {
+            assert_eq!(stray(&["q", flag, "5"]).as_deref(), Some(flag));
+        }
+        assert_eq!(stray(&["re-run", "x-y", "-", "-x", "---", "a--b"]), None);
+        assert_eq!(stray(&["--task is ignored, why?"]), None);
+        assert_eq!(stray(&["keep", "--", "--force"]), None);
+        assert_eq!(stray(&["--force", "--", "x"]).as_deref(), Some("--force"));
     }
 
     #[test]

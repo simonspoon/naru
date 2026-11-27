@@ -6,7 +6,13 @@ queues a question instead of guessing or stalling.
 - `naru ask [--task N] [--session S] <text…>` stores an `open` question in the
   `agent_questions` table (migration; `task_id` is `ON DELETE SET NULL`, the
   session defaults to `CLAUDE_CODE_SESSION_ID`) and returns at once. It never
-  waits for the answer.
+  waits for the answer. Flags go before the text: a text word that is `--` plus
+  a letter or digit (`--task`, `--quiet`, a typo, `--task=5`) is `validation`
+  and nothing is queued (naru task 2885). Single-dash and hyphenated words are
+  text, as are anything after a `--` inside the text (which stays in the body)
+  and the whole text after a leading `--`. A later quoted argument starting
+  `--` is text only if it has a space before any `=` (as the first argument
+  clap reads it as a flag).
 - If a live conversation is running it also writes a `question` **notice turn**
   (`LiveNotice::Question`, deduped per working span like every notice) so the
   live agent looks. With no live session the queue alone is the record and the

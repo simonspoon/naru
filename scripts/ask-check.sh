@@ -48,6 +48,26 @@ ok "no live session existed, so no notice was written"
 
 run 0 "$NARU" ask list --status open
 [ "$(echo "$OUT" | jq length)" = 1 ] || fail "list --status open"
+
+BEFORE=$("$NARU" ask list | jq length)
+for bad in "--task 5" "--choise a" "--quiet" "--task=5"; do
+  # shellcheck disable=SC2086
+  run 1 "$NARU" ask "which port?" $bad
+  echo "$ERR" | jq -e --arg f "${bad%% *}" '.error.code == "validation" and (.error.message | contains($f) and contains("nothing was queued"))' >/dev/null ||
+    fail "trailing '$bad' error shape: $ERR"
+done
+[ "$("$NARU" ask list | jq length)" = "$BEFORE" ] || fail "a refused ask still queued a row"
+run 0 "$NARU" ask --notice --task "$TASK" "re-run the check"
+[ "$(echo "$OUT" | jq -r .body)" = "re-run the check" ] || fail "hyphenated body"
+[ "$(echo "$OUT" | jq -r .task_id)" = "$TASK" ] || fail "flags before the text"
+run 0 "$NARU" ask --notice -- --force or not
+[ "$(echo "$OUT" | jq -r .body)" = "--force or not" ] || fail "leading -- body"
+run 0 "$NARU" ask --notice drop -- --force
+[ "$(echo "$OUT" | jq -r .body)" = "drop -- --force" ] || fail "mid-text -- body"
+# those notices must not count in the notice checks below
+run 0 "$NARU" ask list --kind notice --unread --mark-read
+BASE_NOTICES=$("$NARU" ask list --kind notice | jq length)
+ok "flags inside the text are refused and queue nothing; -- keeps them as words"
 run 0 "$NARU" ask show "$Q" --quiet
 echo "$OUT" | jq -e 'has("body")|not' >/dev/null || fail "show --quiet kept body"
 echo "$OUT" | jq -e 'has("answer")|not' >/dev/null || fail "show --quiet kept answer"
@@ -86,7 +106,7 @@ N2=$(echo "$OUT" | jq '[.[]|select(.notice=="question")]|length')
 run 0 "$NARU" ask list --status open
 echo "$OUT" | jq -e 'all(.[]; .kind=="question")' >/dev/null || fail "list --status open listed a notice"
 run 0 "$NARU" ask list --status open --kind notice
-[ "$(echo "$OUT" | jq length)" = 2 ] || fail "list --status open --kind notice"
+[ "$(echo "$OUT" | jq length)" = $((BASE_NOTICES + 2)) ] || fail "list --status open --kind notice"
 run 0 "$NARU" ask list --kind notice --unread --mark-read
 [ "$(echo "$OUT" | jq length)" = 2 ] || fail "wanted 2 unread notices"
 run 0 "$NARU" ask list --kind notice --unread
