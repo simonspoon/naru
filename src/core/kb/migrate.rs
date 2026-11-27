@@ -1171,14 +1171,53 @@ fn still_open(root: &Path, a: &str, b: &str) -> bool {
 /// The note groups whose cluster pass a `--budget` cut, `<kb>/cluster-pending.json`.
 const CLUSTER_PENDING: &str = "cluster-pending.json";
 
-fn read_cluster_pending(root: &Path) -> Vec<Vec<String>> {
+/// The runs in which a cluster call about a group may fail before the group
+/// is dropped. A run cut for lack of time or of calls does not count.
+const CLUSTER_FAILED_RUNS_MAX: u32 = 3;
+
+/// One group of the file; a bare list of paths is one that never failed.
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(from = "PendingEntry")]
+struct Pending {
+    notes: Vec<String>,
+    failed: u32,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum PendingEntry {
+    Notes(Vec<String>),
+    Counted { notes: Vec<String>, failed: u32 },
+}
+
+impl From<PendingEntry> for Pending {
+    fn from(e: PendingEntry) -> Self {
+        match e {
+            PendingEntry::Notes(notes) => Pending { notes, failed: 0 },
+            PendingEntry::Counted { notes, failed } => Pending { notes, failed },
+        }
+    }
+}
+
+/// The failed runs of the pending groups that share a note with `notes` (the
+/// pass may merge or split a group): the most of any.
+fn failed_runs(pending: &[Pending], notes: &[String]) -> u32 {
+    pending
+        .iter()
+        .filter(|g| g.notes.iter().any(|p| notes.contains(p)))
+        .map(|g| g.failed)
+        .max()
+        .unwrap_or(0)
+}
+
+fn read_cluster_pending(root: &Path) -> Vec<Pending> {
     fs::read_to_string(root.join(CLUSTER_PENDING))
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default()
 }
 
-fn write_cluster_pending(root: &Path, groups: &[Vec<String>]) -> std::io::Result<()> {
+fn write_cluster_pending(root: &Path, groups: &[Pending]) -> std::io::Result<()> {
     let file = root.join(CLUSTER_PENDING);
     if !groups.is_empty() {
         return fs::write(file, json!(groups).to_string());
@@ -1250,11 +1289,11 @@ pub fn migrate_claims(
     // The clusters an earlier run's budget cut: a batch redoes them, whether
     // or not it has a note of its own to migrate.
     let mut pending = read_cluster_pending(root);
-    let mut redo: Vec<Vec<String>> = Vec::new();
+    let mut redo: Vec<Pending> = Vec::new();
     if opts.paths.is_empty() && opts.limit != Some(0) {
         for group in &pending {
             let mut there = Vec::new();
-            for path in group {
+            for path in &group.notes {
                 let Ok(p) = read_parsed(root, path) else {
                     continue;
                 };
@@ -1269,7 +1308,10 @@ pub fn migrate_claims(
                 there.push(path.clone());
             }
             if !there.is_empty() {
-                redo.push(there);
+                redo.push(Pending {
+                    notes: there,
+                    failed: group.failed,
+                });
             }
         }
         // A group none of whose notes is left is nothing to redo.
@@ -1280,7 +1322,7 @@ pub fn migrate_claims(
     }
     let mut out = json!({
         "backup": null, "migrated": [], "lossy": [], "skipped": skipped, "failed": [],
-        "tried": 0, "retry_skipped": retry_skipped, "out_of_time": false, "unreached": 0, "cluster_pending": pending.len(),
+        "tried": 0, "retry_skipped": retry_skipped, "out_of_time": false, "unreached": 0, "cluster_pending": pending.len(), "cluster_dropped": [],
         "labels": [], "rules": [], "contradicts": [], "errors": [], "model_calls": {"migrate": 0, "label": 0, "confirm": 0},
     });
     if chosen.is_empty() && again.is_empty() {
@@ -1299,7 +1341,7 @@ pub fn migrate_claims(
         .filter_map(|s| s["path"].as_str().map(|p| vec![p.to_string()]))
         .collect();
     let redone = !redo.is_empty();
-    joined.extend(redo);
+    joined.extend(redo.into_iter().map(|g| g.notes));
     let mut calls = 0;
     // `--limit n` caps the notes migrated whole: further notes are tried in
     // path order until n are, at most 3n tried (a lossy or failed note is
@@ -1397,7 +1439,9 @@ pub fn migrate_claims(
     let seeds: HashSet<String> = joined.iter().flatten().cloned().collect();
     let spent = || opts.budget.is_some_and(|(at, b)| at.elapsed() >= b);
     // Kept until the pass over them returns: a failed pass drops nothing.
-    let mut cut: Option<Vec<Vec<String>>> = None;
+    let mut cut: Option<Vec<Pending>> = None;
+    let mut dropped: Vec<Value> = Vec::new();
+    let mut dropped_notes: Vec<Vec<String>> = Vec::new();
     if !mine.is_empty() {
         match cluster_pass(
             root,
@@ -1409,35 +1453,60 @@ pub fn migrate_claims(
             &spent,
         ) {
             Ok((report, co)) => {
-                cut = Some(
-                    report
-                        .iter()
-                        .filter(|e| e["cut"] == true)
-                        .filter_map(|e| serde_json::from_value(e["notes"].clone()).ok())
-                        .collect(),
-                );
+                let mut left = Vec::new();
+                for e in report.iter().filter(|e| e["cut"] == true) {
+                    let Ok(notes) = serde_json::from_value::<Vec<String>>(e["notes"].clone())
+                    else {
+                        continue;
+                    };
+                    let error = &e["call_error"];
+                    let failed = failed_runs(&pending, &notes) + u32::from(!error.is_null());
+                    // Only a run that failed again drops: one merely cut keeps it.
+                    if !error.is_null() && failed >= CLUSTER_FAILED_RUNS_MAX {
+                        dropped.push(json!({"notes": notes, "runs": failed, "error": error}));
+                        dropped_notes.push(notes);
+                    } else {
+                        left.push(Pending { notes, failed });
+                    }
+                }
+                cut = Some(left);
                 out["clusters"] = json!(report);
                 contradicts.extend(co);
             }
             Err(e) => {
                 errors.push(format!("cluster pass: {e}"));
-                cut = Some(joined.clone());
+                cut = Some(
+                    joined
+                        .iter()
+                        .map(|notes| Pending {
+                            notes: notes.clone(),
+                            failed: failed_runs(&pending, notes),
+                        })
+                        .collect(),
+                );
             }
         }
     }
     if let Some(mut left) = cut {
         // A batch has just redone every pending group; named paths add to them.
         if !redone {
-            left.extend(
-                pending
-                    .iter()
-                    .filter(|g| !left.contains(g))
-                    .cloned()
-                    .collect::<Vec<_>>(),
-            );
+            let old: Vec<Pending> = pending
+                .iter()
+                .filter(|g| {
+                    !left.iter().any(|l| l.notes == g.notes)
+                        && !dropped_notes
+                            .iter()
+                            .any(|d| g.notes.iter().all(|p| d.contains(p)))
+                })
+                .cloned()
+                .collect();
+            left.extend(old);
         }
         match write_cluster_pending(root, &left) {
-            Ok(()) => out["cluster_pending"] = json!(left.len()),
+            Ok(()) => {
+                out["cluster_pending"] = json!(left.len());
+                out["cluster_dropped"] = json!(dropped);
+            }
             Err(e) => errors.push(format!("cluster pending: {e}")),
         }
     }
@@ -2073,8 +2142,154 @@ mod tests {
         );
         assert_eq!(r["out_of_time"], true, "{r}");
         assert_eq!(r["cluster_pending"], 1, "{r}");
-        assert!(read_cluster_pending(&root).concat().contains(&held), "{r}");
+        assert!(pending_notes(&root).concat().contains(&held), "{r}");
         assert_eq!(fs::read_to_string(root.join(&fresh)).unwrap(), before);
+    }
+
+    fn pending_notes(root: &Path) -> Vec<Vec<String>> {
+        read_cluster_pending(root)
+            .into_iter()
+            .map(|g| g.notes)
+            .collect()
+    }
+
+    /// A pending group of two migrated notes, in the file's bare-list form.
+    fn pending_pair(root: &Path) -> Vec<String> {
+        let group: Vec<String> = [
+            ("one", "kb-aaaa", "c-aaaaaa"),
+            ("two", "kb-bbbb", "c-bbbbbb"),
+        ]
+        .iter()
+        .map(|(slug, id, claim)| {
+            let body = format!("- A.\n  {{about: x#v; status: current}} ^{claim}");
+            note(root, slug, id, &body)
+        })
+        .collect();
+        fs::write(root.join(CLUSTER_PENDING), json!([group]).to_string()).unwrap();
+        group
+    }
+
+    const BATCH: MigrateOpts = MigrateOpts {
+        paths: Vec::new(),
+        limit: None,
+        budget: None,
+    };
+
+    #[test]
+    fn a_group_whose_call_always_fails_is_dropped_after_the_cap() {
+        let (d, root) = kb();
+        let group = pending_pair(&root);
+        let bk = d.path().join("bk");
+        let mut fail =
+            |_: &str, _: &str| -> std::result::Result<Value, String> { Err("boom".into()) };
+        let mut none =
+            |_: &str, _: &str| -> std::result::Result<Value, String> { Err("none".into()) };
+        for run in 1..CLUSTER_FAILED_RUNS_MAX {
+            let r = migrate_claims(&root, &bk, &BATCH, &mut none, &mut fail).unwrap();
+            assert_eq!(r["cluster_dropped"], json!([]), "run {run}: {r}");
+            assert_eq!(read_cluster_pending(&root)[0].failed, run, "{r}");
+        }
+        let r = migrate_claims(&root, &bk, &BATCH, &mut none, &mut fail).unwrap();
+        assert_eq!(
+            r["cluster_dropped"],
+            json!([{"notes": group, "runs": CLUSTER_FAILED_RUNS_MAX, "error": "boom"}]),
+            "{r}"
+        );
+        // groups_stuck_after_cap = 0
+        assert_eq!(r["cluster_pending"], 0, "{r}");
+        assert!(!root.join(CLUSTER_PENDING).exists());
+        let r = migrate_claims(&root, &bk, &BATCH, &mut none, &mut fail).unwrap();
+        assert_eq!(r["model_calls"]["label"], 0, "{r}");
+        assert!(r.get("clusters").is_none(), "{r}");
+    }
+
+    #[test]
+    fn a_budget_cut_does_not_count_towards_the_cap() {
+        let (d, root) = kb();
+        let group = pending_pair(&root);
+        let bk = d.path().join("bk");
+        let held = vec![Pending {
+            notes: group,
+            failed: CLUSTER_FAILED_RUNS_MAX - 1,
+        }];
+        write_cluster_pending(&root, &held).unwrap();
+        let mut none =
+            |_: &str, _: &str| -> std::result::Result<Value, String> { Err("none".into()) };
+        // the budget ran out before the call
+        let spent = Duration::ZERO;
+        let o = MigrateOpts {
+            paths: vec![],
+            limit: None,
+            budget: Some((Instant::now(), spent)),
+        };
+        let r = migrate_claims(&root, &bk, &o, &mut none, &mut nolabel_ok).unwrap();
+        assert_eq!(r["model_calls"]["cluster"], 0, "{r}");
+        assert!(read_cluster_pending(&root) == held, "{r}");
+        // the budget ran out during the call, which failed for it
+        let budget = Duration::from_secs(2);
+        let o = MigrateOpts {
+            paths: vec![],
+            limit: None,
+            budget: Some((Instant::now(), budget)),
+        };
+        let mut slow = |_: &str, _: &str| -> std::result::Result<Value, String> {
+            std::thread::sleep(budget);
+            Err("timed out".into())
+        };
+        let r = migrate_claims(&root, &bk, &o, &mut none, &mut slow).unwrap();
+        assert_eq!(r["model_calls"]["cluster"], 1, "{r}");
+        assert_eq!(r["cluster_dropped"], json!([]), "{r}");
+        assert!(read_cluster_pending(&root) == held, "{r}");
+    }
+
+    fn nolabel_ok(_: &str, _: &str) -> std::result::Result<Value, String> {
+        Ok(json!({"claims": [], "relations": []}))
+    }
+
+    #[test]
+    fn a_call_limit_cut_does_not_count_towards_the_cap() {
+        let (d, root) = kb();
+        // one more unrelated group than a run has cluster calls for
+        let held: Vec<Pending> = (0..61)
+            .map(|i| Pending {
+                notes: (0..2)
+                    .map(|n| {
+                        // words only this group holds, so no two groups are similar
+                        let words: String = (0..20).map(|w| format!(" zq{i}w{w}q")).collect();
+                        let body = format!(
+                            "-{words}.\n  {{about: e{i}n{n}#v; status: current}} ^c-{:06x}",
+                            i * 2 + n
+                        );
+                        note(
+                            &root,
+                            &format!("zq{i}s-zq{i}n{n}"),
+                            &format!("kb-{i:02}{n}0"),
+                            &body,
+                        )
+                    })
+                    .collect(),
+                failed: CLUSTER_FAILED_RUNS_MAX - 1,
+            })
+            .collect();
+        write_cluster_pending(&root, &held).unwrap();
+        let mut none =
+            |_: &str, _: &str| -> std::result::Result<Value, String> { Err("none".into()) };
+        let r = migrate_claims(
+            &root,
+            &d.path().join("bk"),
+            &BATCH,
+            &mut none,
+            &mut nolabel_ok,
+        )
+        .unwrap();
+        assert_eq!(r["model_calls"]["cluster"], 60, "{r}");
+        assert_eq!(r["cluster_dropped"], json!([]), "{r}");
+        // the one group not asked about keeps its count
+        let last = held.iter().max_by_key(|g| &g.notes).unwrap();
+        assert!(
+            read_cluster_pending(&root) == std::slice::from_ref(last),
+            "{r}"
+        );
     }
 
     #[test]
@@ -2114,7 +2329,7 @@ mod tests {
             "{r}"
         );
         assert_eq!(r["cluster_pending"], 1, "{r}");
-        assert_eq!(read_cluster_pending(&root), std::slice::from_ref(&group));
+        assert_eq!(pending_notes(&root), std::slice::from_ref(&group));
 
         // the next batch migrates nothing and redoes the cluster
         fs::remove_dir(root.join(".lock")).unwrap();

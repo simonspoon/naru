@@ -1165,7 +1165,7 @@ under a stub `claude`, `non_contradicts_in_conflicts_txt=0`, and a second
 `naru kb migrate-claims [--paths <path>...] [--limit <n>] [--budget <secs>]` rewrites notes that
 hold no claim line into claim lines (the phase A gate of the claims plan; the
 code is `src/core/kb/migrate.rs`). Prints `{backup, migrated: [{path, paths,
-claims, warnings?}], lossy: [{path, paths, claims, dropped, warnings?}], tried, retry_skipped, skipped, failed, clusters, labels, rules, contradicts, resolved, errors,
+claims, warnings?}], lossy: [{path, paths, claims, dropped, warnings?}], tried, retry_skipped, skipped, failed, clusters, cluster_pending, cluster_dropped, labels, rules, contradicts, resolved, errors,
 out_of_time, unreached, model_calls: {migrate, cluster, label, confirm}}`. `errors` lists a pass that
 failed after notes were written (the report, with the backup path, is always
 printed); `warnings` a log, sighting or index write that failed after the
@@ -1200,7 +1200,18 @@ note itself was written.
   (`cluster_pending` counts the groups); the next batch (no `--paths`) redoes
   them even with nothing left to migrate (a note moved or removed since, or
   with no claim line any more, is dropped from its group). A cluster pass that
-  failed keeps this run's note groups there. A component over 40 notes is split
+  failed keeps this run's note groups there.
+  **Retry cap** (naru task 3061): each group also keeps `failed`, the runs in
+  which a cluster call about it failed with budget time left (once per run). In
+  the third such run the group is dropped from the file and listed in
+  `cluster_dropped: [{notes, runs, error}]`; it is not retried by a later
+  batch, and its notes and unlabeled pairs stay as they are. A run cut by the
+  budget or the 60-call limit, and a cluster pass that failed as a whole, keep
+  the count; a run that finishes the group forgets it. A group the pass merged
+  or split takes the highest count of the pending groups it shares a note with.
+  A model outage is not told apart from a bad group, so three runs in a row
+  without a working model drop the pending groups they asked about. An entry of
+  the file that is a bare list of paths has count 0. A component over 40 notes is split
   into even parts, each a cluster of its own. A contradiction there was no time to confirm is not
   reported. Claim pairs left unlabeled stay candidates for the cleanup's
   conflict step. Local work after the budget (index, rules) is not

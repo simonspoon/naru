@@ -1283,6 +1283,10 @@ pub fn cluster_pass(
                 Ok(a) => a,
                 Err(e) => {
                     cut = true;
+                    // Not for lack of time: this counts towards the retry cap.
+                    if !stop() {
+                        entry["call_error"] = json!(e);
+                    }
                     if let Some(f) = entry["failed"].as_array_mut() {
                         f.push(json!({"error": e}));
                     }
