@@ -705,7 +705,12 @@ impl Host {
             a.abort();
         }
         let _ = std::fs::remove_file(&run.shared.endpoint.0);
-        run.lock.lock().unwrap().take();
+        // Unlocked, not only dropped: the flock lives on the open file
+        // description, which another thread's forked child shares until it
+        // execs, so a close alone can leave the lock held (naru task 3069).
+        if let Some(lock) = run.lock.lock().unwrap().take() {
+            let _ = lock.unlock();
+        }
     }
 }
 
