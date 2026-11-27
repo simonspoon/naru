@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import { getCcDashboard, getCcLive, getCcScorecard, getCcUsage, getProjectCcDashboard } from './data'
-import { Donut, DivergingBars, Sparkbars, type Slice } from '../../components/charts'
+import { getCcDashboard, getCcScorecard, getCcUsage, getProjectCcDashboard } from './data'
+import { Donut, DivergingBars, type Slice } from '../../components/charts'
 import { DataTable, Kpi } from '../../components/ccTable'
 import type { CcOrigin } from '../../ccOrigin'
 import { go } from './nav'
@@ -23,7 +23,6 @@ import { shortModel } from '../../sessionGraph'
 // drift the `shortModel` note below warns about.
 import { TOK, fmtInt, fmtPct, fmtTok, fmtUsd } from '../../sessionDetail'
 import type { CcDashboard } from '../../types/CcDashboard'
-import type { CcLiveSession } from '../../types/CcLiveSession'
 import type { CcUsageWindow } from '../../types/CcUsageWindow'
 import { useViewContext } from './context'
 import { useFetch } from '../../useFetch'
@@ -64,25 +63,22 @@ const PALETTE = [
 // change to what these cells say and not this story's business.
 const fmtMin = (n: number) =>
   n >= 60 ? `${(n / 60).toFixed(1)}h` : `${Math.round(n)}m`
-const fmtAgo = (s: number) =>
-  s < 60 ? `${s}s ago` : s < 3600 ? `${Math.floor(s / 60)}m ago` : `${Math.floor(s / 3600)}h ago`
 // `shortModel` lives in sessionGraph.ts (the unit-tested module) rather than
 // here: two same-named model shorteners in one feature is exactly the kind of
 // drift where one gets fixed and the other keeps the old reading.
 const modelLabel = (m: string) => shortModel(m) ?? m
 
-// The dashboard is split into an overview (charts + KPIs, plus the live and
-// subscription cards) and three table sub-pages (`CcTab`, `ccTab.ts`). All
+// The dashboard is split into an overview (charts + KPIs, plus the
+// subscription card) and three table sub-pages (`CcTab`, `ccTab.ts`). All
 // share one windowed fetch; the route picks which body renders. The window
 // selector stays on every page.
 
 /**
  * `projectId` switches the view into project-scoped mode: it fetches from
  * `GET /api/projects/{id}/cc` instead of the global `GET /api/cc` and hides
- * widgets that are inherently account-wide rather than per-project — Live
- * Sessions and Subscription Limits read separate, unscoped endpoints
- * (`/api/cc/live`, `/api/cc/usage`) that have no project filter, so showing
- * them under a single project's dashboard would silently display every
+ * widgets that are inherently account-wide rather than per-project —
+ * Subscription Limits reads a separate, unscoped endpoint (`/api/cc/usage`)
+ * that has no project filter, so showing it under a single project's dashboard would silently display every
  * project's data there, which is misleading rather than merely redundant.
  * The Projects breakdown sub-table is dropped for the same reason the spec
  * calls out explicitly (Must #6): once already scoped to one project, a
@@ -155,12 +151,7 @@ export function DashboardView({ tab, projectId }: { tab: CcTab; projectId?: numb
 
       {error && <p className="error">{error}</p>}
 
-      {tab === 'overview' && !scoped && (
-        <div className="cc-top">
-          <LiveSessions />
-          <SubscriptionCard />
-        </div>
-      )}
+      {tab === 'overview' && !scoped && <SubscriptionCard />}
 
       {!data && !error && <p className="muted">Loading…</p>}
       {data && tab === 'overview' && <Overview data={data} />}
@@ -294,130 +285,6 @@ function SubscriptionCard() {
         </>
       )}
     </section>
-  )
-}
-
-// ---- Live sessions ----
-//
-// A near-real-time view of sessions with transcript activity in the last N
-// minutes, polled every 5s on its own (cheap) endpoint so it stays fresh
-// without re-parsing the whole dashboard. Each session shows a per-minute token
-// "heartbeat" plus active/idle status (active = an event within ~90s).
-
-const LIVE_WINDOWS: { m: number; label: string }[] = [
-  { m: 15, label: '15m' },
-  { m: 60, label: '1h' },
-]
-
-function LiveSessions() {
-  const [mins, setMins] = useState(15)
-  const { data, error } = useFetch(() => getCcLive(mins), `cc-live-${mins}`, {
-    pollMs: 5000,
-  })
-
-  return (
-    <section className="cc-panel cc-live">
-      <div className="cc-live-head">
-        <h2>
-          <span className={`live-dot ${data && data.active_count > 0 ? 'on' : 'off'}`} />
-          Live Sessions
-        </h2>
-        <div className="cc-live-meta">
-          {data && (
-            <>
-              <span>
-                <strong>{fmtInt(data.active_count)}</strong> active
-              </span>
-              <span>
-                <strong>{fmtInt(data.live_count)}</strong> live
-              </span>
-              <span>
-                <strong>{fmtTok(Math.round(data.tokens_per_min))}</strong>/min
-              </span>
-              <span>
-                <strong>{fmtUsd(data.est_cost_usd)}</strong>
-              </span>
-            </>
-          )}
-          <div className="cc-window">
-            {LIVE_WINDOWS.map((w) => (
-              <button
-                key={w.m}
-                type="button"
-                className={w.m === mins ? 'active' : ''}
-                onClick={() => setMins(w.m)}
-              >
-                {w.label}
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
-      <p className="muted cc-hint">
-        Sessions active in the last {mins < 60 ? `${mins} minutes` : `${mins / 60} hour`}.
-        Refreshes every 5s; the bars are tokens per minute.
-      </p>
-
-      {error ? (
-        <p className="error">{error}</p>
-      ) : !data ? (
-        <p className="muted">Loading…</p>
-      ) : data.sessions.length === 0 ? (
-        <p className="muted">No sessions active in this window.</p>
-      ) : (
-        <div className="cc-live-list">
-          {data.sessions.map((s) => (
-            <LiveCard key={s.session_id} s={s} />
-          ))}
-        </div>
-      )}
-    </section>
-  )
-}
-
-function LiveCard({ s }: { s: CcLiveSession }) {
-  const active = s.status === 'active'
-  return (
-    <div className={`cc-live-card ${active ? 'active' : 'idle'}`}>
-      <div className="cc-live-card-top">
-        <span className={`live-dot ${active ? 'on' : 'idle'}`} title={s.status} />
-        <span className="cc-live-project" title={s.cwd ?? undefined}>
-          {s.project ?? '—'}
-        </span>
-        {s.git_branch && <span className="cc-live-branch">{s.git_branch}</span>}
-        {s.used_subagent && <span className="cc-badge">subagent</span>}
-        <span className="cc-live-models">{s.models.map(modelLabel).join(', ')}</span>
-        <span className="cc-live-ago">{fmtAgo(s.idle_seconds)}</span>
-      </div>
-      <Sparkbars values={s.spark} color={active ? 'var(--green)' : 'var(--amber)'} />
-      <div className="cc-live-stats">
-        <span>
-          <em>{fmtInt(s.messages)}</em> msgs
-        </span>
-        <span>
-          <em>{fmtTok(s.total_tokens)}</em> tok
-        </span>
-        <span>
-          <em>{fmtUsd(s.est_cost_usd)}</em>
-        </span>
-      </div>
-      {s.subagents.length > 0 && (
-        <div className="cc-live-subs">
-          {s.subagents.map((sa) => (
-            <div className="cc-live-sub" key={sa.agent_id}>
-              <span className="live-dot on" title="running" />
-              <span className="cc-live-sub-name">{sa.agent ?? 'subagent'}</span>
-              {sa.skill && <span className="cc-live-sub-skill">/{sa.skill}</span>}
-              {sa.models.length > 0 && (
-                <span className="cc-live-sub-models">{sa.models.map(modelLabel).join(', ')}</span>
-              )}
-              <span className="cc-live-sub-tok">{fmtTok(sa.total_tokens)} tok</span>
-              <span className="cc-live-sub-ago">{fmtAgo(sa.idle_seconds)}</span>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
   )
 }
 

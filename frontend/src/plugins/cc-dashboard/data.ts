@@ -6,7 +6,6 @@
 
 import type { CcAssignment } from '../../types/CcAssignment'
 import type { CcDashboard } from '../../types/CcDashboard'
-import type { CcLive } from '../../types/CcLive'
 import type { CcNodeText } from '../../types/CcNodeText'
 import type { CcScorecard } from '../../types/CcScorecard'
 import type { CcSessionDetail } from '../../types/CcSessionDetail'
@@ -32,8 +31,6 @@ export function getCcScorecard(since: string, until: string): Promise<CcScorecar
   if (until !== '') params.until = until
   return call<CcScorecard>('cc.scorecard', params)
 }
-
-export const getCcLive = (minutes: number) => call<CcLive>('cc.live', { minutes })
 
 export const getCcUsage = () => call<CcUsage>('cc.usage')
 

@@ -46,25 +46,6 @@
   padding: 1.25rem 1.5rem 3rem;
 }
 
-/* Top row: Live Sessions beside the subscription-limits card, full width. */
-.cc-top {
-  display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr);
-  gap: 1rem;
-  align-items: stretch; /* live + subscription cards share row height */
-  margin-bottom: 1rem;
-}
-
-.cc-top > .cc-panel {
-  margin-bottom: 0;
-}
-
-@media (max-width: 1100px) {
-.cc-top {
-    grid-template-columns: 1fr;
-  }
-}
-
 /* Subscription-limits card */
 .cc-sub-head {
   display: flex;
@@ -150,26 +131,13 @@
   flex-wrap: wrap;
 }
 
-.cc-window {
-  display: flex;
-  gap: 0.4rem;
-}
-
-/* The dashboard's timeframe picker is a dropdown rather than the segmented
-   `.cc-window` buttons the Live Sessions minute picker still uses: the two
-   open-subscription-window entries made the list too long to sit across the
-   header. The look comes from the global `select` rule in index.css; only the
+/* The dashboard's timeframe picker is a dropdown rather than segmented
+   buttons: the two open-subscription-window entries made the list too long to
+   sit across the header. The look comes from the global `select` rule in index.css; only the
    sizing is local. */
 .cc-window-select {
   font-size: 0.85rem;
   max-width: 100%;
-}
-
-.cc-window button.active {
-  color: var(--bg);
-  background: var(--cyan);
-  border-color: var(--cyan);
-  box-shadow: 0 0 10px var(--cyan-dim);
 }
 
 /* KPI strip */
@@ -261,138 +229,6 @@
   font-size: 0.8rem;
 }
 
-/* Live sessions */
-.cc-live-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-  flex-wrap: wrap;
-}
-
-.cc-live-head h2 {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  margin: 0;
-}
-
-.cc-live-meta {
-  display: flex;
-  align-items: center;
-  gap: 0.9rem;
-  flex-wrap: wrap;
-  font-size: 0.8rem;
-  color: var(--muted);
-}
-
-.cc-live-meta strong {
-  color: var(--text-h);
-  font-weight: normal;
-  font-family: var(--font-sans);
-}
-
-/* Pulsing "is anything running" indicator. */
-.live-dot {
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  display: inline-block;
-  flex: none;
-  background: var(--muted);
-}
-
-.live-dot.on,
-.live-dot.idle.on {
-  background: var(--green);
-  box-shadow: 0 0 8px var(--green);
-  animation: live-pulse 1.6s steps(6) infinite;
-}
-
-.live-dot.idle {
-  background: var(--amber);
-  box-shadow: 0 0 6px var(--amber);
-}
-
-.live-dot.off {
-  background: var(--border-bright);
-}
-
-/* The marker is a decoration, not information the user can't get elsewhere —
-   so with reduced motion requested the dot stays (same color, same tooltip)
-   and only the pulse goes. Scoped to `.live-dot` rather than a blanket
-   `* { animation: none }` so nothing else silently loses motion. */
-@media (prefers-reduced-motion: reduce) {
-.live-dot.on,
-.live-dot.idle.on {
-    animation: none;
-  }
-}
-
-.cc-live-list {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-  gap: 0.75rem;
-}
-
-.cc-live-card {
-  background: var(--surface-raised);
-  border: 1px solid transparent;
-  border-left: 2px solid var(--amber);
-  border-radius: var(--r-md);
-  padding: 0.6rem 0.75rem 0.55rem;
-}
-
-.cc-live-card.active {
-  border-left-color: var(--green);
-}
-
-.cc-live-card-top {
-  display: flex;
-  align-items: center;
-  flex-wrap: nowrap;
-  gap: 0.4rem;
-  font-size: 0.78rem;
-  margin-bottom: 0.45rem;
-}
-
-.cc-live-project {
-  color: var(--text-h);
-  font-weight: bold;
-  flex: none;
-  max-width: 9rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.cc-live-branch {
-  color: var(--cyan);
-  font-size: 0.72rem;
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.cc-live-models {
-  color: var(--muted);
-  font-size: 0.72rem;
-  flex: none;
-  max-width: 7rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.cc-live-ago {
-  margin-left: auto;
-  color: var(--muted);
-  font-size: 0.72rem;
-  white-space: nowrap;
-}
-
 .cc-badge {
   color: var(--magenta);
   border: 1px solid transparent;
@@ -407,72 +243,6 @@
   width: 100%;
   height: 34px;
   display: block;
-}
-
-.cc-live-stats {
-  display: flex;
-  gap: 0.9rem;
-  margin-top: 0.4rem;
-  font-size: 0.74rem;
-  color: var(--muted);
-}
-
-.cc-live-stats em {
-  font-style: normal;
-  color: var(--text);
-  font-family: var(--font-sans);
-  font-weight: 600;
-}
-
-/* Subagents currently running under a live session — concise attached lines. */
-.cc-live-subs {
-  margin-top: 0.5rem;
-  padding-top: 0.4rem;
-  border-top: 1px dashed var(--border);
-  display: flex;
-  flex-direction: column;
-  gap: 0.2rem;
-}
-
-.cc-live-sub {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-  font-size: 0.7rem;
-  color: var(--muted);
-  padding-left: 0.4rem;
-}
-
-.cc-live-sub .live-dot {
-  flex: none;
-}
-
-.cc-live-sub-name {
-  color: var(--text);
-  font-family: var(--font-sans);
-  white-space: nowrap;
-  font-weight: 600;
-}
-
-.cc-live-sub-skill {
-  color: var(--cyan);
-  white-space: nowrap;
-}
-
-.cc-live-sub-models {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 7rem;
-}
-
-.cc-live-sub-tok {
-  white-space: nowrap;
-}
-
-.cc-live-sub-ago {
-  margin-left: auto;
-  white-space: nowrap;
 }
 
 /* Charts */
@@ -832,15 +602,6 @@
     max-width: 6.5rem;
     white-space: normal;
     overflow-wrap: break-word;
-  }
-
-/* A live-session card header is five or six chips in one `nowrap` row; at
-     390px they stop fitting and the trailing age was silently clipped off the
-     card (observed with a subagent badge + two models). Same shape, same fix
-     for the per-subagent rows underneath. */
-.cc-live-card-top,
-.cc-live-sub {
-    flex-wrap: wrap;
   }
 
 /* ── CC session timeline (mesa task 691) ────────────────────────────────
@@ -1366,27 +1127,5 @@
 .cc-nodetext-body {
     font-size: 0.7rem;
     padding: 0.4rem;
-  }
-}
-
-@keyframes live-pulse {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  12.5%,
-  87.5% {
-    opacity: 0.92;
-  }
-  25%,
-  75% {
-    opacity: 0.68;
-  }
-  37.5%,
-  62.5% {
-    opacity: 0.43;
-  }
-  50% {
-    opacity: 0.35;
   }
 }

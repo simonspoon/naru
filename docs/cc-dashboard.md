@@ -932,7 +932,7 @@ comments — several entries are the bare `DELETE FROM cc_files;` cursor clear.
   headline view for optimizing where token spend goes. The timeframe picker in
   the head is a **dropdown** (`.cc-window-select`), on both the global and the
   project-scoped page — the two subscription windows made the list too long for
-  the segmented buttons, which the Live Sessions minute picker still uses. Every table is wrapped in
+  segmented buttons. Every table is wrapped in
   a `.cc-table-wrap` scroll box — the cells are `white-space: nowrap`, so a
   table's min-content width routinely exceeds its panel; scrolling the panel
   instead carries its own heading and hint off-screen. Phone-tier readability
@@ -1061,8 +1061,8 @@ comments — several entries are the bare `DELETE FROM cc_files;` cursor clear.
   (`<PluginFrame id="cc-dashboard" route="projects/<id>">`, surface `embed`), whose
   `DashboardView` reads `cc.project_dashboard {project, window}` in `scoped` mode:
   KPI cards, model donut, and daily chart only — the Projects sub-table and the
-  account-wide Live Sessions/Subscription Limits cards are omitted (they read
-  separate unscoped endpoints with no project filter). A project with no
+  account-wide Subscription Limits card is omitted (it reads a separate
+  unscoped endpoint with no project filter). A project with no
   matching transcript activity renders a quiet zero-state, never an error.
   Registered like the Git/Agents/Diagrams tabs: a route match in `App.tsx`
   feeding a boolean prop into `ProjectTasksPage.tsx`'s tab bar and content switch.
@@ -1205,7 +1205,7 @@ The API caches the result for 60s (`AppState.usage_cache`) so UI polling doesn't
 hammer the endpoint; a missing token / unreachable upstream is a **502
 `{"error":{"code":"unavailable",…}}`** (CLI: same error JSON, exit 1) — a new
 error code scoped to this endpoint, which the web card renders as "unavailable".
-The Web UI shows it as the **Subscription Limits** card beside Live Sessions,
+The Web UI shows it as the **Subscription Limits** card at the top of the Overview,
 and — since mesa task 834 — as two chips on the right of the app header, on
 every page: the 5-hour and 7-day (all-models) utilization, polled on the same
 60s TTL. The chips are decoration like the version beside the wordmark: they

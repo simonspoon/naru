@@ -20,13 +20,12 @@ pub const MANIFEST: &str = r#"{"id":"cc-dashboard","name":"Dashboard","version":
 /// The plugin's id.
 pub const ID: &str = "cc-dashboard";
 
-/// The methods a `ui.call` may relay: the ten the page uses plus
+/// The methods a `ui.call` may relay: the nine the page uses plus
 /// `cc.assignments`. Anything else is a `usage` error and never reaches core.
 pub const ALLOWED: &[&str] = &[
     "cc.dashboard",
     "cc.project_dashboard",
     "cc.scorecard",
-    "cc.live",
     "cc.usage",
     "cc.session",
     "cc.session_graph",
@@ -127,14 +126,13 @@ mod tests {
     }
 
     #[test]
-    fn allowed_is_exactly_the_eleven_methods() {
+    fn allowed_is_exactly_the_ten_methods() {
         assert_eq!(
             ALLOWED,
             [
                 "cc.dashboard",
                 "cc.project_dashboard",
                 "cc.scorecard",
-                "cc.live",
                 "cc.usage",
                 "cc.session",
                 "cc.session_graph",
