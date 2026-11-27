@@ -9220,20 +9220,51 @@ mod tests {
 
     /// The lookup never waits on the kb lock: with it held, a missing index
     /// means an empty answer and a stale one is used as it is.
+    ///
+    /// The lock is held by a perl child, not by this process: a `flock` taken
+    /// here stays held after the drop while any other test's fork has not yet
+    /// exec'd, since the forked child shares the open file description
+    /// (naru task 3065), so the "free lock" step failed under suite load.
     #[test]
     fn the_lookup_never_waits_on_the_kb_lock() {
+        use std::io::{BufRead, BufReader};
+        use std::process::{Child, Command, Stdio};
         let (_d, root) = kb();
         put_note(&root, "pets", "cat", "2026-09-01", "The cat is named Miso.");
         put_note(&root, "pets", "dog", "2026-09-01", "The dog is named Rex.");
         let mut call = |_p: &str, _s: &str| -> std::result::Result<Value, String> {
             Ok(json!({"answer": "Miso.", "sources": ["topics/pets/cat.md"], "fit": "strong"}))
         };
-        let _held = lock(&root).unwrap();
+        // Holds `.lock` until its stdin closes; returns once it is held.
+        let hold = |root: &Path| -> Child {
+            let mut c = Command::new("perl")
+                .args([
+                    "-MFcntl=:flock",
+                    "-e",
+                    r#"open(my $f, ">>", $ARGV[0]) or die $!; flock($f, LOCK_EX) or die $!; $| = 1; print "locked\n"; <STDIN>;"#,
+                ])
+                .arg(root.join(".lock"))
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut line = String::new();
+            BufReader::new(c.stdout.take().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            assert_eq!(line, "locked\n");
+            c
+        };
+        let release = |mut c: Child| {
+            drop(c.stdin.take());
+            assert!(c.wait().unwrap().success());
+        };
+        let held = hold(&root);
         let t = std::time::Instant::now();
         let l = lookup_with(&root, "name the cat Miso", &mut call).unwrap();
         assert_eq!(l.sources.len(), 0, "no index and a held lock: empty");
         assert!(t.elapsed() < std::time::Duration::from_secs(5));
-        drop(_held);
+        release(held);
         // free lock: the lookup builds the index itself
         assert_eq!(
             lookup_with(&root, "name the cat Miso", &mut call)
@@ -9242,7 +9273,7 @@ mod tests {
                 .len(),
             1
         );
-        let _held = lock(&root).unwrap();
+        let held = hold(&root);
         put_note(
             &root,
             "pets",
@@ -9260,6 +9291,7 @@ mod tests {
             1,
             "a stale index is used while the lock is held"
         );
+        release(held);
     }
 
     /// An empty-body note counts in `N` and `df` as in `prefilter_idf`, so
