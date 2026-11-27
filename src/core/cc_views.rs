@@ -685,13 +685,23 @@ mod tests {
     }
 
     /// The pre-split computation: collect straight off the store, truncated.
-    fn direct(views: &CcViews, window: &str, paths: Option<&[&str]>) -> serde_json::Value {
+    /// `generated_at_unix` is the clock second a dashboard was built in, so
+    /// `got` (built first, or served from the cache) may be seconds older;
+    /// it is checked not to be newer, then taken from `got`.
+    fn direct(
+        views: &CcViews,
+        window: &str,
+        paths: Option<&[&str]>,
+        got: &CcDashboard,
+    ) -> serde_json::Value {
         let store = views.store.lock().unwrap();
         let mut dash = match paths {
             Some(p) => cc::collect_for_project(&store, window, p).unwrap(),
             None => cc::collect(&store, window).unwrap(),
         };
         dash.sessions.truncate(cc::MAX_SESSION_ROWS);
+        assert!(got.generated_at_unix <= dash.generated_at_unix);
+        dash.generated_at_unix = got.generated_at_unix;
         json(&dash)
     }
 
@@ -702,20 +712,20 @@ mod tests {
         run(async {
             for window in ["7d", "30d", "all"] {
                 let got = views.dashboard(Some(window.into())).await.unwrap();
-                assert_eq!(json(&got), direct(views, window, None), "{window}");
+                assert_eq!(json(&got), direct(views, window, None, &got), "{window}");
                 let got = views
                     .project_dashboard(pid, Some(window.into()))
                     .await
                     .unwrap();
                 assert_eq!(
                     json(&got),
-                    direct(views, window, Some(&["/home/me/work/widget"])),
+                    direct(views, window, Some(&["/home/me/work/widget"]), &got),
                     "project {window}"
                 );
             }
             // The default window is 30d.
             let got = views.dashboard(None).await.unwrap();
-            assert_eq!(json(&got), direct(views, "30d", None));
+            assert_eq!(json(&got), direct(views, "30d", None, &got));
             // "all" really sees the seeded session, so the equality is not vacuous.
             let all = views.dashboard(Some("all".into())).await.unwrap();
             assert_eq!(all.sessions.len(), 1);
