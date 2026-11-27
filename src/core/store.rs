@@ -9730,7 +9730,11 @@ impl Store {
     /// turn with `false` and writes nothing, which is what lets two browsers
     /// race the poll harmlessly. Refuses an ended or unknown session exactly
     /// as `add_live_turn` does, and is deliberately **not** indexed into
-    /// `live_memory_fts`: it is not conversation content.
+    /// `live_memory_fts`: it is not conversation content. `idle-nudge` is the
+    /// exception to the span dedupe (naru task 3057): every call writes one,
+    /// since its caller, the idle workflow, keeps its own daily cap — unless
+    /// the last one has not reached the agent yet, so nudges never pile up
+    /// for an agent that cannot take them.
     pub fn add_live_notice(
         &mut self,
         session_id: i64,
@@ -9750,14 +9754,18 @@ impl Store {
                 "live session {session_id} has ended"
             )));
         }
+        let still = if kind == LiveNotice::IdleNudge {
+            "delivered_at IS NULL"
+        } else {
+            "created_at >= (SELECT COALESCE(working_since, started_at) \
+             FROM live_sessions WHERE id = ?1)"
+        };
         let existing = self
             .conn
             .query_row(
                 &format!(
                     "SELECT {LIVE_TURN_COLUMNS} FROM live_turns \
-                     WHERE session_id = ?1 AND notice = ?2 \
-                       AND created_at >= (SELECT COALESCE(working_since, started_at) \
-                                          FROM live_sessions WHERE id = ?1) \
+                     WHERE session_id = ?1 AND notice = ?2 AND {still} \
                      ORDER BY id DESC LIMIT 1"
                 ),
                 (session_id, kind.as_str()),
@@ -9987,8 +9995,10 @@ impl Store {
         Ok(turns)
     }
 
-    /// The undelivered user turns, `question` notices (the ask queue's nudge)
-    /// and delegate results of the session, oldest first, without stamping anything (naru task 2051) — what the push loop
+    /// The undelivered user turns, `question` and `idle-nudge` notices (the ask
+    /// queue's and the idle workflow's nudges) and delegate results of the
+    /// session, oldest first, without stamping anything (naru task 2051) —
+    /// what the push loop
     /// reads before it writes a message into the agent's run. Nothing is
     /// claimed here: [`Store::ack_live_turn`] / [`Store::ack_live_result`] stamp
     /// after the message is durably queued, so a crash in between redelivers
@@ -10005,7 +10015,7 @@ impl Store {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {LIVE_TURN_COLUMNS} FROM live_turns \
              WHERE session_id = ?1 AND delivered_at IS NULL \
-               AND (role = ?2 OR (role = ?3 AND notice = ?4)) ORDER BY id LIMIT 20"
+               AND (role = ?2 OR (role = ?3 AND notice IN (?4, ?5))) ORDER BY id LIMIT 20"
         ))?;
         let turns = stmt
             .query_map(
@@ -10014,6 +10024,7 @@ impl Store {
                     LiveRole::User.as_str(),
                     LiveRole::Naru.as_str(),
                     LiveNotice::Question.as_str(),
+                    LiveNotice::IdleNudge.as_str(),
                 ),
                 row_to_live_turn,
             )?
@@ -20785,6 +20796,55 @@ mod tests {
         assert!(store.ack_live_turn(session.id, turn.id, None).unwrap());
         assert!(store.next_user_turn(session.id).unwrap().is_none());
         assert!(working(&store).is_none());
+    }
+
+    /// Naru task 3057: an `idle-nudge` is not deduped within a span, only
+    /// while the last one is undelivered, and is pushed like a `question`.
+    #[test]
+    fn an_idle_nudge_dedupes_only_while_undelivered_and_is_pushed() {
+        let (mut store, _dir) = temp_store();
+        let session = store.start_live_session(None).unwrap();
+        let (first, created) = store
+            .add_live_notice(session.id, LiveNotice::IdleNudge)
+            .unwrap();
+        assert!(created);
+        assert_eq!(first.role, LiveRole::Naru);
+        assert_eq!(first.notice, Some(LiveNotice::IdleNudge));
+        assert_eq!(first.text, live::notice_text(LiveNotice::IdleNudge));
+        let pushed: Vec<i64> = store
+            .unacked_live_items(session.id)
+            .unwrap()
+            .1
+            .iter()
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(pushed, vec![first.id]);
+        // Undelivered, a second call is the same turn: nudges never pile up.
+        let (again, created) = store
+            .add_live_notice(session.id, LiveNotice::IdleNudge)
+            .unwrap();
+        assert!(!created);
+        assert_eq!(again.id, first.id);
+        // Once it reached the agent, the next call writes a new one in the
+        // same working span.
+        assert!(store.ack_live_turn(session.id, first.id, None).unwrap());
+        let (second, created) = store
+            .add_live_notice(session.id, LiveNotice::IdleNudge)
+            .unwrap();
+        assert!(created);
+        assert_ne!(second.id, first.id);
+        // A permission notice is still only spoken, never pushed.
+        store
+            .add_live_notice(session.id, LiveNotice::Permission)
+            .unwrap();
+        let pushed: Vec<i64> = store
+            .unacked_live_items(session.id)
+            .unwrap()
+            .1
+            .iter()
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(pushed, vec![second.id]);
     }
 
     /// Naru task 2269: a push is stamped only while the session still names

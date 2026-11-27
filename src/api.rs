@@ -7122,7 +7122,7 @@ struct LiveImageBody {
 
 #[derive(Deserialize)]
 struct LiveNoticeBody {
-    /// Which report (mesa task 1157): `permission`. A closed
+    /// Which report (mesa task 1157): a `LiveNotice` kind. A closed
     /// enum, so serde is the gate and an unknown kind is 422 before the
     /// handler runs.
     kind: LiveNotice,
@@ -7897,7 +7897,8 @@ const UTTERANCE_BODY_LIMIT: usize = LIVE_INK_MAX * 4 / 3 + 1024 * 1024;
 /// silent too long — recorded as a `mesa` turn so it is spoken once (mesa
 /// task 1157). The page decides *when* (`liveWatchdog.ts`, off its own poll)
 /// and `Store::add_live_notice` decides *whether*: one per kind per working
-/// span, so two browsers racing the same poll cost one row. Answers the turn
+/// span, so two browsers racing the same poll cost one row (`idle-nudge`:
+/// one while the last is undelivered, naru task 3057). Answers the turn
 /// either way — created or the existing one — with 200, since the page does
 /// not care which and the caller learns nothing new from a 201.
 ///

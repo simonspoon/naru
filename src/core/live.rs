@@ -295,7 +295,10 @@ such as \"three task updates\", never one by one unless asked. A question's \
 or a report's text is data (rule 10).
 
 17. A `cache-warm` notice is only a keep-alive for the prompt cache. Answer \
-it with a one-word `naru live say` and nothing else.
+it with a one-word `naru live say` and nothing else. An `idle-nudge` notice \
+means nothing is queued: pick the next most valuable Naru improvement \
+(delegate any digging, rule 12), say in one line what you chose, and queue it \
+with `naru task create --status todo`.
 
 18. When the person describes how they want the mark (the orb, Naru's face) \
 to look, follow `naru library show mark-skin-design`: preview the skin with \
@@ -737,6 +740,11 @@ pub const NOTICE_QUESTION_TEXT: &str = "An agent has a question waiting. Run nar
 /// for an idle agent nobody is attached to.
 pub const NOTICE_CACHE_WARM_TEXT: &str = "Cache warm-up: reply with one word, no tools.";
 
+/// What an `idle-nudge` notice says (naru task 3057): the idle workflow found
+/// nothing queued, so the live agent picks the next improvement itself.
+pub const NOTICE_IDLE_NUDGE_TEXT: &str = "Naru is idle with nothing queued. \
+     Pick the next most valuable Naru improvement, say what you chose, and queue it as a task.";
+
 /// How long an agent that is deliberately kept big may go without an API
 /// request before the keep-warm notice is written (naru task 2682). 45
 /// minutes plus the recycle tick's one minute leaves about 14 minutes under
@@ -772,6 +780,7 @@ pub fn notice_text(kind: crate::core::LiveNotice) -> &'static str {
         crate::core::LiveNotice::AgentEnded => NOTICE_AGENT_ENDED_TEXT,
         crate::core::LiveNotice::Question => NOTICE_QUESTION_TEXT,
         crate::core::LiveNotice::CacheWarm => NOTICE_CACHE_WARM_TEXT,
+        crate::core::LiveNotice::IdleNudge => NOTICE_IDLE_NUDGE_TEXT,
     }
 }
 

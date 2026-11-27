@@ -502,6 +502,14 @@ merged from that same poll, never the `turns` state a later render sets:
   (rule 17), which `add_live_turn` also stamps played so no later browser
   speaks it. The ping's own turn and the agent's reply move both clocks, so it
   repeats at most every 45 minutes.
+- **`idle-nudge`** (naru task 3057) is written by `naru live notice
+  idle-nudge`, which the "Idle nudge: keep improving Naru" workflow runs when
+  nothing is `todo` or `in_progress` (capped at 12 a day by the workflow). It
+  is a `naru`-role turn, spoken like any notice and pushed to the agent like a
+  `question` notice; its sentence (`live::NOTICE_IDLE_NUDGE_TEXT`) tells the
+  agent to pick the next Naru improvement and queue it. Unlike every other
+  kind it is **not** deduped per span: each call writes one. With no live
+  session the command prints `null` and exits 0.
 
 - **`permission`** is posted on the **rising edge** of `blocked` — this poll
   non-null where the previous one was null — and no `permission` notice
@@ -4491,7 +4499,7 @@ the live session's undelivered user turns and delegate results straight into
 the agent's `naru run` inbox as `[live turn] {json}` / `[live result] {json}` —
 the very record `listen` prints, so `id`, `text`, `image_path`, `board_id`,
 `view` and `notice` ride along. Ask-queue notices are `question` notice turns
-and travel the same way.
+and travel the same way, as do `idle-nudge` notice turns.
 
 Exactly-once: the message is queued under a name derived from the record id
 (`live-2-turn-<id>`, `live-1-result-<id>`) and only then is the record stamped

@@ -4868,8 +4868,9 @@ impl LiveAction {
 /// kind: `permission` (the job is `blocked` on a prompt in `claude agents`).
 /// A second, `stalled`, was removed by mesa task 1218 and its rows cleared
 /// by migration. A second, `agent-ended` (naru task 1894), reports that the
-/// agent's `naru run` is over. Null on every turn the agent or the person
-/// actually said.
+/// agent's `naru run` is over. `idle-nudge` (naru task 3057) asks the live
+/// agent to pick the next Naru improvement when nothing is queued. Null on
+/// every turn the agent or the person actually said.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "kebab-case")]
 #[ts(export, export_to = "../frontend/src/types/")]
@@ -4878,6 +4879,7 @@ pub enum LiveNotice {
     AgentEnded,
     Question,
     CacheWarm,
+    IdleNudge,
 }
 
 impl LiveNotice {
@@ -4887,6 +4889,7 @@ impl LiveNotice {
             LiveNotice::AgentEnded => "agent-ended",
             LiveNotice::Question => "question",
             LiveNotice::CacheWarm => "cache-warm",
+            LiveNotice::IdleNudge => "idle-nudge",
         }
     }
 
@@ -4896,6 +4899,7 @@ impl LiveNotice {
             "agent-ended" => Some(LiveNotice::AgentEnded),
             "question" => Some(LiveNotice::Question),
             "cache-warm" => Some(LiveNotice::CacheWarm),
+            "idle-nudge" => Some(LiveNotice::IdleNudge),
             _ => None,
         }
     }

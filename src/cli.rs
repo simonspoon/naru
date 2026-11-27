@@ -4204,18 +4204,22 @@ EXAMPLES
     /// Record mesa's own report about the agent as a spoken turn; prints it
     ///
     /// KIND is `permission` (the agent's Claude Code session is blocked on a
-    /// permission prompt) or `agent-ended` (the agent's run is over, naru task
-    /// 1894). Not the agent's verb — the web page posts these off its
+    /// permission prompt), `agent-ended` (the agent's run is over, naru task
+    /// 1894), `question` (an agent queued a question) or `idle-nudge` (nothing
+    /// is queued; the live agent picks the next Naru improvement, naru task
+    /// 3057). Not the agent's verb — the web page posts these off its
     /// poll (mesa task 1157) — so it takes no --lease. Written at most once
     /// per kind per working span: a repeat prints the existing turn and
-    /// writes nothing.
+    /// writes nothing. `idle-nudge` is not deduped (its caller keeps its own
+    /// cap) and prints `null`, exit 0, when no live session is active.
     #[command(after_help = "\
 EXAMPLES
   mesa live notice permission
   mesa live notice permission --quiet
-  mesa live notice agent-ended")]
+  mesa live notice agent-ended
+  naru live notice idle-nudge")]
     Notice {
-        /// `permission` | `agent-ended`
+        /// `permission` | `agent-ended` | `question` | `idle-nudge`
         #[arg(value_name = "KIND", value_parser = parse_live_notice)]
         kind: LiveNotice,
         /// Print the turn without its `text` instead of in full
@@ -5509,7 +5513,7 @@ fn parse_ambient_state(s: &str) -> std::result::Result<bool, String> {
 /// `live notice <KIND>` names the report (mesa task 1157).
 fn parse_live_notice(s: &str) -> std::result::Result<LiveNotice, String> {
     LiveNotice::parse(s)
-        .ok_or_else(|| format!("'{s}' is not one of permission|agent-ended|question"))
+        .ok_or_else(|| format!("'{s}' is not one of permission|agent-ended|question|idle-nudge"))
 }
 
 /// `--kind` on `live board push` names one of the two **text** kinds. The
@@ -8525,6 +8529,12 @@ fn run_live(cmd: LiveCmd) -> Result<()> {
             print_live_session(&session, quiet);
         }
         LiveCmd::Notice { kind, quiet } => {
+            // The idle workflow fires whether or not anyone is talking
+            // (naru task 3057): no conversation is nothing to nudge, not an error.
+            if kind == LiveNotice::IdleNudge && store.current_live_session()?.is_none() {
+                print_json(&serde_json::Value::Null);
+                return Ok(());
+            }
             let session = current_live_session(&store)?;
             let (turn, _created) = store.add_live_notice(session.id, kind)?;
             print_live_turn(&turn, quiet);
