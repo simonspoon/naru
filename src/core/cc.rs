@@ -5927,7 +5927,7 @@ pub fn usage_window_len(window: &str) -> Option<i64> {
 /// today**, i.e. midnight of `today - (n - 1)`, so `since` is the true
 /// inclusive first day and `active_days <= n`. (Subtracting n days would make
 /// `7d` span 8 dates.) `all` has no cutoff.
-fn window_cutoff(window: &str, now: i64) -> Option<i64> {
+pub(super) fn window_cutoff(window: &str, now: i64) -> Option<i64> {
     window_days(window).map(|d| (now.div_euclid(86_400) - (d - 1)) * 86_400)
 }
 

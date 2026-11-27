@@ -573,8 +573,10 @@ comments — several entries are the bare `DELETE FROM cc_files;` cursor clear.
     downstream (clamped durations, day buckets, `active_days`) is unchanged, and
     `since` is the date that cutoff falls on.
   - The resolved cutoff is part of the dashboard **cache key**
-    (`api::cache_key`), since a window rolling over moves the span while
-    `cc_stamp` may not have changed.
+    (`cc_views::cache_key`), since a window rolling over moves the span while
+    `cc_stamp` may not have changed. Day windows are keyed by their resolved
+    cutoff too, so an entry built before UTC midnight is not served after it;
+    only `all` is keyed by the bare token.
 - **Reconciliation with Claude Code's own stats screen** (recorded once so the
   next reader doesn't re-derive it): Naru rolls **subagent/sidechain** usage
   into the parent session; Claude's screen counts main-session transcripts
@@ -896,8 +898,8 @@ comments — several entries are the bare `DELETE FROM cc_files;` cursor clear.
 - Plugin method (naru task 3025; the HTTP route `GET /api/cc` is gone):
   `cc.dashboard {window?}` syncs, then serves the dashboard from an
   in-memory cache in `core::cc_views::CcViews` keyed per-window (by
-  `cc_views::cache_key`, which folds in a subscription window's resolved
-  cutoff) by `Store::cc_stamp()`
+  `cc_views::cache_key`, which folds in the window's resolved cutoff) by
+  `Store::cc_stamp()`
   — a monotone count over the cc tables (rows are never deleted), so it sees
   cross-process ingest (a CLI `cc sync` between requests) that file mtimes
   can't, and deleting a transcript invalidates nothing. The page reaches it

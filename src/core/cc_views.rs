@@ -92,11 +92,12 @@ fn unix_secs() -> i64 {
         .unwrap_or(0)
 }
 
-/// Dashboard cache key. A subscription window's span moves when the window
-/// rolls over while its `cc_stamp` may not have, so the resolved cutoff is part
-/// of the key rather than the window token alone.
-fn cache_key(window: &str, since: Option<i64>) -> String {
-    match since {
+/// Dashboard cache key. A window's span moves while its `cc_stamp` may not —
+/// a subscription window when it rolls over, a day window at UTC midnight — so
+/// the cutoff resolved at `now` is part of the key rather than the window token
+/// alone. `all` has none.
+fn cache_key(window: &str, since: Option<i64>, now: i64) -> String {
+    match since.or_else(|| cc::window_cutoff(window, now)) {
         Some(s) => format!("{window}@{s}"),
         None => window.to_string(),
     }
@@ -220,7 +221,7 @@ impl CcViews {
             let store = self.store.lock().unwrap();
             store.cc_stamp()?
         };
-        let key = cache_key(&window, since);
+        let key = cache_key(&window, since, unix_secs());
         {
             let cache = self.cc_cache.lock().unwrap();
             if let Some((cached, dash)) = cache.get(&key)
@@ -274,7 +275,7 @@ impl CcViews {
             let store = self.store.lock().unwrap();
             store.cc_stamp()?
         };
-        let key = (project_id, cache_key(&window, since));
+        let key = (project_id, cache_key(&window, since, unix_secs()));
         {
             let cache = self.project_cc_cache.lock().unwrap();
             if let Some((cached, dash)) = cache.get(&key)
@@ -764,6 +765,36 @@ mod tests {
             views.cc_cache.lock().unwrap().get_mut("all").unwrap().0 -= 1;
             let fresh = views.dashboard(Some("all".into())).await.unwrap();
             assert_eq!(fresh.sessions.len(), 1);
+        });
+    }
+
+    #[test]
+    fn an_entry_cut_off_before_utc_midnight_is_recomputed() {
+        let f = fixture();
+        let (views, pid) = (&f.views, f.project_id);
+        run(async {
+            let mut dash = views.dashboard(Some("all".into())).await.unwrap();
+            let stamp = views.store.lock().unwrap().cc_stamp().unwrap();
+            // What a 7d call made yesterday left behind, with the stamp unmoved.
+            let key = cache_key("7d", None, unix_secs() - 86_400);
+            dash.window = "yesterday".into();
+            views
+                .cc_cache
+                .lock()
+                .unwrap()
+                .insert(key.clone(), (stamp, dash.clone()));
+            views
+                .project_cc_cache
+                .lock()
+                .unwrap()
+                .insert((pid, key), (stamp, dash));
+            let got = views.dashboard(Some("7d".into())).await.unwrap();
+            assert_eq!(got.window, "7d");
+            let got = views
+                .project_dashboard(pid, Some("7d".into()))
+                .await
+                .unwrap();
+            assert_eq!(got.window, "7d", "project");
         });
     }
 
