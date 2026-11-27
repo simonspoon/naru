@@ -1324,7 +1324,8 @@ note itself was written.
   confirmation's answer) between two claims whose `from` day is equal is a
   guess unless Naru finds a sign that the newer is newer: one of now, no
   longer, replaced, lowered, raised, increased, reduced, confirmed, verified,
-  fixed, reverted or considered safe among the newer's own words (whole words
+  fixed, reverted, considered safe, out of date, outdated, or
+  contradicts/overturns/corrects the earlier among the newer's own words (whole words
   only, code spans ignored: `fixed-width` is not `fixed`; its `ev` words are
   no sign); or `default`/`defaults` with a number just after in the newer where
   the older has no `default` and states a number (a setting replacing a value);
@@ -1347,6 +1348,21 @@ note itself was written.
   same guard in `conflicts_apply`: a `supersedes` label on such a pair is not
   written and is echoed in `contradicts` with a `why` naming same-date (reported
   directly, with no confirmation call: the workflow's step 10 has no place for one).
+  **Same-day settle** (naru task 3063; `same_day_settled` in `cluster.rs`).
+  Before a same-day pair is reported (or sent to confirmation), the claims
+  themselves may settle it, on all three paths (cluster step, pair label,
+  `kb conflicts --apply`), only while both are live (current or unverified):
+  a SUPERSEDES guess where exactly one direction carries a sign above (a task
+  number alone counts here: the model already asserted a sequence) is a
+  sequence, written that way round whatever the model's direction (rule
+  `same-day-sign`); a CONTRADICTS label is settled that way only by wording
+  (now, out of date, unverified, ...), never by a task number alone; one claim linking the other's note (`[[slug]]`) is a
+  `refines` by the linker (`same-day-link`); one claim saying measured or
+  measurement while the other judges a figure (threshold, clears, passes,
+  fails), both carrying a number, is a `refines` by the measurement (`same-day-measured`: a run's figures beside another run's or
+  the bar they are judged by hold at once; "measured 5 ms" against "is 50 ms"
+  is still reported). Times within the day and session order are deliberately
+  no sign: a real contradiction filed later the same day would be hidden.
   Then the pairs: over the claim pairs (`kb conflicts --candidates`, kind
   claims) that contain a claim written by this run, one pair at a time
   (recomputed after every apply, at most 150 calls, session `naru kb label`):
@@ -1438,8 +1454,12 @@ note itself was written.
   stub: a rewrite in place with a `replaces` chain, a re-run, a split with
   its row, a lossy and a hostile answer, an unknown path and the label pass; since
   naru task 3049 also three planted same-day opposite pairs that must all end in
-  `contradicts` (`planted_contradictions_reported=3/3`, with a control pair that
-  says `now` and is superseded), `--limit` with failed and lossy notes
+  `contradicts` (`planted_contradictions_reported=4/4` since naru task 3063,
+  with a control pair that says `now` and is superseded), since naru task 3063
+  same-day sequences (a task-numbered fix, an overturned earlier claim, a
+  linked note, a measurement beside its bar) settled on the workflow and both
+  label-pass paths with none reported, and two planted measured-figure
+  contradictions still reported, `--limit` with failed and lossy notes
   (`tried`, `retry_skipped`, the `migrate-failed` and `migrate-lossy` rows),
   and a restated pair that keeps both abouts.
 

@@ -1509,8 +1509,8 @@ ok "migrate-claims: a CONTRADICTS label gets one confirmation call; one overturn
 KB="$TMP/kb-plant"
 export NARU_KB_DIR="$KB" NARU_HOME="$TMP/plant-home"
 mkdir -p "$KB/topics/plant"
-pn() { # pn <slug> <note id> <claim id> <about> <text>
-  printf -- '---\nid: %s\ntitle: Plant %s\ntags: plant\nsessions: s-one\nupdated: 2026-11-03T10:00:00Z\n---\n- %s\n  {about: %s; from: 2026-11-03; status: current; kind: fact} ^%s\n' "$2" "$1" "$5" "$4" "$3" > "$KB/topics/plant/$1.md"
+pn() { # pn <slug> <note id> <claim id> <about> <text> [<more attributes>]
+  printf -- '---\nid: %s\ntitle: Plant %s\ntags: plant\nsessions: s-one\nupdated: 2026-11-03T10:00:00Z\n---\n- %s\n  {about: %s; from: 2026-11-03; status: current; kind: fact%s} ^%s\n' "$2" "$1" "$5" "$4" "${6:-}" "$3" > "$KB/topics/plant/$1.md"
 }
 pn wake-a 77777777-7777-4777-8777-000000000001 c-aa0001 wake-detector#muted-audio 'The wake word detector ignores all audio while the owner mic is muted.'
 pn wake-b 77777777-7777-4777-8777-000000000002 c-aa0002 wake-detector#muted-audio 'The wake word detector still processes all audio while the owner mic is muted.'
@@ -1518,6 +1518,8 @@ pn amb-a 77777777-7777-4777-8777-000000000003 c-aa0003 ambient#retention 'Ambien
 pn amb-b 77777777-7777-4777-8777-000000000004 c-aa0004 ambient#retention 'Ambient transcripts are never deleted and are kept forever.'
 pn live-a 77777777-7777-4777-8777-000000000005 c-aa0005 live-agent#model 'The naru live main agent runs on the opus model.'
 pn live-b 77777777-7777-4777-8777-000000000006 c-aa0006 live-agent#model 'The naru live main agent runs on the haiku model, never opus.'
+pn cache-a 77777777-7777-4777-8777-000000000009 c-aa0009 build-cache#size 'The build cache lives in /tmp and is 4 GB.'
+pn cache-b 77777777-7777-4777-8777-000000000010 c-aa0010 build-cache#size 'The build cache lives in ~/Library/Caches and is 9 GB.'
 pn bar-a 77777777-7777-4777-8777-000000000007 c-aa0007 reply-bar#limit 'The reply bar limit is 5 for the voice agent.'
 pn bar-b 77777777-7777-4777-8777-000000000008 c-aa0008 reply-bar#limit 'The reply bar limit is now 9 for the voice agent.'
 stage cluster "$(jq -nc '{claims:[],relations:[
@@ -1529,24 +1531,80 @@ PLANT_PATHS=$(cd "$KB" && ls topics/plant/*.md | tr '\n' ' ')
 run 0 "$MESA" kb migrate-claims --paths $PLANT_PATHS
 rm -f "$STUB_DIR/label-dynamic" "$STUB_DIR/cluster.json"
 PLANTED=0
-for P in c-aa0001:c-aa0002 c-aa0003:c-aa0004 c-aa0005:c-aa0006; do
+for P in c-aa0001:c-aa0002 c-aa0003:c-aa0004 c-aa0005:c-aa0006 c-aa0009:c-aa0010; do
   if jq -e --arg a "${P%%:*}" --arg b "${P##*:}" '[.contradicts[] | [.a, .b] | sort] | any(. == ([$a, $b] | sort))' <<<"$STDOUT" >/dev/null; then PLANTED=$((PLANTED + 1)); fi
 done
-echo "planted_contradictions_reported=$PLANTED/3"
-[ "$PLANTED" = 3 ] || fail "every same-day pair with opposite values must be reported as a contradiction, none superseded: $STDOUT"
+echo "planted_contradictions_reported=$PLANTED/4"
+[ "$PLANTED" = 4 ] || fail "every same-day pair with opposite values must be reported as a contradiction, none superseded: $STDOUT"
 run 0 "$MESA" kb claims --about wake-detector#muted-audio
 [ "$(jqs '[.[] | select(.status != "current")] | length')" = 0 ] || fail "a same-day guess must retire nothing: $STDOUT"
 run 0 "$MESA" kb claims --about reply-bar#limit
 [ "$(jqs '[.[] | select(.id == "c-aa0007" and .status == "superseded")] | length')" = 1 ] || fail "the control pair (now) must be superseded: $STDOUT"
 run 0 "$MESA" kb conflicts --candidates
-[ "$(jqs '[.[] | select(.kind == "claims")] | length')" = 3 ] || fail "the three planted pairs stay candidates, the control does not: $STDOUT"
+[ "$(jqs '[.[] | select(.kind == "claims")] | length')" = 4 ] || fail "the four planted pairs stay candidates, the control does not: $STDOUT"
 # the workflow's own path: `kb conflicts --apply` with a SUPERSEDES label on a same-day pair is echoed, not written
 printf '%s\n' '{"a":"c-aa0005","b":"c-aa0006","label":"supersedes","claim":"c-aa0006"}' > "$TMP/plant-apply.jsonl"
 run 0 "$MESA" kb conflicts --apply "$TMP/plant-apply.jsonl"
 [ "$(jqs '.applied | length')" = 0 ] && [ "$(jqs '.contradicts | length')" = 1 ] && [ "$(jqs '.contradicts[0].why' | grep -c same-date)" = 1 ] || fail "a same-day supersedes label from the workflow must be echoed as contradicts: $STDOUT"
 run 0 "$MESA" kb claims --about live-agent#model
 [ "$(jqs '[.[] | select(.status != "current")] | length')" = 0 ] || fail "nothing retired by the same-day label: $STDOUT"
-ok "same-day pairs: planted_contradictions_reported=$PLANTED/3 (the cluster step's and the label call's SUPERSEDES guesses go to confirmation and are reported), the control pair with 'now' is superseded"
+ok "same-day pairs: planted_contradictions_reported=$PLANTED/4 (the cluster step's and the label call's SUPERSEDES guesses go to confirmation and are reported), the control pair with 'now' is superseded"
+# Same-day sequences the claims themselves settle (naru task 3063), modelled on
+# the four false-contradiction kinds of the 3049 fixture runs: a later fix with
+# a task number, a claim that overturns "the earlier" one, a claim linking the
+# other's note, and a measurement beside the bar it is judged by. None is
+# reported, on each path; a planted same-day contradiction among them still is.
+KB="$TMP/kb-seq"
+export NARU_KB_DIR="$KB" NARU_HOME="$TMP/seq-home"
+mkdir -p "$KB/topics/plant"
+# the workflow path (`kb conflicts --apply`): a wrong-way supersedes (ids with ^) and two contradicts labels
+pn fix-a 77777777-7777-4777-8777-000000000101 c-ab0001 wake-fix#scope 'The server needed no change for the wake fix.' '; ev: commit abc1234, task 812'
+pn fix-b 77777777-7777-4777-8777-000000000102 c-ab0002 wake-fix#scope 'The wake fix must restart the daemon and re-enable the hook.'
+pn keepalive-timer 77777777-7777-4777-8777-000000000105 c-ab0005 keepalive#timing 'The keep-alive timer counts awake time only.'
+pn keepalive-ping 77777777-7777-4777-8777-000000000106 c-ab0006 keepalive#timing 'The keep-alive ping fires 30 minutes after the last activity. See [[keepalive-timer]].'
+pn loud-a 77777777-7777-4777-8777-000000000107 c-ab0007 reply#loudness 'Peak reply loudness is about 0.0040, which clears 0.002.'
+pn loud-b 77777777-7777-4777-8777-000000000108 c-ab0008 reply#loudness 'Measured reply loudness was 0.0011 on and 0.0041 off, under the 0.005 bar.'
+printf '%s\n' '{"a":"^c-ab0001","b":"^c-ab0002","label":"supersedes","claim":"^c-ab0002"}' \
+  '{"a":"c-ab0005","b":"c-ab0006","label":"contradicts","why":"x"}' \
+  '{"a":"c-ab0007","b":"c-ab0008","label":"contradicts","why":"x"}' > "$TMP/seq-apply.jsonl"
+run 0 "$MESA" kb conflicts --apply "$TMP/seq-apply.jsonl"
+[ "$(jqs '.applied | length')" = 3 ] && [ "$(jqs '.contradicts | length')" = 0 ] || fail "same-day sequences labelled on the workflow path are applied, none echoed as contradicts: $STDOUT"
+run 0 "$MESA" kb claims --about wake-fix#scope
+[ "$(jqs '[.[] | select(.id == "c-ab0002" and .status == "superseded")] | length')" = 1 ] || fail "the task-numbered fix supersedes the other, against the label's direction: $STDOUT"
+for A in keepalive#timing reply#loudness; do
+  run 0 "$MESA" kb claims --about "$A"
+  [ "$(jqs '[.[] | select(.status == "current")] | length')" = 2 ] && [ "$(jqs '[.[] | select(.links.refines)] | length')" = 1 ] || fail "$A: both stay current, one refines the other: $STDOUT"
+done
+# the label pass, SUPERSEDES guesses (the second claim, whichever it is)
+pn fix2-a 77777777-7777-4777-8777-000000000111 c-ab0011 hook-fix#scope 'The client needed no change for the hook fix.' '; ev: task 813'
+pn fix2-b 77777777-7777-4777-8777-000000000112 c-ab0012 hook-fix#scope 'The hook fix must reload the agent and clear the cache.'
+pn msg-a 77777777-7777-4777-8777-000000000103 c-ab0003 helper#queued-message 'A queued message reaches a running helper at once, which overturns the earlier test.'
+pn msg-b 77777777-7777-4777-8777-000000000104 c-ab0004 helper#queued-message 'A running helper keeps its old orders until it is resumed.'
+touch "$STUB_DIR/label-dynamic"
+run 0 "$MESA" kb migrate-claims --paths topics/plant/fix2-a.md topics/plant/fix2-b.md topics/plant/msg-a.md topics/plant/msg-b.md
+rm -f "$STUB_DIR/label-dynamic"
+[ "$(jqs '.contradicts | length')" = 0 ] && [ "$(jqs '[.labels[] | select(.rule == "same-day-sign" and .applied == true)] | length')" = 2 ] || fail "the label pass settles both SUPERSEDES guesses by their signs, none reported: $STDOUT"
+run 0 "$MESA" kb claims --about hook-fix#scope
+[ "$(jqs '[.[] | select(.id == "c-ab0012" and .status == "superseded")] | length')" = 1 ] || fail "the task-numbered fix is the newer: $STDOUT"
+run 0 "$MESA" kb claims --about helper#queued-message
+[ "$(jqs '[.[] | select(.id == "c-ab0004" and .status == "superseded")] | length')" = 1 ] || fail "the claim overturning the earlier one supersedes it: $STDOUT"
+# the label pass, CONTRADICTS labels the confirmation holds: a link and a measurement are settled, the planted pair is reported
+pn idle-timer 77777777-7777-4777-8777-000000000113 c-ab0013 idle#timing 'The idle timer pauses while the Mac sleeps.'
+pn idle-ping 77777777-7777-4777-8777-000000000114 c-ab0014 idle#timing 'The idle ping fires 20 minutes after the last turn. See [[idle-timer]].'
+pn rms-a 77777777-7777-4777-8777-000000000115 c-ab0015 cue#rms 'Cue RMS in the harness is about 0.010, which clears the 0.004 bar.'
+pn rms-b 77777777-7777-4777-8777-000000000116 c-ab0016 cue#rms 'Measured cue RMS was 0.003 and 0.011 in two runs.'
+pn lat-a 77777777-7777-4777-8777-000000000117 c-ab0017 startup#latency 'Measured startup latency is 5 ms.'
+pn lat-b 77777777-7777-4777-8777-000000000118 c-ab0018 startup#latency 'Startup latency is 50 ms.'
+pn width-a 77777777-7777-4777-8777-000000000119 c-ab0019 reply-bar#width 'Measured reply bar width is 5 px, under the limit.'
+pn width-b 77777777-7777-4777-8777-000000000120 c-ab0020 reply-bar#width 'The reply bar width is 50 px, the limit.'
+touch "$STUB_DIR/label-contra-hold"
+run 0 "$MESA" kb migrate-claims --paths topics/plant/idle-timer.md topics/plant/idle-ping.md topics/plant/rms-a.md topics/plant/rms-b.md topics/plant/lat-a.md topics/plant/lat-b.md topics/plant/width-a.md topics/plant/width-b.md
+rm -f "$STUB_DIR/label-contra-hold"
+[ "$(jqs '.contradicts | length')" = 2 ] && [ "$(jqs '[.contradicts[] | [.a, .b] | sort] | sort == [["c-ab0017", "c-ab0018"], ["c-ab0019", "c-ab0020"]]')" = true ] || fail "only the two planted measured-figure contradictions are reported: $STDOUT"
+[ "$(jqs '[.labels[] | select((.rule == "same-day-link" or .rule == "same-day-measured") and .applied == true)] | length')" = 2 ] || fail "the link and the measurement pairs are settled as refines: $STDOUT"
+run 0 "$MESA" kb conflicts --candidates
+[ "$(jqs '[.[] | select(.kind == "claims")] | length')" = 2 ] || fail "only the planted pairs are left candidates: $STDOUT"
+ok "same-day sequences: a task-numbered fix, an overturned earlier claim, a linked note and a measurement are settled (supersedes/refines) on the workflow and both label-pass paths, none reported; two planted measured-figure contradictions still are"
 
 # ---- a lossy or failed note is left as it was, logged and not retried (naru task 3049) ----
 KB="$TMP/kb-lim"

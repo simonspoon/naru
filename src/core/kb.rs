@@ -6467,17 +6467,29 @@ pub fn conflicts_apply(root: &Path, lines: &str) -> Result<Value> {
                 })
                 .collect()
         };
-        for (n, l) in labels {
-            // A supersedes between claims of one source day with nothing
-            // marking the newer is a guess, never written (naru task 3049).
-            let (a, b) = (l["a"].as_str().unwrap_or(""), l["b"].as_str().unwrap_or(""));
-            let newer = l["claim"].as_str().unwrap_or("");
-            if l["label"] == "supersedes"
+        for (n, mut l) in labels {
+            let id = |k: &str| {
+                let v = l[k].as_str().unwrap_or("").trim();
+                v.trim_start_matches('^').to_string()
+            };
+            let (a, b, newer) = (id("a"), id("b"), id("claim"));
+            let (a, b) = (a.as_str(), b.as_str());
+            let candidate = candidates.contains(&(a.to_string(), b.to_string()))
+                || candidates.contains(&(b.to_string(), a.to_string()));
+            let guess = l["label"] == "supersedes"
                 && (newer == a || newer == b)
-                && (candidates.contains(&(a.to_string(), b.to_string()))
-                    || candidates.contains(&(b.to_string(), a.to_string())))
-                && cluster::same_day_unsignalled(&root, newer, if newer == a { b } else { a })
+                && candidate
+                && cluster::same_day_unsignalled(&root, &newer, if newer == a { b } else { a });
+            // A same-day contradiction or guess the claims themselves settle
+            // is written as they settle it (naru task 3063).
+            if (guess || (l["label"] == "contradicts" && candidate))
+                && let Some((label, claim, _)) = cluster::same_day_settled(&root, a, b, guess)
             {
+                l["label"] = json!(label);
+                l["claim"] = json!(claim);
+            } else if guess {
+                // A supersedes between claims of one source day with nothing
+                // marking the newer is a guess, never written (naru task 3049).
                 contradicts.push(json!({"a": a, "b": b,
                     "why": "same-date: the claims share a source day and nothing marks one as the newer"}));
                 continue;

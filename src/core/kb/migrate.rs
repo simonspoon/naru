@@ -7,8 +7,8 @@
 use std::time::{Duration, Instant};
 
 use super::cluster::{
-    apply_relations, cluster_pass, effective_sessions, older_says_now, same_day_unsignalled,
-    session_scopes, settle_all,
+    apply_relations, cluster_pass, effective_sessions, older_says_now, same_day_settled,
+    same_day_unsignalled, session_scopes, settle_all,
 };
 use super::*;
 
@@ -1574,6 +1574,16 @@ pub fn migrate_claims(
             let older = if newer == id(&a) { id(&b) } else { id(&a) };
             l["label"] == "supersedes" && same_day_unsignalled(root, newer, &older)
         };
+        // A same-day contradiction or guess the claims themselves settle
+        // (naru task 3063): no confirmation.
+        if entry.get("rule").is_none()
+            && (line["label"] == "contradicts" || guess(&line))
+            && let Some((label, claim, rule)) =
+                same_day_settled(root, &id(&a), &id(&b), guess(&line))
+        {
+            entry["rule"] = json!(rule);
+            line = json!({"a": id(&a), "b": id(&b), "label": label, "claim": claim});
+        }
         if guess(&line) && entry.get("rule").is_none() {
             entry["rule"] = json!("same-date");
             line = json!({"a": id(&a), "b": id(&b), "label": "contradicts",

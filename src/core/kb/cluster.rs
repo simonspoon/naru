@@ -338,8 +338,13 @@ pub(super) fn older_says_now(root: &Path, a: &str, b: &str) -> bool {
 /// to` mark the OLDER claim, and `since`, `instead`, `updated`, `changed`,
 /// `switched` and `bumped` appear in plain statements ("uses a file instead
 /// of a pipe"), so none of them is here.
-const NEWER_WORDS: [&str; 12] = [
+const NEWER_WORDS: [&str; 17] = [
     "now",
+    "out of date",
+    "outdated",
+    "contradicts the earlier",
+    "overturns the earlier",
+    "corrects the earlier",
     "no longer",
     "replaced",
     "lowered",
@@ -437,17 +442,23 @@ fn highest_task(text: &str) -> u64 {
 /// older not `unverified` while the newer is current. A model's `supersedes` between such claims is a
 /// guess at which is newer (naru task 3049).
 fn same_day_unsignalled_cards(newer: &Value, older: &Value) -> bool {
+    same_day_signs(newer, older).is_some_and(|(worded, numbered)| !worded && !numbered)
+}
+
+/// The signs [`same_day_unsignalled_cards`] reads that claim `newer` is the
+/// newer of a same-day pair: `(worded, numbered)`, worded being the wording,
+/// the `default <number>` setting or the older `unverified`, numbered the task
+/// numbers. `None` for claims of two days or with no `from`.
+fn same_day_signs(newer: &Value, older: &Value) -> Option<(bool, bool)> {
     let day = |c: &Value| c["from"].as_str().map(String::from);
-    let (Some(dn), Some(dold)) = (day(newer), day(older)) else {
-        return false;
-    };
+    let (dn, dold) = (day(newer)?, day(older)?);
     if dn != dold {
-        return false;
+        return None;
     }
     if older["status"].as_str() == Some("unverified")
         && matches!(newer["status"].as_str(), None | Some("current"))
     {
-        return false;
+        return Some((true, false));
     }
     let text = |c: &Value| c["text"].as_str().unwrap_or("").to_string();
     let (new, old) = (words_of(&text(newer)), words_of(&text(older)));
@@ -469,7 +480,7 @@ fn same_day_unsignalled_cards(newer: &Value, older: &Value) -> bool {
     let older_task = ev(older).max(highest_task(&text(older)));
     let numbered =
         ev(newer) > older_task || (older_task > 0 && highest_task(&text(newer)) > older_task);
-    !worded && !numbered
+    Some((worded, numbered))
 }
 
 /// [`same_day_unsignalled_cards`] over the claims `newer` and `older` of the kb.
@@ -478,6 +489,87 @@ pub(super) fn same_day_unsignalled(root: &Path, newer: &str, older: &str) -> boo
         (Some(n), Some(o)) => same_day_unsignalled_cards(&n, &o),
         _ => false,
     }
+}
+
+/// How a same-day pair the model called a contradiction, or guessed a
+/// supersedes of, is settled by what the claims carry (naru task 3063):
+/// `(label, claim)`, the label line's `supersedes` (claim the newer) or
+/// `refines` (claim the one adding detail), and the rule. In order:
+/// - `same-day-sign`: only one of them is marked the newer
+///   ([`same_day_signs`]), so they are a sequence, whichever way round the
+///   model put it. For a CONTRADICTS label (not `guessed`) only wording counts
+///   (now, out of date, unverified, ...), never a task number alone;
+/// - `same-day-link`: one links the other's note (`[[slug]]`), so it was
+///   written knowing the other: a detail of it, not a contradiction;
+/// - `same-day-measured`: one is a measurement (says measured), the other
+///   judges a figure (threshold, clears, passes, fails) and both carry a
+///   number, so they are a run's figures beside another run's judged against
+///   a bar, which hold at once. Two plain figures of one thing ("measured
+///   5 ms" and "is 50 ms", or a measured bar width and a bar width) stay a
+///   contradiction.
+///
+/// `None` for claims of two days, a claim no longer live (current or
+/// unverified), or none of these, which stay a guess.
+fn same_day_settled_cards(
+    a: &Value,
+    b: &Value,
+    guessed: bool,
+) -> Option<(&'static str, bool, &'static str)> {
+    let live = |c: &Value| matches!(c["status"].as_str(), None | Some("current" | "unverified"));
+    if a["from"].as_str().is_none() || a["from"] != b["from"] || !live(a) || !live(b) {
+        return None;
+    }
+    let signed = |x: &Value, y: &Value| {
+        same_day_signs(x, y).is_some_and(|(worded, numbered)| worded || (guessed && numbered))
+    };
+    let (a_newer, b_newer) = (signed(a, b), signed(b, a));
+    if a_newer != b_newer {
+        return Some(("supersedes", a_newer, "same-day-sign"));
+    }
+    let links = |x: &Value, y: &Value| {
+        let slug = Path::new(y["note"].as_str().unwrap_or(""))
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
+        let text = x["text"].as_str().unwrap_or("");
+        !slug.is_empty()
+            && (text.contains(&format!("[[{slug}]]")) || text.contains(&format!("[[{slug}|")))
+    };
+    if links(a, b) || links(b, a) {
+        return Some(("refines", links(a, b), "same-day-link"));
+    }
+    let words = |c: &Value| words_of(c["text"].as_str().unwrap_or(""));
+    let (wa, wb) = (words(a), words(b));
+    let measured = |w: &[String]| {
+        ["measured", "measurement", "measurements"]
+            .iter()
+            .any(|m| says(w, m))
+    };
+    let has_digit = |w: &[String]| w.iter().any(|x| x.chars().any(|c| c.is_ascii_digit()));
+    let judged = |w: &[String]| {
+        ["threshold", "clears", "passes", "fails"]
+            .iter()
+            .any(|j| says(w, j))
+    };
+    let (a_runs, b_runs) = (measured(&wa) && judged(&wb), measured(&wb) && judged(&wa));
+    if (a_runs || b_runs) && has_digit(&wa) && has_digit(&wb) {
+        return Some(("refines", a_runs, "same-day-measured"));
+    }
+    None
+}
+
+/// [`same_day_settled_cards`] over the claims `a` and `b` of the kb:
+/// `(label, claim id, rule)`. `guessed`: the model's label is a `supersedes`
+/// with no sign of the newer, not a CONTRADICTS.
+pub(super) fn same_day_settled(
+    root: &Path,
+    a: &str,
+    b: &str,
+    guessed: bool,
+) -> Option<(&'static str, String, &'static str)> {
+    let (ca, cb) = (claim_card(root, a)?, claim_card(root, b)?);
+    same_day_settled_cards(&ca, &cb, guessed)
+        .map(|(label, first, rule)| (label, if first { a } else { b }.to_string(), rule))
 }
 
 /// A claim of a cluster as the rules read it.
@@ -1091,6 +1183,19 @@ fn apply(root: &Path, ids: &HashSet<String>, answer: &Value) -> Result<Applied> 
             std::mem::swap(&mut a, &mut b);
             rule = Some("now-wording".into());
         }
+        // A same-day contradiction or guess the claims themselves settle
+        // (naru task 3063).
+        let guessed = kind == "supersedes" && same_day_unsignalled(&root, &a, &b);
+        if rule.is_none()
+            && (kind == "contradicts" || guessed)
+            && let Some((label, first, why)) = same_day_settled(&root, &a, &b, guessed)
+        {
+            if first != a {
+                std::mem::swap(&mut a, &mut b);
+            }
+            kind = label.into();
+            rule = Some(why.into());
+        }
         // The same source day and nothing marking one as the newer: the
         // model guessed. It is a conflict to confirm, never a supersedes.
         if rule.is_none() && kind == "supersedes" && same_day_unsignalled(&root, &a, &b) {
@@ -1678,6 +1783,237 @@ mod tests {
             &card("Kept 9 days.", "", "current"),
             &card("Kept 5 days.", "", "unverified")
         ));
+    }
+
+    #[test]
+    fn same_day_sequences_are_settled_and_contradictions_are_not() {
+        let card = |text: &str, ev: &str, note: &str| json!({"from": "2026-11-03", "text": text, "ev": ev, "status": "current", "note": note});
+        let settle = |a: Value, b: Value| same_day_settled_cards(&a, &b, true);
+        // Planted contradictions: opposite values, nothing marks either.
+        for (x, y) in [
+            (
+                "The wake word detector ignores all audio while the owner mic is muted.",
+                "The wake word detector still processes all audio while the owner mic is muted.",
+            ),
+            (
+                "Ambient transcripts are kept for 10 minutes before being deleted.",
+                "Ambient transcripts are never deleted and are kept forever.",
+            ),
+            (
+                "The naru live main agent runs on the opus model.",
+                "The naru live main agent runs on the haiku model, never opus.",
+            ),
+            (
+                "The build cache lives in /tmp and is 4 GB.",
+                "The build cache lives in ~/Library/Caches and is 9 GB.",
+            ),
+        ] {
+            assert_eq!(
+                settle(card(x, "", "t/a.md"), card(y, "", "t/b.md")),
+                None,
+                "{x} / {y}"
+            );
+        }
+        // A later fix whose evidence names a task, the other none: a sequence,
+        // whichever way round the model put it.
+        let fix = card(
+            "The server needed no change for the fix.",
+            "commit abc1234, task 812",
+            "t/a.md",
+        );
+        let plan = card(
+            "The fix must restart the daemon and re-enable the hook.",
+            "",
+            "t/b.md",
+        );
+        assert_eq!(
+            settle(fix.clone(), plan.clone()),
+            Some(("supersedes", true, "same-day-sign"))
+        );
+        assert_eq!(
+            settle(plan.clone(), fix.clone()),
+            Some(("supersedes", false, "same-day-sign"))
+        );
+        // A task number alone never overrides a CONTRADICTS label; wording does.
+        assert_eq!(same_day_settled_cards(&plan, &fix, false), None);
+        assert_eq!(
+            same_day_settled_cards(
+                &card("Ducking is about 30 dB (decision C).", "", "t/a.md"),
+                &card(
+                    "Ducking is about 16 dB, an unverified report.",
+                    "",
+                    "t/b.md"
+                ),
+                false
+            ),
+            Some(("supersedes", true, "same-day-sign"))
+        );
+        // A claim that calls the other's statement out of date.
+        assert_eq!(
+            settle(
+                card("The wake tests read the real config file.", "", "t/a.md"),
+                card(
+                    "The pairing note says the tests never read it. That is out of date.",
+                    "",
+                    "t/b.md"
+                ),
+            ),
+            Some(("supersedes", false, "same-day-sign"))
+        );
+        // A claim that says it overturns the earlier one.
+        assert_eq!(
+            settle(
+                card(
+                    "A queued message reaches the helper at once; this overturns the earlier test.",
+                    "",
+                    "t/a.md"
+                ),
+                card(
+                    "The helper keeps its old orders until it is resumed.",
+                    "",
+                    "t/b.md"
+                ),
+            ),
+            Some(("supersedes", true, "same-day-sign"))
+        );
+        // One links the other's note: a detail of it.
+        assert_eq!(
+            settle(
+                card(
+                    "The keep-alive timer counts awake time only.",
+                    "",
+                    "t/idle-timer.md"
+                ),
+                card(
+                    "The keep-alive call fires 30 minutes after the last activity. See [[idle-timer]].",
+                    "",
+                    "t/keepalive.md"
+                ),
+            ),
+            Some(("refines", false, "same-day-link"))
+        );
+        // Measurements and the bar they are judged by hold at once.
+        assert_eq!(
+            settle(
+                card(
+                    "Peak loudness is about 0.0040, which clears 0.002.",
+                    "",
+                    "t/a.md"
+                ),
+                card(
+                    "Measured loudness was 0.0011 on and 0.0041 off, under the 0.005 bar.",
+                    "",
+                    "t/b.md"
+                ),
+            ),
+            Some(("refines", false, "same-day-measured"))
+        );
+        // Two plain figures of one thing, one measured: still a contradiction.
+        assert_eq!(
+            settle(
+                card("Measured startup latency is 5 ms.", "", "t/a.md"),
+                card("Startup latency is 50 ms.", "", "t/b.md"),
+            ),
+            None
+        );
+        // Common nouns are no judgement: a measured bar width is still a contradiction.
+        assert_eq!(
+            settle(
+                card(
+                    "Measured reply bar width is 5 px, under the limit.",
+                    "",
+                    "t/a.md"
+                ),
+                card("The reply bar width is 50 px, the limit.", "", "t/b.md"),
+            ),
+            None
+        );
+        // A measurement against a claim with no number is not settled.
+        assert_eq!(
+            settle(
+                card("Measured startup took 3 s, under the bar.", "", "t/a.md"),
+                card("Startup is instant.", "", "t/b.md"),
+            ),
+            None
+        );
+        // Both marked, or two days: not this rule's.
+        assert_eq!(
+            settle(
+                card("It is now 9.", "", "t/a.md"),
+                card("It is now 5.", "", "t/b.md")
+            ),
+            None
+        );
+        let mut later = card("It is 9.", "task 900", "t/a.md");
+        later["from"] = json!("2026-11-04");
+        assert_eq!(settle(later, card("It is 5.", "", "t/b.md")), None);
+    }
+
+    #[test]
+    fn a_same_day_contradiction_the_claims_settle_is_applied_not_reported() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("kb");
+        let c = |id: &str, text: &str, ev: &str| {
+            claim(
+                id,
+                text,
+                &format!("x#keep; from: 2026-11-03; status: current; kind: value{ev}"),
+            )
+        };
+        note(
+            &root,
+            "a",
+            "11111111-1111-4111-8111-111111111111",
+            &[
+                c("c-aaaaaa", "Transcripts are kept for 10 minutes.", ""),
+                c("c-bbbbbb", "Transcripts are never deleted.", ""),
+                c(
+                    "c-cccccc",
+                    "The fix needed no server change.",
+                    "; ev: task 812",
+                ),
+                c("c-dddddd", "The fix must restart the daemon.", ""),
+                c(
+                    "c-eeeeee",
+                    "Peak loudness is about 0.0040, which clears 0.002.",
+                    "",
+                ),
+                c(
+                    "c-ffffff",
+                    "Measured loudness was 0.0011 against a bar of 0.005.",
+                    "",
+                ),
+            ]
+            .join("\n\n"),
+        );
+        let ids: HashSet<String> = [
+            "c-aaaaaa", "c-bbbbbb", "c-cccccc", "c-dddddd", "c-eeeeee", "c-ffffff",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let answer = json!({"claims": [], "relations": [
+            rel("contradicts", "c-aaaaaa", "c-bbbbbb", json!({})),
+            rel("supersedes", "c-dddddd", "c-cccccc", json!({})),
+            rel("contradicts", "c-eeeeee", "c-ffffff", json!({})),
+        ]});
+        let (_, ap, fl, co) = apply(&root, &ids, &answer).unwrap();
+        assert!(fl.is_empty(), "{fl:?}");
+        assert_eq!(co.len(), 1, "{co:?}");
+        assert_eq!(co[0]["a"], "c-aaaaaa");
+        assert_eq!(ap.len(), 2, "{ap:?}");
+        let get = |id: &str| fresh_meta(&root.canonicalize().unwrap(), id).unwrap();
+        // The task-numbered fix is the newer, against the model's direction.
+        assert_eq!(get("c-dddddd").status.as_deref(), Some("superseded"));
+        assert_eq!(get("c-cccccc").status.as_deref(), Some("current"));
+        // The measurement refines the other; both stay current.
+        assert_eq!(get("c-eeeeee").status.as_deref(), Some("current"));
+        assert!(
+            get("c-ffffff")
+                .edges
+                .iter()
+                .any(|(e, v)| e == "refines" && v.contains(&"c-eeeeee".to_string()))
+        );
     }
 
     #[test]
