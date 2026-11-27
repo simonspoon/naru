@@ -2034,6 +2034,113 @@ mod tests {
     }
 
     #[test]
+    fn the_budget_is_counted_from_the_callers_start() {
+        let (d, root) = kb();
+        let fresh = note(&root, "fresh", "kb-aaaa", "The pen gate works.");
+        let held = note(
+            &root,
+            "held",
+            "kb-bbbb",
+            "- A.\n  {about: x#v; status: current} ^c-aaaaaa\n\n\
+             - B.\n  {about: x#v; status: current} ^c-bbbbbb",
+        );
+        fs::write(root.join(CLUSTER_PENDING), json!([[held]]).to_string()).unwrap();
+        let before = fs::read_to_string(root.join(&fresh)).unwrap();
+        let (mut asked, mut labelled) = (0, 0);
+        let mut migrate = |_: &str, _: &str| -> std::result::Result<Value, String> {
+            asked += 1;
+            Err("no migrate call".into())
+        };
+        let mut label = |_: &str, _: &str| -> std::result::Result<Value, String> {
+            labelled += 1;
+            Err("no label call".into())
+        };
+        // The caller's budget ran out before the core was entered.
+        let budget = Duration::from_secs(10);
+        let start = Instant::now().checked_sub(budget).unwrap();
+        let o = MigrateOpts {
+            paths: vec![],
+            limit: None,
+            budget: Some((start, budget)),
+        };
+        let r = migrate_claims(&root, &d.path().join("bk"), &o, &mut migrate, &mut label).unwrap();
+        // no note is started, and neither the cluster nor the label pass calls
+        assert_eq!((asked, labelled), (0, 0), "{r}");
+        assert_eq!(
+            (&r["tried"], &r["unreached"]),
+            (&json!(0), &json!(1)),
+            "{r}"
+        );
+        assert_eq!(r["out_of_time"], true, "{r}");
+        assert_eq!(r["cluster_pending"], 1, "{r}");
+        assert!(read_cluster_pending(&root).concat().contains(&held), "{r}");
+        assert_eq!(fs::read_to_string(root.join(&fresh)).unwrap(), before);
+    }
+
+    #[test]
+    fn a_failed_cluster_pass_keeps_its_groups_for_the_next_run() {
+        let (d, root) = kb();
+        let path = note(&root, "m", "kb-aaaa", "Gate is inert.\nWake word works.");
+        let bk = d.path().join("bk");
+        let mut migrate = |_: &str, _: &str| -> std::result::Result<Value, String> {
+            Ok(json!({"subjects": [
+                {"title": "Gate", "slug": "gate", "claims": [claim("a", "Gate is inert.", "NEW:gate|component|g#inert", "", "")]},
+                {"title": "Wake", "slug": "wake", "claims": [claim("b", "Wake word works.", "NEW:wake|component|w#works", "", "")]},
+            ]}))
+        };
+        // A model error is caught inside the pass. To fail the pass itself, the
+        // answer arrives with the KB lock unopenable, so applying it errors.
+        let lock = root.join(".lock");
+        let mut breaking = |_: &str, schema: &str| -> std::result::Result<Value, String> {
+            if schema != super::super::cluster::CLUSTER_SCHEMA {
+                return Err("no label call".into());
+            }
+            fs::remove_file(&lock).unwrap();
+            fs::create_dir(&lock).unwrap();
+            Ok(json!({"claims": [], "relations": []}))
+        };
+        let o = MigrateOpts {
+            paths: vec![path],
+            limit: None,
+            budget: None,
+        };
+        let r = migrate_claims(&root, &bk, &o, &mut migrate, &mut breaking).unwrap();
+        let group: Vec<String> = serde_json::from_value(r["migrated"][0]["paths"].clone()).unwrap();
+        assert_eq!(group.len(), 2, "{r}");
+        assert!(
+            r["errors"][0]
+                .as_str()
+                .is_some_and(|e| e.starts_with("cluster pass: ")),
+            "{r}"
+        );
+        assert_eq!(r["cluster_pending"], 1, "{r}");
+        assert_eq!(read_cluster_pending(&root), std::slice::from_ref(&group));
+
+        // the next batch migrates nothing and redoes the cluster
+        fs::remove_dir(root.join(".lock")).unwrap();
+        let mut shown: Vec<String> = Vec::new();
+        let mut working = |p: &str, schema: &str| -> std::result::Result<Value, String> {
+            if schema != super::super::cluster::CLUSTER_SCHEMA {
+                return Err("no label call".into());
+            }
+            shown.push(p.to_string());
+            Ok(json!({"claims": [], "relations": []}))
+        };
+        let o = MigrateOpts {
+            paths: vec![],
+            limit: None,
+            budget: None,
+        };
+        let r = migrate_claims(&root, &bk, &o, &mut migrate, &mut working).unwrap();
+        assert_eq!(r["tried"], 0, "{r}");
+        assert_eq!(shown.len(), 1, "{r}");
+        assert!(group.iter().all(|p| shown[0].contains(p.as_str())), "{r}");
+        assert_eq!(r["errors"], json!([]), "{r}");
+        assert_eq!(r["cluster_pending"], 0, "{r}");
+        assert!(!root.join(CLUSTER_PENDING).exists());
+    }
+
+    #[test]
     fn a_bad_or_lossy_answer_leaves_the_note_unchanged() {
         let (_d, root) = kb();
         let path = note(
