@@ -1294,7 +1294,9 @@ only `~/.naru-dev`; backups go to `<home>/kb-backups/`, run files to
   disables) over the notes with no claim line. Its JSON report stays in the run
   dir as `migrate.json`; the pass report carries `migrate=ok migrated=<n>
   lossy=<n> failed=<n> tried=<n> errors=<n> batch=<n> out_of_time=<bool>
-  unreached=<n>` (`tried` is their sum)
+  unreached=<n> cluster_dropped=<n>` (`tried` is the sum of the first three;
+  `cluster_dropped` counts the groups the retry cap dropped in this batch,
+  docs/kb.md; `migrate.json` lists them)
   and the lossy and failed paths are logged and kept in `migrate-problems.txt`.
   A failing step (non-zero exit or a report without `migrated`) is
   `migrate=failed` and never stops the pass. A CLI step that times out fails

@@ -1709,7 +1709,7 @@ wfrun ""
 grep -q '^SKIP=0' "$WD/settings.env" || fail "a first pass must run: $(cat "$WD/settings.env")"
 grep -q -- '--limit 50' "$STUB_DIR/migrate-args" || fail "the batch defaults to --limit 50: $(cat "$STUB_DIR/migrate-args")"
 grep -q -- '--budget 1500' "$STUB_DIR/migrate-args" || fail "the batch is bounded to 1500 s: $(cat "$STUB_DIR/migrate-args")"
-grep -q '^migrate=ok migrated=2 lossy=1 failed=1 tried=4 errors=0 batch=50 out_of_time=false unreached=0' "$WD/summary.txt" || fail "migrate summary: $(cat "$WD/summary.txt")"
+grep -q '^migrate=ok migrated=2 lossy=1 failed=1 tried=4 errors=0 batch=50 out_of_time=false unreached=0 cluster_dropped=0$' "$WD/summary.txt" || fail "migrate summary: $(cat "$WD/summary.txt")"
 [ "$(jq '.migrated | length' "$WD/migrate.json")" = 2 ] || fail "the report is kept as migrate.json"
 [ "$(cat "$WD/migrate-problems.txt")" = "$(printf 'lossy: topics/wf/l0.md\nfailed: topics/wf/f0.md: does not re-parse')" ] || fail "lossy and failed paths are logged: $(cat "$WD/migrate-problems.txt")"
 grep -q 'lossy: topics/wf/l0.md' "$TMP/wf.out" || fail "the node logs the problem paths"
@@ -1762,6 +1762,14 @@ for LEFT in '{unreached: 40, out_of_time: true}' '{cluster_pending: 2, out_of_ti
   [ "$(cat "$NARU_HOME/kb-cleanup/migrate-pending")" = 1 ] || fail "$LEFT leaves migrate-pending=1"
 done
 ok "kb cleanup: notes unreached or clusters cut by the time budget keep migrate-pending set"
+
+# dropped cluster groups are counted on the summary line and in the report (naru task 3062)
+sleep 1.1
+migout 0 0 1
+jq -c '. + {cluster_dropped: [{notes: ["topics/wf/a.md"], runs: 3, error: "x"}, {notes: ["topics/wf/b.md"], runs: 3, error: "y"}]}' "$STUB_DIR/migrate-out" > "$STUB_DIR/migrate-out.new" && mv "$STUB_DIR/migrate-out.new" "$STUB_DIR/migrate-out"
+wfrun "force=1"
+grep -q '^migrate=ok .* cluster_dropped=2$' "$WD/summary.txt" && grep -q '^migrate=ok .* cluster_dropped=2$' "$WD/report.txt" || fail "dropped clusters are counted in the summary: $(cat "$WD/summary.txt")"
+ok "kb cleanup: dropped cluster groups are counted on the migrate summary line and in the report"
 
 # 5. settings: migrate=7 caps the batch, migrate=0 disables the step
 sleep 1.1

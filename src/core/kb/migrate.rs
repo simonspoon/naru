@@ -2242,6 +2242,35 @@ mod tests {
         assert!(read_cluster_pending(&root) == held, "{r}");
     }
 
+    #[test]
+    fn a_budget_cut_between_failures_neither_counts_nor_resets() {
+        let (d, root) = kb();
+        let group = pending_pair(&root);
+        let bk = d.path().join("bk");
+        let mut none =
+            |_: &str, _: &str| -> std::result::Result<Value, String> { Err("none".into()) };
+        let mut fail =
+            |_: &str, _: &str| -> std::result::Result<Value, String> { Err("boom".into()) };
+        // the budget is already spent: the group is cut with no call
+        let cut = MigrateOpts {
+            paths: vec![],
+            limit: None,
+            budget: Some((Instant::now(), Duration::ZERO)),
+        };
+        for (o, failed) in [(&BATCH, 1), (&cut, 1), (&BATCH, 2)] {
+            let r = migrate_claims(&root, &bk, o, &mut none, &mut fail).unwrap();
+            assert_eq!(r["cluster_dropped"], json!([]), "{r}");
+            assert_eq!(read_cluster_pending(&root)[0].failed, failed, "{r}");
+        }
+        let r = migrate_claims(&root, &bk, &BATCH, &mut none, &mut fail).unwrap();
+        assert_eq!(
+            r["cluster_dropped"],
+            json!([{"notes": group, "runs": 3, "error": "boom"}]),
+            "{r}"
+        );
+        assert!(!root.join(CLUSTER_PENDING).exists());
+    }
+
     fn nolabel_ok(_: &str, _: &str) -> std::result::Result<Value, String> {
         Ok(json!({"claims": [], "relations": []}))
     }
