@@ -107,6 +107,10 @@ say so in the report.
   or a `screen-info`/`grep`/`sleep 1` loop:
   - `qorvex start-target …; qorvex -s <session> wait-for live.primary -o 10000`
   - `qorvex -s <session> wait-for live.interrupt -o 20000`
+- khora: run `wait-for <session> <selector>` (`find` does not wait) before
+  `click` / `type` on an element that may not exist yet. Null-guard `khora eval`
+  so a missing element returns a value, not an uncaught TypeError:
+  `khora eval <session> "(() => { const el = document.querySelector('#go'); if (!el) return 'missing'; el.click(); return 'clicked'; })()"`
 - A fixed `sleep` is legitimate only when the delay is itself under test (a
   deliberate backgrounding interval, a debounce window being measured).
 - Never record from the real microphone or the default input: no `sox -d`, `rec`, `ffmpeg -f avfoundation -i :0`, or any capture that does not name a virtual device — it records the person's live conversation. Audio input comes only from files (synthetic or fixtures) or from the BlackHole 2ch virtual device selected by name (`sox -t coreaudio "BlackHole 2ch" ...`); play only to BlackHole, never the real speakers. If a check cannot run that way, report it as unverifiable instead of using the real mic.
@@ -116,7 +120,8 @@ say so in the report.
 ## Retries
 After the same command fails identically twice (same error text), stop
 repeating it. Change approach (tool, selector or route), or report the blocker
-with the exact error text.
+with the exact error text. In khora, first re-inspect the page (`screenshot`,
+`find`, or `eval` a DOM dump) before the next attempt.
 
 ## Device pitfalls — read before the first command
 - naru-mac gesture replay: build with `scripts/build.sh` and run
