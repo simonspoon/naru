@@ -1455,9 +1455,11 @@ parts are `workflowCreate.ts`. The label logic is `workflowOverview.ts`.
 
 The web UI replaced the diagrams tab with a **Workflows** tab (mesa task 1607,
 frontend only; the routes are the ones above). `#/projects/<id>/workflows` is the
-list, `#/projects/<id>/workflows/<wid>` the builder; the same two views fill the
-**Workflows** dock panel (`WorkflowsPanel`, panel id `workflows`, which a saved
-dock layout's old `diagrams` id is renamed to on load). The page reports the live
+list, `#/projects/<id>/workflows/<wid>` the builder. The **Workflows** dock
+panel (`WorkflowsPanel`, panel id `workflows`, which a saved dock layout's old
+`diagrams` id is renamed to on load) lists every workflow across all projects
+(the overview above, mounted only while the panel is shown; naru task 3074) and
+opens a row's builder in place. The page reports the live
 context kind `workflows`, with the workflow's id and name once one is open.
 
 - **List** (`WorkflowListView`): the project's workflows, each with its trigger

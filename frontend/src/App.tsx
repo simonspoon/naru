@@ -335,6 +335,7 @@ function App() {
   const ambientVisible = isVisible(dock.state, 'ambient', navOff)
   const kbVisible = isVisible(dock.state, 'kb', navOff)
   const workflowsAllVisible = isVisible(dock.state, 'workflows-all', navOff)
+  const workflowsVisible = isVisible(dock.state, 'workflows', navOff)
   const libraryVisible = isVisible(dock.state, 'library', navOff)
   const settingsVisible = isVisible(dock.state, 'settings', navOff)
   // The Inbox panel's sub-view (naru task 3035): set by the `#/inbox[/…]`
@@ -1021,7 +1022,7 @@ function App() {
             )
           })}
         {docked &&
-          createPortal(<WorkflowsPanel projectId={activeProjectId} />, hostFor('workflows'))}
+          createPortal(<WorkflowsPanel active={workflowsVisible} />, hostFor('workflows'))}
         {docked &&
           createPortal(<AgentWatcherView active={watcherVisible} />, hostFor('watcher'))}
         {docked && createPortal(<AudioAdminPanel active={audioVisible} />, hostFor('audio'))}

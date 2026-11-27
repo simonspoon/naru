@@ -12,7 +12,7 @@ or Rust surface.
 | `board` | the live whiteboard (`LiveBoardPanel`), or "No whiteboard yet" |
 | `agents` | `AgentSidebar` with its `docked` prop: the card list alone (naru task 2313, "Agent tabs" below) |
 | `terminal` | the global `TerminalPage` |
-| `workflows` | `WorkflowsPanel`: the workflows of the project the route is on, opened in place (a saved layout naming the old `diagrams` id is renamed on load) |
+| `workflows` | `WorkflowsPanel`: every workflow across all projects (naru task 3074), opened in place; the list is mounted only while visible (an open builder stays mounted; creating a workflow from the list still navigates main to its builder) (a saved layout naming the old `diagrams` id is renamed on load) |
 | `watcher` | `AgentWatcherView` (the Agent watcher timeline; polls only while the panel is visible; starts closed in every preset) |
 | `projects` | `ProjectsPanel`: the project tree with task counts (naru task 2808, [`projects-panel.md`](projects-panel.md)); starts closed in every preset |
 | `inbox` | `InboxView` with its New / Read / Archived tabs switching in place (naru task 3035, "Inbox panel" below); mounted only while visible; starts closed in every preset |
@@ -239,8 +239,9 @@ while visible. The phone tier, with no dock, keeps the page.
 
 The global Workflows overview (`WorkflowsOverview`, `#/workflows`) is the
 built-in `workflows-all` panel on the dock tiers, titled "All workflows". It is
-a separate panel from `workflows`, which shows only the current project's
-workflows and opens them in place; the two were not merged. `#/workflows` is a
+a separate panel from `workflows`, which lists the same workflows (naru task
+3074; it used to show only the current project's) but opens them in place; the
+two were not merged. `#/workflows` is a
 panel verb, so the nav row, the Go to palette's Workflows entry and the `⋯`
 menu reveal the panel and the hash goes back. Opening a workflow from it (a
 row, or creating one) navigates main to the builder (`#/workflows/<id>`,
