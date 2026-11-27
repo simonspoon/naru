@@ -73,9 +73,10 @@ const LABEL_PROMPT: &str = "Below are two claims from a knowledge base. They are
 pub struct MigrateOpts {
     pub paths: Vec<String>,
     pub limit: Option<usize>,
-    /// The time the run may take: no new note past [`NOTES_SHARE`] percent of
-    /// it, no label call past all of it.
-    pub budget: Option<Duration>,
+    /// When the run started and the time it may take: no new note past
+    /// [`NOTES_SHARE`] percent of it, no label call past all of it. The start
+    /// is the caller's, so its call timeouts end on the clock checked here.
+    pub budget: Option<(Instant, Duration)>,
 }
 
 /// The percent of `--budget` that notes may be started in; the rest is for the
@@ -1198,7 +1199,6 @@ pub fn migrate_claims(
     migrate: &mut Call,
     label: &mut Call,
 ) -> Result<Value> {
-    let start = Instant::now();
     let notes = parsed_notes(root)?;
     // The notes to migrate, nothing written until every path is known.
     let mut chosen: Vec<String> = Vec::new();
@@ -1258,11 +1258,14 @@ pub fn migrate_claims(
                 let Ok(p) = read_parsed(root, path) else {
                     continue;
                 };
-                again.extend(
-                    parse_claims(&p.body)
-                        .iter()
-                        .filter_map(|c| c.meta.as_ref().map(|m| m.id.clone())),
-                );
+                let ids: Vec<String> = parse_claims(&p.body)
+                    .iter()
+                    .filter_map(|c| c.meta.as_ref().map(|m| m.id.clone()))
+                    .collect();
+                if ids.is_empty() {
+                    continue;
+                }
+                again.extend(ids);
                 there.push(path.clone());
             }
             if !there.is_empty() {
@@ -1304,7 +1307,7 @@ pub fn migrate_claims(
     let mut tried = 0;
     // No note is started past the notes' share of the budget; one still being
     // asked about runs on into the rest.
-    let notes_by = opts.budget.map(|b| b / 100 * NOTES_SHARE);
+    let notes_by = opts.budget.map(|(at, b)| (at, b / 100 * NOTES_SHARE));
     let mut out_of_time = false;
     let mut unreached = 0;
     for (i, path) in chosen.iter().enumerate() {
@@ -1313,7 +1316,7 @@ pub fn migrate_claims(
         {
             break;
         }
-        if notes_by.is_some_and(|by| start.elapsed() >= by) {
+        if notes_by.is_some_and(|(at, by)| at.elapsed() >= by) {
             out_of_time = true;
             unreached = chosen.len() - i;
             break;
@@ -1392,7 +1395,7 @@ pub fn migrate_claims(
     let mut cluster_calls = 0;
     let mut confirm_calls = 0;
     let seeds: HashSet<String> = joined.iter().flatten().cloned().collect();
-    let spent = || opts.budget.is_some_and(|b| start.elapsed() >= b);
+    let spent = || opts.budget.is_some_and(|(at, b)| at.elapsed() >= b);
     // Kept until the pass over them returns: a failed pass drops nothing.
     let mut cut: Option<Vec<Vec<String>>> = None;
     if !mine.is_empty() {
@@ -1416,7 +1419,10 @@ pub fn migrate_claims(
                 out["clusters"] = json!(report);
                 contradicts.extend(co);
             }
-            Err(e) => errors.push(format!("cluster pass: {e}")),
+            Err(e) => {
+                errors.push(format!("cluster pass: {e}"));
+                cut = Some(joined.clone());
+            }
         }
     }
     if let Some(mut left) = cut {
@@ -1590,7 +1596,7 @@ pub fn migrate_claims(
     });
     out["resolved"] = json!(resolved);
     out["unreached"] = json!(unreached);
-    out["out_of_time"] = json!(out_of_time || opts.budget.is_some_and(|b| start.elapsed() >= b));
+    out["out_of_time"] = json!(out_of_time || spent());
     out["labels"] = json!(labels);
     out["contradicts"] = json!(open);
     out["model_calls"]["label"] = json!(label_calls);
@@ -2005,6 +2011,26 @@ mod tests {
         assert!(still_open(&root, "c-aaaaaa", "c-eeeeee"));
         // a claim that is gone resolves its pair
         assert!(!still_open(&root, "c-aaaaaa", "c-ffffff"));
+    }
+
+    #[test]
+    fn a_pending_group_with_no_claim_left_is_dropped() {
+        let (d, root) = kb();
+        let path = note(&root, "prose", "kb-aaaa", "- plain prose on port 7771\n");
+        fs::write(root.join(CLUSTER_PENDING), json!([[path]]).to_string()).unwrap();
+        let mut outage =
+            |_: &str, _: &str| -> std::result::Result<Value, String> { Err("no claude".into()) };
+        let mut nolabel = |_: &str, _: &str| -> std::result::Result<Value, String> {
+            Err("no label call".into())
+        };
+        let o = MigrateOpts {
+            paths: vec![],
+            limit: None,
+            budget: None,
+        };
+        let r = migrate_claims(&root, &d.path().join("bk"), &o, &mut outage, &mut nolabel).unwrap();
+        assert_eq!(r["cluster_pending"], 0, "{r}");
+        assert!(!root.join(CLUSTER_PENDING).exists());
     }
 
     #[test]

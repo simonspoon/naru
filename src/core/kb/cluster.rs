@@ -112,15 +112,18 @@ fn clusters(
         let r = find(&mut parent, i);
         comps.entry(r).or_default().push(p);
     }
-    let mut out: Vec<Vec<String>> = comps
-        .into_values()
-        .filter(|c| c.len() > 1 && c.iter().any(|p| seeds.contains(p)))
-        .map(|mut c| {
-            c.sort();
-            c.truncate(CLUSTER_NOTES_MAX);
-            c
-        })
-        .collect();
+    let mut out: Vec<Vec<String>> = Vec::new();
+    for mut c in comps.into_values().filter(|c| c.len() > 1) {
+        c.sort();
+        // A large component is split, never truncated (a pending note left
+        // out would never be redone), into even parts so none holds one note.
+        let size = c.len().div_ceil(c.len().div_ceil(CLUSTER_NOTES_MAX));
+        out.extend(
+            c.chunks(size)
+                .filter(|part| part.iter().any(|p| seeds.contains(p)))
+                .map(<[String]>::to_vec),
+        );
+    }
     out.sort();
     Ok(out)
 }
@@ -1918,5 +1921,20 @@ mod tests {
         // the front-matter subjects follow the claims
         let p = read_parsed(&root, "topics/t/b.md").unwrap();
         assert_eq!(p.about, ["x#hard-coded", "x#shared"]);
+    }
+}
+
+#[cfg(test)]
+mod split_tests {
+    use super::*;
+
+    #[test]
+    fn a_large_component_is_split_and_no_note_is_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let notes: Vec<String> = (0..41).map(|i| format!("topics/t/n{i:02}.md")).collect();
+        let seeds = notes.iter().cloned().collect();
+        let got = clusters(dir.path(), &seeds, std::slice::from_ref(&notes), 0.2).unwrap();
+        assert_eq!(got.iter().map(Vec::len).collect::<Vec<_>>(), [21, 20]);
+        assert_eq!(got.concat(), notes);
     }
 }

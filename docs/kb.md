@@ -1198,8 +1198,10 @@ note itself was written.
   which the whole run would fail). A cluster not done (`cut: true` in
   `clusters`: the budget, the 60-call limit or a failed call) has its note paths kept in `<kb>/cluster-pending.json`
   (`cluster_pending` counts the groups); the next batch (no `--paths`) redoes
-  them even with nothing left to migrate (a note moved or removed since is
-  dropped from its group). A contradiction there was no time to confirm is not
+  them even with nothing left to migrate (a note moved or removed since, or
+  with no claim line any more, is dropped from its group). A cluster pass that
+  failed keeps this run's note groups there. A component over 40 notes is split
+  into even parts, each a cluster of its own. A contradiction there was no time to confirm is not
   reported. Claim pairs left unlabeled stay candidates for the cleanup's
   conflict step. Local work after the budget (index, rules) is not
   interrupted.

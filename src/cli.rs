@@ -8926,7 +8926,7 @@ fn run_kb(cmd: KbCmd) -> Result<()> {
                 &kb::MigrateOpts {
                     paths,
                     limit,
-                    budget,
+                    budget: budget.map(|b| (start, b)),
                 },
                 &mut ask("naru kb migrate"),
                 &mut ask("naru kb label"),
