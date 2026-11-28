@@ -1341,8 +1341,9 @@ struct Incoming {
 }
 
 impl Incoming {
+    /// The subject of the claims; an [`UNRESOLVED`] about is none.
     fn about(&self) -> Option<&str> {
-        self.meta.as_ref().and_then(|m| m.about.as_deref())
+        linked(self.meta.as_ref().and_then(|m| m.about.as_deref()))
     }
 
     /// The same-subject rule (naru task 3044): claims may be appended only to
@@ -1397,15 +1398,59 @@ fn entity_key(s: &str) -> String {
         .collect()
 }
 
+/// [`entity_key`] without one trailing `s`, so a plural meets its singular
+/// (naru task 3050). Only a fallback of [`resolve_entity`]: `agents` is still
+/// the `agents` entity when there is one.
+fn alias_key(s: &str) -> String {
+    let key = entity_key(s);
+    match key.strip_suffix('s') {
+        Some(k) if !k.is_empty() => k.to_string(),
+        _ => key,
+    }
+}
+
+/// The text of a name written in backticks (`` `REPLY_MIN` ``, `` `--bg` ``):
+/// an exact token, matched as it is written, case and all, and never through
+/// a key (naru task 3050).
+fn exact_token(s: &str) -> Option<&str> {
+    let t = s.trim().strip_prefix('`')?.strip_suffix('`')?;
+    (!t.is_empty() && !t.contains('`')).then_some(t)
+}
+
+/// The id of the only entity `pick` holds for, `None` for none or several.
+fn only_entity(entities: &[Entity], pick: impl Fn(&Entity) -> bool) -> Option<String> {
+    let mut hits = entities.iter().filter(|e| pick(e));
+    let first = hits.next()?;
+    hits.next().is_none().then(|| first.id.clone())
+}
+
 /// The entity `name` means (naru task 3044, audit of 3043): an id as it is,
 /// else an id with the same [`entity_key`], else the one entity whose name or
 /// an alias has it. An id always beats an alias (`naru live` is the
 /// `naru-live` entity, whatever lists it as an alias); an alias two entities
 /// share names neither.
+///
+/// Naru task 3050: a name or alias in backticks is an [`exact_token`], met
+/// only by the same characters (`REPLY_MIN`, never `reply_min` or `reply
+/// min`), and a `name` in backticks asks for exactly that: an id, name or
+/// alias spelled so. A name no key meets is tried once more without a
+/// trailing `s` ([`alias_key`]), ids first.
 fn resolve_entity(entities: &[Entity], name: &str) -> Option<String> {
     if let Some(e) = entities.iter().find(|e| e.id == name) {
         return Some(e.id.clone());
     }
+    let bare = |n: &str| exact_token(n).map(String::from);
+    if let Some(token) = exact_token(name) {
+        return only_entity(entities, |e| {
+            e.id == token
+                || e.name == token
+                || bare(&e.name).as_deref() == Some(token)
+                || e.aliases
+                    .iter()
+                    .any(|a| a == token || bare(a).as_deref() == Some(token))
+        });
+    }
+    let name = name.trim();
     let key = entity_key(name);
     if key.is_empty() {
         return None;
@@ -1413,11 +1458,80 @@ fn resolve_entity(entities: &[Entity], name: &str) -> Option<String> {
     if let Some(e) = entities.iter().find(|e| entity_key(&e.id) == key) {
         return Some(e.id.clone());
     }
-    let mut hits = entities
+    // A backticked name keeps its backticks in its key, so no key meets it.
+    let named = |e: &Entity, key: &str, of: fn(&str) -> String| {
+        std::iter::once(&e.name)
+            .chain(&e.aliases)
+            .any(|n| of(n) == key || bare(n).as_deref() == Some(name))
+    };
+    if entities.iter().any(|e| named(e, &key, entity_key)) {
+        return only_entity(entities, |e| named(e, &key, entity_key));
+    }
+    let key = alias_key(name);
+    if entities.iter().any(|e| alias_key(&e.id) == key) {
+        return only_entity(entities, |e| alias_key(&e.id) == key);
+    }
+    only_entity(entities, |e| named(e, &key, alias_key))
+}
+
+/// Whether `text` holds `token` as it is written, not inside a longer word.
+fn token_in(text: &str, token: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    text.match_indices(token).any(|(at, _)| {
+        !text[..at].chars().next_back().is_some_and(word)
+            && !text[at + token.len()..].chars().next().is_some_and(word)
+    })
+}
+
+/// Whether `text` names `name` (naru task 3050, the faithfulness check): an
+/// [`exact_token`] as it is written, anything else by its [`alias_key`], so
+/// `send message`, `send-message` and `SendMessages` all name `SendMessage`,
+/// as a whole word or run of words.
+fn names(text: &str, name: &str) -> bool {
+    if let Some(token) = exact_token(name) {
+        return token_in(text, token);
+    }
+    let key: Vec<char> = alias_key(name).chars().collect();
+    if key.is_empty() {
+        return false;
+    }
+    let lower: Vec<char> = text.to_lowercase().chars().collect();
+    // The text as a key, each char with its place in `lower`.
+    let kept: Vec<(usize, char)> = lower
         .iter()
-        .filter(|e| entity_key(&e.name) == key || e.aliases.iter().any(|a| entity_key(a) == key));
-    let first = hits.next()?;
-    hits.next().is_none().then(|| first.id.clone())
+        .copied()
+        .enumerate()
+        .filter(|(_, c)| !c.is_whitespace() && !matches!(c, '-' | '_' | '.' | '/'))
+        .collect();
+    let word = |i: Option<usize>| {
+        i.and_then(|i| lower.get(i))
+            .is_some_and(|c| c.is_alphanumeric())
+    };
+    kept.windows(key.len()).any(|w| {
+        let (first, last) = (w[0].0, w[key.len() - 1].0);
+        w.iter().map(|(_, c)| c).eq(key.iter())
+            && !word(first.checked_sub(1))
+            && (!word(Some(last + 1)) || (lower[last + 1] == 's' && !word(Some(last + 2))))
+    })
+}
+
+/// Whether `text` names the entity: its id, its name or an alias ([`names`]).
+fn entity_named(e: &Entity, text: &str) -> bool {
+    std::iter::once(&e.id)
+        .chain(std::iter::once(&e.name))
+        .chain(&e.aliases)
+        .any(|n| names(text, n))
+}
+
+/// The entity of a claim whose link was dropped: `about:
+/// unresolved#<property>` (naru task 3050). It is no entity, so such a claim
+/// has no subject: it is appended to no note by its `about`, pairs with no
+/// claim as a conflict candidate and is shown to the filer as no subject.
+const UNRESOLVED: &str = "unresolved";
+
+/// `about` when it names an entity, `None` for none or an [`UNRESOLVED`] one.
+fn linked(about: Option<&str>) -> Option<&str> {
+    about.filter(|a| a.split('#').next() != Some(UNRESOLVED))
 }
 
 /// Appends `e` to `vocab/entities.jsonl`.
@@ -1436,16 +1550,22 @@ fn append_entity(root: &Path, e: &Entity) -> Result<()> {
 /// with `origin: model` (and pushed onto `entities`). The property is
 /// [`kebab`]-cased. `None` when either part is missing or the entity unknown.
 fn claim_about(root: &Path, entities: &mut Vec<Entity>, about: &str) -> Result<Option<String>> {
-    claim_about_in(Some(root), entities, about)
+    claim_about_in(Some(root), entities, about, None)
 }
 
 /// [`claim_about`] that writes no entity to the vocabulary when `root` is
 /// `None`: a `NEW:` entity is only pushed onto `entities`, for the caller to
 /// append when it keeps the claim (naru task 3047).
+///
+/// The faithfulness check (naru task 3050): with `evidence` (the claim's
+/// text and the chunk it was drawn from), an entity that text does not name
+/// ([`entity_named`]; a `NEW:` one by its proposed name) is no link: the
+/// about is `unresolved#<property>` and a `NEW:` entity is not made.
 fn claim_about_in(
     root: Option<&Path>,
     entities: &mut Vec<Entity>,
     about: &str,
+    evidence: Option<&str>,
 ) -> Result<Option<String>> {
     let Some((entity, prop)) = about.trim().rsplit_once('#') else {
         return Ok(None);
@@ -1454,6 +1574,9 @@ fn claim_about_in(
     if prop.is_empty() {
         return Ok(None);
     }
+    let unfaithful = |entities: &[Entity], id: &str| {
+        evidence.is_some_and(|text| !entities.iter().any(|e| e.id == id && entity_named(e, text)))
+    };
     let id = match entity.trim().strip_prefix("NEW:") {
         None => resolve_entity(entities, entity.trim()),
         Some(new) => {
@@ -1465,8 +1588,11 @@ fn claim_about_in(
                 Some(id) => Some(id),
                 None => {
                     let id = kebab(name, 40);
-                    if !valid_name(&id) {
+                    if !valid_name(&id) || id == UNRESOLVED {
                         return Ok(None);
+                    }
+                    if evidence.is_some_and(|text| !names(text, name) && !names(text, &id)) {
+                        return Ok(Some(format!("{UNRESOLVED}#{prop}")));
                     }
                     let e = Entity {
                         id: id.clone(),
@@ -1492,7 +1618,13 @@ fn claim_about_in(
             }
         }
     };
-    Ok(id.map(|id| format!("{id}#{prop}")))
+    Ok(id.map(|id| {
+        if unfaithful(entities, &id) {
+            format!("{UNRESOLVED}#{prop}")
+        } else {
+            format!("{id}#{prop}")
+        }
+    }))
 }
 
 /// A claim's `ctx` from the filer's `{key: [values]}`: only [`CTX_KEYS`],
@@ -1609,8 +1741,16 @@ fn claim_from_text(
 
 /// A filer claim's attributes, the id left empty: `about`, `ctx`, `kind`
 /// and `ev` validated, `from`/`recorded` today, `status: current`.
-fn claim_meta_of(root: &Path, entities: &mut Vec<Entity>, c: &RawClaim) -> Result<ClaimMeta> {
-    claim_meta_in(Some(root), entities, c)
+///
+/// `chunk` is the text the claim was drawn from, if known: the claim's
+/// entity must be named in the claim or in it ([`claim_about_in`]).
+fn claim_meta_of(
+    root: &Path,
+    entities: &mut Vec<Entity>,
+    c: &RawClaim,
+    chunk: Option<&str>,
+) -> Result<ClaimMeta> {
+    claim_meta_in(Some(root), entities, c, chunk)
 }
 
 /// [`claim_meta_of`] without writing a `NEW:` entity when `root` is `None`.
@@ -1618,7 +1758,9 @@ fn claim_meta_in(
     root: Option<&Path>,
     entities: &mut Vec<Entity>,
     c: &RawClaim,
+    chunk: Option<&str>,
 ) -> Result<ClaimMeta> {
+    let evidence = format!("{}\n{}", c.text, chunk.unwrap_or(""));
     let today: String = now_iso().chars().take(10).collect();
     let ev: String = one_line(&c.ev, 160)
         .replace(['{', '}'], " ")
@@ -1629,7 +1771,7 @@ fn claim_meta_in(
     let kind = c.kind.trim().to_lowercase();
     Ok(ClaimMeta {
         id: String::new(),
-        about: claim_about_in(root, entities, &c.about)?,
+        about: claim_about_in(root, entities, &c.about, Some(&evidence))?,
         ctx: claim_ctx_of(&c.ctx),
         from: Some(today.clone()),
         recorded: Some(today),
@@ -2436,7 +2578,7 @@ fn apply_ops_for(
     let mut applied = Vec::new();
     let mut failed = Vec::new();
     let mut dropped = 0;
-    let mut entities = vocab_list(&root).unwrap_or_default();
+    let mut entities = vocab(&root).unwrap_or_default();
     let mut taken = claim_ids(&root)?;
     // The claims this answer has written, with their note's path: one fact an
     // answer gives twice is written once ([`same_text`]).
@@ -2473,7 +2615,7 @@ fn apply_ops_for(
                                 )));
                             }
                         }
-                        let new = claims_of(&root, &mut entities, &mut taken, op)?;
+                        let new = claims_of(&root, &mut entities, &mut taken, op, text)?;
                         supersede(&root, op, new, &mut taken, source, session, arrival)
                     };
                     let mut tried = attempt(&op);
@@ -2608,7 +2750,7 @@ fn file_claims(
     let mut groups: Vec<(ClaimMeta, Vec<Claim>)> = Vec::new();
     let mut out = Vec::new();
     let mut filed = false;
-    for c in claims_of(root, entities, taken, op)? {
+    for c in claims_of(root, entities, taken, op, text)? {
         filed = true;
         // Reported as a skip of the note that holds the claim: a repeat, so
         // it records no second sighting and is counted as nothing.
@@ -2885,13 +3027,14 @@ fn claims_of(
     entities: &mut Vec<Entity>,
     taken: &mut HashSet<String>,
     op: &RawOp,
+    chunk: Option<&str>,
 ) -> Result<Vec<Claim>> {
     let mut out = Vec::new();
     for c in &op.claims {
         if c.text.trim().is_empty() {
             continue;
         }
-        let meta = claim_meta_of(root, entities, c)?;
+        let meta = claim_meta_of(root, entities, c, chunk)?;
         let claim = claim_from_text(&c.text, &meta, taken)?.ok_or_else(|| {
             Error::Validation(format!(
                 "claim {:?} cannot be written as a claim line",
@@ -3151,10 +3294,16 @@ fn supersede(
         &format!("{} {}", claim.text, claim.prose),
     );
     let m = claim.meta.as_mut().expect("a filer claim has meta");
-    if about.is_some() {
+    // An unresolved about is no subject: it is not handed on, and retires
+    // no twin.
+    if linked(about.as_deref()).is_some() {
         m.about = about;
     }
-    let (id, about, ctx) = (m.id.clone(), m.about.clone(), m.ctx.clone());
+    let (id, about, ctx) = (
+        m.id.clone(),
+        linked(m.about.as_deref()).map(String::from),
+        m.ctx.clone(),
+    );
     // Naru task 3046: every other current claim of the same subject and an
     // overlapping context is retired with it, in this note or another.
     let current_twin = |cm: &ClaimMeta| {
@@ -3389,7 +3538,7 @@ impl Restated {
     fn claim(&self, c: &Claim, id: &str) -> bool {
         c.meta.as_ref().is_some_and(|m| {
             m.id != id
-                && m.about.is_none()
+                && linked(m.about.as_deref()).is_none()
                 && matches!(m.status.as_deref(), None | Some("current"))
                 && self.states(&format!("{} {}", c.text, c.prose))
         })
@@ -3677,7 +3826,7 @@ fn nearest_subjects(root: &Path, text: &str) -> Vec<String> {
         let db = claim_index(root)?;
         let mut stmt = db.prepare(
             "SELECT c.entity || '#' || c.property FROM claim_fts JOIN claim c ON c.n = claim_fts.rowid
-             WHERE claim_fts MATCH ?1 AND c.entity IS NOT NULL ORDER BY rank LIMIT 200",
+             WHERE claim_fts MATCH ?1 AND c.entity IS NOT NULL AND c.entity != 'unresolved' ORDER BY rank LIMIT 200",
         )?;
         let rows = stmt
             .query_map([q], |r| r.get::<_, String>(0))?
@@ -3707,7 +3856,7 @@ fn mentions(hay: &str, needle: &str) -> bool {
 /// name or an alias (3 or more characters) `text` mentions, most mentioned
 /// first, at most [`FILER_ENTITIES`] lines within [`FILER_LIST_BYTES`].
 fn entity_shortlist(root: &Path, text: &str, subjects: &[String]) -> String {
-    let entities = vocab_list(root).unwrap_or_default();
+    let entities = vocab(root).unwrap_or_default();
     let hay = text.to_lowercase();
     let mut scored: Vec<(usize, &Entity)> = entities
         .iter()
@@ -3718,7 +3867,7 @@ fn entity_shortlist(root: &Path, text: &str, subjects: &[String]) -> String {
             let hits = std::iter::once(&e.id)
                 .chain(std::iter::once(&e.name))
                 .chain(&e.aliases)
-                .map(|n| n.to_lowercase())
+                .map(|n| n.trim_matches('`').to_lowercase())
                 .filter(|n| n.chars().count() >= 3 && mentions(&hay, n))
                 .count();
             (if named { usize::MAX } else { hits }, e)
@@ -5488,6 +5637,95 @@ pub fn vocab_list(root: &Path) -> Result<Vec<Entity>> {
     Ok(latest.into_values().collect())
 }
 
+/// One line of `vocab/aliases.jsonl` (naru task 3050): another name of an
+/// entity, added after the entity was. The file is append-only and the last
+/// line of a `(name, entity)` pair wins.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Alias {
+    /// In backticks, an exact token ([`exact_token`]).
+    pub name: String,
+    /// An entity id.
+    pub entity: String,
+    /// One of [`ALIAS_SOURCES`].
+    pub source: String,
+    #[serde(default)]
+    pub ts: String,
+    #[serde(default)]
+    pub count: u64,
+}
+
+/// Who gave an alias, most trusted first (kb-graph-option3-deep.md 3.6).
+const ALIAS_SOURCES: [&str; 4] = ["seed", "human", "model", "embed"];
+
+/// Every alias of an entity in `entities`: the entity's own `aliases` (as
+/// `seed`, `model` or, for another origin, `human`, dated its `since`), then
+/// the lines of `vocab/aliases.jsonl`, the last of a `(name, entity)` pair.
+/// A line that is not an alias, has an empty name, a source off the list or
+/// an entity the vocabulary lacks is skipped; a missing file is no lines.
+fn alias_rows(root: &Path, entities: &[Entity]) -> Result<Vec<Alias>> {
+    let dir = root.join("vocab");
+    let file = dir.join("aliases.jsonl");
+    if is_symlink(&dir) || is_symlink(&file) {
+        return Err(Error::Validation(
+            "vocab/aliases.jsonl must not be behind a symlink".into(),
+        ));
+    }
+    let bytes = match fs::read(&file) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e.into()),
+    };
+    let mut rows: Vec<Alias> = Vec::new();
+    let mut put = |a: Alias| match rows
+        .iter_mut()
+        .find(|r| r.name == a.name && r.entity == a.entity)
+    {
+        Some(r) => *r = a,
+        None => rows.push(a),
+    };
+    for e in entities {
+        for a in &e.aliases {
+            put(Alias {
+                name: a.clone(),
+                entity: e.id.clone(),
+                source: match e.origin.as_str() {
+                    "seed" | "model" => e.origin.clone(),
+                    _ => "human".into(),
+                },
+                ts: e.since.clone(),
+                count: 0,
+            });
+        }
+    }
+    for a in String::from_utf8_lossy(&bytes)
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Alias>(l).ok())
+    {
+        if !a.name.trim().is_empty()
+            && ALIAS_SOURCES.contains(&a.source.as_str())
+            && entities.iter().any(|e| e.id == a.entity)
+        {
+            put(a);
+        }
+    }
+    Ok(rows)
+}
+
+/// The vocabulary names are resolved against: [`vocab_list`] with each
+/// entity's `vocab/aliases.jsonl` names added to its `aliases`
+/// ([`alias_rows`]).
+fn vocab(root: &Path) -> Result<Vec<Entity>> {
+    let mut entities = vocab_list(root)?;
+    for a in alias_rows(root, &entities)? {
+        if let Some(e) = entities.iter_mut().find(|e| e.id == a.entity)
+            && !e.aliases.contains(&a.name)
+        {
+            e.aliases.push(a.name);
+        }
+    }
+    Ok(entities)
+}
+
 /// `kb vocab seed`: appends an entity for every seed name whose id the file
 /// does not hold yet, so it never edits a line and a second run adds nothing.
 /// Names are read from `repo` (a Naru checkout: `src/core/*.rs` but `mod.rs`,
@@ -5609,7 +5847,7 @@ pub fn vocab_seed(root: &Path, repo: &Path, cli: &[(String, String)]) -> Result<
 /// `index.db`'s `user_version`. The file is derived and disposable: a file
 /// with another version (or none, or not a database) is rebuilt, never
 /// migrated.
-const CLAIM_INDEX_VERSION: i64 = 3;
+const CLAIM_INDEX_VERSION: i64 = 4;
 
 const CLAIM_INDEX_SCHEMA: &str = "
 CREATE TABLE claim (
@@ -5626,6 +5864,11 @@ CREATE TABLE entity (
     id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, desc TEXT NOT NULL,
     aliases TEXT NOT NULL, state TEXT NOT NULL
 );
+CREATE TABLE alias (
+    name TEXT NOT NULL, entity TEXT NOT NULL, source TEXT NOT NULL, ts TEXT NOT NULL,
+    count INTEGER NOT NULL
+);
+CREATE INDEX alias_entity ON alias(entity);
 CREATE VIRTUAL TABLE claim_fts USING fts5(text, about, entity);
 CREATE TABLE source (stamp TEXT NOT NULL);
 ";
@@ -5654,6 +5897,7 @@ fn source_stamp(root: &Path) -> String {
         }
     }
     put(&root.join("vocab").join("entities.jsonl"));
+    put(&root.join("vocab").join("aliases.jsonl"));
     format!("{:016x}", h.finish())
 }
 
@@ -5668,7 +5912,10 @@ fn write_claim_index(root: &Path) -> Result<()> {
     // Stamped before reading, so an edit made while building reads as stale.
     let stamp = source_stamp(root);
     let notes = parsed_notes(root)?;
-    let entities = vocab_list(root).unwrap_or_default();
+    let aliases = vocab_list(root)
+        .and_then(|es| alias_rows(root, &es))
+        .unwrap_or_default();
+    let entities = vocab(root).unwrap_or_default();
     let tmp = root.join(format!(".index.db.tmp{}", std::process::id()));
     let _ = fs::remove_file(&tmp);
     let built = (|| -> Result<()> {
@@ -5694,6 +5941,18 @@ fn write_claim_index(root: &Path) -> Result<()> {
                     name.push_str(a);
                 }
                 names.insert(e.id.as_str(), name);
+            }
+            let mut put = tx.prepare(
+                "INSERT INTO alias (name, entity, source, ts, count) VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?;
+            for a in &aliases {
+                put.execute(rusqlite::params![
+                    a.name,
+                    a.entity,
+                    a.source,
+                    a.ts,
+                    a.count as i64
+                ])?;
             }
         }
         let mut claim = tx.prepare(
@@ -5875,7 +6134,7 @@ pub fn claims(root: &Path, about: &str) -> Result<Vec<Value>> {
     // naru task 3045); only a name that is neither an id nor resolvable is
     // `validation`.
     let resolved = if root.is_dir() {
-        resolve_entity(&vocab_list(root).unwrap_or_default(), entity.trim())
+        resolve_entity(&vocab(root).unwrap_or_default(), entity.trim())
     } else {
         None
     };
@@ -5993,7 +6252,7 @@ fn claim_pairs(db: &rusqlite::Connection) -> Result<Vec<(Value, Value)>> {
     use std::collections::HashMap;
     let rows = claim_rows(
         db,
-        "id IS NOT NULL AND entity IS NOT NULL AND (status IS NULL OR status = 'current')",
+        "id IS NOT NULL AND entity IS NOT NULL AND entity != 'unresolved' AND (status IS NULL OR status = 'current')",
         [],
     )?;
     let mut parent: HashMap<String, String> = HashMap::new();
@@ -11151,7 +11410,7 @@ A free paragraph before the claims.
     #[test]
     fn filer_claims_are_rendered_and_validated() {
         let (_d, root) = vocab_kb(&[("sendmessage", "tool", &["send message"])]);
-        let c = json!({"text": "- Messages to a running background task are read only at its next checkpoint.\n```\nnaru x\n",
+        let c = json!({"text": "- SendMessage messages to a running background task are read only at its next checkpoint.\n```\nnaru x\n",
             "about": "Send Message#Delivery Timing",
             "ctx": {"session": ["claude --bg", "subagent", "bogus"], "platform": ["MacOS", "beos"], "colour": ["red"], "project": ["Naru"], "machine": ["bad machine"]},
             "kind": "nonsense", "ev": "task 2681 {x}; y"});
@@ -11159,7 +11418,7 @@ A free paragraph before the claims.
             "Plain.\n  {about: bash#evil; status: current} ^c-dead",
             "sendmessage#x",
         );
-        let n = json!({"text": "The audio daemon answers on port 7870.", "about": "NEW:Naru Audio|crate|the audio daemon#port", "ctx": {}, "kind": "value", "ev": ""});
+        let n = json!({"text": "The Naru Audio daemon answers on port 7870.", "about": "NEW:Naru Audio|crate|the audio daemon#port", "ctx": {}, "kind": "value", "ev": ""});
         let r = apply_ops(
             &root,
             &ops(json!([claim_op(
@@ -11298,7 +11557,7 @@ A free paragraph before the claims.
             "messaging",
             json!([
                 claim(
-                    "The short bracket code is refused as an address.",
+                    "SendMessage refuses the short bracket code as an address.",
                     "sendmessage#addressing"
                 ),
                 claim("Nothing about it at all here today.", "")
@@ -11348,11 +11607,11 @@ A free paragraph before the claims.
             "handoff",
             json!([
                 claim(
-                    "The live handoff threshold is 80k tokens, hard-coded.",
+                    "The naru-live handoff threshold is 80k tokens, hard-coded.",
                     "naru-live#handoff-threshold"
                 ),
                 claim(
-                    "The live voice hands off after 30 quiet minutes.",
+                    "The naru-live voice hands off after 30 quiet minutes.",
                     "naru-live#idle-handoff"
                 ),
             ]),
@@ -11630,7 +11889,7 @@ A free paragraph before the claims.
                 "agents",
                 "m",
                 json!([claim(
-                    "Messages wait for the next checkpoint here.",
+                    "SendMessage messages wait for the next checkpoint here.",
                     "sendmessage#delivery"
                 )])
             )])),
@@ -11647,6 +11906,238 @@ A free paragraph before the claims.
         assert!(!SESSION_ALIASES.iter().any(|a| a.contains(&"naru live")));
     }
 
+    /// Naru task 3050: `vocab/aliases.jsonl`, the plural fallback and the
+    /// exact tokens of names in backticks, on the write and the read side.
+    #[test]
+    fn alias_rows_plurals_and_exact_tokens_resolve() {
+        let (_d, root) = vocab_kb(&[
+            ("sendmessage", "tool", &["send message"]),
+            ("live-reply-floor", "setting", &["`REPLY_MIN`"]),
+            ("claude-bg", "session-type", &["`--bg`"]),
+            ("agent", "tool", &[]),
+            ("agents", "component", &[]),
+        ]);
+        fs::write(
+            root.join("vocab/aliases.jsonl"),
+            concat!(
+                r#"{"name":"SendMessage tool","entity":"sendmessage","source":"human","ts":"2026-11-28T00:00:00Z","count":1}"#,
+                "\n",
+                r#"{"name":"SendMessage tool","entity":"sendmessage","source":"model","ts":"2026-11-28T01:00:00Z","count":4}"#,
+                "\n",
+                r#"{"name":"ghost","entity":"nothing","source":"human"}"#,
+                "\n",
+                r#"{"name":"rumoured","entity":"agent","source":"rumour"}"#,
+                "\nnot json\n",
+            ),
+        )
+        .unwrap();
+        let es = vocab(&root).unwrap();
+        let r = |n: &str| resolve_entity(&es, n);
+        for name in [
+            "send message",
+            "SendMessage tool",
+            "sendmessage tools",
+            "Send Messages",
+        ] {
+            assert_eq!(r(name).as_deref(), Some("sendmessage"), "{name}");
+        }
+        assert_eq!(
+            r("Agents").as_deref(),
+            Some("agents"),
+            "a key beats a plural"
+        );
+        assert_eq!(r("Agent").as_deref(), Some("agent"));
+        assert_eq!((r("ghost"), r("rumoured")), (None, None), "skipped lines");
+        // An exact token: only the same characters, in backticks or not.
+        for name in ["REPLY_MIN", "`REPLY_MIN`"] {
+            assert_eq!(r(name).as_deref(), Some("live-reply-floor"), "{name}");
+        }
+        for name in [
+            "reply_min",
+            "Reply_Min",
+            "reply min",
+            "REPLY MIN",
+            "`reply_min`",
+            "REPLY_MINS",
+        ] {
+            assert_eq!(r(name), None, "{name}");
+        }
+        assert_eq!(r("--bg").as_deref(), Some("claude-bg"));
+        assert_eq!(r("bg"), None);
+        assert_eq!(r("`claude-bg`").as_deref(), Some("claude-bg"));
+        assert_eq!(r("`Send Message`"), None, "a name in backticks is exact");
+        assert_eq!(r("`send message`").as_deref(), Some("sendmessage"));
+
+        // What a text names.
+        assert!(names("we set REPLY_MIN to 3", "`REPLY_MIN`"));
+        assert!(!names("we set reply_min to 3", "`REPLY_MIN`"));
+        assert!(!names("we set REPLY_MIN_X to 3", "`REPLY_MIN`"));
+        assert!(names("start it with --bg here", "`--bg`"));
+        assert!(names("The SendMessages tool", "SendMessage"));
+        assert!(names("a send-message call", "SendMessage"));
+        assert!(names("Send\nmessage.", "SendMessage"));
+        assert!(!names("resend messages", "send message"));
+        assert!(!names("the SendMessageTool type", "SendMessage"));
+        assert!(!names("", "SendMessage") && !names("anything", "--"));
+
+        // The index: the alias table, the FTS text and the read side.
+        apply_ops(
+            &root,
+            &ops(json!([claim_op(
+                "create",
+                "agents",
+                "m",
+                json!([claim(
+                    "The SendMessage tool delivers at the next checkpoint.",
+                    "SendMessage tool#delivery"
+                )])
+            )])),
+            "t",
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(claims(&root, "SendMessage tools").unwrap().len(), 1);
+        assert_eq!(claims(&root, "sendmessage#delivery").unwrap().len(), 1);
+        let db = claim_index(&root).unwrap();
+        let rows: Vec<(String, String, String, i64)> = db
+            .prepare("SELECT name, entity, source, count FROM alias ORDER BY name")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        let row =
+            |n: &str, e: &str, s: &str, c: i64| (n.to_string(), e.to_string(), s.to_string(), c);
+        assert_eq!(
+            rows,
+            [
+                row("SendMessage tool", "sendmessage", "model", 4),
+                row("`--bg`", "claude-bg", "seed", 0),
+                row("`REPLY_MIN`", "live-reply-floor", "seed", 0),
+                row("send message", "sendmessage", "seed", 0),
+            ],
+            "the last line of a pair wins"
+        );
+        let by_alias: i64 = db
+            .query_row(
+                "SELECT count(*) FROM claim_fts WHERE entity MATCH '\"SendMessage tool\"'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(by_alias, 1, "a later alias is in the claim's FTS text");
+        drop(db);
+        assert_eq!(metrics::metrics(&root, None, None).unwrap()["aliases"], 4);
+        // A new alias line makes the index stale: the next read has it.
+        let mut f = fs::OpenOptions::new()
+            .append(true)
+            .open(root.join("vocab/aliases.jsonl"))
+            .unwrap();
+        writeln!(
+            f,
+            r#"{{"name":"agent mail","entity":"sendmessage","source":"human","ts":"","count":0}}"#
+        )
+        .unwrap();
+        drop(f);
+        assert_eq!(claims(&root, "agent mail").unwrap().len(), 1);
+    }
+
+    /// Naru task 3050, the faithfulness check (`unfaithful_links_written`):
+    /// an entity neither the claim nor its chunk names is no link.
+    #[test]
+    fn a_link_the_text_does_not_back_is_filed_unresolved() {
+        let (_d, root) = vocab_kb(&[("sendmessage", "tool", &["send message"])]);
+        let r = apply_ops(
+            &root,
+            &ops(json!([claim_op(
+                "create",
+                "agents",
+                "m",
+                json!([
+                    claim(
+                        "Mail to a running task waits for its next checkpoint.",
+                        "sendmessage#delivery"
+                    ),
+                    claim(
+                        "The gizmo daemon answers on port 7870.",
+                        "NEW:Naru Audio|crate|the audio daemon#port"
+                    ),
+                ])
+            )])),
+            "t",
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(r["failed"].as_array().unwrap().is_empty(), "{r}");
+        let abouts = |root: &Path| {
+            let mut a: Vec<String> = all_claims(root)
+                .into_iter()
+                .filter_map(|(_, c)| c.meta.unwrap().about)
+                .collect();
+            a.sort();
+            a
+        };
+        assert_eq!(abouts(&root), ["unresolved#delivery", "unresolved#port"]);
+        assert!(
+            !vocab_list(&root)
+                .unwrap()
+                .iter()
+                .any(|e| e.id == "naru-audio"),
+            "an entity the text does not name is not made"
+        );
+        // An unresolved about is no subject: not the note's, never appended
+        // to, no conflict candidate, not offered to the filer.
+        for (path, _, p) in parsed_notes(&root).unwrap() {
+            assert!(p.about.is_empty(), "{path}: {:?}", p.about);
+        }
+        let more = claim_op(
+            "append",
+            "agents",
+            "m",
+            json!([claim(
+                "Parcels for a paused job are held until it resumes again.",
+                "sendmessage#delivery"
+            )]),
+        );
+        let r = apply_ops(&root, &ops(json!([more])), "t", None, None).unwrap();
+        assert_eq!(r["applied"][0]["op"], "create", "{r}");
+        assert_eq!(
+            abouts(&root),
+            [
+                "unresolved#delivery",
+                "unresolved#delivery",
+                "unresolved#port"
+            ]
+        );
+        let pairs = conflict_candidates(&root, 0.2, None).unwrap();
+        assert!(pairs.iter().all(|c| c["kind"] != "claims"), "{pairs:?}");
+        assert!(nearest_subjects(&root, "mail task checkpoint parcels job").is_empty());
+        let m = metrics::metrics(&root, None, None).unwrap();
+        assert_eq!(m["unresolved_claim_rate"], 1.0, "{m}");
+
+        // The chunk names the entity: the link stands. So does a proposed
+        // entity the chunk names.
+        let mut call = |_: &str, _: &str| {
+            Ok(json!({"ops": [claim_op(
+                "create",
+                "agents",
+                "queue",
+                json!([
+                    claim("Queued letters are read in the order they arrive.", "sendmessage#order"),
+                    claim("Its socket lives under the state directory.", "NEW:Naru Audio|crate|the audio daemon#socket"),
+                ])
+            )]}))
+        };
+        let raw = "SendMessage notes: queued letters are read in the order they arrive. naru audio: its socket lives under the state directory.";
+        let r = add_with(&root, raw, "t", None, None, &mut call).unwrap();
+        assert!(r["failed"].as_array().unwrap().is_empty(), "{r}");
+        let all = abouts(&root);
+        assert!(all.contains(&"sendmessage#order".to_string()), "{all:?}");
+        assert!(all.contains(&"naru-audio#socket".to_string()), "{all:?}");
+    }
+
     #[test]
     fn the_filer_prompt_lists_subjects_and_entities_within_the_cap() {
         let (_d, root) = vocab_kb(&[("sendmessage", "tool", &["send message"])]);
@@ -11657,7 +12148,7 @@ A free paragraph before the claims.
                 "agents",
                 "m",
                 json!([claim(
-                    "Messages wait for the next checkpoint here.",
+                    "SendMessage messages wait for the next checkpoint here.",
                     "sendmessage#delivery"
                 )])
             )])),
@@ -12081,7 +12572,7 @@ A free paragraph before the claims.
             "",
             "",
             json!([claim(
-                "Ambient transcripts are kept in memory for 10 minutes, not 2 minutes.",
+                "Ambient transcripts are kept in memory by naru-audio for 10 minutes, not 2 minutes.",
                 "naru-audio#ambient-retention"
             )]),
         );

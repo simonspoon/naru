@@ -30,11 +30,12 @@ pub fn metrics(root: &Path, conflicts: Option<&Path>, fixture: Option<u64>) -> R
             claims += 1;
             let entity = m.about.as_deref().map(|a| a.split('#').next().unwrap_or(a));
             match entity {
-                None | Some("") | Some("unresolved") => unresolved += 1,
+                None | Some("") | Some(UNRESOLVED) => unresolved += 1,
                 Some(e) => *per_entity.entry(e.to_string()).or_default() += 1,
             }
         }
     }
+    let entities = vocab_list(root)?;
     let ratio = |n: u64, d: u64| (d > 0).then(|| n as f64 / d as f64);
     let single = per_entity.values().filter(|n| **n == 1).count() as u64;
     let contradicts_open = match conflicts {
@@ -53,7 +54,8 @@ pub fn metrics(root: &Path, conflicts: Option<&Path>, fixture: Option<u64>) -> R
         "claims": claims,
         "migrated_notes": migrated,
         "unmigrated_notes": notes - migrated,
-        "entities": vocab_list(root)?.len(),
+        "entities": entities.len(),
+        "aliases": alias_rows(root, &entities)?.len(),
         "single_use_entity_ratio": ratio(single, per_entity.len() as u64),
         "unresolved_claim_rate": ratio(unresolved, claims),
         "contradicts_open": contradicts_open,

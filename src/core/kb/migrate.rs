@@ -399,6 +399,9 @@ fn proposed(about: &str, text: &str) -> Option<String> {
 /// `recorded` are Naru's, never the answer's. `Err` is the reason the answer
 /// is refused. `adopt` (the last answer asked for) takes an entity the model
 /// named without proposing it ([`proposed`]), so that alone fails no note.
+/// `chunk` is what the model was shown of the note (path, title, body): an
+/// entity neither it nor the claim names is filed `unresolved#<property>`
+/// (naru task 3050, `claim_about_in`).
 #[allow(clippy::too_many_arguments)]
 fn plan_answer(
     entities: &mut Vec<Entity>,
@@ -406,6 +409,7 @@ fn plan_answer(
     day: &str,
     rows: &[Sighting],
     body: &str,
+    chunk: &str,
     answer: &Value,
     adopt: bool,
 ) -> std::result::Result<Vec<Planned>, String> {
@@ -430,7 +434,8 @@ fn plan_answer(
     {
         let about = c["about"].as_str().unwrap_or("");
         if about.trim().starts_with("NEW:") {
-            claim_about_in(None, entities, about).map_err(io)?;
+            let text = c["text"].as_str().unwrap_or("");
+            claim_about_in(None, entities, about, Some(&format!("{text}\n{chunk}"))).map_err(io)?;
         }
     }
     for s in subjects {
@@ -454,12 +459,14 @@ fn plan_answer(
                 kind: c["kind"].as_str().unwrap_or("").to_string(),
                 ev: c["ev"].as_str().unwrap_or("").to_string(),
             };
-            let mut meta = claim_meta_in(None, entities, &raw).map_err(io)?;
+            let mut meta = claim_meta_in(None, entities, &raw, Some(chunk)).map_err(io)?;
             if meta.about.is_none()
                 && adopt
                 && let Some(about) = proposed(&raw.about, text)
             {
-                meta.about = claim_about_in(None, entities, &about).map_err(io)?;
+                meta.about =
+                    claim_about_in(None, entities, &about, Some(&format!("{text}\n{chunk}")))
+                        .map_err(io)?;
             }
             // A migrated claim always has a subject: one with none is seen by
             // no later pass (clusters, pairs, rules).
@@ -612,12 +619,14 @@ fn plan_answer(
     Ok(plan)
 }
 
-/// The abouts of a planned note's claims, each once, for its front matter.
+/// The abouts of a planned note's claims, each once, for its front matter;
+/// an unresolved one is no subject.
 fn about_of(claims: &[Claim]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for a in claims
         .iter()
-        .filter_map(|c| c.meta.as_ref().and_then(|m| m.about.clone()))
+        .filter_map(|c| c.meta.as_ref().and_then(|m| linked(m.about.as_deref())))
+        .map(String::from)
     {
         if !out.contains(&a) {
             out.push(a);
@@ -710,7 +719,7 @@ fn rewrite_plan(
         };
         // Planned against a copy of the vocabulary: an entity the claims
         // invent is appended only if the note is written ([`write_plan`]).
-        let mut ents = vocab_list(root).unwrap_or_default();
+        let mut ents = vocab(root).unwrap_or_default();
         let base = ents.len();
         let mut taken = claim_ids(root).map_err(|e| e.to_string())?;
         // An answer Naru refuses is asked for once more (haiku is not
@@ -721,6 +730,7 @@ fn rewrite_plan(
             day,
             rows,
             &o.parsed.body,
+            &format!("{}\n{}\n{}", o.path, o.parsed.title, o.parsed.body),
             &answer,
             attempt + 1 == MIGRATE_TRIES,
         ) {
@@ -1826,12 +1836,12 @@ mod tests {
             &root,
             "a",
             "11111111-1111-4111-8111-111111111111",
-            "The bar was 0.005 (task 2109).\nIt is now 0.002 (commit 8e4fea3).",
+            "The reply min bar was 0.005 (task 2109).\nIt is now 0.002 (commit 8e4fea3).",
         );
         let mut call = |_: &str, _: &str| -> std::result::Result<Value, String> {
             Ok(
                 json!({"subjects": [{"title": "Bar", "slug": "bar", "claims": [
-                    claim("a", "The bar was 0.005 (task 2109).", "NEW:reply min|setting|bar#reply-min", "", "current"),
+                    claim("a", "The reply min bar was 0.005 (task 2109).", "NEW:reply min|setting|bar#reply-min", "", "current"),
                     claim("b", "It is now 0.002 (commit 8e4fea3).", "NEW:reply min|setting|bar#reply-min", "a", "current"),
                 ]}]}),
             )
@@ -1945,6 +1955,66 @@ mod tests {
         assert_eq!(show(&root, &path).unwrap().id.as_deref(), Some(id));
     }
 
+    /// Naru task 3050: a migrated claim's entity is named by the claim or by
+    /// what the model was shown of the note (path, title, body), else the
+    /// claim is `unresolved#<property>` and a proposed entity is not made.
+    #[test]
+    fn a_migrated_link_the_note_does_not_back_is_unresolved() {
+        let (_d, root) = kb();
+        let path = note(
+            &root,
+            "bar",
+            "66666666-6666-4666-8666-666666666666",
+            "The bar is 0.002 (task 2109).\nThe keeper log drops lines on busy days.",
+        );
+        let mut call = |_: &str, _: &str| -> std::result::Result<Value, String> {
+            Ok(
+                json!({"subjects": [{"title": "Bar", "slug": "bar", "claims": [
+                    claim("a", "The bar is 0.002 (task 2109).", "NEW:reply min|setting|bar#value", "", "current"),
+                    claim("b", "The keeper log drops lines on busy days.", "NEW:keeper log|component|log#drops", "", "current"),
+                ]}]}),
+            )
+        };
+        let mut nolabel =
+            |_: &str, _: &str| -> std::result::Result<Value, String> { Err("none".into()) };
+        let o = MigrateOpts {
+            paths: vec![path.clone()],
+            limit: None,
+            budget: None,
+        };
+        let r = migrate_claims(&root, &_d.path().join("bk"), &o, &mut call, &mut nolabel).unwrap();
+        assert_eq!(r["failed"], json!([]), "{r}");
+        assert_eq!(r["model_calls"]["migrate"], 1, "{r}");
+        let mut abouts: Vec<String> = parsed_notes(&root)
+            .unwrap()
+            .iter()
+            .flat_map(|(_, _, p)| parse_claims(&p.body))
+            .filter_map(|c| c.meta.and_then(|m| m.about))
+            .collect();
+        abouts.sort();
+        assert_eq!(abouts, ["keeper-log#drops", "unresolved#value"]);
+        let listed: Vec<String> = parsed_notes(&root)
+            .unwrap()
+            .into_iter()
+            .flat_map(|(_, _, p)| p.about)
+            .collect();
+        assert_eq!(
+            listed,
+            ["keeper-log#drops"],
+            "front matter lists no unresolved"
+        );
+        let ids: Vec<String> = vocab_list(&root)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(
+            ids,
+            ["keeper-log"],
+            "only the entity the note names is made"
+        );
+    }
+
     #[test]
     fn an_unproposed_entity_fails_no_note_and_a_dropped_sentence_is_asked_for_again() {
         let (_d, root) = kb();
@@ -1952,7 +2022,7 @@ mod tests {
             &root,
             "u",
             "44444444-4444-4444-8444-444444444444",
-            "The panda enclosure gate works. The keeper log drops lines on busy days.",
+            "The panda enclosure gate works. The gadget log drops lines on busy days.",
         );
         let whole = [
             claim(
@@ -1964,7 +2034,7 @@ mod tests {
             ),
             claim(
                 "b",
-                "The keeper log drops lines on busy days.",
+                "The gadget log drops lines on busy days.",
                 "gadget-log#drops",
                 "",
                 "",

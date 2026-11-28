@@ -28,6 +28,7 @@ predates the rename; `NARU_KB_DIR` / `MESA_KB_DIR` overrides it):
 | `spool/<id>.json` | the add's origin, `{source, session, machine}`, written beside the text (naru task 2841); moves with it |
 | `arrivals/<id>.md`, `arrivals/<id>.json` | the raw text of every clean add, byte for byte, and its origin sidecar, moved here from the spool under the kb lock (naru task 2841; about 5 MB a month). A sightings row's `arrival` names its file; a backfilled row's `arrival` is null (no raw text kept), and a row from an add made before this existed names a file that is not there. Nothing reads it back |
 | `vocab/entities.jsonl` | the entity vocabulary (see Entity vocabulary below) |
+| `vocab/aliases.jsonl` | names of an entity added after the entity was (see Aliases below) |
 | `index.db` | the claim index, SQLite, **derived** from the notes and the vocabulary wherever `INDEX.md` is regenerated; disposable, never backed up or migrated (see Claim index below) |
 | `.lock` | the `flock` that serialises applies |
 | `lookups.jsonl` | one line per automatic lookup (below) |
@@ -94,7 +95,27 @@ so the model never writes `{…} ^id`:
   the 9 or `component`, `desc` the why, `origin: model`; step 11 replaces this
   with a pending pile). The property is kebab-cased (lowercase, other runs
   `-`, at most 60). An unknown entity or a missing part files the claim with
-  no `about`.
+  no `about`. Lookup rules and the alias file: Aliases, below.
+- **Faithfulness check** (naru task 3050): the entity must be named by the
+  claim's text or by the chunk it was drawn from (the piece of the added text
+  the model was sent; none for ops applied without one). Named means its id,
+  its name or an alias occurs there as a whole word or run of words, compared
+  by key (lowercase, without whitespace and `-_./`, one trailing `s`
+  ignored: `send-message` and `SendMessages` name `SendMessage`); an alias in
+  backticks must occur as written. A link the text does not back is dropped:
+  the claim is filed with `about: unresolved#<property>`, and a `NEW:`
+  proposal whose name the text lacks makes no entity. `unresolved` is no
+  entity (a `NEW:` proposal of that name files no `about`), so such a claim
+  has no subject: the same-subject rule treats it as having none, the note's
+  front-matter `about` does not list it, it is no conflict candidate, the
+  filer's subject list leaves it out, and as the new claim of a `supersede`
+  it neither takes over a linked claim's subject nor retires another claim by
+  subject. It is still found by its text, `kb claims --about unresolved`
+  lists them, and `unresolved_claim_rate` counts them. The cleanup's cluster
+  step is not held to the check; an `unresolved#…` about in its answer is
+  skipped, and so is an unknown entity given to an unresolved claim (no
+  rewrite, no failure: the claim stays unresolved). Checked by `unfaithful_links_written=0` in
+  `scripts/kb-check.sh`.
 - `ctx: {project, session, platform, machine}` (lists): other keys are
   dropped, and so are values off the lists (a session may be given by an alias,
   `claude --bg` → `claude-bg`); `project` is kebab-cased, `machine` must be
@@ -664,6 +685,36 @@ entities. Naru does not check hand-written lines; one that is not an entity
 - `naru kb vocab list` prints a bare array of each id's latest line, sorted
   by id.
 
+### Aliases (naru task 3050)
+
+Different words for one thing map to one entity. An entity's names are its
+`aliases` array plus the lines of `<kb>/vocab/aliases.jsonl`, for names added
+later:
+
+```
+{"name":"SendMessage tool","entity":"sendmessage","source":"human","ts":"2026-11-28T10:00:00Z","count":1}
+```
+
+- `source` is `seed`, `human`, `model` or `embed`; `ts` and `count` default to
+  empty and 0. The file is **append-only**: the last line of a `(name,
+  entity)` pair wins. A line that is not an alias, has an empty name, a source
+  off the list or an entity the vocabulary lacks is skipped. Naru writes no
+  line yet (steps 11 and 15 of the claims plan do); a line is added by hand.
+- **Lookup** (`resolve_entity`, the same on the write side, `kb claims
+  --about`, and the index): an id as written; else an id with the same key
+  (lowercase, without whitespace and `-_./`); else the one entity with a name
+  or alias of that key (two entities sharing it name neither); else, the two
+  key steps again with one trailing `s` dropped from every key, so a plural
+  meets its singular (`sendmessage tools`), and never ahead of an exact key
+  (`agents` is the `agents` entity when there is one).
+- **Exact tokens**: a name or alias written in backticks (`` `REPLY_MIN` ``,
+  `` `--bg` ``) is a code identifier. It is met only by the same characters,
+  case included (`REPLY_MIN`, not `reply_min`, `reply min` or `REPLY_MINS`),
+  never through a key. An `about` entity written in backticks asks for exactly
+  that spelling of an id, name or alias.
+- Both sources load into `index.db` (the `alias` table and each claim's FTS
+  text, Claim index below), and `kb metrics` counts them (`aliases`).
+
 ## Claim index (naru task 3043)
 
 `<kb>/index.db` is a SQLite index of the claims, derived from the files the
@@ -677,8 +728,9 @@ file can be deleted at any time, and is never backed up or migrated.
   instead, so the next read rebuilds it rather than serve stale rows.
   A read (`kb claims`, the filer's subject list) rebuilds it first when it is
   missing, a symlink, not a database, of another `user_version`
-  (`CLAIM_INDEX_VERSION`, 3) or **stale**: its `source` table holds a stamp
-  of every note file's name, size and mtime and `vocab/entities.jsonl`'s,
+  (`CLAIM_INDEX_VERSION`, 4) or **stale**: its `source` table holds a stamp
+  of every note file's name, size and mtime, `vocab/entities.jsonl`'s and
+  `vocab/aliases.jsonl`'s,
   taken before the build (naru task 3044), so a note changed, added or removed
   by hand, or a kb seeded by copying files, is read at once.
 - Tables: `claim (n, id, note, seq, entity, property, text, kind, status,
@@ -690,7 +742,12 @@ file can be deleted at any time, and is never backed up or migrated.
   `entity` is the claim's entity resolved through the vocabulary (an alias
   is indexed as the entity it names; an unknown one as written).
   `entity (id, kind, name, desc, aliases, state)` from the vocabulary
-  (`aliases` a JSON array). `claim_fts` (FTS5, rowid = `claim.n`): the
+  (`aliases` a JSON array: the entity's own and its `vocab/aliases.jsonl`
+  names). `alias (name, entity, source, ts, count)` (naru task 3050): one row
+  per alias, an entity's own `aliases` first (`source` its `origin` when that
+  is `seed` or `model`, else `human`; `ts` its `since`; `count` 0), then the
+  `vocab/aliases.jsonl` lines, the last of a `(name, entity)` pair.
+  `claim_fts` (FTS5, rowid = `claim.n`): the
   claim's `text`, `about` and `entity` (the about entity's name and aliases).
   The filer's subject list reads `claim_fts`; `kb ask` and the automatic
   lookup read `claim`, `ctx`, `entity` and the `supersedes`, `refines` and
@@ -1105,7 +1162,8 @@ reported first and caps itself, so a standing contradiction, never written and
 so a candidate for ever, cannot starve new pairs):
 
 - `{kind: "claims", about, claims: [A, B]}`, A and B in the `kb claims` shape.
-  A pair is a candidate iff both have the same `about`, their ctx overlaps (per
+  A pair is a candidate iff both have the same `about` (not an
+  `unresolved#…` one, naru task 3050), their ctx overlaps (per
   key: a key missing on either side is any, else the value sets intersect),
   both are current (or have no status), and no path of `supersedes`,
   `refines` or `same-as` edges (undirected, transitive, over the whole edge
@@ -1240,7 +1298,11 @@ note itself was written.
   the third answer takes such an entity as proposed (kind `component`, the
   model's own name). The other cause is a `NEW:` proposal with no
   `#property`: the third answer gives it the claim's first six words as the
-  property, one no other claim shares by chance. So neither fails a note. A
+  property, one no other claim shares by chance. So neither fails a note.
+  The faithfulness check (Claims, above; naru task 3050) holds here too, the
+  chunk being the note's path, title and body as the prompt shows them: an
+  entity none of them names files the claim `unresolved#<property>`, which
+  counts as an `about`, and makes no `NEW:` entity. A
   claim whose answer names no session but whose own words do (`SESSION_WORDS`,
   below) gets that `ctx` `session`; when its own words name none, it takes the
   kinds its section heading names, if the claim and the heading share two words
@@ -1476,6 +1538,7 @@ object; no model call, nothing written:
 | `claims` | claim lines, plus one per note with no claim line (an old free-body note parses as one claim with no `about`); prose in a migrated note is no claim |
 | `migrated_notes` / `unmigrated_notes` | notes with / without a claim line |
 | `entities` | entities in `vocab/entities.jsonl` |
+| `aliases` | aliases of those entities: their `aliases` arrays and the `vocab/aliases.jsonl` lines, one per `(name, entity)` (the `alias` rows of `index.db`; naru task 3050) |
 | `single_use_entity_ratio` | entities with exactly 1 claim / entities with at least 1 claim (an entity is an `about`'s part before `#`; every status counts) |
 | `unresolved_claim_rate` | claims with no `about` or the `unresolved` entity / `claims` |
 | `contradicts_open` | non-empty lines of `--conflicts` (a cleanup run's `conflicts.txt`: the contradictions of that pass's batch of candidates, not every open one) |

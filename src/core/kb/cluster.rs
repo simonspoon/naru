@@ -232,7 +232,8 @@ fn refresh_about(root: &Path, id: &str) {
     let mut about: Vec<String> = Vec::new();
     for a in parse_claims(&p.body)
         .iter()
-        .filter_map(|c| c.meta.as_ref().and_then(|m| m.about.clone()))
+        .filter_map(|c| c.meta.as_ref().and_then(|m| linked(m.about.as_deref())))
+        .map(String::from)
     {
         if !about.contains(&a) {
             about.push(a);
@@ -800,7 +801,7 @@ fn rule_relations(held: &[Held], late: bool) -> Vec<Value> {
             for (j, y) in held.iter().enumerate().skip(i + 1) {
                 let old = |h: &Held| h.meta.status.as_deref() == Some("superseded");
                 if y.note != x.note
-                    || x.meta.about.is_none()
+                    || linked(x.meta.about.as_deref()).is_none()
                     || y.meta.about != x.meta.about
                     || !old(x)
                     || !old(y)
@@ -839,7 +840,9 @@ fn rule_relations(held: &[Held], late: bool) -> Vec<Value> {
         // the same subject: the evidence came in. When the doubt was given a
         // subject of its own, the subject is that of a claim of its note and
         // the later claim must share the doubt's words ([`POINTED`]).
-        if x.meta.status.as_deref() == Some("unverified") && x.meta.about.is_some() {
+        if x.meta.status.as_deref() == Some("unverified")
+            && linked(x.meta.about.as_deref()).is_some()
+        {
             let after = |c: &&Held| {
                 is_current(&c.meta)
                     && c.note != x.note
@@ -847,7 +850,7 @@ fn rule_relations(held: &[Held], late: bool) -> Vec<Value> {
                     && ctx_overlap(&c.meta.ctx, &x.meta.ctx)
             };
             let entity = |h: &Held| -> Option<String> {
-                let about = h.meta.about.as_deref()?;
+                let about = linked(h.meta.about.as_deref())?;
                 about.split('#').next().map(String::from)
             };
             let mates: Vec<&Option<String>> = held
@@ -948,7 +951,7 @@ fn rule_relations(held: &[Held], late: bool) -> Vec<Value> {
         // The pointer may have been split off into a note of its own: then
         // the first such claim of its day and entity in another note.
         let entity = |h: &Held| -> Option<String> {
-            let about = h.meta.about.as_deref()?;
+            let about = linked(h.meta.about.as_deref())?;
             about.split('#').next().map(String::from)
         };
         let fix = fix
@@ -983,7 +986,7 @@ fn forbids(text: &str) -> bool {
 
 /// The entity of a claim's `about`.
 fn entity_of(h: &Held) -> Option<String> {
-    let about = h.meta.about.as_deref()?;
+    let about = linked(h.meta.about.as_deref())?;
     about.split('#').next().map(String::from)
 }
 
@@ -1117,7 +1120,7 @@ fn settle(root: &Path, notes: &[String]) -> Result<Vec<Value>> {
 fn apply(root: &Path, ids: &HashSet<String>, answer: &Value) -> Result<Applied> {
     let _lock = lock(root)?;
     let root = root.canonicalize()?;
-    let mut entities = vocab_list(&root).unwrap_or_default();
+    let mut entities = vocab(&root).unwrap_or_default();
     let (mut rewrites, mut applied, mut failed, mut contradicts) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let today: String = now_iso().chars().take(10).collect();
@@ -1126,8 +1129,19 @@ fn apply(root: &Path, ids: &HashSet<String>, answer: &Value) -> Result<Applied> 
         if !ids.contains(&id) {
             continue;
         }
-        let new = match claim_about(&root, &mut entities, c["about"].as_str().unwrap_or("")) {
+        let asked = c["about"].as_str().unwrap_or("").trim();
+        // An `unresolved#…` about names no entity (naru task 3050): the model
+        // repeating one, or filing a claim under it, changes nothing.
+        if !asked.is_empty() && linked(Some(asked)).is_none() {
+            continue;
+        }
+        let new = match claim_about(&root, &mut entities, asked) {
             Ok(Some(a)) => a,
+            // An unresolved claim the answer gives an unknown entity stays
+            // unresolved: nothing to report (naru task 3050).
+            _ if fresh_meta(&root, &id).is_ok_and(|m| linked(m.about.as_deref()).is_none()) => {
+                continue;
+            }
             _ => {
                 failed.push(json!({"claim": id, "error": "the about is not entity#property of a known entity"}));
                 continue;
@@ -2048,6 +2062,36 @@ mod tests {
         let get = |id: &str| fresh_meta(&root.canonicalize().unwrap(), id).unwrap();
         assert_eq!(get("c-aaaaaa").about.as_deref(), Some("x#one"));
         assert_eq!(get("c-bbbbbb").about.as_deref(), Some("x#two"));
+        // An answer that files a claim under `unresolved` rewrites nothing
+        // and fails nothing (naru task 3050).
+        let ids: HashSet<String> = ["c-aaaaaa".to_string()].into();
+        let answer = json!({"claims": [{"id": "c-aaaaaa", "about": "unresolved#one"}]});
+        let (rewrites, _, failed, _) = apply(&root, &ids, &answer).unwrap();
+        assert!(
+            rewrites.is_empty() && failed.is_empty(),
+            "{rewrites:?} {failed:?}"
+        );
+        assert_eq!(get("c-aaaaaa").about.as_deref(), Some("x#one"));
+        // An unknown entity fails a linked claim, and leaves an unresolved
+        // one as it is without a word.
+        note(
+            &root,
+            "c",
+            "33333333-3333-4333-8333-333333333333",
+            &claim(
+                "c-cccccc",
+                "Something else entirely about the gate.",
+                "unresolved#gate; from: 2026-10-02; status: current; kind: fact",
+            ),
+        );
+        let ids: HashSet<String> = ["c-aaaaaa".to_string(), "c-cccccc".to_string()].into();
+        let answer = json!({"claims": [{"id": "c-aaaaaa", "about": "nobody#one"},
+            {"id": "c-cccccc", "about": "nobody#gate"}]});
+        let (rewrites, _, failed, _) = apply(&root, &ids, &answer).unwrap();
+        assert!(rewrites.is_empty(), "{rewrites:?}");
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert_eq!(failed[0]["claim"], "c-aaaaaa");
+        assert_eq!(get("c-cccccc").about.as_deref(), Some("unresolved#gate"));
     }
 
     #[test]

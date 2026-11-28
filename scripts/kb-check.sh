@@ -858,6 +858,45 @@ run 0 "$MESA" kb claims --about sendmessage#addressing
 [ "$(jq -c '[.[].id] | index("c-beef") != null' <<<"$STDOUT")" = "true" ] || fail "a hand edit must make index.db stale: $STDOUT"
 ok "claims: supersede marks ^c-90d1 superseded with until and chains the new claim; link adds refines; missing dst refused, missing old filed as a create; a hand edit is read at once; $STATS"
 
+# ---- aliases and the faithfulness check (naru task 3050) ----
+# unfaithful_links_written: the claims of this add filed with a link to an
+# entity that neither the claim nor the added text names. Four claims: one
+# about a real entity the text never names, one proposing an entity it never
+# names, one naming an entity by a `vocab/aliases.jsonl` alias, and one whose
+# entity only the added text (the chunk) names.
+printf '%s\n' '{"name":"agent mail","entity":"sendmessage","source":"human","ts":"2026-11-28T00:00:00Z","count":1}' >> "$KB/vocab/aliases.jsonl"
+N=$(job_count)
+FC() { printf '{"text":"%s","about":"%s","ctx":{},"kind":"fact","ev":""}' "$1" "$2"; }
+stage add '{"ops":[{"op":"create","topic":"misc","slug":"faithful","title":"f","tags":[],"claims":[
+ '"$(FC 'Zebra crossings repaint themselves every spring.' 'toolsearch#repaint')"',
+ '"$(FC 'Giraffe feeders refill at noon on weekdays.' 'NEW:Okapi Engine|component|invented#refill')"',
+ '"$(FC 'Agent mail is never batched across wombat burrows.' 'agent mail#batching')"',
+ '"$(FC 'Heron nests are counted once a week.' 'monitor#nest-count')"'
+ ],"old":"","src":"","dst":"","type":""}]}'
+run 0 "$MESA" kb add Monitor notes on zebra crossings, giraffe feeders, wombat burrows and heron nests
+wait_jobs $((N + 1))
+LAST=$(tail -1 "$JOBLOG")
+[ "$(jq -r '.failed | length' <<<"$LAST")" = "0" ] || fail "the faithfulness add must file every claim: $LAST"
+run 0 "$MESA" kb claims --about unresolved
+UNFAITHFUL=$(jq -c '[.[] | select(.text | test("Zebra|Giraffe")) | .about] | sort' <<<"$STDOUT")
+[ "$UNFAITHFUL" = '["unresolved#refill","unresolved#repaint"]' ] || fail "unfaithful_links_written: the two unbacked links must be filed unresolved, got $UNFAITHFUL"
+run 0 "$MESA" kb claims --about toolsearch
+[ "$(jq -c '[.[] | select(.text | test("Zebra"))] | length' <<<"$STDOUT")" = "0" ] || fail "unfaithful_links_written: a claim is linked to an entity its text does not name: $STDOUT"
+jq -e 'select(.id == "okapi-engine")' "$ENTITIES" >/dev/null && fail "an entity the text does not name must not be made"
+run 0 "$MESA" kb claims --about 'agent mail'
+[ "$(jq -c '[.[] | select(.text | test("wombat")) | .about]' <<<"$STDOUT")" = '["sendmessage#batching"]' ] || fail "an aliases.jsonl alias must resolve on the write and the read side: $STDOUT"
+run 0 "$MESA" kb claims --about monitor#nest-count
+[ "$(jq length <<<"$STDOUT")" = "1" ] || fail "an entity only the added text names must stay linked: $STDOUT"
+run 0 "$MESA" kb conflicts --candidates
+[ "$(jq -c '[.[] | select(.kind == "claims" and (.about | startswith("unresolved#")))] | length' <<<"$STDOUT")" = "0" ] || fail "an unresolved claim must be no conflict candidate: $STDOUT"
+run 0 "$MESA" kb metrics
+ALIASES=$(/usr/bin/sqlite3 "$KB/index.db" "select count(*) from alias")
+[ "$(jqs .aliases)" = "$ALIASES" ] && [ "$ALIASES" -ge 1 ] && [ "$(/usr/bin/sqlite3 "$KB/index.db" "select source from alias where name = 'agent mail'")" = human ] ||
+  fail "kb metrics aliases must count the index's alias rows ($ALIASES): $STDOUT"
+STATS=$(CLAIM_STATS)
+[ "$STATS" = "invalid_claim_lines_written=0 cross_subject_appends_written=0" ] || fail "after the faithfulness add: $STATS"
+ok "claims: unfaithful_links_written=0 (an unnamed entity and an unnamed NEW: proposal are filed unresolved#<property>, no entity made, no conflict candidate); an aliases.jsonl alias resolves on write and read; a chunk-named entity stays linked; metrics aliases=$ALIASES"
+
 # ---- no fact goes unwritten without a word (naru task 3045) ----
 # dropped_facts_silent: the facts of the added texts that are in no note and
 # not in the report's not_written. A legacy (no claim ids) note holds the old
@@ -974,7 +1013,7 @@ updated: 2026-10-15T03:48:22Z
 NOTE
 N=$(job_count)
 stage add '{"ops":[{"op":"supersede","topic":"","slug":"","title":"","tags":[],"claims":[{"text":"Wake word phrases may be up to 80 chars.","about":"bash#wake-limit","ctx":{},"kind":"value","ev":""}],"old":"topics/audio/voice-limits.md","src":"","dst":"","type":""}]}'
-run 0 "$MESA" kb add wake words are now 80 chars
+run 0 "$MESA" kb add wake words are now 80 chars, says bash
 wait_jobs $((N + 1))
 LAST=$(tail -1 "$JOBLOG")
 jq -e '[.applied[].op] == ["supersede"] and (.failed | length) == 0' <<<"$LAST" >/dev/null || fail "legacy supersede: $LAST"
@@ -999,7 +1038,7 @@ updated: 2026-10-15T03:48:22Z
 NOTE
 N=$(job_count)
 stage add '{"ops":[{"op":"supersede","topic":"","slug":"","title":"","tags":[],"claims":[{"text":"Quartz oscillator drift resets itself each Friday morning.","about":"bash#oscillator-reset","ctx":{},"kind":"fact","ev":""}],"old":"topics/audio/limits-legacy.md","src":"","dst":"","type":""}]}'
-run 0 "$MESA" kb add oscillator drift resets each Friday
+run 0 "$MESA" kb add oscillator drift resets each Friday via bash
 wait_jobs $((N + 1))
 LAST=$(tail -1 "$JOBLOG")
 jq -e '(.failed | length) == 0 and .applied[0].asked.op == "supersede" and (.applied[0].asked.error | test("matches the new claim"))' <<<"$LAST" >/dev/null || fail "a refused supersede must be an applied fallback: $LAST"
@@ -1010,7 +1049,7 @@ ok "a supersede refused for a legacy multi-fact note files its fact (applied wit
 # title refresh and retiring every current twin (naru task 3046)
 N=$(job_count)
 stage add '{"ops":[{"op":"supersede","topic":"","slug":"","title":"","tags":[],"claims":[{"text":"Ambient transcripts are kept 10 minutes before naru-audio drops them.","about":"bash#ambient-retention","ctx":{},"kind":"value","ev":""}],"old":"topics/audio/ambient-retention.md","src":"","dst":"","type":""}]}'
-run 0 "$MESA" kb add ambient is kept 10 minutes
+run 0 "$MESA" kb add ambient is kept 10 minutes via bash
 wait_jobs $((N + 1))
 LAST=$(tail -1 "$JOBLOG")
 jq -e '[.applied[].op] == ["supersede"]' <<<"$LAST" >/dev/null || fail "ambient supersede: $LAST"
@@ -1038,7 +1077,7 @@ twin b 2
 twin c 3 claude-p
 N=$(job_count)
 stage add '{"ops":[{"op":"supersede","topic":"","slug":"","title":"","tags":[],"claims":[{"text":"Twins keep their value for 4 hours.","about":"bash#twin-prop","ctx":{"session":["claude-bg"],"platform":[],"project":[],"machine":[]},"kind":"value","ev":""}],"old":"^c-a601","src":"","dst":"","type":""}]}'
-run 0 "$MESA" kb add twins keep value 4 hours
+run 0 "$MESA" kb add twins keep value 4 hours via bash
 wait_jobs $((N + 1))
 LAST=$(tail -1 "$JOBLOG")
 jq -e '(.failed | length) == 0 and .applied[0].also == ["c-a602"]' <<<"$LAST" >/dev/null || fail "twin supersede: $LAST"
@@ -1094,7 +1133,7 @@ dup_current() {
 [ "$(dup_current)" = 3 ] || fail "fixture: three current units state two minutes: $(dup_current)"
 N=$(job_count)
 stage add '{"ops":[{"op":"supersede","topic":"","slug":"","title":"","tags":[],"claims":[{"text":"Ambient transcripts are kept in memory for 10 minutes, not 2 minutes.","about":"bash#ambient-retention-ret","ctx":{},"kind":"value","ev":""}],"old":"topics/ret-a/ambient-retention.md","src":"","dst":"","type":""}]}'
-run 0 "$MESA" kb add Ambient transcripts are kept in memory for 10 minutes, not 2 minutes.
+run 0 "$MESA" kb add Ambient transcripts are kept in memory for 10 minutes, not 2 minutes. via bash
 wait_jobs $((N + 1))
 LAST=$(tail -1 "$JOBLOG")
 jq -e '(.failed | length) == 0 and (.applied[0].also | length) == 2 and (.applied[0].also_failed | not)' <<<"$LAST" >/dev/null || fail "ambient value supersede: $LAST"
@@ -1131,7 +1170,7 @@ NOTE
 rd_current() { cat "$KB"/topics/rd-*/*.md | awk '/^- .*10 minutes/ { cur = 1; next } /^- / { cur = 0 } cur && /status: current/ { n++ } END { print n + 0 }'; }
 N=$(job_count)
 stage add '{"ops":[{"op":"supersede","topic":"","slug":"","title":"","tags":[],"claims":[{"text":"Ambient transcripts are kept in memory for 10 minutes, not 2 minutes.","about":"bash#ambient-keep-rd","ctx":{},"kind":"value","ev":""}],"old":"c-d101","src":"","dst":"","type":""},{"op":"supersede","topic":"","slug":"","title":"","tags":[],"claims":[{"text":"Ambient listening keeps transcripts in memory for 10 minutes and on disk for at most a day. It never saves audio.","about":"bash#ambient-keep-rd","ctx":{},"kind":"value","ev":""}],"old":"topics/rd-b/ambient-keep.md","src":"","dst":"","type":""}]}'
-run 0 "$MESA" kb add Ambient transcripts are now kept 10 minutes instead of 2 minutes.
+run 0 "$MESA" kb add Ambient transcripts are now kept 10 minutes instead of 2 minutes. via bash
 wait_jobs $((N + 1))
 LAST=$(tail -1 "$JOBLOG")
 jq -e '(.failed | length) == 0 and .new_notes_created == 0 and .applied[1].op == "supersede" and (.applied[1].refused_because | test("already holds claims"))' <<<"$LAST" >/dev/null || fail "the refused supersede is filed in its own note: $LAST"
@@ -1163,7 +1202,7 @@ updated: 2026-10-15T03:48:22Z
 NOTE
 N=$(job_count)
 stage add '{"ops":[{"op":"supersede","topic":"","slug":"","title":"","tags":[],"claims":[{"text":"Ambient transcripts are kept in memory for 10 minutes, not 2 minutes.","about":"bash#ambient-keep-re","ctx":{},"kind":"value","ev":""}],"old":"c-d201","src":"","dst":"","type":""},{"op":"supersede","topic":"","slug":"","title":"","tags":[],"claims":[{"text":"Ambient transcripts are kept in memory for 10 minutes, not 2 minutes.","about":"bash#ambient-keep-re","ctx":{},"kind":"value","ev":""}],"old":"topics/re-b/keep.md","src":"","dst":"","type":""}]}'
-run 0 "$MESA" kb add Ambient transcripts are now kept 10 minutes instead of 2 minutes, again.
+run 0 "$MESA" kb add Ambient transcripts are now kept 10 minutes instead of 2 minutes, again. via bash
 wait_jobs $((N + 1))
 LAST=$(tail -1 "$JOBLOG")
 jq -e '(.failed | length) == 0 and .new_notes_created == 0 and .applied[1].op == "skip" and .applied[1].repeat == true and (.applied[1].refused_because | test("already holds claims"))' <<<"$LAST" >/dev/null || fail "a repeat of the written claim is a skip: $LAST"
@@ -1183,7 +1222,7 @@ updated: 2026-10-15T03:48:22Z
 NOTE
 N=$(job_count)
 stage add '{"ops":[{"op":"supersede","topic":"","slug":"","title":"","tags":[],"claims":[{"text":"The export job times out after 90 seconds.","about":"bash#export-timeout","ctx":{},"kind":"value","ev":""}],"old":"topics/rf-a/retry.md","src":"","dst":"","type":""}]}'
-run 0 "$MESA" kb add The export job times out after 90 seconds.
+run 0 "$MESA" kb add The export job times out after 90 seconds. via bash
 wait_jobs $((N + 1))
 LAST=$(tail -1 "$JOBLOG")
 jq -e '(.failed | length) == 0 and .applied[0].asked.op == "supersede" and (.applied[0].refused_because | not)' <<<"$LAST" >/dev/null || fail "an unrelated refused supersede files through the fallback: $LAST"
@@ -1463,31 +1502,31 @@ CLU='The cluster bar was 7 (task 7001). It is now 9 (commit 9a9a9a9).'
 mnote clu-a 44444444-4444-4444-8444-444444444444 "$CLU"
 mnote clu-b 55555555-5555-4555-8555-555555555555 "$CLU"
 for N in a:alpha b:beta; do
-  stage migrate "$(jq -nc --argjson c "$(mc k "$CLU" "NEW:clu bar|setting|x#${N#*:}" '' current)" '{subjects:[{title:"Clu",slug:"clu",claims:[$c]}]}')"
+  stage migrate "$(jq -nc --argjson c "$(mc k "$CLU" "NEW:cluster bar|setting|x#${N#*:}" '' current)" '{subjects:[{title:"Clu",slug:"clu",claims:[$c]}]}')"
   run 0 "$MESA" kb migrate-claims --paths "topics/mig/clu-${N%%:*}.md"
   [ "$(jqs '.migrated | length')" = 1 ] || fail "migrate clu-${N%%:*}: $STDOUT"
 done
 [ "$(jqs '.clusters | length')" = 1 ] && [ "$(jqs '.model_calls.cluster')" -ge 1 ] || fail "the second note's run must make a cluster call: $STDOUT"
-run 0 "$MESA" kb claims --about clu-bar
-CA=$(jqs '[.[] | select(.about == "clu-bar#alpha")][0].id')
-CB=$(jqs '[.[] | select(.about == "clu-bar#beta")][0].id')
+run 0 "$MESA" kb claims --about cluster-bar
+CA=$(jqs '[.[] | select(.about == "cluster-bar#alpha")][0].id')
+CB=$(jqs '[.[] | select(.about == "cluster-bar#beta")][0].id')
 [ -n "$CA" ] && [ -n "$CB" ] && [ "$CA" != null ] || fail "the two subjects: $STDOUT"
-stage cluster "$(jq -nc --arg a "$CA" --arg b "$CB" '{claims:[{id:$b,about:"clu-bar#alpha"},{id:"c-ffffff",about:"clu-bar#alpha"}],relations:[{kind:"supersedes",a:$b,b:$a,key:"",a_values:[],b_values:[],why:""},{kind:"supersedes",a:$a,b:"c-ffffff",key:"",a_values:[],b_values:[],why:""}]}')"
+stage cluster "$(jq -nc --arg a "$CA" --arg b "$CB" '{claims:[{id:$b,about:"cluster-bar#alpha"},{id:"c-ffffff",about:"cluster-bar#alpha"}],relations:[{kind:"supersedes",a:$b,b:$a,key:"",a_values:[],b_values:[],why:""},{kind:"supersedes",a:$a,b:"c-ffffff",key:"",a_values:[],b_values:[],why:""}]}')"
 run 0 "$MESA" kb migrate-claims --paths topics/mig/clu-a.md topics/mig/clu-b.md
 [ "$(jqs '.skipped | length')" = 2 ] && [ "$(jqs '[.clusters[].applied[]] | length')" = 1 ] && [ "$(jqs '[.clusters[].rewrites[]] | length')" = 1 ] && [ "$(jqs '[.clusters[].failed[]] | length')" -ge 1 ] || fail "the cluster answer: one about rewritten, one relation applied, the unknown id refused: $STDOUT"
-run 0 "$MESA" kb claims --about clu-bar#alpha
+run 0 "$MESA" kb claims --about cluster-bar#alpha
 [ "$(jqs 'length')" = 2 ] && [ "$(jqs '[.[] | select(.status == "superseded")] | length')" = 1 ] && [ "$(jqs '[.[] | select(.links.supersedes)] | length')" = 1 ] || fail "after the cluster answer the two claims share an about and one supersedes the other: $STDOUT"
 jq -e 'select(.op == "kb-cluster" and (.before | type) == "string")' "$KB/sightings.jsonl" >/dev/null || fail "the cluster edits are logged with before/after"
 rm -f "$STUB_DIR/cluster.json"
 ok "migrate-claims: the subject-cluster call rewrites an about, applies a supersedes (the unknown id refused) and logs kb-cluster rows with before/after"
 # a CONTRADICTS label is confirmed before it is reported: overturned -> applied, held -> reported
 CON='The con bar is 3 (task 3001).'
-for N in con1-a con1-b con2-a con2-b; do mnote "$N" "$(printf '66666666-6666-4666-8666-%012d' "${#N}${RANDOM}")" "$CON"; done
+for N in con1-a con1-b con2-a con2-b; do mnote "$N" "$(printf '66666666-6666-4666-8666-%012d' "${#N}${RANDOM}")" "${CON/con/${N%-*}}"; done
 # con1-b is a day later: the same day with nothing else to tell them apart is never a supersedes (naru task 3049)
 perl -pi -e 's/2026-10-01/2026-10-05/' "$KB/topics/mig/con1-b.md"
 for P in con1:label-contra con2:label-contra-hold; do
   touch "$STUB_DIR/${P#*:}"
-  stage migrate "$(jq -nc --argjson c "$(mc k "$CON" "NEW:${P%%:*} bar|setting|x#bar" '' current)" '{subjects:[{title:"Con",slug:"con",claims:[$c]}]}')"
+  stage migrate "$(jq -nc --argjson c "$(mc k "${CON/con/${P%%:*}}" "NEW:${P%%:*} bar|setting|x#bar" '' current)" '{subjects:[{title:"Con",slug:"con",claims:[$c]}]}')"
   run 0 "$MESA" kb migrate-claims --paths "topics/mig/${P%%:*}-a.md"
   run 0 "$MESA" kb migrate-claims --paths "topics/mig/${P%%:*}-b.md"
   case "${P%%:*}" in
