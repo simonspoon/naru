@@ -2054,7 +2054,7 @@ mod tests {
             "66666666-6666-4666-8666-666666666666",
             "The bar is 0.002 (task 2109).\nThe keeper log drops lines on busy days.",
         );
-        let mut call = |_: &str, _: &str| -> std::result::Result<Value, String> {
+        let call = |_: &str, _: &str| -> std::result::Result<Value, String> {
             Ok(
                 json!({"subjects": [{"title": "Bar", "slug": "bar", "claims": [
                     claim("a", "The bar is 0.002 (task 2109).", "NEW:reply min|setting|bar#value", "", "current"),
@@ -2069,7 +2069,7 @@ mod tests {
             limit: None,
             budget: None,
         };
-        let r = migrate_claims(&root, &_d.path().join("bk"), &o, &mut call, &mut nolabel).unwrap();
+        let r = migrate_claims(&root, &_d.path().join("bk"), &o, &call, &mut nolabel).unwrap();
         assert_eq!(r["failed"], json!([]), "{r}");
         assert_eq!(r["model_calls"]["migrate"], 1, "{r}");
         let mut abouts: Vec<String> = parsed_notes(&root)
