@@ -8649,7 +8649,11 @@ impl Store {
     /// `task-summary` by the reaper (`queue-reaper`, or `todo-reaper` before
     /// its rename) whose body is one of its three stall texts — silent, looks
     /// stalled, or ended without closing; its other alerts (a park, a
-    /// force-stop) stay. Outcome `report`, a fixed reason. Returns how many.
+    /// force-stop) stay. Its park alert — the task sat idle and was moved to
+    /// backlog, "probably waiting on a person" (naru task 2878) — is archived
+    /// too, but only once the task is `done`: while it is in backlog, todo or
+    /// in_progress the alert is the person's prompt to queue it again.
+    /// Outcome `report`, a fixed reason per kind. Returns how many items.
     pub fn archive_stall_alerts(&mut self) -> Result<usize> {
         // The sentinel's stall ask (naru task 2985) goes the same way; a task
         // that closed has already expired its questions.
@@ -8661,7 +8665,22 @@ impl Store {
                AND task_id NOT IN (SELECT id FROM tasks WHERE status = ?1)",
             [Status::InProgress.as_str()],
         )?;
-        Ok(self.conn.execute(
+        let parked = self.conn.execute(
+            "UPDATE inbox SET archived_at = datetime('now'), \
+                    archive_reason = 'its task is done', archive_outcome = ?1, \
+                    updated_at = datetime('now') \
+             WHERE archived_at IS NULL AND kind = ?2 \
+               AND author IN ('queue-reaper', 'todo-reaper') \
+               AND body LIKE '%sat idle with nothing running for % minutes while the task was \
+                              in_progress, so it is probably waiting on a person%' \
+               AND task_id IN (SELECT id FROM tasks WHERE status = ?3)",
+            (
+                ArchiveOutcome::Report.as_str(),
+                InboxKind::TaskSummary.as_str(),
+                Status::Done.as_str(),
+            ),
+        )?;
+        let stalled = self.conn.execute(
             "UPDATE inbox SET archived_at = datetime('now'), \
                     archive_reason = 'its task left in_progress', archive_outcome = ?1, \
                     updated_at = datetime('now') \
@@ -8676,7 +8695,8 @@ impl Store {
                 InboxKind::TaskSummary.as_str(),
                 Status::InProgress.as_str(),
             ),
-        )?)
+        )?;
+        Ok(parked + stalled)
     }
 
     /// Deletes an inbox item; returns the destroyed record (the recoverable
@@ -19397,12 +19417,14 @@ mod tests {
 
     /// Naru task 2400: the reaper's stall alerts are archived once their task
     /// leaves `in_progress`; its other alerts, other authors' items and alerts
-    /// on a still-`in_progress` task stay live.
+    /// on a still-`in_progress` task stay live. Naru task 2878: its parked-idle
+    /// alert is archived once its task is `done`, never while in backlog.
     #[test]
     fn archive_stall_alerts_archives_only_stall_alerts_of_tasks_that_moved() {
         let (mut store, _dir) = temp_store();
         let moved = origin_task(&mut store);
         let running = origin_task(&mut store);
+        let finished = origin_task(&mut store);
         let set = |store: &mut Store, id, status| {
             let patch = TaskPatch {
                 status: Some(status),
@@ -19412,6 +19434,14 @@ mod tests {
         };
         set(&mut store, moved, Status::InProgress);
         set(&mut store, running, Status::InProgress);
+        set(&mut store, finished, Status::InProgress);
+        // `reaper_parked_idle_body` (src/api.rs) verbatim.
+        let parked_idle = "Agent session e on task 1 sat idle with nothing running for 60 minutes \
+                           while the task was in_progress, so it is probably waiting on a person. \
+                           The task was moved to backlog (claim dropped) to free the project \
+                           queue, and the idle session is stopped. Read its notes, then `naru \
+                           task update 1 --status todo` to queue it again, or `--status done` if \
+                           the work landed.";
         let silent = "Agent session a on task 1 (x) has been silent for 21 minutes while the task \
                       is still in_progress. See what it is waiting on.";
         let stalled = "Agent session b on task 1 looks stalled: the task is still in_progress, \
@@ -19434,6 +19464,10 @@ mod tests {
         );
         let other = add("someone", silent, moved);
         let live = add("queue-reaper", silent, running);
+        let parked_done = add("queue-reaper", parked_idle, finished);
+        let parked_done_legacy = add("todo-reaper", parked_idle, finished);
+        let parked_backlog = add("queue-reaper", parked_idle, moved);
+        let parked_other = add("someone", parked_idle, finished);
         assert_eq!(
             store.archive_stall_alerts().unwrap(),
             0,
@@ -19451,7 +19485,8 @@ mod tests {
         let real_ask = ask("Which port should it use?", moved);
         let live_ask = ask(silent, running);
         set(&mut store, moved, Status::Backlog);
-        assert_eq!(store.archive_stall_alerts().unwrap(), 3);
+        set(&mut store, finished, Status::Done);
+        assert_eq!(store.archive_stall_alerts().unwrap(), 5);
         let open: Vec<i64> = store
             .list_questions(Some("open"), Some("question"), false)
             .unwrap()
@@ -19465,7 +19500,13 @@ mod tests {
             assert!(item.archived_at.is_some(), "{id}");
             assert_eq!(item.archive_outcome, Some(ArchiveOutcome::Report));
         }
-        for id in [park, other, live] {
+        for id in [parked_done, parked_done_legacy] {
+            let item = store.get_inbox_item(id).unwrap();
+            assert!(item.archived_at.is_some(), "{id}");
+            assert_eq!(item.archive_outcome, Some(ArchiveOutcome::Report));
+            assert_eq!(item.archive_reason.as_deref(), Some("its task is done"));
+        }
+        for id in [park, other, live, parked_backlog, parked_other] {
             assert_eq!(store.get_inbox_item(id).unwrap().archived_at, None, "{id}");
         }
         assert_eq!(store.archive_stall_alerts().unwrap(), 0, "idempotent");

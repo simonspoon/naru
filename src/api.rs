@@ -3327,8 +3327,9 @@ fn stale_claim_sweep(state: &AppState) {
 }
 
 /// Archives the reaper's stall alerts whose task has left `in_progress`
-/// (naru task 2400, `Store::archive_stall_alerts`); a failure is one stderr
-/// line and the next pass tries again.
+/// (naru task 2400) and its parked-idle alerts whose task is `done` (naru task
+/// 2878), via `Store::archive_stall_alerts`; a failure is one stderr line and
+/// the next pass tries again.
 fn archive_stall_alerts(state: &AppState) {
     let mut store = match state.store.lock() {
         Ok(s) => s,
