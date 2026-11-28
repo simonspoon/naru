@@ -4,6 +4,8 @@
 //! migrated claims joined (the `kb conflicts` labels). A child of `kb`, so it
 //! reuses the filer's validation and rendering as they are.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use super::cluster::{
@@ -82,6 +84,32 @@ pub struct MigrateOpts {
 /// The percent of `--budget` that notes may be started in; the rest is for the
 /// cluster and label passes over what was migrated.
 const NOTES_SHARE: u32 = 60;
+
+/// How many notes are asked about at once (naru task 3075): the model call is
+/// the slow part of a note (about a minute), so one at a time a run cannot
+/// reach its `--limit` in its `--budget`. Writes stay one at a time, under the
+/// kb lock ([`write_plan`]).
+const NOTE_WORKERS: usize = 4;
+
+/// The migrate call of [`migrate_claims`]: as [`Call`], but made from
+/// [`NOTE_WORKERS`] threads at once.
+pub type SharedCall<'a> = dyn Fn(&str, &str) -> std::result::Result<Value, String> + Sync + 'a;
+
+/// What the note workers of [`migrate_claims`] share: the next note to start,
+/// the notes started and still being asked about, and each finished note's
+/// result under its place in the path order.
+#[derive(Default)]
+struct Turn {
+    next: usize,
+    tried: usize,
+    flying: usize,
+    done: Vec<(usize, Value)>,
+    lossy: Vec<(usize, Value)>,
+    failed: Vec<(usize, Value)>,
+    mine: Vec<String>,
+    out_of_time: bool,
+    unreached: usize,
+}
 
 /// One note of the answer, as Naru will write it.
 struct Planned {
@@ -677,8 +705,8 @@ fn rewrite_plan(
     o: &Orig,
     day: &str,
     rows: &[Sighting],
-    call: &mut Call,
-    calls: &mut usize,
+    call: &SharedCall,
+    calls: &AtomicUsize,
     outage: &mut bool,
 ) -> std::result::Result<Rewrite, String> {
     let note_text = format!("{}\n{}", o.parsed.title, o.parsed.body);
@@ -707,7 +735,7 @@ fn rewrite_plan(
             &lost,
             &refused,
         )?;
-        *calls += 1;
+        calls.fetch_add(1, Ordering::Relaxed);
         let answer = match call(&prompt, MIGRATE_SCHEMA) {
             Ok(a) => a,
             Err(e) => {
@@ -721,7 +749,12 @@ fn rewrite_plan(
         // invent is appended only if the note is written ([`write_plan`]).
         let mut ents = vocab(root).unwrap_or_default();
         let base = ents.len();
-        let mut taken = claim_ids(root).map_err(|e| e.to_string())?;
+        // A kb that cannot be read just now (another note is being written)
+        // says nothing about this note: it is not remembered as failed.
+        let mut taken = claim_ids(root).map_err(|e| {
+            *outage = true;
+            e.to_string()
+        })?;
         // An answer Naru refuses is asked for once more (haiku is not
         // deterministic), then the note fails.
         let plan = match plan_answer(
@@ -1245,7 +1278,7 @@ pub fn migrate_claims(
     root: &Path,
     backups: &Path,
     opts: &MigrateOpts,
-    migrate: &mut Call,
+    migrate: &SharedCall,
     label: &mut Call,
 ) -> Result<Value> {
     let notes = parsed_notes(root)?;
@@ -1342,8 +1375,6 @@ pub fn migrate_claims(
         out["backup"] = json!(backup(root, backups)?.to_string_lossy());
     }
     let seen = read_sightings(root)?;
-    let (mut done, mut failed, mut lossy): (Vec<Value>, Vec<Value>, Vec<Value>) =
-        (Vec::new(), Vec::new(), Vec::new());
     let mut mine: HashSet<String> = again;
     let mut joined: Vec<Vec<String>> = skipped
         .iter()
@@ -1352,94 +1383,150 @@ pub fn migrate_claims(
         .collect();
     let redone = !redo.is_empty();
     joined.extend(redo.into_iter().map(|g| g.notes));
-    let mut calls = 0;
-    // `--limit n` caps the notes migrated whole: further notes are tried in
-    // path order until n are, at most 3n tried (a lossy or failed note is
-    // left as it was and does not count).
-    let mut tried = 0;
+    let calls = AtomicUsize::new(0);
     // No note is started past the notes' share of the budget; one still being
     // asked about runs on into the rest.
     let notes_by = opts.budget.map(|(at, b)| (at, b / 100 * NOTES_SHARE));
-    let mut out_of_time = false;
-    let mut unreached = 0;
-    for (i, path) in chosen.iter().enumerate() {
-        if let Some(n) = opts.limit
-            && (done.len() >= n || tried >= 3 * n)
-        {
-            break;
+    // One note: asked about, then written under the kb lock. `Ok` holds its
+    // report and the ids of the claims written (none for a lossy note).
+    let one = |path: &String| -> std::result::Result<(Value, Vec<String>), String> {
+        let o = load_orig(root, path).map_err(|e| e.to_string())?;
+        if migrated(&o.parsed) {
+            return Err("already migrated".into());
         }
-        if notes_by.is_some_and(|(at, by)| at.elapsed() >= by) {
-            out_of_time = true;
-            unreached = chosen.len() - i;
-            break;
-        }
-        tried += 1;
-        let step = (|| -> std::result::Result<Value, String> {
-            let o = load_orig(root, path).map_err(|e| e.to_string())?;
-            if migrated(&o.parsed) {
-                return Err("already migrated".into());
-            }
-            let day = history_day(&seen, &o.parsed);
-            let rows = seen.get(&o.parsed.id).cloned().unwrap_or_default();
-            let mut outage = false;
-            let (plan, new_entities, dropped) =
-                match rewrite_plan(root, &o, &day, &rows, migrate, &mut calls, &mut outage) {
-                    Ok(x) => x,
-                    Err(e) => {
-                        if !outage {
-                            let _ = log_unmigrated(root, "migrate-failed", &o, &e);
-                        }
-                        return Err(e);
+        let day = history_day(&seen, &o.parsed);
+        let rows = seen.get(&o.parsed.id).cloned().unwrap_or_default();
+        let mut outage = false;
+        let (plan, new_entities, dropped) =
+            match rewrite_plan(root, &o, &day, &rows, migrate, &calls, &mut outage) {
+                Ok(x) => x,
+                Err(e) => {
+                    if !outage {
+                        let _ = log_unmigrated(root, "migrate-failed", &o, &e);
                     }
-                };
-            if !dropped.is_empty() {
-                // A lossy answer is not a migration: the note stays as it is.
-                let n: usize = plan.iter().map(|p| p.claims.len()).sum();
-                let mut v = json!({"path": path, "paths": [path], "claims": n, "dropped": dropped});
-                if !outage
-                    && let Err(e) = log_unmigrated(root, "migrate-lossy", &o, &dropped.join("; "))
-                {
-                    v["warnings"] = json!([format!("log: {e}")]);
+                    return Err(e);
                 }
-                return Ok(v);
+            };
+        if !dropped.is_empty() {
+            // A lossy answer is not a migration: the note stays as it is.
+            let n: usize = plan.iter().map(|p| p.claims.len()).sum();
+            let mut v = json!({"path": path, "paths": [path], "claims": n, "dropped": dropped});
+            if !outage
+                && let Err(e) = log_unmigrated(root, "migrate-lossy", &o, &dropped.join("; "))
+            {
+                v["warnings"] = json!([format!("log: {e}")]);
             }
-            let (paths, n, ids, warnings) =
-                write_plan(root, &o, &plan, &new_entities).map_err(|e| {
-                    // A note changed under the run is retried next time; any
-                    // other refusal would only repeat.
-                    if !matches!(e, Error::Conflict(_)) {
-                        let _ = log_unmigrated(root, "migrate-failed", &o, &e.to_string());
-                    }
-                    e.to_string()
-                })?;
-            mine.extend(ids);
-            let mut v = json!({"path": path, "paths": paths, "claims": n});
-            if !warnings.is_empty() {
-                v["warnings"] = json!(warnings);
-            }
-            Ok(v)
-        })();
-        match step {
-            Ok(v) if v.get("dropped").is_some() => lossy.push(v),
-            Ok(v) => {
-                joined.push(
-                    v["paths"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|p| p.as_str().map(String::from))
-                        .collect(),
-                );
-                done.push(v);
-            }
-            Err(e) => failed.push(json!({"path": path, "error": e})),
+            return Ok((v, Vec::new()));
         }
+        let (paths, n, ids, warnings) =
+            write_plan(root, &o, &plan, &new_entities).map_err(|e| {
+                // A note changed under the run is retried next time; any
+                // other refusal would only repeat.
+                if !matches!(e, Error::Conflict(_)) {
+                    let _ = log_unmigrated(root, "migrate-failed", &o, &e.to_string());
+                }
+                e.to_string()
+            })?;
+        let mut v = json!({"path": path, "paths": paths, "claims": n});
+        if !warnings.is_empty() {
+            v["warnings"] = json!(warnings);
+        }
+        Ok((v, ids))
+    };
+    // `--limit n` caps the notes migrated whole: further notes are tried in
+    // path order until n are, at most 3n tried (a lossy or failed note is
+    // left as it was and does not count). [`NOTE_WORKERS`] notes are asked
+    // about at once, never more than could still count toward n.
+    let turn = Mutex::new(Turn::default());
+    let freed = Condvar::new();
+    let work = || {
+        loop {
+            let i = {
+                let mut t = turn.lock().unwrap();
+                loop {
+                    if t.next >= chosen.len() || t.out_of_time {
+                        return;
+                    }
+                    if let Some(n) = opts.limit {
+                        if t.done.len() >= n || t.tried >= 3 * n {
+                            return;
+                        }
+                        if t.done.len() + t.flying >= n {
+                            t = freed.wait(t).unwrap();
+                            continue;
+                        }
+                    }
+                    if notes_by.is_some_and(|(at, by)| at.elapsed() >= by) {
+                        t.out_of_time = true;
+                        t.unreached = chosen.len() - t.next;
+                        return;
+                    }
+                    break;
+                }
+                t.tried += 1;
+                t.flying += 1;
+                t.next += 1;
+                t.next - 1
+            };
+            let step = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| one(&chosen[i])));
+            let mut t = turn.lock().unwrap();
+            t.flying -= 1;
+            let step = match step {
+                Ok(step) => step,
+                Err(panic) => {
+                    // No worker is left waiting on this one: all stop, then
+                    // the panic goes on as it would from a single thread.
+                    t.next = chosen.len();
+                    drop(t);
+                    freed.notify_all();
+                    std::panic::resume_unwind(panic);
+                }
+            };
+            match step {
+                Ok((v, _)) if v.get("dropped").is_some() => t.lossy.push((i, v)),
+                Ok((v, ids)) => {
+                    t.mine.extend(ids);
+                    t.done.push((i, v));
+                }
+                Err(e) => t.failed.push((i, json!({"path": chosen[i], "error": e}))),
+            }
+            drop(t);
+            freed.notify_all();
+        }
+    };
+    std::thread::scope(|s| {
+        for _ in 0..NOTE_WORKERS.min(chosen.len()) {
+            s.spawn(work);
+        }
+    });
+    let turn = turn.into_inner().unwrap();
+    let (tried, out_of_time, unreached) = (turn.tried, turn.out_of_time, turn.unreached);
+    mine.extend(turn.mine);
+    // Reported in path order, whichever note finished first.
+    let ordered = |mut v: Vec<(usize, Value)>| -> Vec<Value> {
+        v.sort_by_key(|(i, _)| *i);
+        v.into_iter().map(|(_, v)| v).collect()
+    };
+    let (done, lossy, failed) = (
+        ordered(turn.done),
+        ordered(turn.lossy),
+        ordered(turn.failed),
+    );
+    for v in &done {
+        joined.push(
+            v["paths"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|p| p.as_str().map(String::from))
+                .collect(),
+        );
     }
     out["migrated"] = json!(done);
     out["tried"] = json!(tried);
     out["lossy"] = json!(lossy);
     out["failed"] = json!(failed);
-    out["model_calls"]["migrate"] = json!(calls);
+    out["model_calls"]["migrate"] = json!(calls.into_inner());
     // The subject-cluster pass: clusters of the migrated notes get canonical
     // subjects and relations, then the pairs a migrated claim is in are labeled.
     let mut contradicts: Vec<Value> = Vec::new();
@@ -1838,7 +1925,7 @@ mod tests {
             "11111111-1111-4111-8111-111111111111",
             "The reply min bar was 0.005 (task 2109).\nIt is now 0.002 (commit 8e4fea3).",
         );
-        let mut call = |_: &str, _: &str| -> std::result::Result<Value, String> {
+        let call = |_: &str, _: &str| -> std::result::Result<Value, String> {
             Ok(
                 json!({"subjects": [{"title": "Bar", "slug": "bar", "claims": [
                     claim("a", "The reply min bar was 0.005 (task 2109).", "NEW:reply min|setting|bar#reply-min", "", "current"),
@@ -1857,7 +1944,7 @@ mod tests {
                 limit: None,
                 budget: None,
             },
-            &mut call,
+            &call,
             &mut nolabel,
         )
         .unwrap();
@@ -1903,7 +1990,7 @@ mod tests {
                 limit: None,
                 budget: None,
             },
-            &mut call,
+            &call,
             &mut nolabel,
         )
         .unwrap();
@@ -1916,7 +2003,7 @@ mod tests {
         let (_d, root) = kb();
         let id = "22222222-2222-4222-8222-222222222222";
         let path = note(&root, "m", id, "Gate is inert.\nWake word works.");
-        let mut call = |_: &str, _: &str| -> std::result::Result<Value, String> {
+        let call = |_: &str, _: &str| -> std::result::Result<Value, String> {
             Ok(json!({"subjects": [
                 {"title": "Gate", "slug": "gate", "claims": [claim("a", "Gate is inert.", "NEW:gate|component|g#inert", "", "")]},
                 {"title": "Wake", "slug": "gate", "claims": [claim("b", "Wake word works.", "NEW:wake|component|w#works", "", "")]},
@@ -1932,7 +2019,7 @@ mod tests {
                 limit: None,
                 budget: None,
             },
-            &mut call,
+            &call,
             &mut nolabel,
         )
         .unwrap();
@@ -2040,9 +2127,9 @@ mod tests {
                 "",
             ),
         ];
-        let mut prompts: Vec<String> = Vec::new();
-        let mut call = |p: &str, _: &str| -> std::result::Result<Value, String> {
-            prompts.push(p.to_string());
+        let prompts: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        let call = |p: &str, _: &str| -> std::result::Result<Value, String> {
+            prompts.lock().unwrap().push(p.to_string());
             Ok(json!({"subjects": [{"title": "T", "slug": "t", "claims": whole.clone()}]}))
         };
         let mut nolabel =
@@ -2052,10 +2139,11 @@ mod tests {
             limit: None,
             budget: None,
         };
-        let r = migrate_claims(&root, &_d.path().join("bk"), &o, &mut call, &mut nolabel).unwrap();
+        let r = migrate_claims(&root, &_d.path().join("bk"), &o, &call, &mut nolabel).unwrap();
         // refused twice with the reason, then taken as the model named it
         assert_eq!(r["model_calls"]["migrate"], 3, "{r}");
         assert_eq!(r["failed"], json!([]), "{r}");
+        let prompts = prompts.into_inner().unwrap();
         assert!(prompts[1].contains("neither in the entity list nor proposed"));
         assert!(
             vocab_list(&root)
@@ -2080,9 +2168,9 @@ mod tests {
             "55555555-5555-4555-8555-555555555555",
             "The panda enclosure gate works. The keeper log drops lines on busy days.",
         );
-        let mut asked = 0;
-        let mut short = |_: &str, _: &str| -> std::result::Result<Value, String> {
-            asked += 1;
+        let asked = AtomicUsize::new(0);
+        let short = |_: &str, _: &str| -> std::result::Result<Value, String> {
+            asked.fetch_add(1, Ordering::Relaxed);
             Ok(json!({"subjects": [{"title": "T", "slug": "t", "claims": [
                 claim("a", "The panda enclosure gate works.", "NEW:gate|component|g#works", "", "")]}]}))
         };
@@ -2091,8 +2179,12 @@ mod tests {
             limit: None,
             budget: None,
         };
-        let r = migrate_claims(&root, &_d.path().join("bk"), &o, &mut short, &mut nolabel).unwrap();
-        assert_eq!((asked, r["failed"].clone()), (3, json!([])), "{r}");
+        let r = migrate_claims(&root, &_d.path().join("bk"), &o, &short, &mut nolabel).unwrap();
+        assert_eq!(
+            (asked.into_inner(), r["failed"].clone()),
+            (3, json!([])),
+            "{r}"
+        );
         // written, but reported as lossy with what it dropped, never as migrated
         assert_eq!(r["migrated"], json!([]), "{r}");
         assert_eq!(
@@ -2111,10 +2203,9 @@ mod tests {
             "66666666-6666-4666-8666-666666666666",
             "The `PANDA_LIMIT` setting is shared by both pens.",
         );
-        let mut asked = 0;
-        let mut call = |_: &str, _: &str| -> std::result::Result<Value, String> {
-            asked += 1;
-            let text = if asked == 1 {
+        let asked = AtomicUsize::new(0);
+        let call = |_: &str, _: &str| -> std::result::Result<Value, String> {
+            let text = if asked.fetch_add(1, Ordering::Relaxed) == 0 {
                 "The setting is shared by both pens."
             } else {
                 "The `PANDA_LIMIT` setting is shared by both pens."
@@ -2131,9 +2222,135 @@ mod tests {
             limit: None,
             budget: None,
         };
-        let r = migrate_claims(&root, &_d.path().join("bk"), &o, &mut call, &mut nolabel).unwrap();
-        assert_eq!(asked, 2, "{r}");
+        let r = migrate_claims(&root, &_d.path().join("bk"), &o, &call, &mut nolabel).unwrap();
+        assert_eq!(asked.into_inner(), 2, "{r}");
         assert!(show(&root, &path).unwrap().body.contains("PANDA_LIMIT"));
+    }
+
+    /// Naru task 3075: notes are asked about [`NOTE_WORKERS`] at a time, and
+    /// `--limit n` still means at most n migrated and at most 3n tried.
+    #[test]
+    fn notes_are_asked_about_at_once_within_the_limit_and_the_tried_cap() {
+        let fill = |root: &Path| {
+            for i in 0..12 {
+                let id = format!("kb-{i:04}");
+                note(
+                    root,
+                    &format!("n{i:02}"),
+                    &id,
+                    &format!("The pen gate held on day {i}."),
+                );
+            }
+        };
+        let (flying, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        // Answers the note the prompt shows, whole; `fail` answers nothing.
+        let ask = |fail: bool| {
+            let (flying, most) = (&flying, &most);
+            move |p: &str, _: &str| -> std::result::Result<Value, String> {
+                most.fetch_max(flying.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                // Held until a second call is in flight (or half a second:
+                // the last note of a run is asked about alone).
+                let from = Instant::now();
+                while flying.load(Ordering::SeqCst) < 2
+                    && from.elapsed() < Duration::from_millis(500)
+                {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                std::thread::sleep(Duration::from_millis(10));
+                flying.fetch_sub(1, Ordering::SeqCst);
+                if fail {
+                    return Err("no answer".into());
+                }
+                let i = (0..12)
+                    .find(|i| p.contains(&format!("topics/t/n{i:02}.md")))
+                    .ok_or("no note in the prompt")?;
+                Ok(
+                    json!({"subjects": [{"title": "Pen gate", "slug": "t", "claims": [claim(
+                        "a",
+                        &format!("The pen gate held on day {i}."),
+                        &format!("NEW:pen gate|component|pen-gate#day-{i}"),
+                        "",
+                        "",
+                    )]}]}),
+                )
+            }
+        };
+        let mut nolabel =
+            |_: &str, _: &str| -> std::result::Result<Value, String> { Err("none".into()) };
+        let opts = |limit| MigrateOpts {
+            paths: vec![],
+            limit,
+            budget: None,
+        };
+        let paths = |v: &Value| -> Vec<String> {
+            v.as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|x| x["path"].as_str().map(String::from))
+                .collect()
+        };
+
+        // No limit: every note, in path order, never more than the workers at once.
+        let (d, root) = kb();
+        fill(&root);
+        let r = migrate_claims(
+            &root,
+            &d.path().join("bk"),
+            &opts(None),
+            &ask(false),
+            &mut nolabel,
+        )
+        .unwrap();
+        let all: Vec<String> = (0..12).map(|i| format!("topics/t/n{i:02}.md")).collect();
+        assert_eq!(paths(&r["migrated"]), all, "{r}");
+        assert_eq!((&r["tried"], &r["failed"]), (&json!(12), &json!([])), "{r}");
+        assert_eq!(r["model_calls"]["migrate"], 12, "{r}");
+        let seen = most.swap(0, Ordering::SeqCst);
+        assert!((2..=NOTE_WORKERS).contains(&seen), "{seen} at once");
+        // The entity all twelve proposed at once is made once.
+        let ids: Vec<String> = vocab_list(&root)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(ids, ["pen-gate"]);
+
+        // `--limit 5`: exactly five migrated, the first five, none tried beyond them.
+        let (d, root) = kb();
+        fill(&root);
+        let r = migrate_claims(
+            &root,
+            &d.path().join("bk"),
+            &opts(Some(5)),
+            &ask(false),
+            &mut nolabel,
+        )
+        .unwrap();
+        assert_eq!(paths(&r["migrated"]), all[..5], "{r}");
+        assert_eq!(r["tried"], 5, "{r}");
+        let seen = most.swap(0, Ordering::SeqCst);
+        assert!((2..=NOTE_WORKERS).contains(&seen), "{seen} at once");
+
+        // `--limit 3` with no note migrating: 3n tried, no more.
+        let (d, root) = kb();
+        fill(&root);
+        let r = migrate_claims(
+            &root,
+            &d.path().join("bk"),
+            &opts(Some(3)),
+            &ask(true),
+            &mut nolabel,
+        )
+        .unwrap();
+        assert_eq!(paths(&r["failed"]), all[..9], "{r}");
+        assert_eq!(
+            (&r["tried"], &r["migrated"]),
+            (&json!(9), &json!([])),
+            "{r}"
+        );
+        assert_eq!(r["model_calls"]["migrate"], 9, "{r}");
+        let seen = most.swap(0, Ordering::SeqCst);
+        assert!((2..=3).contains(&seen), "{seen} at once");
     }
 
     #[test]
@@ -2167,7 +2384,7 @@ mod tests {
         let (d, root) = kb();
         let path = note(&root, "prose", "kb-aaaa", "- plain prose on port 7771\n");
         fs::write(root.join(CLUSTER_PENDING), json!([[path]]).to_string()).unwrap();
-        let mut outage =
+        let outage =
             |_: &str, _: &str| -> std::result::Result<Value, String> { Err("no claude".into()) };
         let mut nolabel = |_: &str, _: &str| -> std::result::Result<Value, String> {
             Err("no label call".into())
@@ -2177,7 +2394,7 @@ mod tests {
             limit: None,
             budget: None,
         };
-        let r = migrate_claims(&root, &d.path().join("bk"), &o, &mut outage, &mut nolabel).unwrap();
+        let r = migrate_claims(&root, &d.path().join("bk"), &o, &outage, &mut nolabel).unwrap();
         assert_eq!(r["cluster_pending"], 0, "{r}");
         assert!(!root.join(CLUSTER_PENDING).exists());
     }
@@ -2195,9 +2412,9 @@ mod tests {
         );
         fs::write(root.join(CLUSTER_PENDING), json!([[held]]).to_string()).unwrap();
         let before = fs::read_to_string(root.join(&fresh)).unwrap();
-        let (mut asked, mut labelled) = (0, 0);
-        let mut migrate = |_: &str, _: &str| -> std::result::Result<Value, String> {
-            asked += 1;
+        let (asked, mut labelled) = (AtomicUsize::new(0), 0);
+        let migrate = |_: &str, _: &str| -> std::result::Result<Value, String> {
+            asked.fetch_add(1, Ordering::Relaxed);
             Err("no migrate call".into())
         };
         let mut label = |_: &str, _: &str| -> std::result::Result<Value, String> {
@@ -2212,9 +2429,9 @@ mod tests {
             limit: None,
             budget: Some((start, budget)),
         };
-        let r = migrate_claims(&root, &d.path().join("bk"), &o, &mut migrate, &mut label).unwrap();
+        let r = migrate_claims(&root, &d.path().join("bk"), &o, &migrate, &mut label).unwrap();
         // no note is started, and neither the cluster nor the label pass calls
-        assert_eq!((asked, labelled), (0, 0), "{r}");
+        assert_eq!((asked.into_inner(), labelled), (0, 0), "{r}");
         assert_eq!(
             (&r["tried"], &r["unreached"]),
             (&json!(0), &json!(1)),
@@ -2262,14 +2479,13 @@ mod tests {
         let bk = d.path().join("bk");
         let mut fail =
             |_: &str, _: &str| -> std::result::Result<Value, String> { Err("boom".into()) };
-        let mut none =
-            |_: &str, _: &str| -> std::result::Result<Value, String> { Err("none".into()) };
+        let none = |_: &str, _: &str| -> std::result::Result<Value, String> { Err("none".into()) };
         for run in 1..CLUSTER_FAILED_RUNS_MAX {
-            let r = migrate_claims(&root, &bk, &BATCH, &mut none, &mut fail).unwrap();
+            let r = migrate_claims(&root, &bk, &BATCH, &none, &mut fail).unwrap();
             assert_eq!(r["cluster_dropped"], json!([]), "run {run}: {r}");
             assert_eq!(read_cluster_pending(&root)[0].failed, run, "{r}");
         }
-        let r = migrate_claims(&root, &bk, &BATCH, &mut none, &mut fail).unwrap();
+        let r = migrate_claims(&root, &bk, &BATCH, &none, &mut fail).unwrap();
         assert_eq!(
             r["cluster_dropped"],
             json!([{"notes": group, "runs": CLUSTER_FAILED_RUNS_MAX, "error": "boom"}]),
@@ -2278,7 +2494,7 @@ mod tests {
         // groups_stuck_after_cap = 0
         assert_eq!(r["cluster_pending"], 0, "{r}");
         assert!(!root.join(CLUSTER_PENDING).exists());
-        let r = migrate_claims(&root, &bk, &BATCH, &mut none, &mut fail).unwrap();
+        let r = migrate_claims(&root, &bk, &BATCH, &none, &mut fail).unwrap();
         assert_eq!(r["model_calls"]["label"], 0, "{r}");
         assert!(r.get("clusters").is_none(), "{r}");
     }
@@ -2293,8 +2509,7 @@ mod tests {
             failed: CLUSTER_FAILED_RUNS_MAX - 1,
         }];
         write_cluster_pending(&root, &held).unwrap();
-        let mut none =
-            |_: &str, _: &str| -> std::result::Result<Value, String> { Err("none".into()) };
+        let none = |_: &str, _: &str| -> std::result::Result<Value, String> { Err("none".into()) };
         // the budget ran out before the call
         let spent = Duration::ZERO;
         let o = MigrateOpts {
@@ -2302,7 +2517,7 @@ mod tests {
             limit: None,
             budget: Some((Instant::now(), spent)),
         };
-        let r = migrate_claims(&root, &bk, &o, &mut none, &mut nolabel_ok).unwrap();
+        let r = migrate_claims(&root, &bk, &o, &none, &mut nolabel_ok).unwrap();
         assert_eq!(r["model_calls"]["cluster"], 0, "{r}");
         assert!(read_cluster_pending(&root) == held, "{r}");
         // the budget ran out during the call, which failed for it
@@ -2316,7 +2531,7 @@ mod tests {
             std::thread::sleep(budget);
             Err("timed out".into())
         };
-        let r = migrate_claims(&root, &bk, &o, &mut none, &mut slow).unwrap();
+        let r = migrate_claims(&root, &bk, &o, &none, &mut slow).unwrap();
         assert_eq!(r["model_calls"]["cluster"], 1, "{r}");
         assert_eq!(r["cluster_dropped"], json!([]), "{r}");
         assert!(read_cluster_pending(&root) == held, "{r}");
@@ -2327,8 +2542,7 @@ mod tests {
         let (d, root) = kb();
         let group = pending_pair(&root);
         let bk = d.path().join("bk");
-        let mut none =
-            |_: &str, _: &str| -> std::result::Result<Value, String> { Err("none".into()) };
+        let none = |_: &str, _: &str| -> std::result::Result<Value, String> { Err("none".into()) };
         let mut fail =
             |_: &str, _: &str| -> std::result::Result<Value, String> { Err("boom".into()) };
         // the budget is already spent: the group is cut with no call
@@ -2338,11 +2552,11 @@ mod tests {
             budget: Some((Instant::now(), Duration::ZERO)),
         };
         for (o, failed) in [(&BATCH, 1), (&cut, 1), (&BATCH, 2)] {
-            let r = migrate_claims(&root, &bk, o, &mut none, &mut fail).unwrap();
+            let r = migrate_claims(&root, &bk, o, &none, &mut fail).unwrap();
             assert_eq!(r["cluster_dropped"], json!([]), "{r}");
             assert_eq!(read_cluster_pending(&root)[0].failed, failed, "{r}");
         }
-        let r = migrate_claims(&root, &bk, &BATCH, &mut none, &mut fail).unwrap();
+        let r = migrate_claims(&root, &bk, &BATCH, &none, &mut fail).unwrap();
         assert_eq!(
             r["cluster_dropped"],
             json!([{"notes": group, "runs": 3, "error": "boom"}]),
@@ -2381,16 +2595,9 @@ mod tests {
             })
             .collect();
         write_cluster_pending(&root, &held).unwrap();
-        let mut none =
-            |_: &str, _: &str| -> std::result::Result<Value, String> { Err("none".into()) };
-        let r = migrate_claims(
-            &root,
-            &d.path().join("bk"),
-            &BATCH,
-            &mut none,
-            &mut nolabel_ok,
-        )
-        .unwrap();
+        let none = |_: &str, _: &str| -> std::result::Result<Value, String> { Err("none".into()) };
+        let r =
+            migrate_claims(&root, &d.path().join("bk"), &BATCH, &none, &mut nolabel_ok).unwrap();
         assert_eq!(r["model_calls"]["cluster"], 60, "{r}");
         assert_eq!(r["cluster_dropped"], json!([]), "{r}");
         // the one group not asked about keeps its count
@@ -2406,7 +2613,7 @@ mod tests {
         let (d, root) = kb();
         let path = note(&root, "m", "kb-aaaa", "Gate is inert.\nWake word works.");
         let bk = d.path().join("bk");
-        let mut migrate = |_: &str, _: &str| -> std::result::Result<Value, String> {
+        let migrate = |_: &str, _: &str| -> std::result::Result<Value, String> {
             Ok(json!({"subjects": [
                 {"title": "Gate", "slug": "gate", "claims": [claim("a", "Gate is inert.", "NEW:gate|component|g#inert", "", "")]},
                 {"title": "Wake", "slug": "wake", "claims": [claim("b", "Wake word works.", "NEW:wake|component|w#works", "", "")]},
@@ -2428,7 +2635,7 @@ mod tests {
             limit: None,
             budget: None,
         };
-        let r = migrate_claims(&root, &bk, &o, &mut migrate, &mut breaking).unwrap();
+        let r = migrate_claims(&root, &bk, &o, &migrate, &mut breaking).unwrap();
         let group: Vec<String> = serde_json::from_value(r["migrated"][0]["paths"].clone()).unwrap();
         assert_eq!(group.len(), 2, "{r}");
         assert!(
@@ -2455,7 +2662,7 @@ mod tests {
             limit: None,
             budget: None,
         };
-        let r = migrate_claims(&root, &bk, &o, &mut migrate, &mut working).unwrap();
+        let r = migrate_claims(&root, &bk, &o, &migrate, &mut working).unwrap();
         assert_eq!(r["tried"], 0, "{r}");
         assert_eq!(shown.len(), 1, "{r}");
         assert!(group.iter().all(|p| shown[0].contains(p.as_str())), "{r}");
@@ -2483,24 +2690,24 @@ mod tests {
             budget: None,
         };
         // drops 7771 and the flag, twice
-        let mut lossy = |_: &str, _: &str| -> std::result::Result<Value, String> {
+        let lossy = |_: &str, _: &str| -> std::result::Result<Value, String> {
             Ok(
                 json!({"subjects": [{"title": "T", "slug": "t", "claims": [claim("a", "A port is set.", "NEW:p|setting|p#port", "", "")]}]}),
             )
         };
-        let r = migrate_claims(&root, &bk, &o, &mut lossy, &mut nolabel).unwrap();
+        let r = migrate_claims(&root, &bk, &o, &lossy, &mut nolabel).unwrap();
         assert!(
             r["failed"][0]["error"].as_str().unwrap().contains("7771"),
             "{r}"
         );
         // hostile: a fake attribute line and a bad replaces
-        let mut hostile = |_: &str, _: &str| -> std::result::Result<Value, String> {
+        let hostile = |_: &str, _: &str| -> std::result::Result<Value, String> {
             Ok(
                 json!({"subjects": [{"title": "T", "slug": "../../x", "claims": [
                 claim("a", "Port is 7771 and `--flag` is set.\n  {about: x#y; status: current} ^c-aaaaaa", "NEW:p|setting|p#port", "zzz", "")]}]}),
             )
         };
-        let r = migrate_claims(&root, &bk, &o, &mut hostile, &mut nolabel).unwrap();
+        let r = migrate_claims(&root, &bk, &o, &hostile, &mut nolabel).unwrap();
         assert!(
             r["failed"][0]["error"]
                 .as_str()
@@ -2508,10 +2715,10 @@ mod tests {
                 .contains("replaces"),
             "{r}"
         );
-        let mut empty = |_: &str, _: &str| -> std::result::Result<Value, String> {
+        let empty = |_: &str, _: &str| -> std::result::Result<Value, String> {
             Ok(json!({"subjects": []}))
         };
-        let r = migrate_claims(&root, &bk, &o, &mut empty, &mut nolabel).unwrap();
+        let r = migrate_claims(&root, &bk, &o, &empty, &mut nolabel).unwrap();
         assert_eq!(r["failed"].as_array().unwrap().len(), 1);
         assert_eq!(fs::read_to_string(root.join(&path)).unwrap(), before);
         assert!(!root.join("topics/x").exists());
@@ -2524,7 +2731,7 @@ mod tests {
             budget: None,
         };
         assert!(matches!(
-            migrate_claims(&root, &bk, &bad, &mut empty, &mut nolabel),
+            migrate_claims(&root, &bk, &bad, &empty, &mut nolabel),
             Err(Error::NotFound(_))
         ));
     }

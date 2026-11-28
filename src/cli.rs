@@ -8955,7 +8955,7 @@ fn run_kb(cmd: KbCmd) -> Result<()> {
                     limit,
                     budget: budget.map(|b| (start, b)),
                 },
-                &mut ask("naru kb migrate"),
+                &ask("naru kb migrate"),
                 &mut ask("naru kb label"),
             )?;
             print_json(&report);

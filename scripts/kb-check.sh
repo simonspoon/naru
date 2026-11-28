@@ -1696,16 +1696,17 @@ ok "migrate-claims: --limit counts only notes migrated whole (tried 4 of 3n=6), 
 KB="$TMP/kb-budget"
 export NARU_KB_DIR="$KB" NARU_HOME="$TMP/budget-home"
 mkdir -p "$KB/topics/lim"
-for N in 1 2 3 4 5 6 7 8; do mnote "b$N" "77777777-7777-4777-8777-00000000000$N" 'The lim bar is 3.'; done
+# 24 notes: four are asked about at once (naru task 3075), so 8 would all fit in the notes' 3 s.
+for N in $(seq 10 33); do mnote "b$N" "77777777-7777-4777-8777-0000000000$N" 'The lim bar is 3.'; done
 stage migrate "$LIM"
 touch "$STUB_DIR/slowish"
 run 0 "$MESA" kb migrate-claims --budget 5
 rm -f "$STUB_DIR/slowish"
 M=$(jqs '.migrated | length'); U=$(jqs '.unreached')
-[ "$(jqs '.out_of_time')" = true ] && [ "$M" -ge 1 ] && [ "$U" -ge 1 ] && [ $((M + U)) = 8 ] && [ "$(jqs '.failed | length')" = 0 ] || fail "a slow batch stops taking notes inside its budget: $STDOUT"
+[ "$(jqs '.out_of_time')" = true ] && [ "$M" -ge 1 ] && [ "$U" -ge 1 ] && [ $((M + U)) = 24 ] && [ "$(jqs '.failed | length')" = 0 ] || fail "a slow batch stops taking notes inside its budget: $STDOUT"
 run 0 "$MESA" kb migrate-claims --budget 600
 [ "$(jqs '.migrated | length')" = "$U" ] && [ "$(jqs '.out_of_time')" = false ] && [ "$(jqs '.unreached')" = 0 ] || fail "the next run takes exactly the notes left: $STDOUT"
-[ "$(jq -s '[.[] | select(.op == "migrate")] | length' "$KB/log.jsonl")" = 8 ] && [ "$(jq -s '[.[] | select(.op == "migrate") | .path] | unique | length' "$KB/log.jsonl")" = 8 ] && [ "$(sed -n 's/^id: //p' "$KB"/topics/lim/b?.md | sort -u | wc -l | tr -d ' ')" = 8 ] || fail "no note migrated twice, every id kept"
+[ "$(jq -s '[.[] | select(.op == "migrate")] | length' "$KB/log.jsonl")" = 24 ] && [ "$(jq -s '[.[] | select(.op == "migrate") | .path] | unique | length' "$KB/log.jsonl")" = 24 ] && [ "$(sed -n 's/^id: //p' "$KB"/topics/lim/b??.md | sort -u | wc -l | tr -d ' ')" = 24 ] || fail "no note migrated twice, every id kept"
 # a hung call ends with the budget, is no verdict on the note, and the command still succeeds
 mnote b9 77777777-7777-4777-8777-000000000009 'The lim bar is 3.'
 touch "$STUB_DIR/slow"
@@ -1714,7 +1715,7 @@ run 0 "$MESA" kb migrate-claims --budget 3
 rm -f "$STUB_DIR/slow"
 [ $((SECONDS - T0)) -lt 15 ] && [ "$(jqs '.out_of_time')" = true ] && [ "$(jqs '.migrated | length')" = 0 ] || fail "a call's timeout ends with the budget ($((SECONDS - T0)) s): $STDOUT"
 [ "$(jq -s '[.[] | select(.op == "migrate-failed")] | length' "$KB/log.jsonl")" = 0 ] || fail "a note cut by the budget is not logged as failed"
-ok "migrate-claims: --budget keeps what fit ($M of 8), the next run takes the other $U with 0 duplicates, and a hung call ends with the budget"
+ok "migrate-claims: --budget keeps what fit ($M of 24), the next run takes the other $U with 0 duplicates, and a hung call ends with the budget"
 
 # a cluster pass the budget cuts is kept in cluster-pending.json and redone by the next batch
 KB="$TMP/kb-budget-cluster"
