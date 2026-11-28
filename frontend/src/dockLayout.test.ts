@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { collectLeafIds } from './lib/paneTree'
+import { collectLeafIds, type PaneNode } from './lib/paneTree'
 import {
   activateTab,
   agentPanelId,
@@ -92,6 +92,7 @@ describe('presets', () => {
       expect(groupOf(s, 'workflows-all')).toBeNull()
       expect(groupOf(s, 'library')).toBeNull()
       expect(groupOf(s, 'settings')).toBeNull()
+      expect(groupOf(s, 'mic')).toBeNull()
       expect(groupOf(s, 'main')).not.toBeNull()
     }
   })
@@ -121,6 +122,37 @@ describe('inbox panel (naru task 3035)', () => {
     expect(panelVerb('/projects')).toBe('projects')
     expect(panelVerb('/projects/2')).toBeNull()
     expect(panelVerb('/toString')).toBeNull()
+  })
+})
+
+describe('mic panel (naru task 3078)', () => {
+  it('is a built-in panel titled Mic, closed in the panels menu', () => {
+    expect(PANEL_IDS).toContain('mic')
+    expect(panelLabel('mic')).toBe('Mic')
+    expect(panelEntries(PRESETS.talk.make()).find((e) => e.id === 'mic')).toMatchObject({ label: 'Mic', where: 'closed' })
+  })
+  it('first opens directly above Chat in every preset', () => {
+    for (const p of Object.values(PRESETS)) {
+      const s = revealPanel(p.make(), 'mic')
+      consistent(s)
+      const mic = groupOf(s, 'mic')
+      expect(mic).not.toBeNull()
+      expect(mic).not.toBe(groupOf(s, 'chat'))
+      // Mic sits directly above Chat in one column split.
+      const chat = groupOf(s, 'chat')
+      const pairs: string[][] = []
+      const walk = (n: PaneNode<'group'>): void => {
+        if (n.kind !== 'split') return
+        if (n.orientation === 'column') pairs.push(n.children.map((c) => (c.node.kind === 'leaf' ? c.node.id : '')))
+        n.children.forEach((c) => walk(c.node))
+      }
+      walk(s.tree)
+      expect(pairs.some((ids) => ids.indexOf(chat!) > 0 && ids[ids.indexOf(chat!) - 1] === mic)).toBe(true)
+    }
+  })
+  it('keeps its first spot through a save and load', () => {
+    const s = parseState(JSON.parse(JSON.stringify(PRESETS.talk.make())))
+    expect(s?.lastSpot.mic).toEqual({ anchor: 'chat', edge: 'top' })
   })
 })
 

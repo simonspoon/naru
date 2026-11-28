@@ -86,6 +86,7 @@ import {
   audioInputs,
   chosenInput,
   DEFAULT_INPUT,
+  INPUT_EVENT,
   inputLabel,
   offersInputChoice,
   readInputChoice,
@@ -94,6 +95,7 @@ import {
   type AudioInput,
 } from '../liveDevices'
 import { appendHeard, draftTurn, readAutoSend, writeAutoSend } from '../liveDraftMode'
+import { applyGain, readGainPct } from '../micGain'
 import { MIN_MAIN_WIDTH } from '../agentSidebarWidth'
 import { chordLabel, matchesShortcut } from '../keymap'
 import { useKeymap } from '../keymapStore'
@@ -789,7 +791,9 @@ async function openPcmCapture(
   // Deliberately not connected onward to `ctx.destination` — that would
   // play the person's own microphone back at them.
   source.connect(node)
-  node.port.onmessage = (e) => onFrame(e.data as Float32Array)
+  // The Mic panel's gain (naru task 3078) scales every block before anything
+  // reads it, read per block so a slider move applies at once.
+  node.port.onmessage = (e) => onFrame(applyGain(e.data as Float32Array, readGainPct()))
   return true
 }
 
@@ -2331,6 +2335,16 @@ export function LiveHub({
 
   // ---- the microphone (liveRecognition.ts, liveDevices.ts) ----
 
+  // A pick made in the Mic panel (naru task 3078) is this chooser's pick too.
+  useEffect(() => {
+    const follow = () => {
+      setStoredInput(readInputChoice())
+      setRefusedInput(null)
+    }
+    window.addEventListener(INPUT_EVENT, follow)
+    return () => window.removeEventListener(INPUT_EVENT, follow)
+  }, [])
+
   /**
    * The microphones this machine offers. Asked on mount, again on every
    * `devicechange` (a headset plugged in mid-conversation is the whole point
@@ -3617,7 +3631,7 @@ export function LiveHub({
       node = new AudioWorkletNode(ctx, 'mesa-pcm')
       source = ctx.createMediaStreamSource(stream)
       source.connect(node)
-      node.port.onmessage = (e) => onFrame(e.data as Float32Array)
+      node.port.onmessage = (e) => onFrame(applyGain(e.data as Float32Array, readGainPct()))
     }
 
     void (async () => {

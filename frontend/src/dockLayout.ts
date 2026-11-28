@@ -35,7 +35,7 @@ import { isSettingsPath } from './settingsTab'
 import { PLUGIN_ID } from './pluginRoute'
 import { projectTabLabel } from './projectTabs'
 
-export type BasePanelId = 'main' | 'chat' | 'board' | 'agents' | 'terminal' | 'workflows' | 'watcher' | 'audio' | 'projects' | 'inbox' | 'ambient' | 'kb' | 'workflows-all' | 'library' | 'settings'
+export type BasePanelId = 'main' | 'chat' | 'board' | 'agents' | 'terminal' | 'workflows' | 'watcher' | 'audio' | 'projects' | 'inbox' | 'ambient' | 'kb' | 'workflows-all' | 'library' | 'settings' | 'mic'
 
 /** One agent's detail opened from the Agents panel's card list (naru task
  *  2313): `agent:<pane id>`, the pane id being the one `AgentSidebar` mints
@@ -84,7 +84,7 @@ export type InstancePanelId = `${MultiInstancePanel}:${number}`
 
 export type PanelId = BasePanelId | AgentPanelId | CustomPanelId | PluginPanelId | InstancePanelId | ProjectPanelId
 
-export const PANEL_IDS: readonly BasePanelId[] = ['main', 'chat', 'board', 'agents', 'terminal', 'workflows', 'watcher', 'audio', 'projects', 'inbox', 'ambient', 'kb', 'workflows-all', 'library', 'settings']
+export const PANEL_IDS: readonly BasePanelId[] = ['main', 'chat', 'board', 'agents', 'terminal', 'workflows', 'watcher', 'audio', 'projects', 'inbox', 'ambient', 'kb', 'workflows-all', 'library', 'settings', 'mic']
 
 const LABELS: Record<BasePanelId, string> = {
   main: 'Main',
@@ -102,6 +102,7 @@ const LABELS: Record<BasePanelId, string> = {
   'workflows-all': 'All workflows',
   library: 'Library',
   settings: 'Settings',
+  mic: 'Mic',
 }
 
 /** Hashes that reveal a dock panel on the dock tiers and then put the hash
@@ -704,8 +705,9 @@ function group(...tabs: PanelId[]): DockGroup {
   return { tabs, active: tabs[0] }
 }
 
+/** The Mic panel (naru task 3078) starts closed and first opens above Chat. */
 function make(tree: DockRoot, groups: Record<string, DockGroup>, nav: PanelId[] = []): DockState {
-  return { tree, groups, nav, lastSpot: {} }
+  return { tree, groups, nav, lastSpot: { mic: { anchor: 'chat', edge: 'top' } } }
 }
 
 export const PRESETS: Record<string, { name: string; make: () => DockState }> = {

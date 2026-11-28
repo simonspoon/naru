@@ -148,8 +148,13 @@ export function readInputChoice(): string {
   return localStorage.getItem(KEY) ?? DEFAULT_INPUT
 }
 
+/** Fired on `window` after every `writeInputChoice`, so the header's chooser
+ *  and the Mic panel (naru task 3078) follow each other's pick. */
+export const INPUT_EVENT = 'naru-mic-input'
+
 /** Remember a choice; the default is remembered as nothing at all. */
 export function writeInputChoice(deviceId: string): void {
   if (deviceId === DEFAULT_INPUT) localStorage.removeItem(KEY)
   else localStorage.setItem(KEY, deviceId)
+  window.dispatchEvent(new Event(INPUT_EVENT))
 }

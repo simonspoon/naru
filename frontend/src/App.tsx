@@ -52,6 +52,7 @@ import { InboxView } from './pages/InboxView'
 import { LibraryView } from './pages/LibraryView'
 import { KbView } from './pages/KbView'
 import { AmbientView } from './pages/AmbientView'
+import { MicPanel } from './components/MicPanel'
 import { TemplatesView } from './pages/TemplatesView'
 import { isKbPath, kbPathFromRoute } from './kbFilter'
 import { splitHashQuery } from './ccOrigin'
@@ -333,6 +334,7 @@ function App() {
   const projectsVisible = isVisible(dock.state, 'projects', navOff)
   const inboxVisible = isVisible(dock.state, 'inbox', navOff)
   const ambientVisible = isVisible(dock.state, 'ambient', navOff)
+  const micVisible = isVisible(dock.state, 'mic', navOff)
   const kbVisible = isVisible(dock.state, 'kb', navOff)
   const workflowsAllVisible = isVisible(dock.state, 'workflows-all', navOff)
   const workflowsVisible = isVisible(dock.state, 'workflows', navOff)
@@ -1036,6 +1038,9 @@ function App() {
         {/* Mounted only while shown (naru task 3036): a hidden Ambient panel
             does not poll the audio server's log every second. */}
         {docked && createPortal(ambientVisible ? <AmbientView /> : null, hostFor('ambient'))}
+        {/* Mounted only while shown (naru task 3078): a hidden Mic panel holds
+            no microphone stream. */}
+        {docked && createPortal(micVisible ? <MicPanel /> : null, hostFor('mic'))}
         {/* Mounted only while shown (naru task 3037); the open note is the
             panel's own state, so reading notes never moves the app's address. */}
         {docked &&

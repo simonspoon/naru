@@ -22,6 +22,7 @@ or Rust surface.
 | `library` | `LibraryView`, titled "Library": its tab and open script run are the panel's own state (naru task 3039, "Library panel" below); mounted only while visible; starts closed in every preset |
 | `settings` | `SettingsView`, titled "Settings": its tab is the panel's own state (naru task 3040, "Settings panel" below); mounted only while visible; starts closed in every preset |
 | `project:<id>` | `ProjectTasksPage` for one project, opened by any project route (naru task 3073, "Project tabs" below); transient |
+| `mic` | `MicPanel`, titled "Mic": the microphone, its level and the page's input gain (naru task 3078, "Mic panel" below); mounted only while visible; starts closed in every preset; in a preset's own arrangement it first opens directly above Chat (a layout saved before it existed, or one without Chat, opens it on the right) |
 | `audio` | `AudioAdminPanel` (naru task 2676): naru-audio's own admin page (`<daemon>/admin`) in an iframe; Naru rebuilds none of it. Starts closed in every preset; reopen it from the `⋯` menu. See "Audio panel" below |
 
 The live orb is **not** a panel (naru task 1798; it was one, `orb`, from mesa
@@ -283,6 +284,35 @@ chord on the Keyboard tab holds the keyboard only while the person stays in
 Settings: a key or a press outside `.settings-page` (another panel) cancels the
 recording and goes where it was aimed. The phone tier, with no dock, keeps the
 page.
+
+## Mic panel (naru task 3078)
+
+An audio debugger: while the person speaks it shows whether Naru hears them
+clearly. `MicPanel` (`components/MicPanel.tsx`, logic in `micGain.ts`) shows
+the device in use (a picker over the same choice as the header's chooser,
+`liveDevices.ts`; a pick in either is the other's too, through the
+`naru-mic-input` window event), a Voice pill lit at the conversation VAD's
+onset level, a level meter over -60..0 dBFS of RMS with Too quiet / Good /
+Loud zones (Good is 55-82% of the width) and a peak mark that holds 1.5 s,
+a Gain slider (0-300%, 100% = unchanged, double-click resets) and a clip
+light (a sample at 0.99 of full scale or more, held 1.5 s).
+
+The gain is the page's, not the operating system's: every browser capture
+path in `LiveHub.tsx` (`openPcmCapture`, which both server capture paths
+share, and the barge-in listener) multiplies each block by it, clipped to
+full scale, before the VAD, the header meter or a transcription reads it.
+It is read per block, so a slider move applies mid-conversation, and kept
+in `localStorage` (`naru.mic.gain`, absent at 100%). A native host
+(naru-mac) owns its microphone through naru-audio and is not affected; the
+browser's recognizer path (`path === 'browser'`) is not either, since that
+audio never passes through the page.
+
+The panel opens its own stream on the chosen device while it is visible (so
+it works with no conversation running) and reads it through the same gain,
+so the meter shows what the capture paths hear (it opens the device as
+`openPcmCapture` does, with the browser's default processing). Hidden, it holds no stream.
+If the browser left its audio context suspended (a reload with the panel in
+front and no click yet) a Start meter button resumes it.
 
 ## Audio panel (naru task 2676)
 

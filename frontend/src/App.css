@@ -16855,3 +16855,203 @@ main:has(> .plugin-shell-page[data-state='frame']) {
   width: 6px;
   height: 6px;
 }
+
+/* The Mic panel (naru task 3078, docs/dock.md "Mic panel"): large,
+   high-contrast, few words. */
+.dock-host > .mic-panel {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.mic-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 0.75rem 0.9rem 0.9rem;
+  overflow: auto;
+  color: var(--text-h);
+}
+
+.mic-device {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.35rem 0.6rem;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  background: var(--surface-field);
+  box-shadow: var(--ring);
+}
+
+.mic-glyph {
+  width: 1.15rem;
+  height: 1.15rem;
+  flex: none;
+  fill: none;
+  stroke: var(--cyan);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.mic-device-choice {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-h);
+  font: 700 1rem var(--font-sans);
+  text-overflow: ellipsis;
+}
+
+.mic-voice {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex: none;
+  padding: 0.15rem 0.65rem;
+  border-radius: var(--r-pill);
+  background: rgba(var(--muted-rgb), 0.15);
+  color: var(--muted);
+  font-weight: 800;
+  font-size: 0.9rem;
+}
+
+.mic-voice::before {
+  content: '';
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.mic-voice.on {
+  background: rgba(var(--green-rgb), 0.15);
+  color: var(--green);
+}
+
+.mic-voice.on::before {
+  box-shadow: 0 0 8px var(--green);
+}
+
+.mic-meter {
+  position: relative;
+  height: 2.2rem;
+  border-radius: var(--r-sm);
+  background:
+    linear-gradient(
+      90deg,
+      transparent 0 55%,
+      rgba(var(--green-rgb), 0.14) 55% 82%,
+      rgba(var(--amber-rgb), 0.18) 82% 94%,
+      rgba(var(--red-rgb), 0.22) 94%
+    ),
+    rgba(var(--bg-rgb), 0.9);
+  box-shadow: var(--ring);
+  overflow: hidden;
+}
+
+.mic-meter-fill {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, var(--cyan-dim) 0 55%, var(--green) 55% 82%, var(--amber) 82% 94%, var(--red) 94%);
+}
+
+.mic-meter-good {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-left: 2px solid var(--green);
+  border-right: 2px solid var(--green);
+}
+
+.mic-meter-peak {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 4px;
+  margin-left: -2px;
+  background: var(--text-h);
+  box-shadow: 0 0 6px var(--text-h);
+}
+
+.mic-zones {
+  display: flex;
+  margin-top: -0.4rem;
+  font-weight: 800;
+  font-size: 0.9rem;
+  color: var(--muted);
+}
+
+.mic-zones .on {
+  color: var(--text-h);
+}
+
+.mic-zones .good.on {
+  color: var(--green);
+}
+
+.mic-zones .loud.on {
+  color: var(--amber);
+}
+
+.mic-gain {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.mic-gain-label {
+  font-weight: 800;
+  font-size: 1rem;
+}
+
+.mic-gain input {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--cyan);
+}
+
+.mic-gain-pct {
+  width: 4.2rem;
+  text-align: right;
+  font-weight: 800;
+  font-size: 1.5rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.mic-clip {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-weight: 800;
+  font-size: 0.9rem;
+  color: var(--muted);
+}
+
+.mic-clip i {
+  width: 0.9rem;
+  height: 0.9rem;
+  border-radius: 4px;
+  background: rgba(var(--muted-rgb), 0.25);
+}
+
+.mic-clip.on {
+  color: var(--red);
+}
+
+.mic-clip.on i {
+  background: var(--red);
+  box-shadow: 0 0 8px var(--red);
+}
+
+.mic-error {
+  margin: 0;
+  font-weight: 700;
+  font-size: 1rem;
+  color: var(--amber);
+}
+
+.mic-start {
+  align-self: flex-start;
+}
