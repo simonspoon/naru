@@ -32,6 +32,12 @@ queues a question instead of guessing or stalling.
   one-call batch the live agent summarises in a line.
 - `naru ask answer <id> <text…>` answers once (`conflict` the second time).
   The asker reads it with `ask show <id>`; nothing is pushed to the asker.
+- Answering a question that has a task (from `ask answer` or a phone reply,
+  both via `Store::answer_question`, naru task 2870) appends a task note
+  `ask <id> answered: <answer>` in the same transaction (cut to the 8 KiB note
+  cap; `ask show` has the full answer), and a `backlog` task with no other open
+  question (notices don't count) moves to `todo` with a `task_events` row, so a
+  task parked on the ask is queued again. Any other status only gets the note.
 - Closing a task (`done` or `cancelled`, in `Store::update_task`) expires its
   open questions (naru task 2661): `status` becomes `expired`, `answered_at`
   is stamped and `answer` holds the reason (`expired: task N closed (done)`),

@@ -5564,6 +5564,11 @@ impl Store {
     }
 
     /// Answers an open question once; a second answer is `Conflict`.
+    ///
+    /// Naru task 2870: in the same transaction, a question with a task appends
+    /// a note carrying the ask id and the answer to that task, and a `backlog`
+    /// task with no other open question moves to `todo`, so a task parked on
+    /// the ask is requeued. Any other status only gets the note.
     pub fn answer_question(&mut self, id: i64, answer: &str) -> Result<AgentQuestion> {
         if answer.trim().is_empty() {
             return Err(Error::Validation("answer must not be empty".into()));
@@ -5586,11 +5591,48 @@ impl Store {
                 q.status
             )));
         }
-        self.conn.execute(
+        let tx = self.conn.transaction()?;
+        let answered = tx.execute(
             "UPDATE agent_questions SET status = 'answered', answer = ?2, \
              answered_at = datetime('now') WHERE id = ?1 AND status = 'open'",
             (id, answer),
         )?;
+        // A concurrent answer won between the read above and this write.
+        if answered == 0 {
+            return Err(Error::Conflict(format!(
+                "question {id} is already answered"
+            )));
+        }
+        if let Some(task_id) = q.task_id {
+            let mut note = format!("ask {id} answered: {answer}");
+            if note.len() > Self::TASK_NOTE_MAX {
+                let mut end = Self::TASK_NOTE_MAX;
+                while !note.is_char_boundary(end) {
+                    end -= 1;
+                }
+                note.truncate(end);
+            }
+            tx.execute(
+                "INSERT INTO task_notes (task_id, body, created_at) \
+                 VALUES (?1, ?2, datetime('now'))",
+                (task_id, &note),
+            )?;
+            let requeued = tx.execute(
+                "UPDATE tasks SET status = 'todo', updated_at = datetime('now') \
+                 WHERE id = ?1 AND status = 'backlog' AND NOT EXISTS \
+                 (SELECT 1 FROM agent_questions WHERE task_id = ?1 \
+                  AND kind = 'question' AND status = 'open')",
+                [task_id],
+            )?;
+            if requeued > 0 {
+                tx.execute(
+                    "INSERT INTO task_events (task_id, from_status, to_status, at) \
+                     VALUES (?1, 'backlog', 'todo', datetime('now'))",
+                    [task_id],
+                )?;
+            }
+        }
+        tx.commit()?;
         self.get_question(id)
     }
 
@@ -17635,6 +17677,108 @@ mod tests {
         );
         // Nothing stored by the rejected ones: three questions in all.
         assert_eq!(store.list_questions(None, None, false).unwrap().len(), 3);
+    }
+
+    /// Naru task 2870: answering a task's ask notes the answer on the task and
+    /// requeues a backlog task once no other question on it is open.
+    #[test]
+    fn answer_question_notes_the_task_and_requeues_backlog() {
+        let (mut store, _dir) = temp_store();
+        let p = store.create_project("p", None, None, None, None).unwrap();
+        let set = |s: &mut Store, id: i64, status: Status| {
+            s.update_task(
+                id,
+                &TaskPatch {
+                    status: Some(status),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        };
+        let ask = |s: &mut Store, task: Option<i64>| {
+            s.add_question("which?", task, None, "question", &[])
+                .unwrap()
+                .id
+        };
+        let notes = |s: &Store, id: i64| -> Vec<String> {
+            s.list_task_notes(id)
+                .unwrap()
+                .into_iter()
+                .map(|n| n.body)
+                .collect()
+        };
+
+        // 1. Backlog task, its only open ask answered: todo plus one note.
+        let sole = add_task(&mut store, p.id, "sole").id;
+        set(&mut store, sole, Status::Backlog);
+        let q = ask(&mut store, Some(sole));
+        store.answer_question(q, "go left").unwrap();
+        assert_eq!(store.get_task(sole).unwrap().status, Status::Todo);
+        assert_eq!(
+            notes(&store, sole),
+            vec![format!("ask {q} answered: go left")]
+        );
+        let events: i64 = store
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM task_events WHERE task_id = ?1 \
+                 AND from_status = 'backlog' AND to_status = 'todo'",
+                [sole],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(events, 1);
+
+        // 2. A second ask still open: stays backlog, note added; answering
+        // the last one requeues it.
+        let two = add_task(&mut store, p.id, "two").id;
+        set(&mut store, two, Status::Backlog);
+        let first = ask(&mut store, Some(two));
+        let second = ask(&mut store, Some(two));
+        store.answer_question(first, "yes").unwrap();
+        assert_eq!(store.get_task(two).unwrap().status, Status::Backlog);
+        assert_eq!(
+            notes(&store, two),
+            vec![format!("ask {first} answered: yes")]
+        );
+        store.answer_question(second, "no").unwrap();
+        assert_eq!(store.get_task(two).unwrap().status, Status::Todo);
+        assert_eq!(notes(&store, two).len(), 2);
+
+        // 3. Any other status is unchanged and gets the note.
+        for status in [
+            Status::Todo,
+            Status::InProgress,
+            Status::Done,
+            Status::Cancelled,
+        ] {
+            let t = add_task(&mut store, p.id, "other").id;
+            let q = ask(&mut store, Some(t));
+            set(&mut store, t, status);
+            if matches!(status, Status::Done | Status::Cancelled) {
+                // Closing expired the ask; ask again on the closed task.
+                assert_eq!(store.get_question(q).unwrap().status, "expired");
+                let q = ask(&mut store, Some(t));
+                store.answer_question(q, "late").unwrap();
+            } else {
+                store.answer_question(q, "ok").unwrap();
+            }
+            assert_eq!(store.get_task(t).unwrap().status, status);
+            assert_eq!(notes(&store, t).len(), 1);
+        }
+
+        // 4. No task: answers as before.
+        let q = ask(&mut store, None);
+        let a = store.answer_question(q, "fine").unwrap();
+        assert_eq!(a.status, "answered");
+
+        // An answer at the cap still fits in the note (truncated to it).
+        let big = add_task(&mut store, p.id, "big").id;
+        let q = ask(&mut store, Some(big));
+        store
+            .answer_question(q, &"é".repeat(Store::QUESTION_MAX / 2))
+            .unwrap();
+        assert!(notes(&store, big)[0].len() <= Store::TASK_NOTE_MAX);
     }
 
     #[test]
