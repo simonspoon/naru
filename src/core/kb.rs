@@ -4188,8 +4188,9 @@ struct Recovery<'a> {
 /// [`SKIP_ABOUT`] of its words, or one the ops wrote holding [`SKIP_HELD`],
 /// with no hard detail of the unit missing ([`unheld_details`]). A unit a
 /// shown note is about that carries a detail the note lacks is filed here,
-/// whatever the model said (nothing, a skip, a refused op): appended to that
-/// note when it is a free body, else a note of its own beside it. Any other
+/// whatever the model said (nothing, a skip, a refused op): as a claim with
+/// no `about` in a note of its own beside that note, never as free text
+/// (naru task 3088). Any other
 /// unit no note holds is reported as `not_written` with why; it never fails
 /// the add. Returns `(applied, failed, not_written)`.
 fn recover_dropped(
@@ -4258,20 +4259,23 @@ fn recover_dropped(
             }));
             continue;
         };
-        let Some((topic, slug)) = parse_rel(&path) else {
+        let Some((topic, _)) = parse_rel(&path) else {
             continue;
         };
-        let plain = parse_claims(&note.body).iter().all(|c| c.meta.is_none())
-            && note.body.len() + unit.len() + 2 <= NOTE_MAX;
+        // Naru task 3088: filed as a claim with no about, never free text; a
+        // claim with no subject is appended to no note, so it is a note of
+        // its own beside the one it is about. A unit the note already holds
+        // as it is ([`fold_body`]) is held, as an append of it was a skip.
+        if fold_body(&note.body, &unit).is_none() {
+            continue;
+        }
         let head: Vec<&str> = unit.split_whitespace().take(6).collect();
         let new_slug = Some(kebab(&head.join(" "), 40))
             .filter(|s| valid_name(s))
             .unwrap_or_else(|| "note".into());
         ops.push(json!({
-            "op": if plain { "append" } else { "create" },
-            "topic": topic,
-            "slug": if plain { slug } else { new_slug },
-            "title": "", "tags": note.tags, "body": unit,
+            "op": "create", "topic": topic, "slug": new_slug,
+            "title": "", "tags": note.tags, "claims": [{"text": unit}],
         }));
     }
     let mut applied = Vec::new();
@@ -12261,13 +12265,70 @@ A free paragraph before the claims.
         let raw = "Ambient transcripts are now kept 10 minutes instead of 2.";
         let r = add_with(&root, raw, "t", None, None, &mut call).unwrap();
         assert_eq!(r["model_ops"], 0, "{r}");
+        // Naru task 3088: recovered as a claim in a note of its own beside
+        // the free-body note, which is left as it was.
         let text = fs::read_to_string(root.join("topics/audio/ambient-retention.md")).unwrap();
-        assert!(
-            text.contains("10 minutes"),
-            "recovered into the note: {text}"
-        );
+        assert!(!text.contains("10 minutes"), "{text}");
         assert_eq!(r["applied"][0]["recovered"], true, "{r}");
+        assert_eq!(r["applied"][0]["op"], "create", "{r}");
+        assert_recovered_claims_only(&root, &r, "10 minutes");
         assert!(r["not_written"].as_array().unwrap().is_empty(), "{r}");
+    }
+
+    /// The note recovery created (`r["applied"][0]`) holds `has` as claim
+    /// lines only, none with an `about` (naru task 3088).
+    fn assert_recovered_claims_only(root: &Path, r: &Value, has: &str) {
+        let rel = r["applied"][0]["path"].as_str().unwrap();
+        let body = show(root, rel).unwrap().body;
+        assert!(body.contains(has), "{body}");
+        let claims = parse_claims(&body);
+        assert!(!claims.is_empty(), "{body}");
+        for c in &claims {
+            let m = c
+                .meta
+                .as_ref()
+                .unwrap_or_else(|| panic!("free text: {body}"));
+            assert!(m.about.is_none(), "{body}");
+        }
+    }
+
+    #[test]
+    fn recovery_beside_a_claim_note_writes_only_claim_lines() {
+        let (_d, root) = vocab_kb(&[("naru-audio", "component", &[])]);
+        for i in 0..4 {
+            put(
+                &root,
+                "misc",
+                &format!("filler-{i}"),
+                "Filler",
+                &[],
+                "Unrelated.",
+            );
+        }
+        let made = claim_op(
+            "create",
+            "audio",
+            "ambient-retention",
+            json!([claim(
+                "Ambient transcripts are kept 2 minutes before naru-audio drops them.",
+                "naru-audio#ambient-retention"
+            )]),
+        );
+        let r = apply_ops(&root, &ops(json!([made])), "t", None, None).unwrap();
+        assert!(r["failed"].as_array().unwrap().is_empty(), "{r}");
+        let before = fs::read_to_string(root.join("topics/audio/ambient-retention.md")).unwrap();
+        let mut call = |_: &str, _: &str| Ok(json!({"ops": []}));
+        let raw = "Ambient transcripts are now kept 10 minutes before naru-audio drops them.";
+        let r = add_with(&root, raw, "t", None, None, &mut call).unwrap();
+        assert_eq!(r["applied"][0]["recovered"], true, "{r}");
+        assert_ne!(
+            r["applied"][0]["path"], "topics/audio/ambient-retention.md",
+            "{r}"
+        );
+        assert_recovered_claims_only(&root, &r, "10 minutes");
+        let after = fs::read_to_string(root.join("topics/audio/ambient-retention.md")).unwrap();
+        assert_eq!(after, before);
+        all_claims(&root);
     }
 
     #[test]
@@ -12549,8 +12610,9 @@ A free paragraph before the claims.
             && r["not_written"].as_array().unwrap().is_empty();
         assert!(!silent, "silent drop: {r}");
         let text = fs::read_to_string(root.join("topics/live/live-boards.md")).unwrap();
-        assert!(text.contains("lists the diagram boards"), "{text}");
+        assert!(!text.contains("lists the diagram boards"), "{text}");
         assert_eq!(r["applied"][0]["recovered"], true, "{r}");
+        assert_recovered_claims_only(&root, &r, "lists the diagram boards");
         // A restatement one unit of the note holds in full is still held.
         let again = "The live agent pushes a diagram to a board with the push command.";
         let r = add_with(&root, again, "t", None, None, &mut call).unwrap();

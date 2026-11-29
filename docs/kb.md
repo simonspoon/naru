@@ -249,10 +249,10 @@ so the model never writes `{…} ^id`:
   shown note, or one the ops wrote, holds it with no hard detail missing
   (`unheld_details`, numbers compared after normalising: `10-minute` =
   `10 minutes`, `2,000` = `2000`; headings and units holding an attribute
-  line are never recovered), else it is filed anyway (appended to the shown plain
-  note it is about unless that would pass the note cap, else a note of its
-  own beside it; `recovered: true` on the
-  applied entry), whatever the model said (nothing, a skip lacking a number).
+  line are never recovered), else it is filed anyway (since naru task 3088 as
+  one claim with no `about`, never free text, in a note of its own beside the
+  shown note it is about, unless that note already holds the unit as it is;
+  `recovered: true` on the applied entry), whatever the model said (nothing, a skip lacking a number).
   Since naru task 3046 "holds" is per claim: besides the whole-note share, ONE
   claim (or one unit of a plain body, attribute lines stripped) of a shown
   note must hold 70% of the unit's words (`HELD_UNIT`), and of a note this
