@@ -12,8 +12,10 @@
 #     conversation open before the swap is still live (same or new agent_id) and a
 #     `live say` round trip works
 #   5 healthy: resume the queue. Unhealthy: restore naru.prev and the db backup,
-#     restart, resume (rolled_back); if that is unhealthy too, rollback_failed and
-#     the queue stays paused.
+#     restart, resume (rolled_back); if that restart fails or is unhealthy, one
+#     fallback restart (NARU_DEPLOY_FALLBACK_CMD, default for the launchd agent a plain
+#     kickstart -k, naru task 2820); if that fails too, rollback_failed, the queue stays
+#     paused, and the verdict's server_up says whether anything answers on the port.
 #
 # Pre-swap queue verbs run on the NEW binary (the installed one may predate `queue`);
 # every verb after the swap (run list, live handoff/say) runs on the INSTALLED
@@ -28,7 +30,8 @@
 #      the installed plist + kickstart, since a bare `kickstart -k` of a login-loaded
 #      agent after a binary swap is `spawn failed` (naru task 2817); otherwise no
 #      restart, so the deploy is judged unhealthy and rolled back),
-#      NARU_LAUNCHD_LABEL / NARU_LAUNCHD_DIR (the agent's label and plist dir, as in
+#      NARU_DEPLOY_FALLBACK_CMD (bash; the rollback's second restart, see step 5),
+#      NARU_LAUNCHCTL (launchctl binary), NARU_LAUNCHD_LABEL / NARU_LAUNCHD_DIR (the agent's label and plist dir, as in
 #      scripts/launchd.sh), NARU_DEPLOY_DB (db path; default NARU_DB, MESA_DB,
 #      then the platform default), NARU_DEPLOY_PORT (default: the config's serve.port, else 7770), NARU_DEPLOY_HEALTH_CMD
 #      (replaces the /api/version check; gets NARU_DEPLOY_EXPECT = the version that should be serving), NARU_DEPLOY_LIVE_CHECK=0 (skip the
@@ -71,12 +74,12 @@ DRAIN_TIMEOUT="${NARU_DEPLOY_DRAIN_TIMEOUT:-600}"
 HEALTH_TIMEOUT="${NARU_DEPLOY_HEALTH_TIMEOUT:-60}"
 POLL="${NARU_DEPLOY_POLL:-3}"
 PORT="${NARU_DEPLOY_PORT:-}"
-paused=0 restarted=false stale_runners='[]' swap_epoch=0
+paused=0 restarted=false stale_runners='[]' swap_epoch=0 server_up=null
 
 log() { echo "self-deploy: $*" >&2; }
 verdict() { jq -cn --arg s "$1" --arg r "$2" --arg db "$backup_db" --arg prev "$BIN_DIR/naru.prev" \
-  --argjson restarted "$restarted" --argjson paused "$paused" --argjson stale "$stale_runners" \
-  '{status:$s,reason:$r,db_backup:$db,binary_backup:(if $s=="swapped" then $prev else "" end),restarted:$restarted,healthy:($s=="swapped"),queue_resumed:($paused==0),stale_runners:$stale}'; }
+  --argjson restarted "$restarted" --argjson paused "$paused" --argjson stale "$stale_runners" --argjson up "$server_up" \
+  '{status:$s,reason:$r,db_backup:$db,binary_backup:(if $s=="swapped" then $prev else "" end),restarted:$restarted,healthy:($s=="swapped"),server_up:$up,queue_resumed:($paused==0),stale_runners:$stale}'; }
 resume_queue() { [ "$paused" -eq 1 ] && "$new_bin" queue resume >>"$LOG" 2>&1 && paused=0; }
 abort() { log "ABORT: $1"; [ -s "$LOG" ] && tail -n 30 "$LOG" >&2; resume_queue; verdict aborted "$1"; exit 1; }
 
@@ -108,11 +111,22 @@ RESTART_CMD="${NARU_DEPLOY_RESTART_CMD:-}"
 if [ -z "$RESTART_CMD" ] && [ "$(uname -s)" = Darwin ] && [ -e "${NARU_LAUNCHD_DIR:-$HOME/Library/LaunchAgents}/${NARU_LAUNCHD_LABEL:-com.naru.serve}.plist" ]; then
   RESTART_CMD="$(printf '%q' "$repo/scripts/launchd.sh") restart"
 fi
+# Rollback's second way back (naru task 2820), tried only when the rollback's own restart
+# fails or leaves the old build unhealthy: NARU_DEPLOY_FALLBACK_CMD, else, when the restart
+# is the launchd default, a plain kickstart -k of the agent (bootstrapped first only if it
+# is not loaded) — no bootout, so a loaded job is never unloaded, and the restored binary
+# is the one its launch constraint was pinned to. Else none.
+FALLBACK_CMD="${NARU_DEPLOY_FALLBACK_CMD:-}"
+if [ -z "$FALLBACK_CMD" ] && [ -z "${NARU_DEPLOY_RESTART_CMD:-}" ] && [ -n "$RESTART_CMD" ]; then
+  lc="$(printf '%q' "${NARU_LAUNCHCTL:-launchctl}")"
+  svc="$(printf '%q' "gui/$(id -u)/${NARU_LAUNCHD_LABEL:-com.naru.serve}")"
+  FALLBACK_CMD="$lc print $svc >/dev/null 2>&1 || $lc bootstrap $(printf '%q' "gui/$(id -u)") $(printf '%q' "${NARU_LAUNCHD_DIR:-$HOME/Library/LaunchAgents}/${NARU_LAUNCHD_LABEL:-com.naru.serve}.plist"); $lc kickstart -k $svc"
+fi
 
 if [ "$dry" -eq 1 ]; then
   jq -cn --arg checks "$CHECKS" --arg bin "$INSTALLED" --arg dir "$BACKUP_DIR" --argjson skip "$skip" \
-    --arg rc "$RESTART_CMD" --arg port "$PORT" \
-    '{status:"plan",steps:["build release into a temp target dir","cargo test + checks","backup db","pause queue, drain","atomic swap, previous kept as naru.prev","restart server (it installs the managed built-ins on start)","health check","hand the live agent off to the new binary and record other stale runners (NARU_DEPLOY_RUNNERS=0 skips)","resume queue or roll back"],checks:($checks|split(" ")),skip_checks:($skip==1),install:$bin,backup_dir:$dir,restart:true,restart_cmd:$rc,health_port:($port|tonumber? // $port)}'
+    --arg rc "$RESTART_CMD" --arg fb "$FALLBACK_CMD" --arg port "$PORT" \
+    '{status:"plan",steps:["build release into a temp target dir","cargo test + checks","backup db","pause queue, drain","atomic swap, previous kept as naru.prev","restart server (it installs the managed built-ins on start)","health check","hand the live agent off to the new binary and record other stale runners (NARU_DEPLOY_RUNNERS=0 skips)","resume queue or roll back"],checks:($checks|split(" ")),skip_checks:($skip==1),install:$bin,backup_dir:$dir,restart:true,restart_cmd:$rc,fallback_cmd:$fb,health_port:($port|tonumber? // $port)}'
   exit 0
 fi
 
@@ -301,6 +315,7 @@ else
 fi
 
 if [ -z "$fail_reason" ]; then
+  server_up=true
   handle_stale_runners
   resume_queue
   log "healthy; queue resumed"
@@ -328,15 +343,32 @@ if [ -z "$rb" ] && [ -f "$backup_db" ]; then
   fi
 fi
 if [ -z "$rb" ]; then
-  restart || rb="restart after rollback failed"
+  if ! restart; then rb="restart after rollback failed"
+  elif ! healthy "$INSTALLED" 0; then rb="rolled-back server unhealthy"; fi
+  if [ -n "$rb" ]; then
+    if [ -z "$FALLBACK_CMD" ]; then rb="$rb; no fallback restart"
+    else
+      log "$rb; trying the fallback restart: $FALLBACK_CMD"
+      if ! bash -c "$FALLBACK_CMD" >>"$LOG" 2>&1; then rb="$rb; fallback restart failed"
+      else
+        restarted=true
+        if healthy "$INSTALLED" 0; then log "the fallback restart brought the old build back"; rb=""
+        else rb="$rb; still unhealthy after the fallback restart"; fi
+      fi
+    fi
+  fi
 fi
 if [ -z "$rb" ]; then
-  healthy "$INSTALLED" 0 || rb="rolled-back server unhealthy"
-fi
-if [ -z "$rb" ]; then
+  server_up=true
   resume_queue
   verdict rolled_back "$fail_reason"
 else
+  # Say plainly whether anything still answers on the serve port.
+  if curl -fsS --max-time 5 "http://127.0.0.1:$PORT/api/version" >/dev/null 2>>"$LOG"; then server_up=true
+  else
+    server_up=false
+    rb="$rb; naru serve is DOWN (nothing answers on 127.0.0.1:$PORT): bring it back with ${RESTART_CMD:-$(printf "%q" "$repo/scripts/launchd.sh") restart}"
+  fi
   log "ROLLBACK FAILED: $rb; queue left paused"
   paused=1 ; trap 'rm -rf "$work"' EXIT
   verdict rollback_failed "$fail_reason; $rb"

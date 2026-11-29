@@ -48,7 +48,9 @@ to restart, so a real redeploy rolls back. The `com.naru.serve` user agent fixes
 - Self-deploy: with `NARU_DEPLOY_RESTART_CMD` unset and the plist present
   (`$NARU_LAUNCHD_DIR/$NARU_LAUNCHD_LABEL.plist`, defaults as above) it restarts with
   `scripts/launchd.sh restart`; an explicit value always wins; no plist keeps "unset =
-  cannot restart". Other platforms are unchanged.
+  cannot restart". Other platforms are unchanged. When the rollback's restart fails,
+  self-deploy tries a plain `kickstart -k` as a fallback and never re-renders the plist
+  (naru task 2820, `docs/self-deploy.md`).
 
 ## One manual cutover
 

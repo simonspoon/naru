@@ -19,12 +19,31 @@ still `live` (same or new `agent_id` — the agent process survives a restart) a
 
 Unhealthy: `naru.prev` is restored (re-signed), the db backup replaces the db (stale
 `-wal`/`-shm` removed), the server is restarted and checked, the queue resumed, verdict
-`rolled_back` (exit 1). If that is unhealthy too: `rollback_failed`, queue left paused.
+`rolled_back` (exit 1). If that restart fails or the old build is unhealthy, one fallback
+restart is tried (naru task 2820): `NARU_DEPLOY_FALLBACK_CMD`, else, when the restart is
+the launchd default, a plain `launchctl kickstart -k` of the agent, bootstrapped first only
+if it is not loaded. It never boots the job out, and the restored binary is the one a
+login-time launch constraint was pinned to. An explicit `NARU_DEPLOY_RESTART_CMD` gets no
+default fallback. If the fallback fails too: `rollback_failed`, queue left paused, and
+`server_up` says whether anything answers `/api/version` on the port; when nothing does
+the reason ends `naru serve is DOWN (nothing answers on 127.0.0.1:<port>): bring it back
+with <the restart command>` (the absolute `scripts/launchd.sh restart` by default). The probe
+is always `/api/version`, even under `NARU_DEPLOY_HEALTH_CMD`.
 Queue verbs run on the NEW binary, since the installed one may predate `queue`.
 `--dry-run` prints the plan, including `restart_cmd` (the resolved restart command, empty if
 none) and `health_port`, resolved exactly as a real run would (naru task 2816).
 Verdict JSON: `status`, `reason`, `db_backup`, `binary_backup`, `restarted`, `healthy`,
-`queue_resumed`, `stale_runners`.
+`server_up` (true after `swapped`/`rolled_back`, the port probe after `rollback_failed`,
+null when nothing was restarted), `queue_resumed`, `stale_runners`. The `--dry-run` plan
+also shows `fallback_cmd`.
+
+**The plist is never rewritten** (naru task 2820). A deploy restarts the installed
+`com.naru.serve` plist unchanged, even if `scripts/launchd/com.naru.serve.plist.in`
+changed. A re-render bakes in the environment of the shell that runs it (`NARU_DB`,
+`MESA_DB`, `MESA_CONFIG_FILE`, `NARU_AUDIO_URL`, the login-shell `PATH`). A deploy runs from
+the live agent's or a task's shell, not the one that installed the agent, so a re-render
+could drop the db the server uses or bake in a different `PATH`. After a template change, run
+`scripts/launchd.sh install` once, by hand, from the shell with the server's env.
 
 **From the live agent** (naru task 2816): rule 19 of `naru-live` (`docs/live.md`) makes
 `naru self-deploy --repo <naru local_path>`, run in the background, its only deploy path; it

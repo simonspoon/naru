@@ -9,7 +9,9 @@
 # changes nothing; a failed rollback leaves the queue paused; a user's workflows are
 # never renamed or copied by a deploy; a missing cargo/node exits 2 early; a rollback restores only the
 # db the server uses (never creating a second one) and refuses a missing target; after a
-# healthy swap the live agent's runner is handed off and other stale runners recorded, never stopped.
+# healthy swap the live agent's runner is handed off and other stale runners recorded, never stopped;
+# a rollback whose launchd bootstrap fails gets one fallback kickstart, and a server still
+# down after it is reported as server_up false with the command to run (naru task 2820).
 set -euo pipefail
 unset $(env | sed -n 's/^\(NARU_[A-Za-z0-9_]*\)=.*/\1/p')
 cd "$(dirname "$0")/.."
@@ -179,6 +181,55 @@ set -e
 [ "$rc" = 1 ] && [ "$(echo "$out" | jq -r .status)" = rollback_failed ] && [ -e "$TMP/paused" ] || fail "rollback_failed expected ($rc): $out"
 ok "failed rollback leaves the queue paused"
 
+# ---- rollback whose bootstrap fails (naru task 2820): the default launchd restart with a
+# stub launchctl counting bootstraps. The forward restart loads; the rollback's
+# `launchd.sh restart` boots out and its bootstraps fail; then the fallback (no bootout:
+# bootstrap only if not loaded, kickstart -k) either brings the old build back
+# (rolled_back, server_up true) or fails too (rollback_failed, server_up false, DOWN).
+if [ "$(uname -s)" = Darwin ]; then
+  LA="$TMP/agents"; mkdir -p "$LA"; LBL=com.naru.dev-sdcheck
+  echo '<plist/>' >"$LA/$LBL.plist"
+  cat >"$TMP/launchctl" <<STUB
+#!/bin/sh
+S="$TMP/lc"; echo "\$*" >>"\$S.log"
+case "\$1" in
+  bootout) rm -f "\$S.loaded" ;;
+  print) [ -e "\$S.loaded" ] || exit 113 ;;
+  bootstrap) n=\$(( \$(cat "\$S.n" 2>/dev/null || echo 0) + 1 )); echo \$n >"\$S.n"
+    grep -qx "\$n" "\$S.ok" 2>/dev/null || { echo "Bootstrap failed: 5: Input/output error" >&2; exit 5; }
+    touch "\$S.loaded" ;;
+  kickstart) [ -e "\$S.loaded" ] || exit 113 ;;
+esac
+STUB
+  chmod +x "$TMP/launchctl"
+  lc_deploy() { # lc_deploy <bootstrap call numbers that succeed, one per line>
+    cp "$SRC" "$NARU"; cp "$SRC" "$PREFIX/bin/naru.prev"; rm -f "$TMP/paused" "$TMP"/lc.*
+    printf '%s\n' "$@" >"$TMP/lc.ok"; sleep 1  # backup names are per-second
+    set +e
+    out=$(env -u NARU_DEPLOY_RESTART_CMD NARU_LAUNCHD_DIR="$LA" NARU_LAUNCHD_LABEL=$LBL NARU_LAUNCHCTL="$TMP/launchctl" NARU_LAUNCHD_WAIT=1 \
+      NARU_DEPLOY_PORT=18876 NARU_DEPLOY_HEALTH_CMD="[ -e '$TMP/lc.loaded' ] && $BAD_HEALTH" NARU_DEPLOY_NEW_BIN="$TMP/newbin" scripts/self-deploy.sh --skip-checks 2>"$TMP/lc.err"); rc=$?
+    set -e
+  }
+  ! lsof -nP -iTCP:18876 -sTCP:LISTEN >/dev/null 2>&1 || fail "port 18876 busy"
+  out=$(env -u NARU_DEPLOY_RESTART_CMD NARU_LAUNCHD_DIR="$LA" NARU_LAUNCHD_LABEL=$LBL NARU_LAUNCHCTL="$TMP/launchctl" scripts/self-deploy.sh --dry-run 2>/dev/null)
+  echo "$out" | jq -r .fallback_cmd | grep -qF "kickstart -k gui/$(id -u)/$LBL" || fail "default fallback_cmd: $out"
+  [ "$(echo "$out" | jq -r .restart_cmd)" != "" ] || fail "no default restart_cmd: $out"
+  [ "$(scripts/self-deploy.sh --dry-run 2>/dev/null | jq -r .fallback_cmd)" = "" ] || fail "explicit restart cmd got a default fallback"
+  ok "dry-run: the launchd default gets a kickstart fallback, an explicit restart command none"
+  # bootstrap 1 = forward restart; 2-6 = the rollback's five tries; 7 = the fallback's
+  lc_deploy 1 7
+  [ "$rc" = 1 ] && [ "$(echo "$out" | jq -r .status)" = rolled_back ] && [ "$(echo "$out" | jq -r .server_up)" = true ] || fail "fallback should bring the server back ($rc): $out $(cat "$TMP/lc.err")"
+  grep -q '^kickstart -k ' "$TMP/lc.log" && [ "$(grep -c '^bootout' "$TMP/lc.log")" = 2 ] || fail "fallback did not kickstart, or booted out again: $(cat "$TMP/lc.log")"
+  [ ! -e "$TMP/paused" ] && cmp -s "$NARU" "$PREFIX/bin/naru.prev" || fail "fallback rollback: queue paused or binary not restored"
+  ok "rollback bootstrap fails -> fallback kickstart brings the old build back (rolled_back, server_up true, queue resumed)"
+  lc_deploy 1
+  [ "$rc" = 1 ] && [ "$(echo "$out" | jq -r .status)" = rollback_failed ] && [ "$(echo "$out" | jq -r .server_up)" = false ] || fail "both restarts failing should report down ($rc): $out"
+  echo "$out" | jq -r .reason | grep -q 'naru serve is DOWN (nothing answers on 127.0.0.1:18876): bring it back with .*scripts/launchd.sh restart' || fail "down not reported: $out"
+  echo "$out" | jq -r .reason | grep -q 'fallback restart failed' && [ -e "$TMP/paused" ] || fail "fallback failure not named or queue resumed: $out"
+  ok "rollback and fallback both fail -> rollback_failed, server_up false, DOWN named with the command, queue paused"
+  rm -f "$TMP/paused"
+fi
+
 # ---- PATH: without cargo/node (and none in the fake HOME) the deploy exits 2 early
 rm -f "$TMP/paused"
 mkdir -p "$TMP/minbin" "$TMP/hp"
@@ -246,7 +297,7 @@ PY
 P1=18877; P2=18878
 for p in $P1 $P2; do ! lsof -nP -iTCP:$p -sTCP:LISTEN >/dev/null 2>&1 || fail "port $p busy"; done
 python3 -I "$TMP/stub.py" $P1 "$TMP" & S1=$!
-trap 'kill $S1 2>/dev/null; rm -rf "$TMP"' EXIT
+trap 'kill $S1 2>/dev/null || true; rm -rf "$TMP"' EXIT
 sleep 1
 echo "{\"serve\":{\"port\":$P1}}" >"$TMP/port-config.json"
 port_deploy() { # port_deploy <config file> [extra env...]: a deploy judged by the default /api/version check

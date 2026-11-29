@@ -16,6 +16,8 @@
 # waits for the old service to go before bootstrapping, retries error 5, fails loudly
 # (exit 1, no `ok:`, the manual command named) when it never loads, stays bounded under
 # a service that never goes, and NARU_LAUNCHD_LABEL reaches the plist and every call.
+# Matches read captured output via here-strings, never `| grep -q`: under pipefail a grep
+# exiting early SIGPIPEs the writer and the check fails at random under load (task 2820).
 set -euo pipefail
 [ "$(uname -s)" = Darwin ] || { echo "skip: launchd-check is macOS only"; exit 0; }
 unset $(env | grep -oE "^(NARU|MESA)_[A-Za-z0-9_]*")
@@ -67,10 +69,10 @@ out=$(scripts/launchd.sh install --print)
 echo "$out" | plutil -lint - >/dev/null || fail "printed plist does not lint"
 [ ! -e "$PLIST" ] && [ -z "$(log)" ] || fail "--print touched something"
 for want in com.naru.serve RunAtLoad KeepAlive "$PREFIX/bin/naru" "<string>serve</string>" "$HOME/.naru/serve.log" "$HOME/.naru/serve.err.log"; do
-  echo "$out" | grep -qF "$want" || fail "plist lacks $want"
+  grep -qF "$want" <<<"$out" || fail "plist lacks $want"
 done
-echo "$out" | grep -q -- '--port' && fail "plist names a port flag"
-echo "$out" | grep -q NARU_DB && fail "unset NARU_DB leaked into the plist"
+grep -q -- '--port' <<<"$out" && fail "plist names a port flag"
+grep -q NARU_DB <<<"$out" && fail "unset NARU_DB leaked into the plist"
 ok "plist renders and lints, no port flag, no unset env"
 
 scripts/launchd.sh install --dry-run >/dev/null
@@ -98,7 +100,7 @@ out=$(scripts/launchd.sh restart 2>/dev/null) || fail "restart failed"
 bootstrap gui/$UID_ $PLIST
 kickstart gui/$UID_/com.naru.serve" ] || fail "restart calls: $(log)"
 cmp -s "$PLIST" "$TMP/plist.before" || fail "restart rewrote the plist"
-echo "$out" | grep -q '^ok: restarted' || fail "restart printed: $out"
+grep -q '^ok: restarted' <<<"$out" || fail "restart printed: $out"
 : >"$TMP/launchctl.log"
 scripts/launchd.sh restart --dry-run >/dev/null && [ -z "$(log)" ] || fail "restart --dry-run touched launchctl"
 ok "restart boots out, bootstraps the plist unchanged and kickstarts"
@@ -150,7 +152,8 @@ ok "login-shell PATH first, deduped, relative dropped, fixed dirs appended, & es
 BAD="$TMP/a & b <c>"
 mkdir -p "$BAD"
 HOME="$BAD" scripts/launchd.sh install --print | plutil -lint - >/dev/null || fail "hostile HOME breaks the plist"
-HOME="$BAD" scripts/launchd.sh install --print | grep -qF 'a &amp; b &lt;c&gt;' || fail "hostile HOME not escaped"
+out=$(HOME="$BAD" scripts/launchd.sh install --print)
+grep -qF 'a &amp; b &lt;c&gt;' <<<"$out" || fail "hostile HOME not escaped"
 ok "hostile HOME is XML-escaped"
 
 reset() { rm -f "$TMP/launchctl.log" "$TMP/linger" "$TMP/linger-init" "$TMP/bsfail" "$TMP/noload" "$TMP/loaded"; }
@@ -163,19 +166,19 @@ ok "install waits until the old service is gone before bootstrapping"
 reset; echo 2 >"$TMP/bsfail"
 out=$(scripts/launchd.sh install 2>/dev/null) || fail "bootstrap error 5 twice: install failed"
 [ "$(log | grep -c '^bootstrap')" = 3 ] || fail "expected 3 bootstraps: $(log)"
-echo "$out" | grep -q '^ok: installed' || fail "no ok line after a retried bootstrap"
+grep -q '^ok: installed' <<<"$out" || fail "no ok line after a retried bootstrap"
 ok "bootstrap error 5 is retried"
 
 reset; echo 99 >"$TMP/bsfail"
 if out=$(NARU_LAUNCHD_WAIT=1 scripts/launchd.sh install 2>"$TMP/err"); then fail "a bootstrap that always fails exited 0"; fi
-echo "$out" | grep -q '^ok:' && fail "printed ok: with the service down"
+grep -q '^ok:' <<<"$out" && fail "printed ok: with the service down"
 grep -qF "launchctl bootstrap gui/$UID_ $PLIST" "$TMP/err" || fail "failure names no manual command: $(cat "$TMP/err")"
-log | grep -q '^kickstart' && fail "kickstarted after a failed bootstrap"
+grep -q '^kickstart' <<<"$(log)" && fail "kickstarted after a failed bootstrap"
 ok "a bootstrap that never succeeds fails loudly with the manual command"
 
 reset; touch "$TMP/noload"
 if out=$(scripts/launchd.sh install 2>"$TMP/err"); then fail "a service that never loads exited 0"; fi
-echo "$out" | grep -q '^ok:' && fail "printed ok: for a service that is not loaded"
+grep -q '^ok:' <<<"$out" && fail "printed ok: for a service that is not loaded"
 grep -q 'NOT running' "$TMP/err" || fail "not-loaded failure is silent"
 ok "a service not loaded after bootstrap fails loudly"
 
@@ -187,17 +190,17 @@ ok "a bootout that never finishes is waited on for a bounded time"
 
 reset
 out=$(NARU_LAUNCHD_LABEL=com.naru.dev-x scripts/launchd.sh install --print)
-echo "$out" | grep -qF '<string>com.naru.dev-x</string>' || fail "dev label not in the plist"
-echo "$out" | grep -qF '<string>com.naru.serve</string>' && fail "default label left in a dev plist"
+grep -qF '<string>com.naru.dev-x</string>' <<<"$out" || fail "dev label not in the plist"
+grep -qF '<string>com.naru.serve</string>' <<<"$out" && fail "default label left in a dev plist"
 NARU_LAUNCHD_LABEL=com.naru.dev-x scripts/launchd.sh install >/dev/null 2>&1 || fail "dev-label install failed"
 [ -e "$NARU_LAUNCHD_DIR/com.naru.dev-x.plist" ] || fail "dev-label plist not written"
-rawlog | grep -q 'com.naru.serve' && fail "dev-label install touched com.naru.serve: $(rawlog)"
+grep -q 'com.naru.serve' <<<"$(rawlog)" && fail "dev-label install touched com.naru.serve: $(rawlog)"
 [ "$(log)" = "bootout gui/$UID_/com.naru.dev-x
 bootstrap gui/$UID_ $NARU_LAUNCHD_DIR/com.naru.dev-x.plist
 kickstart gui/$UID_/com.naru.dev-x" ] || fail "dev-label calls: $(log)"
 : >"$TMP/launchctl.log"
 ( export NARU_LAUNCHD_LABEL=com.naru.dev-x; cd "$REPO"; harness ) || fail "dev-label self-deploy restart failed"
-rawlog | grep -q 'com.naru.serve' && fail "dev-label self-deploy restart touched com.naru.serve: $(rawlog)"
+grep -q 'com.naru.serve' <<<"$(rawlog)" && fail "dev-label self-deploy restart touched com.naru.serve: $(rawlog)"
 [ "$(log | sed -n 2p)" = "bootstrap gui/$UID_ $NARU_LAUNCHD_DIR/com.naru.dev-x.plist" ] || fail "dev-label self-deploy restart: $(log)"
 NARU_LAUNCHD_LABEL=com.naru.dev-x scripts/launchd.sh uninstall >/dev/null
 [ ! -e "$NARU_LAUNCHD_DIR/com.naru.dev-x.plist" ] || fail "dev-label uninstall left the plist"
@@ -221,7 +224,7 @@ SP=18879
 ! lsof -nP -iTCP:$SP -sTCP:LISTEN >/dev/null 2>&1 || fail "port $SP busy"
 echo '{"version":"9.9.9","commit":"def5678","built_at":"2026-11-08T05:00:00Z"}' >"$TMP/body"
 python3 -I "$TMP/stub.py" $SP "$TMP/body" & SPID=$!
-trap 'kill $SPID 2>/dev/null; rm -rf "$TMP"' EXIT
+trap 'kill $SPID 2>/dev/null || true; rm -rf "$TMP"' EXIT
 printf '#!/bin/sh\necho "naru 9.9.9 (abc1234 2026-11-09T05:00:00Z)"\n' >"$TMP/newnaru"; chmod +x "$TMP/newnaru"
 await() { ( . "$TMP/await.fn"; NARU_INSTALL_WAIT=${1:-2} await_serving "$TMP/newnaru" $SP ) 2>"$TMP/err"; }
 sleep 1
