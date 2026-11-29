@@ -117,11 +117,22 @@ const PUNCTUATED_TRAILING_WORDS = new Set([
 ])
 
 /**
+ * A clause opener and its subject with no verb yet: "when you", "if we",
+ * "because it" (naru task 2884). The subject alone ends plenty of whole
+ * replies ("thank you", "and you?"), so only the pair holds.
+ */
+const SUBORDINATORS = new Set([
+  'when', 'if', 'because', 'unless', 'while', 'although', 'though', 'whether',
+])
+const SUBJECTS = new Set(['i', 'you', 'we', 'they', 'he', 'she', 'it'])
+
+/**
  * Whether held text reads as cut off mid-sentence (naru task 2648). Only a
  * positive signal holds it — a trailing comma, colon, semicolon or dash, or
  * a last word from `TRAILING_WORDS` (`PUNCTUATED_TRAILING_WORDS` when a `.`
  * or `?` follows it; for three words or fewer, only those also in
- * `SHORT_TRAILING_WORDS`) — so a short complete reply ("yes", "no", "2",
+ * `SHORT_TRAILING_WORDS`), or a subordinator and its subject ("when you",
+ * at any length) — so a short complete reply ("yes", "no", "2",
  * "that's all I had", "Can you?") is never held. `!` and `…` always read as
  * finished. Closing quotes and brackets are ignored.
  */
@@ -138,6 +149,8 @@ export function endsMidSentence(text: string): boolean {
   // A capital "A" ending a sentence is the letter ("take option A"), not the article.
   if (raw === 'A') return false
   const word = raw.toLowerCase()
+  const before = (words[words.length - 2] ?? '').replace(/[^A-Za-z']/g, '').toLowerCase()
+  if (SUBJECTS.has(word) && SUBORDINATORS.has(before)) return true
   if (words.length <= 3 && !SHORT_TRAILING_WORDS.has(word)) return false
   return (punctuated ? PUNCTUATED_TRAILING_WORDS : TRAILING_WORDS).has(word)
 }

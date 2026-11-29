@@ -3753,6 +3753,8 @@ conversation") working with no backend change.
     since the editor is not the only way into it. A recording that
     **ends mid-sentence** — a trailing comma or dash, or an unpunctuated
     last word such as "a", "the", "and", "can" (`liveCapture.ts::endsMidSentence`)
+    — or on a clause opener and its subject with no verb yet ("when you",
+    "if we", held at any length; naru task 2884)
     — waits `live.fragment-grace-ms` longer (2500 ms shipped, `0` off; naru
     task 2648, `silenceWaitMs`), so a person who stops to think mid-question
     has the rest land in the same turn rather than the agent answering
@@ -3761,7 +3763,13 @@ conversation") working with no backend change.
     reply not ending on a plain fragment word like "the" or "and") waits
     exactly `auto-send-ms`. naru-audio punctuates a cut-off fragment as if
     finished ("Alright, so how can?"), so a `.` or `?` after an article,
-    conjunction or modal still holds; `!` never does. The
+    conjunction or modal still holds; `!` never does. The wait is a function
+    of the held text, so the grace never stacks: however many times a
+    recording stops on a dangling word, it is held at most `auto-send-ms` +
+    grace past its last speech. A turn that still lands cut off is the
+    agent's to catch: rule 2 of the live agent's prompt tells it to act on
+    none of a turn ending on a dangling word and ask the person to finish
+    (naru task 2884). The
     native Mac app keeps its own auto-send wait and does not hold yet. A
     conversation is not one sentence at a time: a VAD segment ends wherever
     the speaker drew breath (`liveVad.ts`'s hangover), so posting each one as

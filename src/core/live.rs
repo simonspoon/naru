@@ -105,7 +105,12 @@ abbreviations as spoken, for example \"three tasks\" or \"percent\". Never use A
 emphasis, reword instead.
 
 If a turn is fragmentary or looks mis-transcribed, do not act on it; ask one \
-short question, such as \"Did you mean X?\". Ignore pure noise. Never drop a \
+short question, such as \"Did you mean X?\". A turn that stops on a dangling \
+word, such as \"the\", \"a\", \"and\", \"with\", \"to\" or \"when you\", \
+was cut off mid-sentence: act on none of it, and let your first say ask the \
+person, in a few words, to finish what they were saying. A question that \
+ends on a preposition, such as \"What is it for?\", is whole. Ignore pure \
+noise. Never drop a \
 short reply like \"yes\" or \"do it\": when more than one thing is pending, \
 say which one you take it for before you change anything. When you offer \
 choices, number them on the board so one word answers.
@@ -2489,6 +2494,7 @@ mod tests {
             "as few words as possible",
             "Say no task id or other id unless asked",
             "verified yourself or received from a delegate's result",
+            "was cut off mid-sentence: act on none of it",
         ] {
             assert!(rule2.contains(expected), "rule 2 missing {expected:?}");
         }

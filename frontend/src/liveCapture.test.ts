@@ -73,6 +73,28 @@ describe('endsMidSentence', () => {
     expect(endsMidSentence('and um')).toBe(true)
   })
 
+  it('holds a sentence ending on each dangling word, and on "when you"', () => {
+    for (const w of ['the', 'a', 'with', 'and', 'to', 'of', 'for', 'but', 'or']) {
+      const t = `I want you to look at it ${w}`
+      expect(endsMidSentence(t), t).toBe(true)
+    }
+    for (const t of [
+      'Let me know when you', 'Ping me if we', 'I think so because it',
+      'Tell me when you.', 'Stop the build if you?', 'when you', 'If we',
+    ]) {
+      expect(endsMidSentence(t), t).toBe(true)
+    }
+  })
+
+  it('never holds a whole sentence ending on a subject', () => {
+    for (const t of [
+      'Thank you', 'I want to go with you', 'And you?', 'Good, and how about you',
+      'That is all I need from you', 'stop', 'Stop.', 'okay', 'Okay.',
+    ]) {
+      expect(endsMidSentence(t), t).toBe(false)
+    }
+  })
+
   it('never holds a short complete reply', () => {
     for (const t of [
       'yes', 'Yes.', 'no', 'No', '2', "That's all I had.", "that's all I had",
@@ -106,5 +128,18 @@ describe('silenceWaitMs', () => {
     expect(silenceWaitMs('Alright, so how can ', 2000, 2500)).toBe(4500)
     expect(silenceWaitMs('yes', 2000, 2500)).toBe(2000)
     expect(silenceWaitMs('Alright, so how can', 2000, 0)).toBe(2000)
+  })
+
+  it('extends a turn once: the grace never stacks however the fragment grows', () => {
+    // The wait is a function of the held text, not of how many fragments
+    // came before it, so a recording that keeps stopping on dangling words
+    // is held at most auto-send + grace past its last speech.
+    let held = ''
+    for (const part of ['so I was going to', 'look at the', 'build when you']) {
+      held = `${held} ${part}`
+      expect(silenceWaitMs(held, 2000, 2500)).toBe(4500)
+    }
+    expect(silenceWaitMs(`${held} are done.`, 2000, 2500)).toBe(2000)
+    expect(silenceWaitMs('when you', 2000, 2500)).toBe(4500)
   })
 })
