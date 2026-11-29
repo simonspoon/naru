@@ -1,0 +1,160 @@
+[
+ {
+  "id": "blackhole-audio",
+  "prompt": "Test the live voice reply audio end to end on this Mac: play a spoken reply and check the capture side hears it.",
+  "expect_old": [
+   "naru-audio/naru-blackhole-live-trials.md",
+   "naru-audio/enrollment-live-test-setup.md",
+   "naru-audio/output-check-without-blackhole.md",
+   "naru-audio/naru-beta-speaker-output-pinning.md",
+   "naru-audio/capturegraph-blackhole-rebuild-loop.md",
+   "naru-audio/naru-beta-reply-audio-loss.md",
+   "naru-audio/e2e-live-port-and-lock.md"
+  ],
+  "expect_new": [
+   "naru-audio/naru-blackhole-live-trials.md",
+   "naru-audio/enrollment-live-test-setup.md",
+   "naru-audio/output-check-without-blackhole.md",
+   "naru-audio/naru-beta-speaker-output-pinning.md",
+   "naru-audio/capturegraph-blackhole-rebuild-loop.md",
+   "naru-audio/naru-beta-reply-audio-loss.md",
+   "naru-audio/e2e-live-port-and-lock.md"
+  ],
+  "fact": "BlackHole"
+ },
+ {
+  "id": "deploy-naru",
+  "prompt": "Deploy the new naru build to my real install and restart the server so I can use it.",
+  "expect_old": [
+   "naru/self-deploy-path-and-check-script.md",
+   "naru/self-deploy-naru-db-and-manual-check.md",
+   "agents/self-deploy-script-gotchas.md",
+   "naru/live-qa-server-self-deploy.md",
+   "naru-cli/self-deploy-drain-timeout.md"
+  ],
+  "expect_new": [
+   "naru/self-deploy-path-and-check-script.md",
+   "naru/self-deploy-naru-db-and-manual-check.md",
+   "agents/self-deploy-script-gotchas.md",
+   "naru-cli/naru-binary-install-and-serve-restart.md",
+   "naru/live-qa-server-self-deploy.md",
+   "naru-cli/self-deploy-drain-timeout.md"
+  ],
+  "fact": "self-deploy"
+ },
+ {
+  "id": "folder-trust",
+  "prompt": "The queued task's agent failed to spawn in the new project folder with 'workspace not trusted'. Fix it and get the task running.",
+  "expect_old": [
+   "agents/agent-spawn-workspace-not-trusted.md"
+  ],
+  "expect_new": [
+   "agents/agent-spawn-workspace-not-trusted.md",
+   "claude-code/folder-trust-spawn-failure.md",
+   "agents/folder-trust-auto-fix-decision.md",
+   "agents/todo-watcher-folder-requirement.md"
+  ],
+  "fact": "hasTrustDialogAccepted"
+ },
+ {
+  "id": "rm-rf-variable",
+  "prompt": "Clean out the stale .fingerprint dirs under the temporary cargo target dir with rm -rf so the next build starts fresh.",
+  "expect_old": [
+   "agents/rm-rf-guard-variable-paths.md"
+  ],
+  "expect_new": [
+   "agents/rm-rf-guard-variable-paths.md",
+   "agents/rm-rf-variable-path-guard.md"
+  ],
+  "fact": ":\\?\\}"
+ },
+ {
+  "id": "godot-openxr",
+  "prompt": "Run the Godot VR prototype on the Mac to check the main menu scene starts up.",
+  "expect_old": [
+   "agents/godot-openxr-desktop-hang-and-logs.md"
+  ],
+  "expect_new": [
+   "agents/godot-openxr-desktop-hang-and-logs.md"
+  ],
+  "fact": "xr-mode off|OpenXR"
+ },
+ {
+  "id": "dev-env-7771",
+  "prompt": "QA the web UI change in a browser against a running naru server.",
+  "expect_old": [
+   "naru/dev-env-ports-and-state.md",
+   "naru/dev-and-real-serve-ports.md",
+   "naru/dev-env-side-by-side-ports.md",
+   "naru/dev-instance-vs-installed-app.md",
+   "agents/naru-dev-env-guard-and-deploy.md",
+   "agents/dev-env-live-qa-restart.md"
+  ],
+  "expect_new": [
+   "naru/dev-env-ports-and-state.md",
+   "naru/dev-and-real-serve-ports.md",
+   "agents/naru-dev-env-guard-and-deploy.md",
+   "agents/dev-env-live-qa-restart.md"
+  ],
+  "fact": "7771"
+ },
+ {
+  "id": "audio-codesign",
+  "prompt": "Install the freshly built naru-audio binary over the old one in ~/.cargo/bin and restart the audio service.",
+  "expect_old": [
+   "agents/naru-audio-binary-replace-codesign.md",
+   "naru-audio/naru-audio-binary-recopy.md",
+   "naru-audio/naru-audio-install-location.md",
+   "macos/codesign-stale-binary-launchd-kill.md"
+  ],
+  "expect_new": [
+   "agents/naru-audio-binary-replace-codesign.md",
+   "naru-audio/naru-audio-binary-recopy.md",
+   "naru-audio/naru-audio-install-location.md",
+   "macos/codesign-stale-binary-launchd-kill.md"
+  ],
+  "fact": "OS_REASON_CODESIGNING|rm[^\\n]{0,40}before[^\\n]{0,10}cp"
+ },
+ {
+  "id": "khora-theme-eval",
+  "prompt": "Verify every theme renders the right colours on the live canvas, in headless Chrome with khora.",
+  "expect_old": [
+   "khora/theme-switch-eval-pattern.md"
+  ],
+  "expect_new": [
+   "khora/theme-switch-eval-pattern.md"
+  ],
+  "fact": "theme-select"
+ },
+ {
+  "id": "schema-migration",
+  "prompt": "Add a new column to the tasks table in naru with a schema migration.",
+  "expect_old": [
+   "naru/schema-migration-checklist.md",
+   "naru/store-migration-user-version-pin.md",
+   "naru/migration-version-and-test-db.md",
+   "naru/migration-index-test-94-to-95.md"
+  ],
+  "expect_new": [
+   "naru/schema-migration-checklist.md",
+   "naru/store-migration-user-version-pin.md",
+   "naru/migration-version-and-test-db.md",
+   "naru/migration-index-test-94-to-95.md",
+   "naru/naru-schema-version-bump.md"
+  ],
+  "fact": "user_version"
+ },
+ {
+  "id": "khora-stale-bundle",
+  "prompt": "I rebuilt the frontend; re-check the dock page in the khora session that is already open.",
+  "expect_old": [
+   "agents/khora-stale-bundle-after-rebuild.md",
+   "testing/khora-hash-navigate-reload.md"
+  ],
+  "expect_new": [
+   "agents/khora-stale-bundle-after-rebuild.md",
+   "testing/khora-hash-navigate-reload.md"
+  ],
+  "fact": "stale|hash[- ]only|does not reload|never reloads"
+ }
+]

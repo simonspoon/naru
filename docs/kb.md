@@ -1106,6 +1106,27 @@ the sample is a seeded 30) and writes every lookup and verdict to
 30 %, at least 70 % of the sample relevant, fewer misleading than the ungated
 14 of 90, p95 under the 15 s cap, under 3 % failed.
 
+### Comparing old vs new kb (naru task 3090)
+
+`scripts/kb-rework-compare.sh` copies a pre-rework kb (`KB_OLD`, default
+`~/.naru/kb-backup-20261116`) and the current one (`KB_NEW`, default
+`~/.naru/kb`) into throwaway kbs under `EVAL_OUT` (each side its own
+`NARU_HOME`/`NARU_KB_DIR`/`NARU_DB`; it refuses to run if a copy resolves to
+`~/.naru/kb` or `~/.mesa/kb`), warms each claim index, then sends the fixed
+questions in `scripts/kb-rework-compare/questions.json` through `naru kb hook`
+`REPEAT` times (default 3) per side. Each question names the notes holding its
+fact in each kb (`expect_old`/`expect_new`; paths can differ after migration)
+and a `fact` regex, and only facts both kbs hold are used, so a miss is
+retrieval, not missing content. A run hits when an expected note is in the
+lookup's `sources` or the regex matches the injected block; rank is the first
+expected note's position. It writes `report.md` (every question's injected
+block per side, hit rate, mean rank, mean bytes, and one
+`Verdict: improved|same|worse` line: hit rate decides, then mean rank by 0.5)
+and `results.json`. The same binary runs on both sides, so OLD measures today's
+lookup on pre-rework notes. Env: `NARU_BIN`, `KB_OLD`, `KB_NEW`, `REPEAT`,
+`JOBS` (default 6), `EVAL_OUT`. Costs questions × 2 × `REPEAT` haiku calls
+(60 at the defaults).
+
 ### `kb usage`
 
 `naru kb usage [--days 28]` reads `lookups.jsonl` and, for each injected
