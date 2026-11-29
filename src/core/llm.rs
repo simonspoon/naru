@@ -85,6 +85,26 @@ pub fn complete_structured(
     cwd: &str,
     timeout: Duration,
 ) -> Result<Value, String> {
+    complete_structured_at(
+        action, id, name, prompt, schema, model, None, prompts, cwd, timeout,
+    )
+}
+
+/// [`complete_structured`] at an `--effort` level, which fills `{effort}`
+/// where the template offers it (`kb`, naru task 3081).
+#[allow(clippy::too_many_arguments)]
+pub fn complete_structured_at(
+    action: &str,
+    id: Option<i64>,
+    name: &str,
+    prompt: &str,
+    schema: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
+    prompts: &config::Prompts,
+    cwd: &str,
+    timeout: Duration,
+) -> Result<Value, String> {
     if prompt.len() > AGENT_PROMPT_MAX {
         return Err(format!(
             "the prompt is {} bytes, over the {AGENT_PROMPT_MAX}-byte limit (it travels as one \
@@ -92,7 +112,8 @@ pub fn complete_structured(
             prompt.len()
         ));
     }
-    let script = agents::structured_script(action, id, name, prompt, schema, model, prompts)?;
+    let script =
+        agents::structured_script(action, id, name, prompt, schema, model, effort, prompts)?;
     let mut cmd = crate::core::proc::bash();
     cmd.arg("-c").arg(&script).current_dir(cwd);
     // Naru's own model call: never an automatic kb lookup (no recursion).

@@ -375,7 +375,11 @@ pub const DEFAULT_RETRO: &str = DEFAULT_INBOX_WATCHER;
 /// shape: a tool-less structured `claude -p` call. `{name}` is `naru kb ask` or
 /// `naru kb add`, `{model}` `haiku`, `{prompt}` what Naru built from the
 /// question or raw material and the notes, `{schema}` the answer schema.
-pub const DEFAULT_KB: &str = DEFAULT_INBOX_WATCHER;
+/// `{effort}` is the call's `--effort` (`low` for `naru kb migrate`, naru task
+/// 3081), empty for the others; the first line captures it so the flag is
+/// emitted only when set, as [`DEFAULT_RUNNER`] does `--agent`.
+pub const DEFAULT_KB: &str = r#"effort={effort}
+claude -p --model {model} ${effort:+--effort "$effort"} --name {name} --tools "" --strict-mcp-config --output-format json --json-schema {schema} -- {prompt}"#;
 /// Built-in default for [`MODEL_ROUTER`] (naru task 2683) — the same shape:
 /// `{name}` is `naru model-router`, `{model}` `haiku`, `{prompt}` the rubric
 /// and the task text, `{schema}` the answer schema.
@@ -851,6 +855,7 @@ pub fn validate(action: &str, template: &str, prompts: &Prompts) -> Result<(), S
         prompt: Some("prompt"),
         model: Some("model"),
         thinking: Some("on"),
+        effort: Some("low"),
         schema: Some("{}"),
         session_flag: Some("--session-id"),
         session_id: Some("session"),
@@ -877,12 +882,13 @@ pub fn resolve(action: &str, template: &str, vars: &Vars) -> Result<String, Stri
 /// The three built-in placeholder names. Per-call data, so each is offered to
 /// a subset of the actions ([`offered_placeholders`]); the library's
 /// `{prompt:<name>}` form is orthogonal and offered everywhere.
-const BUILTIN_PLACEHOLDERS: [&str; 9] = [
+const BUILTIN_PLACEHOLDERS: [&str; 10] = [
     "id",
     "name",
     "prompt",
     "model",
     "thinking",
+    "effort",
     "schema",
     "session_flag",
     "session_id",
@@ -1726,6 +1732,9 @@ pub struct Vars<'a> {
     /// switch (`on`/`off`) — offered to that action alone.
     pub model: Option<&'a str>,
     pub thinking: Option<&'a str>,
+    /// `kb`'s `--effort` level (naru task 3081) — offered to that action
+    /// alone; absent resolves to the empty string.
+    pub effort: Option<&'a str>,
     /// The JSON Schema `live-summary`/`live-dream` pass to `--json-schema` —
     /// Naru's own text (`core::live`), so a template edit cannot break the
     /// contract; offered to those two actions alone.
@@ -1775,6 +1784,7 @@ impl Vars<'_> {
             "prompt" => self.prompt.map(str::to_string),
             "model" => self.model.map(str::to_string),
             "thinking" => self.thinking.map(str::to_string),
+            "effort" => self.effort.map(str::to_string),
             "schema" => self.schema.map(str::to_string),
             "session_flag" => self.session_flag.map(str::to_string),
             "session_id" => self.session_id.map(str::to_string),
@@ -1795,9 +1805,13 @@ pub fn offered_placeholders(action: &str) -> &'static [&'static str] {
         // Plus the schema Naru owns (naru task 1690).
         LIVE_SUMMARY | LIVE_DREAM => &["{id}", "{name}", "{prompt}", "{schema}"],
         // Plus the pass's model (naru tasks 1691, 1692).
-        INBOX_WATCHER | RETRO | KB | MODEL_ROUTER => {
+        INBOX_WATCHER | RETRO | MODEL_ROUTER => {
             &["{id}", "{name}", "{prompt}", "{schema}", "{model}"]
         }
+        // Plus the call's effort (naru task 3081).
+        KB => &[
+            "{id}", "{name}", "{prompt}", "{schema}", "{model}", "{effort}",
+        ],
         // The router's pick (naru task 2683).
         TODO_WATCHER => &["{id}", "{name}", "{model}"],
         WORKFLOW_PROMPT => &["{model}", "{thinking}", "{name}", "{prompt}"],
@@ -5725,12 +5739,15 @@ mod tests {
                 "{run_agent}"
             ]
         );
-        // The knowledge base (naru task 1919) is the ninth: the retro shape.
+        // The knowledge base (naru task 1919) is the ninth: the retro shape,
+        // plus the call's effort (naru task 3081).
         assert_eq!(settings[8].action, KB);
         assert_eq!(settings[8].default, DEFAULT_KB);
         assert_eq!(
             settings[8].placeholders,
-            ["{id}", "{name}", "{prompt}", "{schema}", "{model}"]
+            [
+                "{id}", "{name}", "{prompt}", "{schema}", "{model}", "{effort}"
+            ]
         );
         assert!(retired_bg_override(KB, "claude --bg -- {prompt}"));
         // The model router (naru task 2683) is the tenth: the same shape.
@@ -5742,6 +5759,46 @@ mod tests {
         );
         assert!(retired_bg_override(MODEL_ROUTER, "claude --bg -- {prompt}"));
         assert_eq!(retired_task(MODEL_ROUTER), 2683);
+    }
+
+    /// The kb default passes `--effort` only when the call sets `{effort}`
+    /// (naru task 3081), and `{effort}` is the kb's alone.
+    #[test]
+    fn kb_default_passes_effort_only_when_set() {
+        validate(KB, DEFAULT_KB, &Prompts::default()).unwrap();
+        let run = |effort: Option<&str>| {
+            let vars = Vars {
+                name: Some("naru kb migrate"),
+                prompt: Some("p"),
+                schema: Some("{}"),
+                model: Some("haiku"),
+                effort,
+                ..Default::default()
+            };
+            let script = resolve(KB, DEFAULT_KB, &vars).unwrap();
+            let out = std::process::Command::new("bash")
+                .arg("-c")
+                .arg(format!("claude() {{ printf '[%s]' \"$@\"; }}\n{script}"))
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let low = run(Some("low"));
+        assert!(
+            low.starts_with("[-p][--model][haiku][--effort][low][--name][naru kb migrate]"),
+            "{low}"
+        );
+        let none = run(None);
+        assert!(
+            none.starts_with("[-p][--model][haiku][--name][naru kb migrate]"),
+            "{none}"
+        );
+        assert!(!none.contains("--effort"), "{none}");
+        let vars = Vars {
+            effort: Some("low"),
+            ..Default::default()
+        };
+        assert!(resolve(RETRO, "claude {effort}", &vars).is_err());
     }
 
     /// The runner default validates and quotes its values as single words,

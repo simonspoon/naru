@@ -8942,7 +8942,7 @@ fn run_kb(cmd: KbCmd) -> Result<()> {
                 .map(|d| d.home_dir().to_path_buf())
                 .unwrap_or_default();
             let backups = config::dot_dir_in(&home).join("kb-backups");
-            let ask = |name: &'static str| {
+            let ask = |name: &'static str, effort: Option<&'static str>| {
                 let (prompts, dir) = (prompts.clone(), dir.clone());
                 move |prompt: &str, schema: &str| {
                     let mut timeout = std::time::Duration::from_secs(180);
@@ -8953,13 +8953,14 @@ fn run_kb(cmd: KbCmd) -> Result<()> {
                         }
                         timeout = timeout.min(left);
                     }
-                    crate::core::llm::complete_structured(
+                    crate::core::llm::complete_structured_at(
                         config::KB,
                         None,
                         name,
                         prompt,
                         schema,
                         Some(kb::MODEL),
+                        effort,
                         &prompts,
                         &dir,
                         timeout,
@@ -8975,8 +8976,8 @@ fn run_kb(cmd: KbCmd) -> Result<()> {
                     budget: budget.map(|b| (start, b)),
                     workers,
                 },
-                &ask("naru kb migrate"),
-                &mut ask("naru kb label"),
+                &ask("naru kb migrate", Some(kb::MIGRATE_EFFORT)),
+                &mut ask("naru kb label", None),
             )?;
             print_json(&report);
         }

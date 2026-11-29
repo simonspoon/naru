@@ -1298,11 +1298,19 @@ note itself was written.
   reported. Claim pairs left unlabeled stay candidates for the cleanup's
   conflict step. Local work after the budget (index, rules) is not
   interrupted.
-- **One model call per note**, session `naru kb migrate`, haiku, through
-  `llm::complete_structured` as `kb ask` does (`migrate_claims` takes a `&mut
-  Call` per pass). The prompt holds the note, DATA-fenced, and the filer's own
-  subject and entity lists for it (`nearest_subjects`, `entity_shortlist`)
-  under `AGENT_PROMPT_MAX`; it teaches the six `session` values. The answer is
+- **One model call per note**, session `naru kb migrate`, haiku at `--effort
+  low` (`MIGRATE_EFFORT`, the `kb` template's `{effort}`; the label calls keep
+  the default; naru task 3081), through `llm::complete_structured_at` as `kb
+  ask` does (`migrate_claims` takes a `&mut Call` per pass). The prompt holds
+  the note, DATA-fenced, and the filer's own subject and entity lists for it
+  (`nearest_subjects`, `entity_shortlist`) under `AGENT_PROMPT_MAX`; it teaches
+  the six `session` values. Before the note sit the naming rules for `about`
+  (`NAMING_RULES`: the two shapes, both ending in `#<property>`, the nine
+  kinds, one property per aspect, and GOOD/BAD examples naming nothing a real
+  note is likely to). Benchmarked on a copy of the kb (naru live reports
+  1782, 1784, 1785): haiku low with the rules scored 8.6 to 8.9 against 7.5
+  to 7.9 for the old prompt, with about no naming slips; Sonnet low scored 8.4
+  to 8.8 at about 10 times the cost. The answer is
   `subjects: [{title, slug, claims: [{key, text, about, ctx, kind, ev, status,
   replaces}]}]` (`MIGRATE_SCHEMA`).
 - **Validation is the filer's** (`claim_meta_of`, `claim_from_text`: Claims
@@ -1342,7 +1350,17 @@ note itself was written.
   answer is whole, the note is listed in `lossy` (not `migrated`) with
   `dropped`, the sentences and title-only details the best answer lost, and is
   **not written** (naru task 3049): left byte for byte as it was, no vocabulary
-  append, no split notes. Such a note and a failed one each get a `log.jsonl`
+  append, no split notes. **Fact coverage** (naru task 3081): a
+  whole answer is checked once more against the claims' own words (text and
+  prose; not `ev`, not a title): every hard detail of the body (as above:
+  code spans and commands, numbers, ports, task ids, dates, paths, flags,
+  names) and every line of a fenced block,
+  verbatim. If any is missing (haiku tends to move a task id or date into
+  `ev` on a long note) the note is asked for once more, listing them (40 at most), and the
+  second answer is taken if it is whole and lacks no more; otherwise the first
+  is written, as it is when the re-ask would not fit in one prompt. This
+  re-ask is made once per note, within the three answers; a note with a
+  fenced block the claims summarise rather than copy costs that second call. A lossy note and a failed one each get a `log.jsonl`
   row `{op: "migrate-lossy" | "migrate-failed", path, note, hash, bytes,
   source, why}` (`note` the note id, its path for a note with none; `hash` a
   short SHA-256 of the body), which the selection above reads. A note whose

@@ -1193,7 +1193,9 @@ pub fn workflow_prompt_script(
 /// [`spawn_for_vars`] every spawn uses, so `{id}`, `{name}`, `{prompt}` and
 /// `{schema}` reach it only as shell-quoted values and the `MESA_CLAUDE_BIN`
 /// seam applies. The caller runs it (`core::llm::complete_structured`) and
-/// reads the result JSON's `structured_output` off its stdout.
+/// reads the result JSON's `structured_output` off its stdout. `effort` fills
+/// `{effort}` where the template offers it (`kb`, naru task 3081).
+#[allow(clippy::too_many_arguments)]
 pub fn structured_script(
     action: &str,
     id: Option<i64>,
@@ -1201,6 +1203,7 @@ pub fn structured_script(
     prompt: &str,
     schema: &str,
     model: Option<&str>,
+    effort: Option<&str>,
     prompts: &config::Prompts,
 ) -> Result<String, String> {
     spawn_for_vars(
@@ -1211,6 +1214,7 @@ pub fn structured_script(
             prompt: Some(prompt),
             schema: Some(schema),
             model,
+            effort,
             prompts: Some(prompts),
             ..Default::default()
         },
