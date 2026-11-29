@@ -4678,7 +4678,8 @@ fn pick_groups(set: &ClaimSet, ranked: &[usize], count: usize) -> Vec<Group> {
 /// session with the notes of the first [`SIBLING_SEEDS`] groups and are not
 /// already in a group, placed right after those seeds (so the byte budget in
 /// [`ask_prompt`] cuts the weakest hits first) and making room by dropping
-/// the last groups past [`ASK_NOTES`]. Seeds are taken best first, each
+/// the last groups past [`ASK_NOTES`], never a seed. A sibling note is one
+/// group under its path, whatever its number of subjects. Seeds are taken best first, each
 /// one's sessions most recent first, each session's notes by path (naru
 /// task 2576).
 fn with_siblings(set: &ClaimSet, notes: &[NoteInfo], mut groups: Vec<Group>) -> Vec<Group> {
@@ -4714,8 +4715,12 @@ fn with_siblings(set: &ClaimSet, notes: &[NoteInfo], mut groups: Vec<Group>) -> 
             }
         }
     }
+    // One group per sibling note, keyed by its path: a reworked note carries
+    // many subjects, and a group per subject could outnumber [`ASK_NOTES`]
+    // and push every ranked hit out (naru task 3092).
     let mut sibling: Vec<Group> = Vec::new();
     for n in picked {
+        let mut own: Vec<usize> = Vec::new();
         for (i, c) in set.claims.iter().enumerate() {
             if c.note != n.path {
                 continue;
@@ -4724,11 +4729,17 @@ fn with_siblings(set: &ClaimSet, notes: &[NoteInfo], mut groups: Vec<Group>) -> 
             if let Some(g) = groups.iter_mut().find(|g| g.key == key) {
                 g.claims.push(i);
             } else {
-                add_claim(set, &mut sibling, i, true);
+                own.push(i);
             }
         }
+        if !own.is_empty() {
+            sibling.push(Group {
+                key: n.path.clone(),
+                claims: own,
+            });
+        }
     }
-    groups.truncate(ASK_NOTES.saturating_sub(sibling.len()));
+    groups.truncate(ASK_NOTES.saturating_sub(sibling.len()).max(seeds));
     let tail = groups.split_off(seeds.min(groups.len()));
     groups.extend(sibling);
     groups.extend(tail);
@@ -7980,6 +7991,58 @@ mod tests {
         let vet = shown.iter().position(|p| *p == "topics/t/vet.md").unwrap();
         assert!(cat < SIBLING_SEEDS && vet == SIBLING_SEEDS, "{shown:?}");
         assert!(!shown.contains(&"topics/t/fish.md"));
+    }
+
+    #[test]
+    fn a_many_subject_sibling_never_pushes_out_the_ranked_hits() {
+        let (_d, root) = kb();
+        let note = |slug: &str, session: &str, body: &str| {
+            let dir = root.join("topics").join("t");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(
+                dir.join(format!("{slug}.md")),
+                format!(
+                    "---\ntitle: {slug}\ntags: t\nsessions: {session}\nupdated: 2026-01-01\n---\n{body}\n"
+                ),
+            )
+            .unwrap();
+        };
+        note(
+            "cat",
+            "s1",
+            "- The kitten is named Miso.\n  {about: cat#name; status: current; kind: fact} ^c-a00001",
+        );
+        for k in 1..SIBLING_SEEDS {
+            note(
+                &format!("kit{k}"),
+                "s2",
+                &format!(
+                    "- A kitten fact {k}.\n  {{about: kit{k}#x; status: current; kind: fact}} ^c-c{k:05}"
+                ),
+            );
+        }
+        // a sibling with more subjects than ASK_NOTES, none matching
+        let lines: Vec<String> = (0..ASK_NOTES + 2)
+            .map(|k| {
+                format!(
+                    "- Vet fact {k}.\n  {{about: vet#p{k}; status: current; kind: fact}} ^c-b{k:05}"
+                )
+            })
+            .collect();
+        note("vet", "s1", &lines.join("\n"));
+        let (p, _) = captured_ask(&root, "kitten", json!({"answer": "", "sources": []}));
+        let shown: Vec<&str> = p.lines().filter_map(|l| l.strip_prefix("### ")).collect();
+        assert_eq!(
+            shown,
+            [
+                "about: cat#name",
+                "about: kit1#x",
+                "about: kit2#x",
+                "topics/t/vet.md"
+            ],
+            "{p}"
+        );
+        assert!(p.contains("Vet fact 0.") && p.contains("The kitten is named Miso."));
     }
 
     #[test]
