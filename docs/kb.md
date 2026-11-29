@@ -1268,6 +1268,27 @@ note itself was written.
   asked about together do not see the entities the others propose: the same
   id is made once, but two different names for one thing can both land,
   where one at a time the second would have resolved to the first.
+- **The passes after the notes at once too** (naru task 3083). The cluster,
+  label and confirm calls also run `--workers` at a time (`pooled`); every
+  write stays serial and in order. The cluster pass builds every cluster's
+  prompts first (a cluster's notes are its own), asks them together and
+  applies the answers in cluster order; a chunk's contradictions are
+  confirmed together before the next answer is applied. The label pass asks
+  about the next `--workers` untried pairs at once (label, the rules, then the
+  confirmation of a contradiction), applies them in pair order, and lists
+  the candidates again for the next batch; a pair of the batch that an
+  earlier apply of it settled (it is no longer a candidate) is reported with
+  `error: not applied: an earlier label of this pass settled the pair`
+  rather than applied, where one at a time it would not have been asked.
+  A pair still a candidate is applied with the label and rules it got from
+  the claims as they were when the batch started.
+  `LABEL_CALLS_MAX` (150) still holds. Each call's timeout is 150 s
+  (`KB_CALL_SECS`, was 180): above the slowest call that answered (147 s, and
+  139 s of 145 calls in 3083's run, p99 109 s). The three answers per note
+  stay: in that run 14 of the 50 notes migrated whole only on the third.
+  Measured on a copy of the kb, `--limit 50 --workers 10`: 579 s against
+  1022 s before (3080), the passes after the notes 183 s for 33 calls
+  holding 578 s of call time, every call on `--setting-sources ""`.
 - **Time budget** (naru task 3056). `--budget <secs>` bounds the whole run.
   No new note is started past 60% of it (`unreached` counts the chosen notes left; they hold no
   log row, so a later run takes them; up to `--workers` notes already being asked
@@ -1301,7 +1322,7 @@ note itself was written.
 - **One model call per note**, session `naru kb migrate`, haiku at `--effort
   low` (`MIGRATE_EFFORT`, the `kb` template's `{effort}`; the label calls keep
   the default; naru task 3081), through `llm::complete_structured_at` as `kb
-  ask` does (`migrate_claims` takes a `&mut Call` per pass). The prompt holds
+  ask` does (`migrate_claims` takes one shared, thread-safe call per pass). The prompt holds
   the note, DATA-fenced, and the filer's own subject and entity lists for it
   (`nearest_subjects`, `entity_shortlist`) under `AGENT_PROMPT_MAX`; it teaches
   the six `session` values. Before the note sit the naming rules for `about`

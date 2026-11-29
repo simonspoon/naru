@@ -121,6 +121,35 @@ pub const NOTE_WORKERS: usize = 10;
 /// [`MigrateOpts::workers`] threads at once.
 pub type SharedCall<'a> = dyn Fn(&str, &str) -> std::result::Result<Value, String> + Sync + 'a;
 
+/// `f` over `items` from `workers` threads at once (at least one), the results
+/// in `items`' order whichever finished first (naru task 3083): the cluster,
+/// label and confirm calls run `--workers` at a time, as the notes do.
+pub(super) fn pooled<T: Sync, R: Send>(
+    workers: usize,
+    items: &[T],
+    f: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
+    let next = AtomicUsize::new(0);
+    let out: Mutex<Vec<Option<R>>> = Mutex::new(items.iter().map(|_| None).collect());
+    std::thread::scope(|s| {
+        for _ in 0..workers.max(1).min(items.len()) {
+            s.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(item) = items.get(i) else { return };
+                    let r = f(item);
+                    out.lock().unwrap()[i] = Some(r);
+                }
+            });
+        }
+    });
+    out.into_inner()
+        .unwrap()
+        .into_iter()
+        .map(|r| r.expect("every item was run"))
+        .collect()
+}
+
 /// What the note workers of [`migrate_claims`] share: the next note to start,
 /// the notes started and still being asked about, and each finished note's
 /// result under its place in the path order.
@@ -1438,7 +1467,7 @@ pub fn migrate_claims(
     backups: &Path,
     opts: &MigrateOpts,
     migrate: &SharedCall,
-    label: &mut Call,
+    label: &SharedCall,
 ) -> Result<Value> {
     let notes = parsed_notes(root)?;
     // The notes to migrate, nothing written until every path is known.
@@ -1704,6 +1733,7 @@ pub fn migrate_claims(
             &seeds,
             &joined,
             label,
+            opts.workers,
             &mut cluster_calls,
             &mut confirm_calls,
             &spent,
@@ -1769,8 +1799,94 @@ pub fn migrate_claims(
     out["model_calls"]["cluster"] = json!(cluster_calls);
     let mut tried: HashSet<(String, String)> = HashSet::new();
     let mut labels: Vec<Value> = Vec::new();
-    let mut label_calls = 0;
-    while label_calls < LABEL_CALLS_MAX && !mine.is_empty() {
+    let label_calls = AtomicUsize::new(0);
+    let confirms = AtomicUsize::new(confirm_calls);
+    let id = |c: &Value| c["id"].as_str().unwrap_or("").to_string();
+    // One pair: labeled, the label passed through the rules and a
+    // contradiction confirmed. `None`: not asked, the budget is used up; an
+    // entry with no line is reported as it is, one with a line is applied.
+    let ask = |(a, b): &(Value, Value)| -> Option<(Value, Option<Value>)> {
+        if spent() {
+            return None;
+        }
+        label_calls.fetch_add(1, Ordering::Relaxed);
+        let mut entry = json!({"a": id(a), "b": id(b), "about": a["about"]});
+        let answer = match label(&label_prompt(a, b), LABEL_SCHEMA) {
+            Ok(v) => v,
+            Err(e) => {
+                entry["error"] = json!(e);
+                return Some((entry, None));
+            }
+        };
+        let Some(mut line) = label_line(answer["answer"].as_str().unwrap_or(""), &id(a), &id(b))
+        else {
+            entry["error"] = json!("the answer is none of the five labels");
+            return Some((entry, None));
+        };
+        if (line["label"] == "contradicts" || line["label"] == "supersedes")
+            && let Some((va, vb)) = session_scopes(root, &id(a), &id(b))
+        {
+            let mut values = serde_json::Map::new();
+            values.insert(id(a), json!(va));
+            values.insert(id(b), json!(vb));
+            line = json!({"a": id(a), "b": id(b), "label": "different-scope", "key": "session", "values": values});
+            entry["rule"] = json!("session-kinds");
+        }
+        if line["label"] == "supersedes" {
+            let newer = line["claim"].as_str().unwrap_or("").to_string();
+            let older = if newer == id(a) { id(b) } else { id(a) };
+            if older_says_now(root, &newer, &older) {
+                line["claim"] = json!(older);
+                entry["rule"] = json!("now-wording");
+            }
+        }
+        // The same source day and nothing marking one as the newer: the model
+        // guessed. It goes to the confirmation as a contradiction (naru task 3049).
+        let guess = |l: &Value| {
+            let newer = l["claim"].as_str().unwrap_or("");
+            let older = if newer == id(a) { id(b) } else { id(a) };
+            l["label"] == "supersedes" && same_day_unsignalled(root, newer, &older)
+        };
+        // A same-day contradiction or guess the claims themselves settle
+        // (naru task 3063): no confirmation.
+        if entry.get("rule").is_none()
+            && (line["label"] == "contradicts" || guess(&line))
+            && let Some((label, claim, rule)) = same_day_settled(root, &id(a), &id(b), guess(&line))
+        {
+            entry["rule"] = json!(rule);
+            line = json!({"a": id(a), "b": id(b), "label": label, "claim": claim});
+        }
+        if guess(&line) && entry.get("rule").is_none() {
+            entry["rule"] = json!("same-date");
+            line = json!({"a": id(a), "b": id(b), "label": "contradicts",
+                "why": "the same source day and nothing marks one value as the newer"});
+        }
+        if line["label"] == "contradicts" && spent() {
+            // No time to confirm it: left a candidate, not reported.
+            entry["error"] = json!("not confirmed: the --budget time is used up");
+            return Some((entry, None));
+        }
+        if line["label"] == "contradicts" {
+            // Only a contradiction is shown to a person: confirm it first.
+            confirms.fetch_add(1, Ordering::Relaxed);
+            let confirmed = label(&confirm_prompt(a, b), LABEL_SCHEMA);
+            if confirmed.is_err() && spent() {
+                entry["error"] = json!("not confirmed: the --budget time is used up");
+                return Some((entry, None));
+            }
+            if let Ok(v) = confirmed
+                && let Some(l2) = label_line(v["answer"].as_str().unwrap_or(""), &id(a), &id(b))
+                && l2["label"] != "contradicts"
+                && !guess(&l2)
+            {
+                entry["overturned"] = json!("contradicts");
+                line = l2;
+            }
+        }
+        entry["label"] = line["label"].clone();
+        Some((entry, Some(line)))
+    };
+    while label_calls.load(Ordering::Relaxed) < LABEL_CALLS_MAX && !mine.is_empty() {
         if spent() {
             break;
         }
@@ -1781,131 +1897,92 @@ pub fn migrate_claims(
                 break;
             }
         };
-        let id = |c: &Value| c["id"].as_str().unwrap_or("").to_string();
-        let Some((a, b)) = pairs.into_iter().find(|(a, b)| {
-            (mine.contains(&id(a)) || mine.contains(&id(b))) && !tried.contains(&(id(a), id(b)))
-        }) else {
+        // The next `--workers` untried pairs a migrated claim is in, asked at
+        // once (naru task 3083); the answers are applied in pair order.
+        let room = (LABEL_CALLS_MAX - label_calls.load(Ordering::Relaxed)).min(opts.workers.max(1));
+        let batch: Vec<(Value, Value)> = pairs
+            .into_iter()
+            .filter(|(a, b)| {
+                (mine.contains(&id(a)) || mine.contains(&id(b))) && !tried.contains(&(id(a), id(b)))
+            })
+            .take(room)
+            .collect();
+        if batch.is_empty() {
             break;
-        };
-        tried.insert((id(&a), id(&b)));
-        let (a, b) = (with_src(root, a), with_src(root, b));
-        label_calls += 1;
-        let mut entry = json!({"a": id(&a), "b": id(&b), "about": a["about"]});
-        let answer = match label(&label_prompt(&a, &b), LABEL_SCHEMA) {
-            Ok(v) => v,
-            Err(e) => {
-                entry["error"] = json!(e);
+        }
+        let batch: Vec<(Value, Value)> = batch
+            .into_iter()
+            .map(|(a, b)| {
+                tried.insert((id(&a), id(&b)));
+                (with_src(root, a), with_src(root, b))
+            })
+            .collect();
+        let answered = pooled(opts.workers, &batch, ask);
+        // Something of the batch was applied: a later pair it settled is no
+        // longer a candidate, and is not applied.
+        let mut changed = false;
+        for ((a, b), answer) in batch.iter().zip(answered) {
+            let Some((mut entry, line)) = answer else {
+                continue;
+            };
+            let Some(line) = line else {
                 labels.push(entry);
                 continue;
-            }
-        };
-        let Some(line) = label_line(answer["answer"].as_str().unwrap_or(""), &id(&a), &id(&b))
-        else {
-            entry["error"] = json!("the answer is none of the five labels");
-            labels.push(entry);
-            continue;
-        };
-        let mut line = line;
-        if (line["label"] == "contradicts" || line["label"] == "supersedes")
-            && let Some((va, vb)) = session_scopes(root, &id(&a), &id(&b))
-        {
-            let mut values = serde_json::Map::new();
-            values.insert(id(&a), json!(va));
-            values.insert(id(&b), json!(vb));
-            line = json!({"a": id(&a), "b": id(&b), "label": "different-scope", "key": "session", "values": values});
-            entry["rule"] = json!("session-kinds");
-        }
-        if line["label"] == "supersedes" {
-            let newer = line["claim"].as_str().unwrap_or("").to_string();
-            let older = if newer == id(&a) { id(&b) } else { id(&a) };
-            if older_says_now(root, &newer, &older) {
-                line["claim"] = json!(older);
-                entry["rule"] = json!("now-wording");
-            }
-        }
-        // The same source day and nothing marking one as the newer: the model
-        // guessed. It goes to the confirmation as a contradiction (naru task 3049).
-        let guess = |l: &Value| {
-            let newer = l["claim"].as_str().unwrap_or("");
-            let older = if newer == id(&a) { id(&b) } else { id(&a) };
-            l["label"] == "supersedes" && same_day_unsignalled(root, newer, &older)
-        };
-        // A same-day contradiction or guess the claims themselves settle
-        // (naru task 3063): no confirmation.
-        if entry.get("rule").is_none()
-            && (line["label"] == "contradicts" || guess(&line))
-            && let Some((label, claim, rule)) =
-                same_day_settled(root, &id(&a), &id(&b), guess(&line))
-        {
-            entry["rule"] = json!(rule);
-            line = json!({"a": id(&a), "b": id(&b), "label": label, "claim": claim});
-        }
-        if guess(&line) && entry.get("rule").is_none() {
-            entry["rule"] = json!("same-date");
-            line = json!({"a": id(&a), "b": id(&b), "label": "contradicts",
-                "why": "the same source day and nothing marks one value as the newer"});
-        }
-        if line["label"] == "contradicts" && spent() {
-            // No time to confirm it: left a candidate, not reported.
-            entry["error"] = json!("not confirmed: the --budget time is used up");
-            labels.push(entry);
-            continue;
-        }
-        if line["label"] == "contradicts" {
-            // Only a contradiction is shown to a person: confirm it first.
-            confirm_calls += 1;
-            let confirmed = label(&confirm_prompt(&a, &b), LABEL_SCHEMA);
-            if confirmed.is_err() && spent() {
-                entry["error"] = json!("not confirmed: the --budget time is used up");
-                labels.push(entry);
-                continue;
-            }
-            if let Ok(v) = confirmed
-                && let Some(l2) = label_line(v["answer"].as_str().unwrap_or(""), &id(&a), &id(&b))
-                && l2["label"] != "contradicts"
-                && !guess(&l2)
+            };
+            if changed
+                && !claim_index(root)
+                    .and_then(|db| claim_pairs(&db))
+                    .is_ok_and(|p| {
+                        p.iter().any(|(x, y)| {
+                            let (x, y) = (id(x), id(y));
+                            (x == id(a) && y == id(b)) || (x == id(b) && y == id(a))
+                        })
+                    })
             {
-                entry["overturned"] = json!("contradicts");
-                line = l2;
-            }
-        }
-        entry["label"] = line["label"].clone();
-        // `same` would remove one claim's line, and with it any detail only
-        // that wording holds: the migration links `same-as` and removes nothing.
-        if line["label"] == "same"
-            && let Some(rel) = relation_of(&line)
-        {
-            let ids: HashSet<String> = [id(&a), id(&b)].into_iter().collect();
-            match apply_relations(root, &ids, vec![rel]) {
-                Ok((ap, _)) if !ap.is_empty() => entry["applied"] = json!(true),
-                Ok((_, fl)) => {
-                    entry["error"] = fl
-                        .first()
-                        .map_or(json!("not applied"), |f| f["error"].clone())
-                }
-                Err(e) => entry["error"] = json!(e.to_string()),
-            }
-            labels.push(entry);
-            continue;
-        }
-        let res = match conflicts_apply(root, &line.to_string()) {
-            Ok(r) => r,
-            Err(e) => {
-                entry["error"] = json!(e.to_string());
+                entry["error"] =
+                    json!("not applied: an earlier label of this pass settled the pair");
                 labels.push(entry);
                 continue;
             }
-        };
-        if let Some(c) = res["contradicts"].as_array() {
-            contradicts.extend(c.iter().cloned());
+            // `same` would remove one claim's line, and with it any detail only
+            // that wording holds: the migration links `same-as` and removes nothing.
+            if line["label"] == "same"
+                && let Some(rel) = relation_of(&line)
+            {
+                changed = true;
+                let ids: HashSet<String> = [id(a), id(b)].into_iter().collect();
+                match apply_relations(root, &ids, vec![rel]) {
+                    Ok((ap, _)) if !ap.is_empty() => entry["applied"] = json!(true),
+                    Ok((_, fl)) => {
+                        entry["error"] = fl
+                            .first()
+                            .map_or(json!("not applied"), |f| f["error"].clone())
+                    }
+                    Err(e) => entry["error"] = json!(e.to_string()),
+                }
+                labels.push(entry);
+                continue;
+            }
+            changed = true;
+            let res = match conflicts_apply(root, &line.to_string()) {
+                Ok(r) => r,
+                Err(e) => {
+                    entry["error"] = json!(e.to_string());
+                    labels.push(entry);
+                    continue;
+                }
+            };
+            if let Some(c) = res["contradicts"].as_array() {
+                contradicts.extend(c.iter().cloned());
+            }
+            if let Some(f) = res["failed"].as_array().and_then(|f| f.first()) {
+                entry["error"] = f["error"].clone();
+            } else if let Some(ap) = res["applied"].as_array().and_then(|f| f.first()) {
+                entry["applied"] = json!(true);
+                entry["path"] = ap["path"].clone();
+            }
+            labels.push(entry);
         }
-        if let Some(f) = res["failed"].as_array().and_then(|f| f.first()) {
-            entry["error"] = f["error"].clone();
-        } else if let Some(ap) = res["applied"].as_array().and_then(|f| f.first()) {
-            entry["applied"] = json!(true);
-            entry["path"] = ap["path"].clone();
-        }
-        labels.push(entry);
     }
     // The rules once more, over what the labels linked.
     if !mine.is_empty() {
@@ -1934,8 +2011,8 @@ pub fn migrate_claims(
     out["out_of_time"] = json!(out_of_time || spent());
     out["labels"] = json!(labels);
     out["contradicts"] = json!(open);
-    out["model_calls"]["label"] = json!(label_calls);
-    out["model_calls"]["confirm"] = json!(confirm_calls);
+    out["model_calls"]["label"] = json!(label_calls.into_inner());
+    out["model_calls"]["confirm"] = json!(confirms.into_inner());
     out["errors"] = json!(errors);
     Ok(out)
 }
@@ -2187,7 +2264,7 @@ mod tests {
                 ]}]}),
             )
         };
-        let mut nolabel =
+        let nolabel =
             |_: &str, _: &str| -> std::result::Result<Value, String> { Err("none".into()) };
         let bk = _d.path().join("bk");
         let r = migrate_claims(
@@ -2200,7 +2277,7 @@ mod tests {
                 workers: NOTE_WORKERS,
             },
             &call,
-            &mut nolabel,
+            &nolabel,
         )
         .unwrap();
         assert_eq!(r["migrated"][0]["claims"], 2, "{r}");
@@ -2247,7 +2324,7 @@ mod tests {
                 workers: NOTE_WORKERS,
             },
             &call,
-            &mut nolabel,
+            &nolabel,
         )
         .unwrap();
         assert_eq!(r["skipped"][0]["reason"], "already migrated");
@@ -2265,7 +2342,7 @@ mod tests {
                 {"title": "Wake", "slug": "gate", "claims": [claim("b", "Wake word works.", "NEW:wake|component|w#works", "", "")]},
             ]}))
         };
-        let mut nolabel =
+        let nolabel =
             |_: &str, _: &str| -> std::result::Result<Value, String> { Err("none".into()) };
         let r = migrate_claims(
             &root,
@@ -2277,7 +2354,7 @@ mod tests {
                 workers: NOTE_WORKERS,
             },
             &call,
-            &mut nolabel,
+            &nolabel,
         )
         .unwrap();
         let paths = r["migrated"][0]["paths"].as_array().unwrap().clone();
@@ -2319,7 +2396,7 @@ mod tests {
                 ]}]}),
             )
         };
-        let mut nolabel =
+        let nolabel =
             |_: &str, _: &str| -> std::result::Result<Value, String> { Err("none".into()) };
         let o = MigrateOpts {
             paths: vec![path.clone()],
@@ -2327,7 +2404,7 @@ mod tests {
             budget: None,
             workers: NOTE_WORKERS,
         };
-        let r = migrate_claims(&root, &_d.path().join("bk"), &o, &call, &mut nolabel).unwrap();
+        let r = migrate_claims(&root, &_d.path().join("bk"), &o, &call, &nolabel).unwrap();
         assert_eq!(r["failed"], json!([]), "{r}");
         assert_eq!(r["model_calls"]["migrate"], 1, "{r}");
         let mut abouts: Vec<String> = parsed_notes(&root)
@@ -2390,7 +2467,7 @@ mod tests {
             prompts.lock().unwrap().push(p.to_string());
             Ok(json!({"subjects": [{"title": "T", "slug": "t", "claims": whole.clone()}]}))
         };
-        let mut nolabel =
+        let nolabel =
             |_: &str, _: &str| -> std::result::Result<Value, String> { Err("none".into()) };
         let o = MigrateOpts {
             paths: vec![path.clone()],
@@ -2398,7 +2475,7 @@ mod tests {
             budget: None,
             workers: NOTE_WORKERS,
         };
-        let r = migrate_claims(&root, &_d.path().join("bk"), &o, &call, &mut nolabel).unwrap();
+        let r = migrate_claims(&root, &_d.path().join("bk"), &o, &call, &nolabel).unwrap();
         // refused twice with the reason, then taken as the model named it
         assert_eq!(r["model_calls"]["migrate"], 3, "{r}");
         assert_eq!(r["failed"], json!([]), "{r}");
@@ -2439,7 +2516,7 @@ mod tests {
             budget: None,
             workers: NOTE_WORKERS,
         };
-        let r = migrate_claims(&root, &_d.path().join("bk"), &o, &short, &mut nolabel).unwrap();
+        let r = migrate_claims(&root, &_d.path().join("bk"), &o, &short, &nolabel).unwrap();
         assert_eq!(
             (asked.into_inner(), r["failed"].clone()),
             (3, json!([])),
@@ -2475,7 +2552,7 @@ mod tests {
                 claim("a", text, "NEW:pens|component|p#limit", "", "")]}]}),
             )
         };
-        let mut nolabel =
+        let nolabel =
             |_: &str, _: &str| -> std::result::Result<Value, String> { Err("none".into()) };
         let o = MigrateOpts {
             paths: vec![path.clone()],
@@ -2483,7 +2560,7 @@ mod tests {
             budget: None,
             workers: NOTE_WORKERS,
         };
-        let r = migrate_claims(&root, &_d.path().join("bk"), &o, &call, &mut nolabel).unwrap();
+        let r = migrate_claims(&root, &_d.path().join("bk"), &o, &call, &nolabel).unwrap();
         assert_eq!(asked.into_inner(), 2, "{r}");
         assert!(show(&root, &path).unwrap().body.contains("PANDA_LIMIT"));
     }
@@ -2510,7 +2587,7 @@ mod tests {
             c["ev"] = json!("task 4242");
             Ok(json!({"subjects": [{"title": "Pen gate", "slug": "t", "claims": [c]}]}))
         };
-        let mut nolabel =
+        let nolabel =
             |_: &str, _: &str| -> std::result::Result<Value, String> { Err("none".into()) };
         let o = MigrateOpts {
             paths: vec![path.clone()],
@@ -2518,7 +2595,7 @@ mod tests {
             budget: None,
             workers: NOTE_WORKERS,
         };
-        let r = migrate_claims(&root, &_d.path().join("bk"), &o, &call, &mut nolabel).unwrap();
+        let r = migrate_claims(&root, &_d.path().join("bk"), &o, &call, &nolabel).unwrap();
         let prompts = prompts.into_inner().unwrap();
         assert_eq!(prompts.len(), 2, "{r}");
         let rules = prompts[0].find("## Naming rules for `about`").unwrap();
@@ -2552,7 +2629,7 @@ mod tests {
             c["ev"] = json!("task 4242");
             Ok(json!({"subjects": [{"title": "Pen gate", "slug": "t", "claims": [c]}]}))
         };
-        let mut nolabel =
+        let nolabel =
             |_: &str, _: &str| -> std::result::Result<Value, String> { Err("none".into()) };
         let o = MigrateOpts {
             paths: vec![path.clone()],
@@ -2560,7 +2637,7 @@ mod tests {
             budget: None,
             workers: NOTE_WORKERS,
         };
-        let r = migrate_claims(&root, &_d.path().join("bk"), &o, &call, &mut nolabel).unwrap();
+        let r = migrate_claims(&root, &_d.path().join("bk"), &o, &call, &nolabel).unwrap();
         assert_eq!(asked.into_inner(), 2, "{r}");
         let claims = parse_claims(&show(&root, &path).unwrap().body);
         assert_eq!(claims[0].text, "- The pen gate opened in that task.", "{r}");
@@ -2615,7 +2692,7 @@ mod tests {
                 )
             }
         };
-        let mut nolabel =
+        let nolabel =
             |_: &str, _: &str| -> std::result::Result<Value, String> { Err("none".into()) };
         let opts = |limit| MigrateOpts {
             paths: vec![],
@@ -2639,7 +2716,7 @@ mod tests {
             &d.path().join("bk"),
             &opts(None),
             &ask(false),
-            &mut nolabel,
+            &nolabel,
         )
         .unwrap();
         let all: Vec<String> = (0..12).map(|i| format!("topics/t/n{i:02}.md")).collect();
@@ -2664,7 +2741,7 @@ mod tests {
             &d.path().join("bk"),
             &opts(Some(5)),
             &ask(false),
-            &mut nolabel,
+            &nolabel,
         )
         .unwrap();
         assert_eq!(paths(&r["migrated"]), all[..5], "{r}");
@@ -2680,7 +2757,7 @@ mod tests {
             &d.path().join("bk"),
             &opts(Some(3)),
             &ask(true),
-            &mut nolabel,
+            &nolabel,
         )
         .unwrap();
         assert_eq!(paths(&r["failed"]), all[..9], "{r}");
@@ -2704,11 +2781,149 @@ mod tests {
                 ..opts(None)
             },
             &ask(false),
-            &mut nolabel,
+            &nolabel,
         )
         .unwrap();
         assert_eq!(paths(&r["migrated"]), all, "{r}");
         assert_eq!(most.swap(0, Ordering::SeqCst), 1);
+    }
+
+    /// Naru task 3083: the label calls of the pairs a migrated claim is in
+    /// run `--workers` at a time, reported in pair order; a pair an earlier
+    /// label of the same batch settled is not applied, and one at a time it
+    /// is never asked about.
+    #[test]
+    fn label_calls_run_at_once_and_apply_in_pair_order() {
+        let body = |ids: &[&str]| -> String {
+            ids.iter()
+                .map(|id| format!("- Claim {id}.\n  {{about: x#v; status: current}} ^c-{id}"))
+                .collect::<Vec<_>>()
+                .join("\n\n")
+        };
+        let migrate = |_: &str, _: &str| -> std::result::Result<Value, String> {
+            Err("no migrate call".into())
+        };
+        let run = |ids: &[&str], workers: usize, same: bool| {
+            let (d, root) = kb();
+            let path = note(&root, "held", "kb-aaaa", &body(ids));
+            let (flying, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+            let label = |p: &str, schema: &str| -> std::result::Result<Value, String> {
+                if schema == super::super::cluster::CLUSTER_SCHEMA {
+                    return Ok(json!({"claims": [], "relations": []}));
+                }
+                let now = flying.fetch_add(1, Ordering::SeqCst) + 1;
+                most.fetch_max(now, Ordering::SeqCst);
+                // the first pair answers last: the report keeps pair order
+                let first = p.contains("^c-aaaaaa") && p.contains("^c-bbbbbb");
+                std::thread::sleep(Duration::from_millis(if first { 300 } else { 100 }));
+                flying.fetch_sub(1, Ordering::SeqCst);
+                if !same {
+                    return Err("no label".into());
+                }
+                // SAME, keeping the first claim the prompt shows
+                let id = p.split("^c-").nth(1).map_or("", |r| &r[..6]);
+                Ok(json!({"reasoning": "", "answer": format!("SAME c-{id}")}))
+            };
+            let o = MigrateOpts {
+                paths: vec![path],
+                limit: None,
+                budget: None,
+                workers,
+            };
+            let r = migrate_claims(&root, &d.path().join("bk"), &o, &migrate, &label).unwrap();
+            (r, most.into_inner())
+        };
+        let ids = ["aaaaaa", "bbbbbb", "cccccc", "dddddd", "eeeeee"];
+        let (r, most) = run(&ids, 4, false);
+        assert_eq!(r["model_calls"]["label"], 10, "{r}");
+        assert_eq!(most, 4, "{r}");
+        let order: Vec<(String, String)> = r["labels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| {
+                (
+                    l["a"].as_str().unwrap().into(),
+                    l["b"].as_str().unwrap().into(),
+                )
+            })
+            .collect();
+        let mut sorted = order.clone();
+        sorted.sort();
+        assert_eq!(order, sorted, "{r}");
+        // three claims, every pair SAME: (a,b) and (a,c) settle (b,c)
+        let (r, _) = run(&ids[..3], 4, true);
+        assert_eq!(r["model_calls"]["label"], 3, "{r}");
+        let labels = r["labels"].as_array().unwrap();
+        assert_eq!(labels.len(), 3, "{r}");
+        assert_eq!(
+            (labels[0]["applied"].clone(), labels[1]["applied"].clone()),
+            (json!(true), json!(true)),
+            "{r}"
+        );
+        assert_eq!(
+            labels[2]["error"], "not applied: an earlier label of this pass settled the pair",
+            "{r}"
+        );
+        let (r, _) = run(&ids[..3], 1, true);
+        assert_eq!(r["model_calls"]["label"], 2, "{r}");
+    }
+
+    /// Naru task 3083: the cluster calls run `--workers` at a time.
+    #[test]
+    fn cluster_calls_run_at_once() {
+        let (d, root) = kb();
+        let held: Vec<Pending> = (0..8)
+            .map(|i| Pending {
+                notes: (0..2)
+                    .map(|n| {
+                        let words: String = (0..20).map(|w| format!(" zq{i}w{w}q")).collect();
+                        let body = format!(
+                            "-{words}.\n  {{about: e{i}n{n}#v; status: current}} ^c-{:06x}",
+                            i * 2 + n
+                        );
+                        note(
+                            &root,
+                            &format!("zq{i}s-zq{i}n{n}"),
+                            &format!("kb-{i:02}{n}0"),
+                            &body,
+                        )
+                    })
+                    .collect(),
+                failed: 0,
+            })
+            .collect();
+        write_cluster_pending(&root, &held).unwrap();
+        let (flying, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let cluster = |_: &str, schema: &str| -> std::result::Result<Value, String> {
+            if schema != super::super::cluster::CLUSTER_SCHEMA {
+                return Err("no label call".into());
+            }
+            let now = flying.fetch_add(1, Ordering::SeqCst) + 1;
+            most.fetch_max(now, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(100));
+            flying.fetch_sub(1, Ordering::SeqCst);
+            Ok(json!({"claims": [], "relations": []}))
+        };
+        let none = |_: &str, _: &str| -> std::result::Result<Value, String> { Err("none".into()) };
+        let o = MigrateOpts {
+            workers: 3,
+            ..BATCH
+        };
+        let r = migrate_claims(&root, &d.path().join("bk"), &o, &none, &cluster).unwrap();
+        assert_eq!(r["model_calls"]["cluster"], 8, "{r}");
+        assert_eq!(most.into_inner(), 3, "{r}");
+        // reported in cluster order, every one answered
+        let notes: Vec<Value> = r["clusters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["notes"].clone())
+            .collect();
+        let mut sorted = notes.clone();
+        sorted.sort_by_key(|n| n.to_string());
+        assert_eq!(notes, sorted, "{r}");
+        assert_eq!(r["cluster_pending"], 0, "{r}");
     }
 
     #[test]
@@ -2744,7 +2959,7 @@ mod tests {
         fs::write(root.join(CLUSTER_PENDING), json!([[path]]).to_string()).unwrap();
         let outage =
             |_: &str, _: &str| -> std::result::Result<Value, String> { Err("no claude".into()) };
-        let mut nolabel = |_: &str, _: &str| -> std::result::Result<Value, String> {
+        let nolabel = |_: &str, _: &str| -> std::result::Result<Value, String> {
             Err("no label call".into())
         };
         let o = MigrateOpts {
@@ -2753,7 +2968,7 @@ mod tests {
             budget: None,
             workers: NOTE_WORKERS,
         };
-        let r = migrate_claims(&root, &d.path().join("bk"), &o, &outage, &mut nolabel).unwrap();
+        let r = migrate_claims(&root, &d.path().join("bk"), &o, &outage, &nolabel).unwrap();
         assert_eq!(r["cluster_pending"], 0, "{r}");
         assert!(!root.join(CLUSTER_PENDING).exists());
     }
@@ -2771,13 +2986,13 @@ mod tests {
         );
         fs::write(root.join(CLUSTER_PENDING), json!([[held]]).to_string()).unwrap();
         let before = fs::read_to_string(root.join(&fresh)).unwrap();
-        let (asked, mut labelled) = (AtomicUsize::new(0), 0);
+        let (asked, labelled) = (AtomicUsize::new(0), AtomicUsize::new(0));
         let migrate = |_: &str, _: &str| -> std::result::Result<Value, String> {
             asked.fetch_add(1, Ordering::Relaxed);
             Err("no migrate call".into())
         };
-        let mut label = |_: &str, _: &str| -> std::result::Result<Value, String> {
-            labelled += 1;
+        let label = |_: &str, _: &str| -> std::result::Result<Value, String> {
+            labelled.fetch_add(1, Ordering::Relaxed);
             Err("no label call".into())
         };
         // The caller's budget ran out before the core was entered.
@@ -2789,9 +3004,9 @@ mod tests {
             budget: Some((start, budget)),
             workers: NOTE_WORKERS,
         };
-        let r = migrate_claims(&root, &d.path().join("bk"), &o, &migrate, &mut label).unwrap();
+        let r = migrate_claims(&root, &d.path().join("bk"), &o, &migrate, &label).unwrap();
         // no note is started, and neither the cluster nor the label pass calls
-        assert_eq!((asked.into_inner(), labelled), (0, 0), "{r}");
+        assert_eq!((asked.into_inner(), labelled.into_inner()), (0, 0), "{r}");
         assert_eq!(
             (&r["tried"], &r["unreached"]),
             (&json!(0), &json!(1)),
@@ -2838,15 +3053,14 @@ mod tests {
         let (d, root) = kb();
         let group = pending_pair(&root);
         let bk = d.path().join("bk");
-        let mut fail =
-            |_: &str, _: &str| -> std::result::Result<Value, String> { Err("boom".into()) };
+        let fail = |_: &str, _: &str| -> std::result::Result<Value, String> { Err("boom".into()) };
         let none = |_: &str, _: &str| -> std::result::Result<Value, String> { Err("none".into()) };
         for run in 1..CLUSTER_FAILED_RUNS_MAX {
-            let r = migrate_claims(&root, &bk, &BATCH, &none, &mut fail).unwrap();
+            let r = migrate_claims(&root, &bk, &BATCH, &none, &fail).unwrap();
             assert_eq!(r["cluster_dropped"], json!([]), "run {run}: {r}");
             assert_eq!(read_cluster_pending(&root)[0].failed, run, "{r}");
         }
-        let r = migrate_claims(&root, &bk, &BATCH, &none, &mut fail).unwrap();
+        let r = migrate_claims(&root, &bk, &BATCH, &none, &fail).unwrap();
         assert_eq!(
             r["cluster_dropped"],
             json!([{"notes": group, "runs": CLUSTER_FAILED_RUNS_MAX, "error": "boom"}]),
@@ -2855,7 +3069,7 @@ mod tests {
         // groups_stuck_after_cap = 0
         assert_eq!(r["cluster_pending"], 0, "{r}");
         assert!(!root.join(CLUSTER_PENDING).exists());
-        let r = migrate_claims(&root, &bk, &BATCH, &none, &mut fail).unwrap();
+        let r = migrate_claims(&root, &bk, &BATCH, &none, &fail).unwrap();
         assert_eq!(r["model_calls"]["label"], 0, "{r}");
         assert!(r.get("clusters").is_none(), "{r}");
     }
@@ -2879,7 +3093,7 @@ mod tests {
             budget: Some((Instant::now(), spent)),
             workers: NOTE_WORKERS,
         };
-        let r = migrate_claims(&root, &bk, &o, &none, &mut nolabel_ok).unwrap();
+        let r = migrate_claims(&root, &bk, &o, &none, &nolabel_ok).unwrap();
         assert_eq!(r["model_calls"]["cluster"], 0, "{r}");
         assert!(read_cluster_pending(&root) == held, "{r}");
         // the budget ran out during the call, which failed for it
@@ -2890,11 +3104,11 @@ mod tests {
             budget: Some((Instant::now(), budget)),
             workers: NOTE_WORKERS,
         };
-        let mut slow = |_: &str, _: &str| -> std::result::Result<Value, String> {
+        let slow = |_: &str, _: &str| -> std::result::Result<Value, String> {
             std::thread::sleep(budget);
             Err("timed out".into())
         };
-        let r = migrate_claims(&root, &bk, &o, &none, &mut slow).unwrap();
+        let r = migrate_claims(&root, &bk, &o, &none, &slow).unwrap();
         assert_eq!(r["model_calls"]["cluster"], 1, "{r}");
         assert_eq!(r["cluster_dropped"], json!([]), "{r}");
         assert!(read_cluster_pending(&root) == held, "{r}");
@@ -2906,8 +3120,7 @@ mod tests {
         let group = pending_pair(&root);
         let bk = d.path().join("bk");
         let none = |_: &str, _: &str| -> std::result::Result<Value, String> { Err("none".into()) };
-        let mut fail =
-            |_: &str, _: &str| -> std::result::Result<Value, String> { Err("boom".into()) };
+        let fail = |_: &str, _: &str| -> std::result::Result<Value, String> { Err("boom".into()) };
         // the budget is already spent: the group is cut with no call
         let cut = MigrateOpts {
             paths: vec![],
@@ -2916,11 +3129,11 @@ mod tests {
             workers: NOTE_WORKERS,
         };
         for (o, failed) in [(&BATCH, 1), (&cut, 1), (&BATCH, 2)] {
-            let r = migrate_claims(&root, &bk, o, &none, &mut fail).unwrap();
+            let r = migrate_claims(&root, &bk, o, &none, &fail).unwrap();
             assert_eq!(r["cluster_dropped"], json!([]), "{r}");
             assert_eq!(read_cluster_pending(&root)[0].failed, failed, "{r}");
         }
-        let r = migrate_claims(&root, &bk, &BATCH, &none, &mut fail).unwrap();
+        let r = migrate_claims(&root, &bk, &BATCH, &none, &fail).unwrap();
         assert_eq!(
             r["cluster_dropped"],
             json!([{"notes": group, "runs": 3, "error": "boom"}]),
@@ -2960,8 +3173,7 @@ mod tests {
             .collect();
         write_cluster_pending(&root, &held).unwrap();
         let none = |_: &str, _: &str| -> std::result::Result<Value, String> { Err("none".into()) };
-        let r =
-            migrate_claims(&root, &d.path().join("bk"), &BATCH, &none, &mut nolabel_ok).unwrap();
+        let r = migrate_claims(&root, &d.path().join("bk"), &BATCH, &none, &nolabel_ok).unwrap();
         assert_eq!(r["model_calls"]["cluster"], 60, "{r}");
         assert_eq!(r["cluster_dropped"], json!([]), "{r}");
         // the one group not asked about keeps its count
@@ -2986,7 +3198,7 @@ mod tests {
         // A model error is caught inside the pass. To fail the pass itself, the
         // answer arrives with the KB lock unopenable, so applying it errors.
         let lock = root.join(".lock");
-        let mut breaking = |_: &str, schema: &str| -> std::result::Result<Value, String> {
+        let breaking = |_: &str, schema: &str| -> std::result::Result<Value, String> {
             if schema != super::super::cluster::CLUSTER_SCHEMA {
                 return Err("no label call".into());
             }
@@ -3000,7 +3212,7 @@ mod tests {
             budget: None,
             workers: NOTE_WORKERS,
         };
-        let r = migrate_claims(&root, &bk, &o, &migrate, &mut breaking).unwrap();
+        let r = migrate_claims(&root, &bk, &o, &migrate, &breaking).unwrap();
         let group: Vec<String> = serde_json::from_value(r["migrated"][0]["paths"].clone()).unwrap();
         assert_eq!(group.len(), 2, "{r}");
         assert!(
@@ -3014,12 +3226,12 @@ mod tests {
 
         // the next batch migrates nothing and redoes the cluster
         fs::remove_dir(root.join(".lock")).unwrap();
-        let mut shown: Vec<String> = Vec::new();
-        let mut working = |p: &str, schema: &str| -> std::result::Result<Value, String> {
+        let shown: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        let working = |p: &str, schema: &str| -> std::result::Result<Value, String> {
             if schema != super::super::cluster::CLUSTER_SCHEMA {
                 return Err("no label call".into());
             }
-            shown.push(p.to_string());
+            shown.lock().unwrap().push(p.to_string());
             Ok(json!({"claims": [], "relations": []}))
         };
         let o = MigrateOpts {
@@ -3028,8 +3240,9 @@ mod tests {
             budget: None,
             workers: NOTE_WORKERS,
         };
-        let r = migrate_claims(&root, &bk, &o, &migrate, &mut working).unwrap();
+        let r = migrate_claims(&root, &bk, &o, &migrate, &working).unwrap();
         assert_eq!(r["tried"], 0, "{r}");
+        let shown = shown.into_inner().unwrap();
         assert_eq!(shown.len(), 1, "{r}");
         assert!(group.iter().all(|p| shown[0].contains(p.as_str())), "{r}");
         assert_eq!(r["errors"], json!([]), "{r}");
@@ -3047,7 +3260,7 @@ mod tests {
             "Port is 7771 and `--flag` is set.",
         );
         let before = fs::read_to_string(root.join(&path)).unwrap();
-        let mut nolabel =
+        let nolabel =
             |_: &str, _: &str| -> std::result::Result<Value, String> { Err("none".into()) };
         let bk = _d.path().join("bk");
         let o = MigrateOpts {
@@ -3062,7 +3275,7 @@ mod tests {
                 json!({"subjects": [{"title": "T", "slug": "t", "claims": [claim("a", "A port is set.", "NEW:p|setting|p#port", "", "")]}]}),
             )
         };
-        let r = migrate_claims(&root, &bk, &o, &lossy, &mut nolabel).unwrap();
+        let r = migrate_claims(&root, &bk, &o, &lossy, &nolabel).unwrap();
         assert!(
             r["failed"][0]["error"].as_str().unwrap().contains("7771"),
             "{r}"
@@ -3074,7 +3287,7 @@ mod tests {
                 claim("a", "Port is 7771 and `--flag` is set.\n  {about: x#y; status: current} ^c-aaaaaa", "NEW:p|setting|p#port", "zzz", "")]}]}),
             )
         };
-        let r = migrate_claims(&root, &bk, &o, &hostile, &mut nolabel).unwrap();
+        let r = migrate_claims(&root, &bk, &o, &hostile, &nolabel).unwrap();
         assert!(
             r["failed"][0]["error"]
                 .as_str()
@@ -3085,7 +3298,7 @@ mod tests {
         let empty = |_: &str, _: &str| -> std::result::Result<Value, String> {
             Ok(json!({"subjects": []}))
         };
-        let r = migrate_claims(&root, &bk, &o, &empty, &mut nolabel).unwrap();
+        let r = migrate_claims(&root, &bk, &o, &empty, &nolabel).unwrap();
         assert_eq!(r["failed"].as_array().unwrap().len(), 1);
         assert_eq!(fs::read_to_string(root.join(&path)).unwrap(), before);
         assert!(!root.join("topics/x").exists());
@@ -3099,7 +3312,7 @@ mod tests {
             workers: NOTE_WORKERS,
         };
         assert!(matches!(
-            migrate_claims(&root, &bk, &bad, &empty, &mut nolabel),
+            migrate_claims(&root, &bk, &bad, &empty, &nolabel),
             Err(Error::NotFound(_))
         ));
     }

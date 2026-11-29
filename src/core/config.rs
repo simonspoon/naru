@@ -378,8 +378,13 @@ pub const DEFAULT_RETRO: &str = DEFAULT_INBOX_WATCHER;
 /// `{effort}` is the call's `--effort` (`low` for `naru kb migrate`, naru task
 /// 3081), empty for the others; the first line captures it so the flag is
 /// emitted only when set, as [`DEFAULT_RUNNER`] does `--agent`.
+/// `--setting-sources ""` (naru task 3083) loads no user, project or local
+/// settings, so no hook runs and a cold call starts in about 5 s instead of
+/// 12; the login is still the person's subscription. What the call needs is
+/// on the line: the model, the effort when set, no tools (so no permission
+/// is asked).
 pub const DEFAULT_KB: &str = r#"effort={effort}
-claude -p --model {model} ${effort:+--effort "$effort"} --name {name} --tools "" --strict-mcp-config --output-format json --json-schema {schema} -- {prompt}"#;
+claude -p --model {model} ${effort:+--effort "$effort"} --name {name} --setting-sources "" --tools "" --strict-mcp-config --output-format json --json-schema {schema} -- {prompt}"#;
 /// Built-in default for [`MODEL_ROUTER`] (naru task 2683) — the same shape:
 /// `{name}` is `naru model-router`, `{model}` `haiku`, `{prompt}` the rubric
 /// and the task text, `{schema}` the answer schema.
@@ -5762,7 +5767,8 @@ mod tests {
     }
 
     /// The kb default passes `--effort` only when the call sets `{effort}`
-    /// (naru task 3081), and `{effort}` is the kb's alone.
+    /// (naru task 3081), and `{effort}` is the kb's alone; it loads no
+    /// settings (naru task 3083).
     #[test]
     fn kb_default_passes_effort_only_when_set() {
         validate(KB, DEFAULT_KB, &Prompts::default()).unwrap();
@@ -5794,6 +5800,8 @@ mod tests {
             "{none}"
         );
         assert!(!none.contains("--effort"), "{none}");
+        // No user settings or hooks are loaded (naru task 3083).
+        assert!(none.contains("[--setting-sources][][--tools][]"), "{none}");
         let vars = Vars {
             effort: Some("low"),
             ..Default::default()

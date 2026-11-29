@@ -6,7 +6,8 @@
 //! on whatever candidates are left.
 
 use super::migrate::{
-    LABEL_SCHEMA, claim_card, confirm_prompt, label_line, relation_of, source_ts, with_src,
+    LABEL_SCHEMA, SharedCall, claim_card, confirm_prompt, label_line, pooled, relation_of,
+    source_ts, with_src,
 };
 use super::*;
 
@@ -1367,43 +1368,65 @@ pub(super) fn apply_relations(
 }
 
 /// The pass: for each cluster of `seeds`' notes one call per prompt's worth
-/// of claims, answers applied as they come. `calls` counts the calls.
+/// of claims. Every prompt is built before any answer is applied (a cluster's
+/// notes are its own, and [`chunks_of`] splits one up front), asked `workers`
+/// at a time ([`pooled`], naru task 3083), and the answers are applied in
+/// cluster order, the contradictions of each confirmed `workers` at a time
+/// before the next answer is applied. `calls` counts the calls.
 /// Returns one report per cluster `{notes, rewrites, applied, failed}` and the
 /// contradicts the model named.
+#[allow(clippy::too_many_arguments)]
 pub fn cluster_pass(
     root: &Path,
     seeds: &HashSet<String>,
     joined: &[Vec<String>],
-    call: &mut Call,
+    call: &SharedCall,
+    workers: usize,
     calls: &mut usize,
     confirms: &mut usize,
-    stop: &dyn Fn() -> bool,
+    stop: &(dyn Fn() -> bool + Sync),
 ) -> Result<(Vec<Value>, Vec<Value>)> {
-    let mut report = Vec::new();
-    let mut contradicts = Vec::new();
-    for notes in clusters(root, seeds, joined, CONFLICT_THRESHOLD)? {
-        let mut entry = json!({"notes": notes, "rewrites": [], "applied": [], "failed": []});
-        // `cut`: not every call about this cluster was answered, for lack of
-        // time, of calls or of a model (naru task 3056): a later batch redoes it.
-        let mut cut = false;
-        for chunk in chunks_of(shown_claims(root, &notes)) {
-            if stop() {
-                cut = true;
-                break;
-            }
-            if *calls >= CLUSTER_CALLS_MAX {
-                cut = true;
+    let groups = clusters(root, seeds, joined, CONFLICT_THRESHOLD)?;
+    // `(cluster, claim ids, prompt)`, at most [`CLUSTER_CALLS_MAX`]: a cluster
+    // with a prompt past it is `over`.
+    let mut jobs: Vec<(usize, HashSet<String>, String)> = Vec::new();
+    let mut over = vec![false; groups.len()];
+    for (g, notes) in groups.iter().enumerate() {
+        for chunk in chunks_of(shown_claims(root, notes)) {
+            if jobs.len() >= CLUSTER_CALLS_MAX {
+                over[g] = true;
                 break;
             }
             let body: String = chunk.iter().map(|s| s.line.as_str()).collect();
             let prompt = format!("{CLUSTER_PROMPT}\n\n<<<DATA\n{}\nDATA>>>\n", fence(&body));
-            *calls += 1;
-            let answer = match call(&prompt, CLUSTER_SCHEMA) {
-                Ok(a) => a,
-                Err(e) => {
+            jobs.push((g, chunk.iter().map(|s| s.id.clone()).collect(), prompt));
+        }
+    }
+    // `None`: not asked, for lack of time; else the answer and whether the
+    // time was used up when it came.
+    let answers = pooled(workers, &jobs, |(_, _, prompt)| {
+        (!stop()).then(|| (call(prompt, CLUSTER_SCHEMA), stop()))
+    });
+    *calls += answers.iter().filter(|a| a.is_some()).count();
+    let mut answers = jobs.into_iter().zip(answers).peekable();
+    let mut report = Vec::new();
+    let mut contradicts = Vec::new();
+    for (g, notes) in groups.iter().enumerate() {
+        let mut entry = json!({"notes": notes, "rewrites": [], "applied": [], "failed": []});
+        // `cut`: not every call about this cluster was answered, for lack of
+        // time, of calls or of a model (naru task 3056): a later batch redoes it.
+        let mut cut = over[g];
+        while let Some(((_, ids, _), answer)) = answers.next_if(|((j, ..), _)| *j == g) {
+            let answer = match answer {
+                None => {
+                    cut = true;
+                    continue;
+                }
+                Some((Ok(a), _)) => a,
+                Some((Err(e), late)) => {
                     cut = true;
                     // Not for lack of time: this counts towards the retry cap.
-                    if !stop() {
+                    if !late {
                         entry["call_error"] = json!(e);
                     }
                     if let Some(f) = entry["failed"].as_array_mut() {
@@ -1412,7 +1435,6 @@ pub fn cluster_pass(
                     continue;
                 }
             };
-            let ids: HashSet<String> = chunk.iter().map(|s| s.id.clone()).collect();
             let (rw, ap, fl, co) = apply(root, &ids, &answer)?;
             for (k, v) in [("rewrites", rw), ("applied", ap), ("failed", fl)] {
                 if let Some(a) = entry[k].as_array_mut() {
@@ -1420,6 +1442,7 @@ pub fn cluster_pass(
                 }
             }
             // A contradiction is confirmed before it is reported.
+            let mut asks = Vec::new();
             for c in co {
                 let (a, b) = (
                     c["a"].as_str().unwrap_or("").to_string(),
@@ -1433,14 +1456,20 @@ pub fn cluster_pass(
                     contradicts.push(c);
                     continue;
                 };
-                // No time to confirm it: not reported, the cluster is redone.
-                if stop() {
+                asks.push((c, a, b, confirm_prompt(&ca, &cb)));
+            }
+            // `None`: no time to confirm it, so it is not reported and the
+            // cluster is redone.
+            let confirmed = pooled(workers, &asks, |(.., prompt)| {
+                (!stop()).then(|| (call(prompt, LABEL_SCHEMA), stop()))
+            });
+            for ((c, a, b, _), answer) in asks.into_iter().zip(confirmed) {
+                let Some((answer, late)) = answer else {
                     cut = true;
                     continue;
-                }
+                };
                 *confirms += 1;
-                let answer = call(&confirm_prompt(&ca, &cb), LABEL_SCHEMA);
-                if answer.is_err() && stop() {
+                if answer.is_err() && late {
                     cut = true;
                     continue;
                 }
@@ -1476,7 +1505,7 @@ pub fn cluster_pass(
                 }
             }
         }
-        match settle(root, &notes) {
+        match settle(root, notes) {
             Ok(rules) => entry["rules"] = json!(rules),
             Err(e) => {
                 if let Some(f) = entry["failed"].as_array_mut() {

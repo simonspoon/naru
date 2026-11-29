@@ -8945,7 +8945,10 @@ fn run_kb(cmd: KbCmd) -> Result<()> {
             let ask = |name: &'static str, effort: Option<&'static str>| {
                 let (prompts, dir) = (prompts.clone(), dir.clone());
                 move |prompt: &str, schema: &str| {
-                    let mut timeout = std::time::Duration::from_secs(180);
+                    // Above the slowest call that answered (147 s in session
+                    // 222's log, 139 s of 145 calls in naru task 3083's run,
+                    // p99 109 s): only a call that hangs is cut, 30 s sooner.
+                    let mut timeout = std::time::Duration::from_secs(KB_CALL_SECS);
                     if let Some(b) = budget {
                         let left = b.saturating_sub(start.elapsed());
                         if left.is_zero() {
@@ -8977,7 +8980,7 @@ fn run_kb(cmd: KbCmd) -> Result<()> {
                     workers,
                 },
                 &ask("naru kb migrate", Some(kb::MIGRATE_EFFORT)),
-                &mut ask("naru kb label", None),
+                &ask("naru kb label", None),
             )?;
             print_json(&report);
         }
@@ -8994,6 +8997,9 @@ fn run_kb(cmd: KbCmd) -> Result<()> {
     }
     Ok(())
 }
+
+/// The timeout of one `kb migrate-claims` model call (naru task 3083; was 180).
+const KB_CALL_SECS: u64 = 150;
 
 /// Every visible command under `cmd` as `(path, about)`, `help` aside.
 fn command_paths(cmd: &clap::Command, prefix: &str, out: &mut Vec<(String, String)>) {
