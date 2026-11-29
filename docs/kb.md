@@ -1223,7 +1223,7 @@ under a stub `claude`, `non_contradicts_in_conflicts_txt=0`, and a second
 `naru kb migrate-claims [--paths <path>...] [--limit <n>] [--budget <secs>] [--workers <n>]` rewrites notes that
 hold no claim line into claim lines (the phase A gate of the claims plan; the
 code is `src/core/kb/migrate.rs`). Prints `{backup, migrated: [{path, paths,
-claims, warnings?}], lossy: [{path, paths, claims, dropped, warnings?}], tried, retry_skipped, skipped, failed, clusters, cluster_pending, cluster_dropped, labels, rules, contradicts, resolved, errors,
+claims, fallback?, warnings?}], tried, retry_skipped, skipped, failed, clusters, cluster_pending, cluster_dropped, labels, rules, contradicts, resolved, errors,
 out_of_time, unreached, model_calls: {migrate, cluster, label, confirm}}`. `errors` lists a pass that
 failed after notes were written (the report, with the backup path, is always
 printed); `warnings` a log, sighting or index write that failed after the
@@ -1249,12 +1249,13 @@ note itself was written.
 - **Selection.** `--paths` names the notes (a path that is not a note is
   `not_found` and nothing is written, no backup); without it, every note with
   no claim line (and a body) in path order, except a note whose latest
-  `migrate-failed` or `migrate-lossy` row of `log.jsonl` (below) holds the hash
+  `migrate-failed` row of `log.jsonl` (below) holds the hash
   of its current body: unchanged since it failed, it would only fail again, so
   a nightly batch does not retry it for ever (`retry_skipped` counts them;
-  `--paths` always tries). `--limit <n>` (naru task 3049) caps the notes
+  `--paths` always tries; a `migrate-lossy` row, written before naru task
+  3076, skips nothing, so those notes are tried again). `--limit <n>` (naru task 3049) caps the notes
   **migrated whole**: further notes are tried in path order until n are
-  migrated, at most 3n tried; a failed or lossy note does not count. `tried`
+  migrated, at most 3n tried; a failed note does not count. `tried`
   is how many were tried.
   A note that already holds a claim line is `skipped` (`already migrated`), so
   a re-run is idempotent: no backup, no model call, no write.
@@ -1368,10 +1369,19 @@ note itself was written.
   that only a new note's **title** holds (a title is no claim), and a source
   **sentence** of 4 or more words that no claim holds 60% of (a plain
   statement has no hard detail). These two never fail a note: when no later
-  answer is whole, the note is listed in `lossy` (not `migrated`) with
-  `dropped`, the sentences and title-only details the best answer lost, and is
-  **not written** (naru task 3049): left byte for byte as it was, no vocabulary
-  append, no split notes. **Fact coverage** (naru task 3081): a
+  answer is whole, the best answer that dropped only these is written with
+  **one more claim holding what it dropped verbatim** (naru task 3076; before
+  it such a note was listed in `lossy` and not written, naru task 3049): each
+  dropped sentence as the note says it, each title-only detail with the whole
+  line of the note it is on outside a fenced block (heading or bullet marks
+  trimmed), joined into one claim at the end of the first note, dated like the
+  others and with no `about`, so no cluster or label pass pairs it with the
+  claims beside it. A model call that errors is never answered by this
+  fallback: the note waits for the next run. The note is in `migrated` with `fallback`, the dropped
+  items. If that note would then pass the size cap, fail to read back, or
+  still drop something, the note is `failed` instead. An answer that drops a
+  hard detail never gets this fallback: it is `failed` and writes no file.
+  **Fact coverage** (naru task 3081): a
   whole answer is checked once more against the claims' own words (text and
   prose; not `ev`, not a title): every hard detail of the body (as above:
   code spans and commands, numbers, ports, task ids, dates, paths, flags,
@@ -1381,14 +1391,15 @@ note itself was written.
   second answer is taken if it is whole and lacks no more; otherwise the first
   is written, as it is when the re-ask would not fit in one prompt. This
   re-ask is made once per note, within the three answers; a note with a
-  fenced block the claims summarise rather than copy costs that second call. A lossy note and a failed one each get a `log.jsonl`
-  row `{op: "migrate-lossy" | "migrate-failed", path, note, hash, bytes,
+  fenced block the claims summarise rather than copy costs that second call. A failed note gets a `log.jsonl`
+  row `{op: "migrate-failed", path, note, hash, bytes,
   source, why}` (`note` the note id, its path for a note with none; `hash` a
   short SHA-256 of the body), which the selection above reads. A note whose
   written file does not read back as exactly its claims is put back as it was
   and failed (`migrate-failed`); one changed by another writer meanwhile is
   failed with no row, so it is tried again; a model call that errored (timeout, rate limit, no claude) is failed with no row either, so an outage never blacklists a note. `kb metrics` `migrated_notes`
-  counts notes holding a claim line, so it counts only the notes written whole.
+  counts notes holding a claim line, so it counts the notes written (a
+  fallback one included).
   A failed note is left byte for byte as it was, and an entity its claims
   invented (`NEW:`) is appended to `vocab/entities.jsonl` only when the note is
   written (planning uses a copy of the vocabulary; the append is under the kb
@@ -1565,27 +1576,29 @@ note itself was written.
   the script, a moved note found by its id) into a throwaway kb, seeds the
   vocabulary, runs `migrate-claims` with real haiku and `kb conflicts
   --candidates`, and prints `contradicts=<n>` (claim pairs left or reported,
-  each pair once), `migrated=<n>` (rewritten whole), `lossy=<n>`, `failed=<n>`,
+  each pair once), `migrated=<n>` (rewritten), `fallback=<n>` (of those, the
+  ones with a verbatim claim, naru task 3076), `failed=<n>`,
   `pass_failed=<n>` (`errors`, cluster-step failures other than the
   session-kinds guard refusing a rule's supersedes, label errors), `unmigrated=<n>`, each
   group's claims and every supersedes chain per `about`, to grade the six
   expected outcomes by hand (`<kb-dir>` is only read). The last line is
   `GATE: met` with exit 0 only when `contradicts=0`, `failed=0`,
   `pass_failed=0` and all 25 notes migrated whole, else `GATE: NOT met` with exit 1 (naru task 3048:
-  `unmigrated` counts clusters, so one failed note does not show in it). A lossy
-  note counts in `lossy` only (it is not written, naru task 3049), so
-  `migrated` is lossless by construction. The
+  `unmigrated` counts clusters, so one failed note does not show in it). A
+  fallback note keeps what the rewrite dropped verbatim, so `migrated` is
+  lossless by construction. The
   phase A gate is that plus 6 of 6 groups, in every run. `scripts/kb-check.sh` covers the command with a
   stub: a rewrite in place with a `replaces` chain, a re-run, a split with
-  its row, a lossy and a hostile answer, an unknown path and the label pass; since
+  its row, a hard-lossy and a hostile answer, an unknown path and the label pass; since
   naru task 3049 also three planted same-day opposite pairs that must all end in
   `contradicts` (`planted_contradictions_reported=4/4` since naru task 3063,
   with a control pair that says `now` and is superseded), since naru task 3063
   same-day sequences (a task-numbered fix, an overturned earlier claim, a
   linked note, a measurement beside its bar) settled on the workflow and both
   label-pass paths with none reported, and two planted measured-figure
-  contradictions still reported, `--limit` with failed and lossy notes
-  (`tried`, `retry_skipped`, the `migrate-failed` and `migrate-lossy` rows),
+  contradictions still reported, `--limit` with failed notes and a soft-lossy
+  one written with its fallback claim (`tried`, `retry_skipped`, the
+  `migrate-failed` rows),
   and a restated pair that keeps both abouts.
 
 ## `kb metrics` (naru task 3048)

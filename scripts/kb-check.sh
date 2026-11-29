@@ -1667,20 +1667,19 @@ run 0 "$MESA" kb migrate-claims --limit 2
 BEFORE_L1=$(cksum < "$KB/topics/lim/l1.md")
 run 0 "$MESA" kb migrate-claims --paths topics/lim/l1.md
 [ "$(jqs '.failed | length')" = 1 ] && [ "$(jqs '.tried')" = 1 ] && [ "$(cksum < "$KB/topics/lim/l1.md")" = "$BEFORE_L1" ] || fail "--paths always tries: $STDOUT"
-# lossy: the claim holds every detail but drops a sentence: not written, not counted as migrated
+# lossy: the claim holds every detail but drops a sentence: written with one
+# more claim holding the sentence verbatim, migrated with a fallback (naru task 3076)
 LOSSY2=$(jq -nc --argjson a "$(mc a 'The lim bar is 3.' 'NEW:lim bar|setting|x#bar' '' current)" '{subjects:[{title:"Lim",slug:"lim",claims:[$a]}]}')
 stage migrate "$LOSSY2"
-BEFORE_LOSSY=$(cksum < "$KB/topics/lim/lossy.md")
-VOCAB0=$(cksum < "$KB/vocab/entities.jsonl")
 run 0 "$MESA" kb migrate-claims --paths topics/lim/lossy.md
-[ "$(jqs '.lossy | length')" = 1 ] && [ "$(jqs '.lossy[0].dropped | length')" -ge 1 ] && [ "$(jqs '.migrated | length')" = 0 ] || fail "a lossy answer is listed in lossy only: $STDOUT"
-[ "$(cksum < "$KB/topics/lim/lossy.md")" = "$BEFORE_LOSSY" ] && [ "$(cksum < "$KB/vocab/entities.jsonl")" = "$VOCAB0" ] && [ "$(ls "$KB/topics/lim" | wc -l | tr -d ' ')" = 7 ] || fail "a lossy note is byte for byte unchanged: no write, no vocab append, no split notes"
-jq -se 'map(select(.op == "migrate-lossy" and .path == "topics/lim/lossy.md")) | length == 1 and (.[0].hash | length) > 0 and (.[0].note | length) > 0' "$KB/log.jsonl" >/dev/null || fail "a lossy note gets a migrate-lossy row"
+[ "$(jqs '.lossy')" = null ] && [ "$(jqs '.migrated | length')" = 1 ] && [ "$(jqs '.migrated[0].fallback | length')" -ge 1 ] || fail "a lossy answer is migrated with a fallback: $STDOUT"
+grep -q '^- The detector must never run while the microphone is muted at night\.$' "$KB/topics/lim/lossy.md" && [ "$(ls "$KB/topics/lim" | wc -l | tr -d ' ')" = 7 ] || fail "the dropped sentence is a verbatim claim, no split notes"
+jq -se 'map(select(.op == "migrate-lossy")) | length == 0' "$KB/log.jsonl" >/dev/null || fail "no migrate-lossy row is written any more"
 run 0 "$MESA" kb metrics
-[ "$(jqs '.migrated_notes')" = 4 ] || fail "kb metrics counts only the notes written whole (4: l3 to l6): $STDOUT"
+[ "$(jqs '.migrated_notes')" = 5 ] || fail "kb metrics counts the notes written (5: l3 to l6 and lossy): $STDOUT"
 rm -f "$KB/cluster-pending.json" # no cluster answer is staged here, so the cluster is waiting for a redo
 run 0 "$MESA" kb migrate-claims
-[ "$(jqs '.retry_skipped')" = 3 ] && [ "$(jqs '.backup')" = null ] && [ "$(jqs '.tried')" = 0 ] || fail "nothing left to try: l1, l2 and lossy are unchanged since they failed: $STDOUT"
+[ "$(jqs '.retry_skipped')" = 2 ] && [ "$(jqs '.backup')" = null ] && [ "$(jqs '.tried')" = 0 ] || fail "nothing left to try: l1 and l2 are unchanged since they failed: $STDOUT"
 # a model outage is no verdict on the note: no migrate-failed row, tried again next run
 mnote l7 88888888-8888-4888-8888-000000000007 'The lim bar is 3.'
 touch "$STUB_DIR/fail"
@@ -1690,7 +1689,7 @@ rm -f "$STUB_DIR/fail"
 [ "$(jq -s '[.[] | select(.op == "migrate-failed" and (.path | endswith("/l7.md")))] | length' "$KB/log.jsonl")" = 0 ] || fail "a model call error must not be logged as migrate-failed with a body hash"
 run 0 "$MESA" kb migrate-claims --limit 1
 [ "$(jqs '[.migrated[].path] | join(",")')" = "topics/lim/l7.md" ] || fail "the note an outage failed is tried again: $STDOUT"
-ok "migrate-claims: --limit counts only notes migrated whole (tried 4 of 3n=6), failed and lossy notes are logged (migrate-failed, migrate-lossy with a body hash), left unchanged, and skipped until edited; --paths always tries; kb metrics migrated_notes is lossless only"
+ok "migrate-claims: --limit counts only notes migrated whole (tried 4 of 3n=6), failed notes are logged (migrate-failed with a body hash), left unchanged, and skipped until edited; --paths always tries; a lossy answer is written with its dropped sentence as a verbatim claim"
 
 # ---- --budget bounds a slow model: what fit is kept, the rest is the next run's (naru task 3056) ----
 KB="$TMP/kb-budget"

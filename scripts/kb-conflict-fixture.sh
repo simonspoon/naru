@@ -7,10 +7,10 @@
 #
 #   contradicts=<n>   claim pairs that are a candidate left or a contradiction the
 #                     migrate pass reported, each pair counted once
-#   migrated=<n>      notes the migration rewrote whole (all 25 are needed)
-#   lossy=<n>         notes whose best answer dropped a sentence or a title-only
-#                     detail: left byte for byte unchanged and logged (naru task
-#                     3049), counted apart, never as migrated
+#   migrated=<n>      notes the migration rewrote (all 25 are needed)
+#   fallback=<n>      of those, notes whose best answer dropped a sentence or a
+#                     title-only detail, written with one more claim holding it
+#                     verbatim (naru task 3076)
 #   failed=<n>        notes it could not rewrite (0 is needed)
 #   pass_failed=<n>   pass errors, cluster-step failures other than the
 #                     session-kinds guard refusal, and label errors (0 is needed)
@@ -108,21 +108,21 @@ CONTRADICTS=$(jq -n --slurpfile c "$OUT/candidates.json" --slurpfile m "$OUT/mig
   '[($c[0][] | select(.kind == "claims") | [.claims[0].id, .claims[1].id]), ($m[0].contradicts[] | [.a, .b])] | map(sort) | unique | length')
 MIGRATED=$(jq '.migrated | length' "$OUT/migrate.json")
 FAILED=$(jq '.failed | length' "$OUT/migrate.json")
-LOSSY=$(jq '.lossy | length' "$OUT/migrate.json")
+FALLBACK=$(jq '[.migrated[] | select(.fallback)] | length' "$OUT/migrate.json")
 # The one cluster failure that is a guard refusing a relation on purpose
 # (src/core/kb/cluster.rs `apply`); any other is a failure, rule or not.
 GUARD="the claims hold in different session kinds"
 PASS_FAILED=$(jq --arg g "$GUARD" '(.errors | length) + ([.clusters[]?.failed[]? | select(.error != $g)] | length) + ([.labels[]? | select(.error != null)] | length)' "$OUT/migrate.json")
 echo "contradicts=$CONTRADICTS   (claim pairs left: $PAIRS, reported by the migrate pass: $REPORTED)"
 echo "migrated=$MIGRATED   (of ${#PATHS[@]})"
-echo "lossy=$LOSSY"
+echo "fallback=$FALLBACK"
 echo "failed=$FAILED"
 echo "pass_failed=$PASS_FAILED"
 echo "unmigrated=$(jq '[.[] | select(.kind == "notes")] | length' "$OUT/candidates.json")"
 jq -r '.contradicts[]? | "  reported: ^\(.a) vs ^\(.b): \(.why)"' "$OUT/migrate.json"
 jq -r '.[] | select(.kind == "claims") | "  left: \(.about) ^\(.claims[0].id) vs ^\(.claims[1].id)"' "$OUT/candidates.json"
 jq -r '.failed[]? | "  FAILED: \(.path): \(.error)"' "$OUT/migrate.json"
-jq -r '.lossy[]? | "  LOSSY: \(.path): dropped \(.dropped | length)"' "$OUT/migrate.json"
+jq -r '.migrated[] | select(.fallback) | "  FALLBACK: \(.path): kept verbatim \(.fallback | length)"' "$OUT/migrate.json"
 jq -r '.errors[]? | "  PASS ERROR: \(.)"' "$OUT/migrate.json"
 jq -r --arg g "$GUARD" '.clusters[]?.failed[]? | select(.error != $g) | "  CLUSTER FAILED: \(.a // .claim // "-") \(.b // "") \(.error)"' "$OUT/migrate.json"
 jq -r '.labels[]? | select(.error != null) | "  LABEL FAILED: ^\(.a) vs ^\(.b): \(.error)"' "$OUT/migrate.json"
@@ -173,6 +173,6 @@ echo "files kept in $OUT (migrate.json, candidates.json, claims.json, kb/)"
 if [ "$CONTRADICTS" -eq 0 ] && [ "$FAILED" -eq 0 ] && [ "$PASS_FAILED" -eq 0 ] && [ "$MIGRATED" -eq "${#PATHS[@]}" ]; then
   echo "GATE: met (contradicts=0 failed=0 pass_failed=0 migrated=$MIGRATED); grade the six groups above"
 else
-  echo "GATE: NOT met (contradicts=$CONTRADICTS failed=$FAILED pass_failed=$PASS_FAILED lossy=$LOSSY migrated=$MIGRATED of ${#PATHS[@]})"
+  echo "GATE: NOT met (contradicts=$CONTRADICTS failed=$FAILED pass_failed=$PASS_FAILED fallback=$FALLBACK migrated=$MIGRATED of ${#PATHS[@]})"
   exit 1
 fi

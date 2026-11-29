@@ -159,7 +159,6 @@ struct Turn {
     tried: usize,
     flying: usize,
     done: Vec<(usize, Value)>,
-    lossy: Vec<(usize, Value)>,
     failed: Vec<(usize, Value)>,
     mine: Vec<String>,
     out_of_time: bool,
@@ -785,9 +784,9 @@ type Rewrite = (Vec<Planned>, Vec<Entity>, Vec<String>);
 
 /// The model's rewrite of one note, validated; an answer that is refused or
 /// drops a hard detail is asked for again ([`MIGRATE_TRIES`] answers at most).
-/// `calls` counts the model calls. The third value is what the plan still
-/// drops (sentences, or details only a title holds) when it is the spare
-/// answer: the note is written but reported as `lossy`, never as migrated.
+/// `calls` counts the model calls. The third value is what the spare answer
+/// dropped (sentences, or details only a title holds), which the plan then
+/// holds in one verbatim claim ([`with_verbatim`], naru task 3076).
 fn rewrite_plan(
     root: &Path,
     o: &Orig,
@@ -805,9 +804,10 @@ fn rewrite_plan(
     let mut refused = String::new();
     // The best answer that dropped no hard detail (a title counting) but did
     // not hold every one of them and every sentence in its claims: taken when
-    // no later answer is whole, with what it drops, so the strict check
-    // never fails a note and never hides what it lost.
-    type Spare = (Vec<String>, Vec<Planned>, Vec<Entity>);
+    // no later answer is whole, with what it drops (kept verbatim) and the
+    // claim ids it took, so the strict check never fails a note and never
+    // loses what the answer left out.
+    type Spare = (Vec<String>, Vec<Planned>, Vec<Entity>, HashSet<String>);
     let mut spare: Option<Spare> = None;
     // A whole answer whose claim texts lack some of the note's commands,
     // numbers, dates or paths ([`uncovered`]), kept with how many while the
@@ -817,7 +817,10 @@ fn rewrite_plan(
     let mut whole: Option<Whole> = None;
     let spared = |w: Option<Whole>, s: Option<Spare>, why: String| match (w, s) {
         (Some((_, plan, ents)), _) => Ok((plan, ents, Vec::new())),
-        (None, Some((dropped, plan, ents))) => Ok((plan, ents, dropped)),
+        (None, Some((dropped, plan, ents, mut taken))) => {
+            let plan = with_verbatim(&o.parsed.body, day, plan, &mut taken, &dropped)?;
+            Ok((plan, ents, dropped))
+        }
         (None, None) => Err(why),
     };
     for attempt in 0..MIGRATE_TRIES {
@@ -841,8 +844,10 @@ fn rewrite_plan(
             Err(e) => {
                 // The call itself failed (timeout, rate limit, no claude): the
                 // note was never judged, so it is not remembered as failed.
+                // A spare answer is not written on an outage: a later
+                // answer might have been whole, so the note waits for a run.
                 *outage = true;
-                return spared(whole, spare, e);
+                return spared(whole, None, e);
             }
         };
         // Planned against a copy of the vocabulary: an entity the claims
@@ -899,7 +904,7 @@ fn rewrite_plan(
         }
         let hard = lost_details(&o.parsed.body, &plan, true, true);
         if hard.is_empty() && spare.as_ref().is_none_or(|s| now_lost.len() < s.0.len()) {
-            spare = Some((now_lost.clone(), plan, ents[base..].to_vec()));
+            spare = Some((now_lost.clone(), plan, ents[base..].to_vec(), taken));
         }
         if attempt + 1 == MIGRATE_TRIES || whole.is_some() {
             let why = format!(
@@ -911,6 +916,84 @@ fn rewrite_plan(
         lost = now_lost;
     }
     spared(whole, spare, "no answer".into())
+}
+
+/// `plan` with one more claim, under its first note's first subject, holding
+/// `dropped` (what a spare answer left out: sentences, details only a title
+/// holds) as the note says it: a detail with the whole line of the note it
+/// is on, outside a fenced block (naru task 3076); the claim has no `about`. `Err` when that note would not fit or read back,
+/// or the plan would still drop something.
+fn with_verbatim(
+    body: &str,
+    day: &str,
+    mut plan: Vec<Planned>,
+    taken: &mut HashSet<String>,
+    dropped: &[String],
+) -> std::result::Result<Vec<Planned>, String> {
+    let sentences = lost_sentences(body, &plan);
+    let mut kept: Vec<String> = Vec::new();
+    for d in dropped {
+        let line = if sentences.contains(d) {
+            d
+        } else {
+            let mut fence = None;
+            let mut found = None;
+            for l in body.lines() {
+                match fence {
+                    None => match fence_char(l) {
+                        Some(f) => fence = Some(f),
+                        None if found.is_none() && l.contains(d.as_str()) => found = Some(l),
+                        None => {}
+                    },
+                    Some(f) if closes_fence(l, f) => fence = None,
+                    Some(_) => {}
+                }
+            }
+            found.unwrap_or(d)
+        };
+        let item = line
+            .trim()
+            .trim_start_matches(['#', '-', '*', '>', ' '])
+            .trim_end();
+        if !item.is_empty() && !kept.iter().any(|k| k.contains(item)) {
+            kept.push(item.to_string());
+        }
+    }
+    let text = kept
+        .iter()
+        .map(|k| {
+            if k.ends_with(['.', '!', '?', ':']) {
+                k.clone()
+            } else {
+                format!("{k}.")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    // No subject: the cluster and label passes never pair it with a claim
+    // it only sits beside, so no pass can call it a duplicate and drop it.
+    let meta = ClaimMeta {
+        from: Some(day.to_string()),
+        recorded: Some(day.to_string()),
+        ..Default::default()
+    };
+    let claim = claim_from_text(&text, &meta, taken)
+        .map_err(|e| e.to_string())?
+        .ok_or("the verbatim claim would not read back")?;
+    plan[0].claims.push(claim);
+    let first = render_claims(&plan[0].claims);
+    if first.len() > NOTE_MAX || parse_claims(&first) != plan[0].claims {
+        return Err("the verbatim claim would not fit or read back".into());
+    }
+    let mut still = lost_details(body, &plan, false, true);
+    still.extend(lost_sentences(body, &plan));
+    if !still.is_empty() {
+        return Err(format!(
+            "the rewrite dropped {} and the verbatim claim does not hold it",
+            still.into_iter().take(8).collect::<Vec<_>>().join(", ")
+        ));
+    }
+    Ok(plan)
 }
 
 /// Writes `plan` for `o` under the kb lock: the first subject over `o`'s
@@ -1100,8 +1183,9 @@ fn body_hash(body: &str) -> String {
     d.iter().take(8).map(|b| format!("{b:02x}")).collect()
 }
 
-/// The body hash of each note's latest `migrate-failed` or `migrate-lossy`
-/// row of `log.jsonl` (keyed by [`note_key`]).
+/// The body hash of each note's latest `migrate-failed` row of `log.jsonl`
+/// (keyed by [`note_key`]). A `migrate-lossy` row, written before a lossy
+/// answer gained its verbatim claim (naru task 3076), skips nothing.
 fn failed_hashes(root: &Path) -> std::collections::HashMap<String, String> {
     let mut out = std::collections::HashMap::new();
     let Ok(log) = fs::read_to_string(root.join("log.jsonl")) else {
@@ -1114,7 +1198,7 @@ fn failed_hashes(root: &Path) -> std::collections::HashMap<String, String> {
         let (Some(op), Some(note)) = (row["op"].as_str(), row["note"].as_str()) else {
             continue;
         };
-        if let ("migrate-failed" | "migrate-lossy", Some(h)) = (op, row["hash"].as_str()) {
+        if let ("migrate-failed", Some(h)) = (op, row["hash"].as_str()) {
             out.insert(note.to_string(), h.to_string());
         }
     }
@@ -1122,7 +1206,7 @@ fn failed_hashes(root: &Path) -> std::collections::HashMap<String, String> {
 }
 
 /// One `log.jsonl` row for a note a migration left unchanged: its op
-/// (`migrate-failed` or `migrate-lossy`), path, note id, a hash of its body
+/// (`migrate-failed`), path, note id, a hash of its body
 /// and why.
 fn log_unmigrated(root: &Path, op: &str, o: &Orig, why: &str) -> Result<()> {
     let _lock = lock(root)?;
@@ -1481,7 +1565,7 @@ pub fn migrate_claims(
             if migrated(p) || p.body.trim().is_empty() {
                 continue;
             }
-            // A note that failed or came back lossy and has not changed since
+            // A note that failed and has not changed since
             // would only fail the same way again (`--paths` always tries).
             if failed_before
                 .get(&note_key(&p.id, path))
@@ -1552,7 +1636,7 @@ pub fn migrate_claims(
         }
     }
     let mut out = json!({
-        "backup": null, "migrated": [], "lossy": [], "skipped": skipped, "failed": [],
+        "backup": null, "migrated": [], "skipped": skipped, "failed": [],
         "tried": 0, "retry_skipped": retry_skipped, "out_of_time": false, "unreached": 0, "cluster_pending": pending.len(), "cluster_dropped": [],
         "labels": [], "rules": [], "contradicts": [], "errors": [], "model_calls": {"migrate": 0, "label": 0, "confirm": 0},
     });
@@ -1576,7 +1660,7 @@ pub fn migrate_claims(
     // asked about runs on into the rest.
     let notes_by = opts.budget.map(|(at, b)| (at, b / 100 * NOTES_SHARE));
     // One note: asked about, then written under the kb lock. `Ok` holds its
-    // report and the ids of the claims written (none for a lossy note).
+    // report and the ids of the claims written.
     let one = |path: &String| -> std::result::Result<(Value, Vec<String>), String> {
         let o = load_orig(root, path).map_err(|e| e.to_string())?;
         if migrated(&o.parsed) {
@@ -1595,17 +1679,6 @@ pub fn migrate_claims(
                     return Err(e);
                 }
             };
-        if !dropped.is_empty() {
-            // A lossy answer is not a migration: the note stays as it is.
-            let n: usize = plan.iter().map(|p| p.claims.len()).sum();
-            let mut v = json!({"path": path, "paths": [path], "claims": n, "dropped": dropped});
-            if !outage
-                && let Err(e) = log_unmigrated(root, "migrate-lossy", &o, &dropped.join("; "))
-            {
-                v["warnings"] = json!([format!("log: {e}")]);
-            }
-            return Ok((v, Vec::new()));
-        }
         let (paths, n, ids, warnings) =
             write_plan(root, &o, &plan, &new_entities).map_err(|e| {
                 // A note changed under the run is retried next time; any
@@ -1616,13 +1689,17 @@ pub fn migrate_claims(
                 e.to_string()
             })?;
         let mut v = json!({"path": path, "paths": paths, "claims": n});
+        // What the answer left out, held by its last claim verbatim.
+        if !dropped.is_empty() {
+            v["fallback"] = json!(dropped);
+        }
         if !warnings.is_empty() {
             v["warnings"] = json!(warnings);
         }
         Ok((v, ids))
     };
     // `--limit n` caps the notes migrated whole: further notes are tried in
-    // path order until n are, at most 3n tried (a lossy or failed note is
+    // path order until n are, at most 3n tried (a failed note is
     // left as it was and does not count). [`MigrateOpts::workers`] notes are asked
     // about at once, never more than could still count toward n.
     let turn = Mutex::new(Turn::default());
@@ -1671,7 +1748,6 @@ pub fn migrate_claims(
                 }
             };
             match step {
-                Ok((v, _)) if v.get("dropped").is_some() => t.lossy.push((i, v)),
                 Ok((v, ids)) => {
                     t.mine.extend(ids);
                     t.done.push((i, v));
@@ -1695,11 +1771,7 @@ pub fn migrate_claims(
         v.sort_by_key(|(i, _)| *i);
         v.into_iter().map(|(_, v)| v).collect()
     };
-    let (done, lossy, failed) = (
-        ordered(turn.done),
-        ordered(turn.lossy),
-        ordered(turn.failed),
-    );
+    let (done, failed) = (ordered(turn.done), ordered(turn.failed));
     for v in &done {
         joined.push(
             v["paths"]
@@ -1712,7 +1784,6 @@ pub fn migrate_claims(
     }
     out["migrated"] = json!(done);
     out["tried"] = json!(tried);
-    out["lossy"] = json!(lossy);
     out["failed"] = json!(failed);
     out["model_calls"]["migrate"] = json!(calls.into_inner());
     // The subject-cluster pass: clusters of the migrated notes get canonical
@@ -2522,13 +2593,59 @@ mod tests {
             (3, json!([])),
             "{r}"
         );
-        // written, but reported as lossy with what it dropped, never as migrated
-        assert_eq!(r["migrated"], json!([]), "{r}");
+        // written with one more claim holding the dropped sentence verbatim,
+        // and reported as migrated with a fallback (naru task 3076)
         assert_eq!(
-            r["lossy"][0]["dropped"].as_array().map(Vec::len),
-            Some(1),
+            r["migrated"][0]["fallback"],
+            json!(["The keeper log drops lines on busy days"]),
             "{r}"
         );
+        assert_eq!(r["migrated"][0]["paths"], json!(["topics/t/v.md"]), "{r}");
+        let claims = parse_claims(&show(&root, "topics/t/v.md").unwrap().body);
+        assert_eq!(claims.len(), 2, "{r}");
+        assert_eq!(claims[1].text, "- The keeper log drops lines on busy days.");
+        assert_eq!(claims[1].meta.as_ref().unwrap().about, None);
+        assert_eq!(fs::read_dir(root.join("topics/t")).unwrap().count(), 2);
+    }
+
+    /// Naru task 3076: a detail only a title held is kept with the whole line
+    /// of the note it is on, and a note logged `migrate-lossy` before the
+    /// fallback is chosen again by a batch.
+    #[test]
+    fn an_old_lossy_note_is_chosen_again_and_keeps_its_title_detail() {
+        let (_d, root) = kb();
+        let body = "## Admin UI shell
+
+The shell is checked with khora before a landing.";
+        let path = note(&root, "s", "44444444-4444-4444-8444-444444444444", body);
+        let o0 = load_orig(&root, &path).unwrap();
+        log_unmigrated(&root, "migrate-lossy", &o0, "UI").unwrap();
+        let asked = AtomicUsize::new(0);
+        let call = |_: &str, _: &str| -> std::result::Result<Value, String> {
+            asked.fetch_add(1, Ordering::Relaxed);
+            Ok(
+                json!({"subjects": [{"title": "Admin UI shell", "slug": "s", "claims": [
+                claim("a", "The shell is checked with khora before a landing.", "NEW:shell|component|s#check", "", "")]}]}),
+            )
+        };
+        let nolabel =
+            |_: &str, _: &str| -> std::result::Result<Value, String> { Err("none".into()) };
+        let o = MigrateOpts {
+            paths: Vec::new(),
+            limit: None,
+            budget: None,
+            workers: NOTE_WORKERS,
+        };
+        let r = migrate_claims(&root, &_d.path().join("bk"), &o, &call, &nolabel).unwrap();
+        assert_eq!(
+            (r["retry_skipped"].clone(), r["tried"].clone()),
+            (json!(0), json!(1)),
+            "{r}"
+        );
+        assert_eq!(asked.into_inner(), 3, "{r}");
+        assert_eq!(r["migrated"][0]["fallback"], json!(["UI"]), "{r}");
+        let claims = parse_claims(&show(&root, &path).unwrap().body);
+        assert_eq!(claims.last().unwrap().text, "- Admin UI shell.", "{r}");
     }
 
     #[test]
@@ -3280,6 +3397,21 @@ mod tests {
             r["failed"][0]["error"].as_str().unwrap().contains("7771"),
             "{r}"
         );
+        // a split answer that drops a hard detail writes no file at all, and
+        // gets no verbatim fallback (naru task 3076)
+        let files = || fs::read_dir(root.join("topics/t")).unwrap().count();
+        let n0 = files();
+        let split = |_: &str, _: &str| -> std::result::Result<Value, String> {
+            Ok(json!({"subjects": [
+                {"title": "T", "slug": "t", "claims": [claim("a", "The `--flag` is set.", "NEW:p|setting|p#flag", "", "")]},
+                {"title": "U", "slug": "u", "claims": [claim("a", "A port is set.", "NEW:p|setting|p#port", "", "")]}]}))
+        };
+        let r = migrate_claims(&root, &bk, &o, &split, &nolabel).unwrap();
+        assert!(
+            r["failed"][0]["error"].as_str().unwrap().contains("7771"),
+            "{r}"
+        );
+        assert_eq!((r["migrated"].clone(), files()), (json!([]), n0), "{r}");
         // hostile: a fake attribute line and a bad replaces
         let hostile = |_: &str, _: &str| -> std::result::Result<Value, String> {
             Ok(
