@@ -4675,6 +4675,40 @@ mod tests {
         }
     }
 
+    /// Subagents still sometimes call the shell tool `bash` and lose a turn to
+    /// "No such tool available: bash". Every built-in agent that can run a
+    /// shell (no `tools:` line, or one naming `Bash`) states the exact name,
+    /// so does the brief for ad-hoc agents, and no `tools:` line spells it
+    /// lowercase. `naru-live` is skipped: it is the top-level live session,
+    /// never a subagent.
+    #[test]
+    fn shell_capable_builtin_agents_name_the_bash_tool_exactly() {
+        const LINE: &str =
+            "The shell tool is `Bash` with a capital B ('Bash'); lowercase 'bash' does not exist.";
+        let agents = BUILTINS.iter().filter(|b| {
+            b.kind == LibraryKind::Agent && b.id != crate::core::live::LIVE_AGENT_BUILTIN
+        });
+        for b in agents {
+            let tools = b.body.lines().find_map(|l| l.strip_prefix("tools:"));
+            if let Some(tools) = tools {
+                let names: Vec<&str> = tools.split(',').map(str::trim).collect();
+                assert!(!names.contains(&"bash"), "{} lists lowercase bash", b.id);
+                if !names.contains(&"Bash") {
+                    continue;
+                }
+            }
+            assert!(b.body.contains(LINE), "{} lacks the Bash line", b.id);
+        }
+        let skill = builtin("supervising-agent-teams").unwrap();
+        let briefs = skill.files.iter().find(|(p, _)| *p == "briefs.md").unwrap();
+        assert!(
+            briefs
+                .1
+                .contains(LINE.trim_start_matches("The shell tool is ")),
+            "briefs.md lacks the Bash line"
+        );
+    }
+
     #[test]
     fn the_supervising_skill_builtin_carries_its_six_sibling_files() {
         let (store, _dir) = temp_store();
