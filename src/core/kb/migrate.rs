@@ -22,6 +22,9 @@ const CLAIMS_MAX: usize = 60;
 const MIGRATE_TRIES: usize = 3;
 /// Calls the label pass makes at most.
 pub const LABEL_CALLS_MAX: usize = 150;
+/// The stamped folders `kb-backups` keeps (naru task 3077): about a week of
+/// nightly cleanups, which make up to two copies each.
+pub const BACKUPS_KEEP: usize = 14;
 
 pub const MIGRATE_SCHEMA: &str = r#"{"type":"object","additionalProperties":false,"required":["subjects"],"properties":{"subjects":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["title","slug","claims"],"properties":{"title":{"type":"string"},"slug":{"type":"string"},"claims":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["key","text","about","ctx","kind","ev","status","replaces"],"properties":{"key":{"type":"string"},"text":{"type":"string"},"about":{"type":"string"},"ctx":{"type":"object","additionalProperties":false,"required":["project","session","platform","machine"],"properties":{"project":{"type":"array","items":{"type":"string"}},"session":{"type":"array","items":{"type":"string"}},"platform":{"type":"array","items":{"type":"string"}},"machine":{"type":"array","items":{"type":"string"}}}},"kind":{"type":"string"},"ev":{"type":"string"},"status":{"type":"string"},"replaces":{"type":"string"}}}}}}}}}"#;
 
@@ -1024,34 +1027,111 @@ fn log_unmigrated(root: &Path, op: &str, o: &Orig, why: &str) -> Result<()> {
     append_row(&root.join("log.jsonl"), row.to_string())
 }
 
+/// The age order of a backup folder name, `kb-<8 digits>-<6 digits>[-n]`;
+/// `None` for any other name.
+fn backup_age(name: &str) -> Option<(u64, u32)> {
+    let mut parts = name.strip_prefix("kb-")?.split('-');
+    let (day, time, n) = (parts.next()?, parts.next()?, parts.next());
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if parts.next().is_some() || day.len() != 8 || time.len() != 6 {
+        return None;
+    }
+    if !digits(day) || !digits(time) || !n.is_none_or(digits) {
+        return None;
+    }
+    let stamp = format!("{day}{time}").parse().ok()?;
+    Some((stamp, n.map_or(Some(1), |n| n.parse().ok())?))
+}
+
+/// Deletes the oldest backup folders beside `made`, a backup the caller has
+/// just verified, until [`BACKUPS_KEEP`] are left, `made` always one of them.
+/// A name that is not [`backup_age`]'s, a file and a symlink are never
+/// touched. Returns what it deleted.
+pub fn prune_backups(made: &Path) -> Result<Vec<PathBuf>> {
+    let name = made.file_name().and_then(|n| n.to_str());
+    let is_dir = fs::symlink_metadata(made).is_ok_and(|m| m.is_dir());
+    let (Some(name), Some(backups), true) = (name, made.parent(), is_dir) else {
+        return Err(Error::Validation(format!(
+            "{} is not a backup folder: nothing was pruned",
+            made.display()
+        )));
+    };
+    if backup_age(name).is_none() {
+        return Err(Error::Validation(format!(
+            "{name} is not a kb-<YYYYmmdd-HHMMSS> backup: nothing was pruned"
+        )));
+    }
+    // A bare relative name has the empty parent.
+    let backups = if backups.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        backups
+    };
+    let mut others = Vec::new();
+    for entry in fs::read_dir(backups)? {
+        let entry = entry?;
+        let other = entry.file_name();
+        if other.to_str() == Some(name) || !entry.file_type()?.is_dir() {
+            continue;
+        }
+        if let Some(age) = other.to_str().and_then(backup_age) {
+            others.push((age, backups.join(&other)));
+        }
+    }
+    others.sort_by(|a, b| b.cmp(a));
+    let mut pruned = Vec::new();
+    for (_, old) in others.into_iter().skip(BACKUPS_KEEP - 1) {
+        match fs::remove_dir_all(&old) {
+            Ok(()) => pruned.push(old),
+            // The other writer pruned it first.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(pruned)
+}
+
 /// `cp -R` of the kb to `<backups>/kb-<UTC YYYYmmdd-HHMMSS>` (as the cleanup
-/// workflow's backup node), checked by its note count. Returns the path.
+/// workflow's backup node), checked by its note count, then
+/// [`prune_backups`]. Returns the path.
 fn backup(root: &Path, backups: &Path) -> Result<PathBuf> {
-    let _lock = lock(root)?;
+    let held = lock(root)?;
     let stamp: String = now_iso()
         .chars()
         .filter(char::is_ascii_digit)
         .collect::<String>();
+    // The copy gets its backup name only once whole: under any other,
+    // `prune_backups` would count a half one among those it keeps.
+    let partial = |p: &Path| PathBuf::from(format!("{}.partial", p.display()));
+    let taken = |p: &Path| fs::symlink_metadata(p).is_ok();
     let mut dest = backups.join(format!("kb-{}-{}", &stamp[..8], &stamp[8..14]));
     // A second run in the same second gets its own folder.
     for i in 2.. {
-        if fs::symlink_metadata(&dest).is_err() {
+        if !taken(&dest) && !taken(&partial(&dest)) {
             break;
         }
         dest = backups.join(format!("kb-{}-{}-{i}", &stamp[..8], &stamp[8..14]));
     }
     fs::create_dir_all(backups)?;
+    let copy = partial(&dest);
     let done = std::process::Command::new("cp")
         .arg("-R")
         .arg(root)
-        .arg(&dest)
+        .arg(&copy)
         .status()?;
     let count = |p: &Path| parsed_notes(p).map(|n| n.len()).unwrap_or(0);
-    if !done.success() || count(root) != count(&dest) {
+    if !done.success() || count(root) != count(&copy) {
+        let _ = fs::remove_dir_all(&copy);
         return Err(Error::Unavailable(format!(
             "the backup to {} is incomplete: nothing was migrated",
             dest.display()
         )));
+    }
+    fs::rename(&copy, &dest)?;
+    drop(held);
+    // The backup is good whether or not the old ones could be deleted.
+    if let Err(e) = prune_backups(&dest) {
+        eprintln!("old kb backups not pruned: {e}");
     }
     Ok(dest)
 }
@@ -1894,6 +1974,101 @@ mod tests {
             .as_deref(),
             Some("2026-11-09T01:00:00Z")
         );
+    }
+
+    /// A backups folder holding `BACKUPS_KEEP + 5` old stamped folders and
+    /// names pruning must leave alone.
+    fn old_backups(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = (0..BACKUPS_KEEP + 5)
+            .map(|i| format!("kb-202001{:02}-230000", i + 1))
+            .collect();
+        names.extend(
+            [
+                "kb-dupereview-x",
+                "kb-dupereview-20200101-2300",
+                "kb-20200101-23000x",
+                "kb-20200101-230000-old",
+            ]
+            .map(String::from),
+        );
+        for n in &names {
+            fs::create_dir_all(dir.join(n)).unwrap();
+        }
+        fs::write(dir.join("kb-20190101-000000"), "a file").unwrap();
+        names.push("kb-20190101-000000".into());
+        names.sort();
+        names
+    }
+
+    fn listing(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_new_backup_prunes_all_but_the_newest() {
+        let (d, root) = kb();
+        note(
+            &root,
+            "a",
+            "11111111-1111-4111-8111-111111111111",
+            "A fact.",
+        );
+        let bk = d.path().join("bk");
+        let before = old_backups(&bk);
+        let made = backup(&root, &bk).unwrap();
+        let made = made.file_name().unwrap().to_str().unwrap().to_string();
+        // the oldest six go: the new one takes one of the kept places
+        let gone: Vec<String> = (1..=6).map(|i| format!("kb-202001{i:02}-230000")).collect();
+        let mut want: Vec<String> = before.into_iter().filter(|n| !gone.contains(n)).collect();
+        want.push(made.clone());
+        want.sort();
+        assert_eq!(listing(&bk), want);
+        assert_eq!(
+            want.iter()
+                .filter(|n| bk.join(n).is_dir() && backup_age(n).is_some())
+                .count(),
+            BACKUPS_KEEP
+        );
+    }
+
+    #[test]
+    fn the_backup_just_made_is_kept_even_when_it_sorts_oldest() {
+        let d = tempfile::tempdir().unwrap();
+        old_backups(d.path());
+        let made = d.path().join("kb-20000101-000000");
+        fs::create_dir(&made).unwrap();
+        assert_eq!(prune_backups(&made).unwrap().len(), 6);
+        assert!(made.is_dir());
+        assert!(prune_backups(&d.path().join("kb-dupereview-x")).is_err());
+        assert!(prune_backups(&d.path().join("kb-20300101-000000")).is_err());
+        // `-10` is newer than `-2`
+        assert!(backup_age("kb-20200101-000000-10") > backup_age("kb-20200101-000000-2"));
+        assert!(backup_age("kb-20200101-000000-2") > backup_age("kb-20200101-000000"));
+    }
+
+    #[test]
+    fn a_failed_backup_prunes_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let bk = d.path().join("bk");
+        old_backups(&bk);
+        let before = listing(&bk);
+        // there is no kb to copy, so `cp` fails
+        let root = d.path().join("kb");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("unreadable"), "x").unwrap();
+        fs::set_permissions(
+            root.join("unreadable"),
+            std::os::unix::fs::PermissionsExt::from_mode(0o000),
+        )
+        .unwrap();
+        assert!(backup(&root, &bk).is_err());
+        // nothing pruned, and no half copy left to be counted later
+        assert_eq!(listing(&bk), before);
     }
 
     #[test]

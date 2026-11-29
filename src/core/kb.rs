@@ -40,7 +40,9 @@ mod cluster;
 mod metrics;
 mod migrate;
 pub use metrics::metrics;
-pub use migrate::{LABEL_SCHEMA, MIGRATE_SCHEMA, MigrateOpts, NOTE_WORKERS, migrate_claims};
+pub use migrate::{
+    LABEL_SCHEMA, MIGRATE_SCHEMA, MigrateOpts, NOTE_WORKERS, migrate_claims, prune_backups,
+};
 
 /// The model every kb call uses.
 pub const MODEL: &str = "haiku";

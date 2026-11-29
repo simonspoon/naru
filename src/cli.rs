@@ -3697,7 +3697,8 @@ EXAMPLES
     /// Rewrite notes with no claim line into claim lines, then label the claim pairs they join
     ///
     /// Backs the kb up first (`cp -R` to `<naru home>/kb-backups/kb-<UTC
-    /// stamp>`), then makes one model call per note: a note that mixes
+    /// stamp>`, then deletes all but the newest 14 backups, see
+    /// `prune-backups`), then makes one model call per note: a note that mixes
     /// subjects is split into one note per subject (the first keeps the path
     /// and id), `from`/`recorded` come from the note's own history, never the
     /// model. A note whose answer fails validation is left as it was and
@@ -3725,6 +3726,16 @@ EXAMPLES
         #[arg(long, value_name = "N", default_value_t = crate::core::kb::NOTE_WORKERS,
             value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
         workers: usize,
+    },
+    /// Delete all but the newest 14 kb backups beside a verified new one
+    ///
+    /// Only folders named `kb-<YYYYmmdd-HHMMSS>[-n]` in the folder that holds
+    /// `<made>` are deleted, never `<made>` itself. `migrate-claims` does this
+    /// itself; the KB cleanup workflow calls it after its own copy. Prints
+    /// `{pruned: [path]}`.
+    PruneBackups {
+        /// The backup just made and verified
+        made: PathBuf,
     },
     /// Print the kb's early-warning numbers as one JSON object
     ///
@@ -8913,6 +8924,9 @@ fn run_kb(cmd: KbCmd) -> Result<()> {
                 std::process::exit(2);
             }
         },
+        KbCmd::PruneBackups { made } => {
+            print_json(&json!({"pruned": kb::prune_backups(&made)?}));
+        }
         KbCmd::MigrateClaims {
             paths,
             limit,

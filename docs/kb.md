@@ -1233,6 +1233,19 @@ note itself was written.
   YYYYmmdd-HHMMSS>` (`-2`, `-3` for a second run in the same second), taken
   under the kb lock and checked by its note count; the path is `backup`
   (`null` when nothing is to migrate). Undo: copy it back over the kb.
+- **Retention** (naru task 3077). `kb-backups` keeps the newest 14 stamped
+  folders (`BACKUPS_KEEP`: about a week of nightly cleanups, which make up to
+  two copies each), so an undo point is gone after 14 newer backups, sooner
+  when runs are made by hand. One rule, `prune_backups`, run by both writers
+  once a new copy's note count matches: `migrate-claims` after its own, the
+  cleanup workflow after step 2's through `naru kb prune-backups <made>`
+  (prints `{pruned}`). It deletes the oldest `kb-<8 digits>-<6 digits>[-n]`
+  folders beside the new one, never the new one, never any other name, file or
+  symlink. Both writers copy into `<name>.partial` and rename it once the note
+  count matches, so a half copy is never counted among the 14 (a failed one is
+  removed; a killed one stays under that name); a failed backup prunes nothing, and a prune that fails is only
+  reported. Age is the name's stamp, so both writers stamp in UTC (folders the
+  workflow stamped in local time before this are off by the UTC offset).
 - **Selection.** `--paths` names the notes (a path that is not a note is
   `not_found` and nothing is written, no backup); without it, every note with
   no claim line (and a body) in path order, except a note whose latest
