@@ -134,6 +134,15 @@ so the model never writes `{…} ^id`:
   folds in (naru task 2857) become claims with the group's attributes. An op
   with a legacy `body` and no `claims` (no longer in the schema) is filed as
   before, not held to the rule.
+- **No claims, no write** (naru task 3087): a `create` or `append` with
+  neither a legacy `body` nor a claim with text writes nothing. When the
+  model's answer for a chunk has one, `add_with` asks it once more (the
+  prompt plus a line asking for claims) and applies that answer instead when
+  it has no such op (else the first answer, also when the retry call fails,
+  so its other ops are kept); an op still without claims lands in
+  `failed` as `the op carries no claims: nothing was written`. A `skip` with
+  no claims still stands as a skip, but when the note lacks a detail of the
+  chunk it folds no free text in: it fails the same way, naming the details.
 - Every guard (near-duplicates, the drop test, `holds_restated`,
   `unheld_details`, the negation check) compares claim **text**: attribute
   lines are stripped first (`claim_view`), so a restated claim with a new id is
@@ -328,7 +337,8 @@ new one, and it had no way to say "already there".
   number, flag or name: `~/.naru` is not held by `~/.naru-dev`; a negation
   is compared lowercased), a code span anywhere in its text (a one-word span
   whole, like a word). An empty-body skip of an existing note is checked the
-  same way. The units that carry an absent detail, and only those, go
+  same way (one with no claims either fails instead of folding units in:
+  No claims, no write, above). The units that carry an absent detail, and only those, go
   through the `append` path below in place of the restatement (the strict
   drop test; a `create` when there is no room), so the new detail reaches
   the note, and the applied entry lists the absent details as `unheld`. If

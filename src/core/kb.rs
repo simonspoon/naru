@@ -165,6 +165,21 @@ const LOOKUP_CLAIMS_NOTE: &str = "A note may instead be shown as claims, each wi
 `[note: path]` and `[dates: ...]` tags: cite the path in its `[note: path]` tag; a `was:` line or a \
 `[superseded ...]` flag is an old value, never current; mention a ctx only when a claim has one. ";
 
+/// Why an op that would write a note but carries no claims is refused (naru
+/// task 3087): it writes nothing, never a free-body note.
+const NO_CLAIMS: &str = "the op carries no claims: nothing was written";
+
+/// Whether an op carries no claim with text (naru task 3087).
+fn no_claims(op: &RawOp) -> bool {
+    op.claims.iter().all(|c| c.text.trim().is_empty())
+}
+
+/// Added to the prompt when the model's first answer held a `create` or
+/// `append` with no claims ([`add_with`] asks once more).
+const NO_CLAIMS_RETRY: &str = "\n\nYour previous answer had a `create` or `append` op with an \
+empty `claims` list. Every `create` and `append` must carry its facts in `claims` (at least one \
+claim with non-empty `text`); answer again.";
+
 const ADD_PROMPT: &str = "You file raw material into a small knowledge base of markdown notes \
 grouped by topic. Answer with at most 5 ops. `create` makes a new note: `topic` and `slug` are \
 lowercase letters, digits and hyphens (start with a letter or digit, at most 40 characters), \
@@ -1916,6 +1931,14 @@ fn apply_one(
                     }
                     if !unheld.is_empty() {
                         mine = match &inc.meta {
+                            // Naru task 3087: a skip with no claims folds no
+                            // free text in; what it lacks is reported.
+                            None if op.body.trim().is_empty() => {
+                                return Err(Error::Validation(format!(
+                                    "{NO_CLAIMS} (the skipped note lacks {})",
+                                    unheld.join(", ")
+                                )));
+                            }
                             None => carrying.join("\n\n"),
                             Some(meta) => {
                                 let mut claims = Vec::new();
@@ -2699,6 +2722,14 @@ fn apply_ops_for(
                 }
                 "link" => return Ok(vec![link(&root, &op, source, session, arrival)]),
                 _ => {}
+            }
+            // Naru task 3087: a create or append with no claim text and no
+            // legacy body writes nothing (never a free-body note).
+            if matches!(op.op.as_str(), "create" | "append")
+                && op.body.trim().is_empty()
+                && no_claims(&op)
+            {
+                return Err(Error::Validation(NO_CLAIMS.into()));
             }
             if op.claims.is_empty() {
                 let inc = Incoming {
@@ -3941,7 +3972,24 @@ pub fn add_with(
             i + 1,
             pieces.len(),
         );
-        let out = call(&prompt, ADD_SCHEMA).map_err(Error::Unavailable)?;
+        let mut out = call(&prompt, ADD_SCHEMA).map_err(Error::Unavailable)?;
+        // Naru task 3087: a create or append with no claims is asked for once
+        // more; one still without them is refused by the apply, and reported.
+        let claimless = |out: &Value| {
+            out["ops"].as_array().into_iter().flatten().any(|raw| {
+                serde_json::from_value::<RawOp>(raw.clone()).is_ok_and(|op| {
+                    matches!(op.op.as_str(), "create" | "append")
+                        && op.body.trim().is_empty()
+                        && no_claims(&op)
+                })
+            })
+        };
+        if claimless(&out)
+            && let Ok(again) = call(&format!("{prompt}{NO_CLAIMS_RETRY}"), ADD_SCHEMA)
+            && !claimless(&again)
+        {
+            out = again;
+        }
         let asked = out["ops"].as_array().map_or(0, Vec::len);
         model_ops += asked;
         let report = apply_ops_for(root, &out, source, session, arrival, Some(piece))?;
@@ -9970,8 +10018,9 @@ mod tests {
         assert_eq!(counts(&r), (0, 0, 1, 0), "{r}");
         assert!(r["applied"][0].get("unheld").is_none(), "{r}");
         assert_eq!(sightings(&root).last().unwrap()["text"], q["body"]);
-        // an empty-body skip is checked the same way, and a one-word code
-        // span is not held by a longer word around it
+        // an empty-body skip is checked the same way, but with no claims it
+        // folds no free text in (naru task 3087): it fails, naming the
+        // detail; and a one-word code span is not held by a longer word
         let (_d, root) = kb();
         let held = "The dev serve listens on port 7771 in release mode.";
         put(&root, "t", "n", "Dev serve release port", &[], held);
@@ -9980,11 +10029,10 @@ mod tests {
         let e = json!({"op":"skip","topic":"t","slug":"n","title":"","tags":[],"body":""});
         let mut call = |_p: &str, _s: &str| Ok(json!({ "ops": [e.clone()] }));
         let r = run_add_job(&root, &id, None, None, &mut call).unwrap();
-        assert_eq!(counts(&r), (0, 1, 0, 0), "{r}");
-        assert_eq!(
-            show(&root, "topics/t/n.md").unwrap().body,
-            format!("{held}\n\n{raw}")
-        );
+        assert_eq!(counts(&r), (0, 0, 0, 1), "{r}");
+        let err = r["failed"][0]["error"].as_str().unwrap();
+        assert!(err.starts_with(NO_CLAIMS) && err.contains("7777"), "{r}");
+        assert_eq!(show(&root, "topics/t/n.md").unwrap().body, held);
         for (text, d, held) in [
             ("Ports `:7777`, `:7870`, and `:7770`.", "7870", true),
             ("see scripts/build.sh.", "build.sh", true),
@@ -13439,5 +13487,88 @@ A free paragraph before the claims.
             .find(|r| r["op"] == "same-as")
             .unwrap();
         assert_eq!(row["note"], parse_note(&after, "k").id.as_str(), "{row}");
+    }
+
+    #[test]
+    fn claimless_ops_write_no_free_body_note() {
+        let raw = "The dev serve for naru listens on port 7771 and the audio daemon listens on port 7871.";
+        let op = |kind: &str, claims: Value| {
+            json!({"ops": [{"op": kind, "topic": "naru", "slug": "dev-ports", "title": "Dev ports",
+                "tags": [], "claims": claims, "old": "", "src": "", "dst": "", "type": ""}]})
+        };
+        let setup = || {
+            let (d, root) = kb();
+            let held = create(
+                "naru",
+                "dev-ports",
+                "The dev serve for naru listens on port 7771.",
+            );
+            apply_ops(&root, &ops(json!([held])), "t", None, None).unwrap();
+            (d, root)
+        };
+        let files = |root: &Path| -> Vec<(String, String)> {
+            scan(root)
+                .unwrap()
+                .into_iter()
+                .map(|n| {
+                    let text = fs::read_to_string(root.join(&n.path)).unwrap();
+                    (n.path, text)
+                })
+                .collect()
+        };
+        for (kind, claims) in [
+            ("create", json!([])),
+            ("append", json!([])),
+            ("skip", json!([])),
+            (
+                "create",
+                json!([{"text": " ", "about": "", "ctx": {}, "kind": "", "ev": ""}]),
+            ),
+        ] {
+            let (_d, root) = setup();
+            let before = files(&root);
+            let mut prompts = Vec::new();
+            let mut call = |p: &str, _s: &str| -> std::result::Result<Value, String> {
+                prompts.push(p.to_string());
+                Ok(op(kind, claims.clone()))
+            };
+            let r = add_with(&root, raw, "t", None, None, &mut call).unwrap();
+            assert_eq!(files(&root), before, "{kind} {claims}: {r}");
+            assert_eq!(r["applied"], json!([]), "{kind}: {r}");
+            let failed = r["failed"].as_array().unwrap();
+            assert!(
+                failed.len() == 1 && failed[0]["error"].as_str().unwrap().starts_with(NO_CLAIMS),
+                "{kind}: {r}"
+            );
+            // a create or append is asked for once more, a skip is not
+            let asked_twice = kind != "skip";
+            assert_eq!(prompts.len(), if asked_twice { 2 } else { 1 }, "{kind}");
+            if asked_twice {
+                assert!(prompts[1].ends_with(NO_CLAIMS_RETRY), "{kind}");
+            }
+        }
+        // a retry that brings claims files them as claim lines
+        let (_d, root) = setup();
+        let mut n = 0;
+        let mut call = |_p: &str, _s: &str| -> std::result::Result<Value, String> {
+            n += 1;
+            Ok(match n {
+                1 => op("create", json!([])),
+                _ => op(
+                    "create",
+                    json!([{"text": raw, "about": "",
+                        "ctx": {}, "kind": "", "ev": ""}]),
+                ),
+            })
+        };
+        let r = add_with(&root, raw, "t", None, None, &mut call).unwrap();
+        assert_eq!(r["new_notes_created"], 1, "{r}");
+        let path = r["applied"][0]["path"].as_str().unwrap().to_string();
+        let body = show(&root, &path).unwrap().body;
+        let claims = parse_claims(&body);
+        assert!(
+            claims.len() == 1 && claims[0].meta.is_some() && claims[0].text.contains("7871"),
+            "{body}"
+        );
     }
 }
