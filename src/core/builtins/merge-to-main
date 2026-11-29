@@ -13,7 +13,8 @@ branch onto the current local base tip, runs the gate, then fast-forwards the
 base branch to the branch. Never fetches, never pushes. After a merge it
 removes the worktree (ignored files such as build output go with it) and
 deletes the branch (git branch -d), unless the tree has untracked or modified
-files or another live process holds its lock.
+files or another live process holds its lock. Run from a Claude Code session,
+the removal waits until that session exits, so its cwd survives.
 
 Options:
   --base <branch>    base branch (default: main, else master)
@@ -226,15 +227,28 @@ lock_is_ours() {
   pid=$(printf '%s\n' "$reason" | sed -n 's/.*(pid \([0-9][0-9]*\).*/\1/p')
   [ -n "$pid" ] || return 1
   ps -p "$pid" >/dev/null 2>&1 || return 0
-  p=$$
-  while [ -n "$p" ] && [ "$p" -gt 1 ]; do
-    [ "$p" = "$pid" ] && return 0
-    p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')
-  done
+  case " $ANCESTORS " in *" $pid "*) return 0 ;; esac
   return 1
 }
-if [ "$(git rev-parse --path-format=absolute --git-dir)" != "$COMMON" ]; then
-  HOME_WT=${BASE_WT:-$(git worktree list --porcelain | sed -n '1s/^worktree //p')}
+# Our ancestor pids, taken now: a deferred removal runs after we exit.
+ANCESTORS=
+p=$$
+while [ -n "$p" ] && [ "$p" -gt 1 ]; do
+  ANCESTORS="$ANCESTORS $p"
+  p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')
+done
+# The Claude Code session that ran us: the nearest ancestor named claude.
+claude_session() {
+  local p c
+  p=$PPID
+  while [ -n "$p" ] && [ "$p" -gt 1 ]; do
+    c=$(ps -o comm= -p "$p" 2>/dev/null)
+    c=${c%% *}
+    [ "${c##*/}" = claude ] && { echo "$p"; return; }
+    p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')
+  done
+}
+remove_worktree() {
   LOCKED=$(git worktree list --porcelain | WT="worktree $TOP" awk '
     $0==ENVIRON["WT"] {f=1; next} /^worktree /{f=0} f && /^locked/ {print "locked " substr($0,8); exit}')
   if [ -n "$LOCKED" ] && ! lock_is_ours "$LOCKED"; then
@@ -252,6 +266,26 @@ if [ "$(git rev-parse --path-format=absolute --git-dir)" != "$COMMON" ]; then
       [ -z "$LOCKED" ] || git -C "$HOME_WT" worktree lock --reason "${LOCKED#locked }" "$TOP" >/dev/null 2>&1
       echo "merge-to-main: kept worktree $TOP (untracked or modified files); remove it with git worktree remove" >&2
     fi
+  fi
+}
+if [ "$(git rev-parse --path-format=absolute --git-dir)" != "$COMMON" ]; then
+  HOME_WT=${BASE_WT:-$(git worktree list --porcelain | sed -n '1s/^worktree //p')}
+  # The worktree is the calling session's cwd: removing it now makes Claude
+  # Code refuse that session's next Bash call ("Working directory ... no
+  # longer exists"), so a Claude Code caller gets the removal when it exits.
+  # The start time guards against the pid being reused.
+  SESSION=$(claude_session)
+  if [ -n "$SESSION" ]; then
+    START=$(ps -o lstart= -p "$SESSION")
+    LOG="$COMMON/merge-to-main-removal.log"
+    (
+      cd "$HOME_WT" || exit
+      while [ "$(ps -o lstart= -p "$SESSION" 2>/dev/null)" = "$START" ]; do sleep 10; done
+      remove_worktree
+    ) </dev/null >>"$LOG" 2>&1 &
+    echo "merge-to-main: worktree $TOP and branch $BRANCH are removed when this Claude Code session (pid $SESSION) exits (outcome in $LOG)"
+  else
+    remove_worktree
   fi
 fi
 exit 0

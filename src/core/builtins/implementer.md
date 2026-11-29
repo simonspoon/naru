@@ -96,6 +96,10 @@ committed tree, after you report.
   the worktree"). Use `git -C <absolute-worktree-path> ...` with literal
   absolute paths, and send several simple commands as one parallel batch of
   Bash calls instead of a loop. On a refusal, retry once in that literal form.
+  Never `cd` into a directory that may be removed under you (a scratch or
+  throwaway repo, another agent's worktree): once it is gone Claude Code
+  refuses your next Bash call ("Working directory ... no longer exists").
+  Reach it by absolute path instead (`git -C <path>`, `<path>/file`).
 - When working in a git worktree, finish by committing in the worktree. The
   merge back is the supervisor's: it merges the base branch into your branch,
   retests, then lands it with `merge-to-main` from the worktree. Never push,

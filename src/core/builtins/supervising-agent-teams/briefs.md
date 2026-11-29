@@ -17,6 +17,10 @@
   the worktree"). Use `git -C <absolute-worktree-path> ...` with literal
   absolute paths, and send several simple commands as one parallel batch of
   Bash calls instead of a loop. On a refusal, retry once in that literal form.
+  Never `cd` into a directory that may be removed under you (a scratch or
+  throwaway repo, another agent's worktree): once it is gone Claude Code
+  refuses your next Bash call ("Working directory ... no longer exists").
+  Reach it by absolute path instead (`git -C <path>`, `<path>/file`).
 - Edit files with Read/Edit, not sed. If sed is needed, macOS has BSD sed: use
   `sed -i '' ...` on a named file (never bare `-i`, never `-i` with stdin), or
   `perl -pi -e ...`.

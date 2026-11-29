@@ -42,8 +42,12 @@ Assign them so agents cannot collide.
 - **Clean up a worktree only after its work is merged.** First land it with
   `merge-to-main` run from the worktree (merge the base into the piece branch
   and retest first; for parallel pieces, one at a time), never raw `git merge`
-  in the main checkout, and never push. The supervisor removes piece worktrees
-  it spawned: `git worktree remove <path>` then `git branch -d <branch>`. It has
+  in the main checkout, and never push. `merge-to-main` then removes the
+  worktree and its branch itself when this session exits (sooner would delete
+  the cwd of the shell that ran it), so leave a landed one alone; remove by
+  hand (`git worktree remove <path>`, `git branch -d <branch>`) only a piece
+  worktree it kept (`.git/merge-to-main-removal.log` says which), and never
+  one this session's shell is still in. It has
   `ExitWorktree` but not `EnterWorktree`, and a harness-created agent worktree
   is not its to `ExitWorktree`. If `git worktree remove <path>` then fails because
   the worktree is locked (`git worktree list --porcelain` shows `locked`,

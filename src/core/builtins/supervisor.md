@@ -102,9 +102,9 @@ Once every agent has reported and the task is verified complete:
   previous landed. Then remove the worktree: `ExitWorktree` remove only if this
   same session called `EnterWorktree`; a worktree the harness created (agent
   `isolation: "worktree"`) or another session created is not yours to exit
-  (the call is a no-op error), so after merging, remove a harness piece
-  worktree you spawned with `git worktree remove <path>` and `git branch -d
-  <branch>` (see `resources.md`), and leave another session's.
+  (the call is a no-op error): `merge-to-main` removes a landed piece
+  worktree and its branch itself when this session exits, so leave it (and
+  another session's) in place (see `resources.md`).
   Load skills with the Skill tool, never by reading
   skill files by path. **Never touch a resource created by another session** —
   host processes included: never pick a kill target by command-line pattern
