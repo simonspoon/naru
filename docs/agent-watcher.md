@@ -109,9 +109,10 @@ said): `now`, `naru`, `agentsAvailable`, `jobs[]`, `queue[]`, `projects[]`.
     its children, the queue-watcher's leaf rule. A session works a task when
     the task's `owner` is its id (`AgentSession::task_id`), its name is the
     stage driver's `task <id> · <stage> (<agent>)`, or it is the
-    queue-watcher's `<project>: <task name>` (only for a session that owns
-    no task yet). With several stage-driver sessions, the newest one's stage
-    wins.
+    queue-watcher's `<project>: <task name>` (only while the task has no
+    owner and the session owns no task, and then only the newest such session:
+    an earlier attempt's blocked one carries the same name, naru task 2859).
+    With several stage-driver sessions, the newest one's stage wins.
   - Its **agents** are the watcher's subagent rows of those sessions:
     `role` from the `agentType` (`orbit::role_of`: recon/Explore → `recon`,
     planner/Plan/ux-designer → `plan`, implementer → `build`, diff-reviewer →
@@ -126,7 +127,8 @@ said): `now`, `naru`, `agentsAvailable`, `jobs[]`, `queue[]`, `projects[]`.
     (`progressEstimated: false`). Otherwise an estimate from the furthest
     stage seen (recon .15, plan .25, build .5, review .7, verify .85; .05
     before any) — a guess, flagged `progressEstimated: true`.
-  - **State**, the most urgent over its sessions: `waiting` (blocked on the
+  - **State**: `waiting` while the task has an open `naru ask` question;
+    else the most urgent over its sessions: `waiting` (blocked on the
     person: `state: blocked` or `waiting_for`), `stalled` (the queue-watcher's
     watchdog), `working`, else `idle` (no session, or one whose turn ended
     with nothing running).

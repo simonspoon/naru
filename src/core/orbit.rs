@@ -84,6 +84,8 @@ pub struct Inputs {
     pub runs: Vec<(WorkflowRun, i64)>,
     /// Run ids with a pending gate.
     pub gated_runs: HashSet<i64>,
+    /// Task ids with an open `naru ask` question.
+    pub asked_tasks: HashSet<i64>,
     /// The live session and its newest few turns.
     pub live: Option<(LiveSession, Vec<LiveTurn>)>,
     /// The Claude Code session list, or `None` when it could not be read.
@@ -127,6 +129,11 @@ pub fn from_store(
             .into_iter()
             .map(|g| g.run_id)
             .collect(),
+        asked_tasks: store
+            .list_questions(Some("open"), None, false)?
+            .into_iter()
+            .filter_map(|q| q.task_id)
+            .collect(),
         live,
         sessions,
         watch_rows,
@@ -149,10 +156,7 @@ pub fn build(i: Inputs) -> AgentOrbit {
             .filter(|c| c.parent_id == Some(t.id) && c.status != Status::Cancelled)
             .collect();
         let project_name = names[&t.project_id];
-        let matched: Vec<(&AgentSession, Option<String>)> = sessions
-            .iter()
-            .filter_map(|s| session_for(s, t, project_name))
-            .collect();
+        let matched = sessions_for(sessions, t, project_name);
         // An umbrella (a parent with subtasks) nobody works directly is shown
         // through its children, the queue-watcher's leaf rule.
         if !children.is_empty() && matched.is_empty() {
@@ -165,6 +169,7 @@ pub fn build(i: Inputs) -> AgentOrbit {
             &children,
             &matched,
             &i.watch_rows,
+            i.asked_tasks.contains(&t.id),
             i.now,
         ));
     }
@@ -250,10 +255,33 @@ pub fn build(i: Inputs) -> AgentOrbit {
     }
 }
 
+/// The sessions working task `t` ([`session_for`]). By name alone only the
+/// newest counts: an earlier attempt's session, left `blocked` on its
+/// question, carries the same name (naru task 2859).
+fn sessions_for<'a>(
+    sessions: &'a [AgentSession],
+    t: &Task,
+    project: &str,
+) -> Vec<(&'a AgentSession, Option<String>)> {
+    let mut matched: Vec<_> = sessions
+        .iter()
+        .filter_map(|s| session_for(s, t, project))
+        .collect();
+    let by_name =
+        |(s, stage): &(&AgentSession, Option<String>)| stage.is_none() && s.task_id.is_none();
+    let newest = matched
+        .iter()
+        .filter(|m| by_name(m))
+        .map(|(s, _)| s.started_at)
+        .max();
+    matched.retain(|m| !by_name(m) || Some(m.0.started_at) == newest);
+    matched
+}
+
 /// Whether `s` works task `t`, and the stage its name declares. A session is
 /// matched by the task's `owner` (`AgentSession::task_id`), by a stage
 /// driver's `task <id> · <stage> (<agent>)` name, or by the queue-watcher's
-/// `<project>: <task name>` name (before the agent has claimed it).
+/// `<project>: <task name>` name (before any agent has claimed the task).
 fn session_for<'a>(
     s: &'a AgentSession,
     t: &Task,
@@ -265,9 +293,12 @@ fn session_for<'a>(
     {
         return Some((s, Some(stage)));
     }
-    // The name fallback only for a session nothing has claimed yet: a name
-    // is not unique (two tasks can share a first line), an owner is.
-    let named = s.task_id.is_none() && !name.is_empty() && name == format!("{project}: {}", t.name);
+    // The name fallback only while neither side is claimed: a name is not
+    // unique (two tasks, or two attempts, can share it), an owner is.
+    let named = t.owner.is_none()
+        && s.task_id.is_none()
+        && !name.is_empty()
+        && name == format!("{project}: {}", t.name);
     if s.task_id == Some(t.id) || named {
         return Some((s, None));
     }
@@ -364,6 +395,7 @@ fn task_job(
     children: &[&Task],
     matched: &[(&AgentSession, Option<String>)],
     rows: &[AgentWatchRow],
+    asked: bool,
     now: i64,
 ) -> OrbitJob {
     let mut agents: Vec<OrbitAgent> = Vec::new();
@@ -422,11 +454,16 @@ fn task_job(
             "working"
         }
     };
-    // The most urgent state of any matched session wins.
-    let state = ["waiting", "stalled", "working"]
-        .into_iter()
-        .find(|st| matched.iter().any(|(s, _)| session_state(s) == *st))
-        .unwrap_or("idle");
+    // An open ask waits on the person whatever the sessions do; else the
+    // most urgent state of any matched session wins.
+    let state = if asked {
+        "waiting"
+    } else {
+        ["waiting", "stalled", "working"]
+            .into_iter()
+            .find(|st| matched.iter().any(|(s, _)| session_state(s) == *st))
+            .unwrap_or("idle")
+    };
 
     let first = matched.iter().map(|(s, _)| *s).min_by_key(|s| s.started_at);
     OrbitJob {
@@ -813,6 +850,69 @@ mod tests {
             session_for(&staged, &t, "pm").unwrap().1.as_deref(),
             Some("verify")
         );
+    }
+
+    /// naru task 2859: an earlier attempt's `blocked` session, matched by
+    /// name only, never turns a working job amber; a real prompt or an open
+    /// ask does, until resolved.
+    #[test]
+    fn needs_you_only_for_a_pending_prompt_or_open_ask() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut st = Store::open(&dir.path().join("t.db")).unwrap();
+        let p = st.create_project("pm", None, None, None, None).unwrap();
+        let t = st
+            .create_task(
+                p.id,
+                "Same name",
+                Priority::Medium,
+                &[],
+                None,
+                None,
+                None,
+                Some(Status::InProgress),
+            )
+            .unwrap();
+        let old = session(serde_json::json!({
+            "sessionId": "old", "name": "pm: Same name", "state": "blocked",
+            "status": "idle", "startedAt": 1
+        }));
+        let new = serde_json::json!({"sessionId": "new", "name": "pm: Same name", "startedAt": 2});
+        let state = |st: &Store, sessions: Vec<AgentSession>| {
+            let orbit = from_store(st, 100, Some(sessions), Vec::new()).unwrap();
+            orbit.jobs[0].state.clone()
+        };
+        // Neither has claimed yet: the newest by name wins.
+        assert_eq!(
+            state(&st, vec![old.clone(), session(new.clone())]),
+            "working"
+        );
+
+        st.claim_task(t.id, "new", false).unwrap();
+        let mut owner = new;
+        owner["taskId"] = t.id.into();
+        let working = session(owner.clone());
+        assert_eq!(state(&st, vec![old.clone(), working.clone()]), "working");
+        // Waiting on its own background shell.
+        owner["state"] = "done".into();
+        owner["liveShells"] = 1.into();
+        assert_eq!(
+            state(&st, vec![old.clone(), session(owner.clone())]),
+            "working"
+        );
+        // The owner gone from the list: the old one does not stand in.
+        assert_eq!(state(&st, vec![old]), "idle");
+
+        owner["state"] = "blocked".into();
+        owner["waitingFor"] = "permission prompt".into();
+        assert_eq!(state(&st, vec![session(owner)]), "waiting");
+        assert_eq!(state(&st, vec![working.clone()]), "working");
+
+        let q = st
+            .add_question("which?", Some(t.id), None, "question", &[])
+            .unwrap();
+        assert_eq!(state(&st, vec![working.clone()]), "waiting");
+        st.answer_question(q.id, "that one").unwrap();
+        assert_eq!(state(&st, vec![working]), "working");
     }
 
     #[test]
