@@ -4023,8 +4023,40 @@ pub(crate) mod test_home {
     /// (`proc::tests::bash_command_gets_toolchain_path`).
     pub(crate) static HOME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+    thread_local! {
+        /// Whether this thread holds `HOME_LOCK` through [`hold_home`].
+        static HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// `HOME_LOCK` held until dropped; see [`hold_home`].
+    pub(crate) struct HomeHold(Option<std::sync::MutexGuard<'static, ()>>);
+
+    impl Drop for HomeHold {
+        fn drop(&mut self) {
+            if self.0.is_some() {
+                HELD.set(false);
+            }
+        }
+    }
+
+    /// Takes `HOME_LOCK` for a test that only *reads* `$HOME` — anything that
+    /// reaches `config::workspace_dir()`, such as a workflow run or a script
+    /// with no project — so `with_home_dir` cannot swap `$HOME` to a tempdir
+    /// and delete it under a child that was started there. A second call on
+    /// the thread that already holds it takes nothing, so a shared test
+    /// helper can call this without deadlocking a test that uses it twice.
+    /// Take `attachments::ENV_LOCK` first when a test needs both.
+    pub(crate) fn hold_home() -> HomeHold {
+        if HELD.get() {
+            return HomeHold(None);
+        }
+        let guard = HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        HELD.set(true);
+        HomeHold(Some(guard))
+    }
+
     pub(crate) fn with_home_dir<F: FnOnce(&Path)>(f: F) {
-        let _guard = HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = hold_home();
         let dir = tempfile::tempdir().unwrap();
         let original = std::env::var("HOME").ok();
         // Claude Code's config (`core::claude_trust`) prefers

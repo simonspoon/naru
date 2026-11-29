@@ -15072,6 +15072,8 @@ mod tests {
 
     #[test]
     fn the_migration_labels_workflow_398s_gather_and_keeps_its_run_result() {
+        // The run below resolves its cwd from `$HOME`; see `hold_home`.
+        let _home = crate::core::library::test_home::hold_home();
         use crate::core::workflow::run_workflow;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("m.db");
@@ -15110,6 +15112,8 @@ mod tests {
 
     #[test]
     fn the_migration_gives_another_fan_out_a_parallel_node_and_leaves_differing_pins() {
+        // The run below resolves its cwd from `$HOME`; see `hold_home`.
+        let _home = crate::core::library::test_home::hold_home();
         use crate::core::workflow::run_workflow;
         use WorkflowNodeKind as K;
         let dir = tempfile::tempdir().unwrap();
@@ -15334,6 +15338,8 @@ mod tests {
 
     #[test]
     fn the_migration_gives_each_join_edge_an_input_and_keeps_the_run_result() {
+        // The run below resolves its cwd from `$HOME`; see `hold_home`.
+        let _home = crate::core::library::test_home::hold_home();
         use crate::core::workflow::run_workflow;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("m.db");

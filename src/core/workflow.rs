@@ -6151,10 +6151,27 @@ mod tests {
     use crate::core::types::{WorkflowType, WorkflowTypeField};
     use std::sync::Arc;
 
-    fn store() -> (Mutex<Store>, tempfile::TempDir) {
+    /// A test store's tempdir, with `HOME_LOCK` held for as long as it lives:
+    /// every run without a project folder resolves its cwd through
+    /// `config::workspace_dir()`, read from the `$HOME` that
+    /// `library::test_home::with_home_dir` swaps to a tempdir and deletes.
+    struct TestDir {
+        _home: crate::core::library::test_home::HomeHold,
+        dir: tempfile::TempDir,
+    }
+
+    impl std::ops::Deref for TestDir {
+        type Target = tempfile::TempDir;
+        fn deref(&self) -> &tempfile::TempDir {
+            &self.dir
+        }
+    }
+
+    fn store() -> (Mutex<Store>, TestDir) {
+        let _home = crate::core::library::test_home::hold_home();
         let dir = tempfile::tempdir().unwrap();
         let s = Store::open(&dir.path().join("t.db")).unwrap();
-        (Mutex::new(s), dir)
+        (Mutex::new(s), TestDir { _home, dir })
     }
 
     fn node(s: &mut Store, wf: i64, kind: WorkflowNodeKind, title: &str, cfg: Value) -> i64 {
@@ -9852,9 +9869,7 @@ esac
     }
 
     /// A gate in a one-node workflow, run directly with a fast poll.
-    fn gate_fixture(
-        timeout: u64,
-    ) -> (Arc<Mutex<Store>>, tempfile::TempDir, WorkflowView, i64, i64) {
+    fn gate_fixture(timeout: u64) -> (Arc<Mutex<Store>>, TestDir, WorkflowView, i64, i64) {
         let (st, d) = store();
         let (view, run) = st.with(|s| {
             let wf = s.create_workflow(None, "G", None).unwrap().id;

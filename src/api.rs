@@ -24749,8 +24749,14 @@ echo "backgrounded · deadbeef (idle — send a prompt to start)"
         assert_eq!(body["truncated"], false);
     }
 
+    // `HOME_LOCK` is held across the awaits on purpose — see
+    // `run_script_reports_a_nonzero_exit_as_data`.
+    #[allow(clippy::await_holding_lock)]
     #[tokio::test]
     async fn run_script_rejects_bad_values_with_422_not_502() {
+        let _home = crate::core::library::test_home::HOME_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let (_dir, state) = test_state();
         let script = state
             .store
