@@ -1336,7 +1336,13 @@ draft.
   `useFetch`'s `pollMs`: identical reads change nothing, a hidden tab does not
   poll). The stream is what makes a change show at once, but on macOS a single
   in-place write was measured arriving seconds late or folded into the next
-  one, and "reload it, or tell me it changed" has to hold either way.
+  one, and "reload it, or tell me it changed" has to hold either way. The
+  cause was a saturated `fseventsd`, not the watcher (naru tasks 2799, 2791):
+  notify already asks FSEvents for latency 0 with `NoDefer`, and on a healthy
+  Mac every single write gets its line about 0.5s later
+  (`in_place_modify_of_existing_file_yields_an_event`). The poll stays because
+  Naru cannot keep `fseventsd` healthy, and a stale editor is the worse
+  failure.
 - **A save looks before it writes.** `save()` re-reads the file first and, if
   the disk is neither the `baseline` nor the text being saved, records it as
   `seenDisk` and stops with the bar up — a change the stream and the poll have

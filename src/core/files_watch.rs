@@ -239,6 +239,47 @@ mod tests {
         assert!(more.is_err(), "burst split across windows: {more:?}");
     }
 
+    // The real OS path (naru task 2791): an in-place write to an existing
+    // file, after a quiet period, gets its own line, not one held until a
+    // later event flushes it. The file exists before the watch starts, and
+    // before each write the stream is drained until 1s of quiet (capped at
+    // 10s), so a late setup event or a straggler from the previous write
+    // cannot pass for this write's line; nothing else writes after it. A line
+    // naming the root too (a Spotlight or xattr touch), or a rescan (`None`,
+    // which refetches `src` too), is accepted.
+    #[tokio::test]
+    async fn in_place_modify_of_existing_file_yields_an_event() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("src").join("main.rs");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "v0\n").unwrap();
+        let mut sub = WatchRegistry::new()
+            .subscribe(tmp.path().to_str().unwrap())
+            .unwrap();
+        for i in 1..=2 {
+            let cap = tokio::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                match tokio::time::timeout(Duration::from_secs(1), sub.rx.recv()).await {
+                    Err(_) => break,
+                    Ok(Ok(_)) => {}
+                    Ok(Err(e)) => panic!("write {i}: stream ended while settling: {e:?}"),
+                }
+                assert!(tokio::time::Instant::now() < cap, "write {i}: never quiet");
+            }
+            std::fs::write(&file, format!("v{i}\n")).unwrap();
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                let ev = tokio::time::timeout_at(deadline, sub.rx.recv())
+                    .await
+                    .unwrap_or_else(|_| panic!("write {i}: no src event within 10s"))
+                    .unwrap();
+                if ev.dirs.is_none_or(|d| d.iter().any(|d| d == "src")) {
+                    break;
+                }
+            }
+        }
+    }
+
     #[test]
     fn watch_event_serialises() {
         let a = serde_json::to_string(&WatchEvent {
