@@ -97,6 +97,7 @@ import {
   dataInputs,
   declaredPinsOf,
   edgeHandles,
+  execCarries,
   effectivePin,
   execOutputTaken,
   INPUT_TAKEN_MESSAGE,
@@ -528,6 +529,20 @@ function NodeCard({ data, selected }: NodeProps<CardNode>) {
 }
 
 const nodeTypes = { card: NodeCard }
+
+/** An edge's label: its branch, then — faint — what an exec arrow carries
+ *  (naru task 3034). xyflow draws it inside an SVG `<text>`, so `<tspan>`s. */
+function edgeLabel(branch: string | null, carries: string | null): React.ReactNode {
+  if (!carries) return branch ?? undefined
+  return (
+    <>
+      {branch && <tspan>{branch} </tspan>}
+      <tspan className="wf-edge-carries" data-testid="wf-edge-carries">
+        {carries}
+      </tspan>
+    </>
+  )
+}
 
 /** A comment box's default size on the canvas (naru task 2008). */
 const COMMENT_W = 320
@@ -2309,7 +2324,7 @@ export function WorkflowCanvas({
         target: String(e.to_node),
         sourceHandle,
         targetHandle,
-        label: e.branch ?? undefined,
+        label: edgeLabel(e.branch, execCarries(e, from, to, view.edges, view.nodes)),
         // A data wire is thin and takes its source pin's type colour.
         ...(e.kind === 'data' && from && fromPin
           ? { style: { ['--wire' as string]: `var(${pinColorVar(pinType(from, 'out', fromPin, types) ?? 'any')})` } }

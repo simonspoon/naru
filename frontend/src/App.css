@@ -2470,6 +2470,14 @@ main {
   font-size: 10px;
 }
 
+/* What an exec arrow carries (naru task 3034): small and faint, so the
+   branch label and the graph stay the loud part. */
+.wf-viewport .react-flow__edge-text .wf-edge-carries {
+  fill: var(--muted);
+  font-size: 9px;
+  font-style: italic;
+}
+
 .wf-viewport .react-flow__controls {
   box-shadow: var(--ring);
 }

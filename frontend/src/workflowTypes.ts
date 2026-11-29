@@ -436,3 +436,94 @@ export function dataInputs(
       }
     })
 }
+
+/** What a source kind's plain exec arrow carries (`core::workflow::run_node`
+ *  and `edge_text`): a cli/script's stdout, a prompt/agent's reply, a
+ *  pass-through node's input unchanged, a decide/switch's choice JSON, an
+ *  output's receipt. A git/file/memory node's arrow carries its `result`
+ *  field; a verify's output has no `result`, so its plain arrow is empty. */
+const CARRIES: Partial<Record<WorkflowNode['kind'], string>> = {
+  trigger: 'input',
+  schedule: 'input',
+  'task-event': 'input',
+  'file-watch': 'input',
+  webhook: 'body',
+  prompt: 'reply',
+  agent: 'reply',
+  cli: 'stdout',
+  script: 'stdout',
+  branch: 'input',
+  delay: 'input',
+  notify: 'input',
+  board: 'input',
+  gate: 'input',
+  parallel: 'input',
+  join: 'input',
+  decide: 'choice',
+  switch: 'choice',
+  output: 'receipt',
+  break: 'json',
+  make: 'json',
+  'parse-json': 'json',
+  variable: 'value',
+  mapfilter: 'list',
+  foreach: 'results',
+  subworkflow: 'output',
+  task: 'task',
+  http: 'response',
+  git: 'result',
+  file: 'result',
+  memory: 'result',
+  verify: 'nothing',
+}
+
+/** Kinds whose exec arrow carries one field of a JSON output (`edge_text`). */
+const SPLIT_BY_PIN: readonly string[] = ['git', 'file', 'memory', 'verify']
+
+/** The faint label an exec arrow shows naming the text it carries into its
+ *  target (naru task 3034), or null when it carries none the target reads:
+ *  a data wire into the target's input replaces the exec text
+ *  (`core::workflow::data_input`; into a make, only the field it fills), and
+ *  an `always` cli node reads the run's input, not its arrows. */
+export function execCarries(
+  edge: Pick<WorkflowEdge, 'kind' | 'branch' | 'from_pin' | 'to_pin'>,
+  from: WorkflowNode | undefined,
+  to: WorkflowNode | undefined,
+  edges: readonly WorkflowEdge[],
+  nodes: readonly WorkflowNode[],
+): string | null {
+  if (edge.kind !== 'exec' || !from || !to) return null
+  if (to.kind === 'cli' && to.config?.always === true) return null
+  // A make reads exec edges only into a field pin (`make_input`).
+  if (to.kind === 'make' && !edge.to_pin) return null
+  if (to.kind !== 'join') {
+    const wired = dataInputs(to, edges, nodes).some((d) =>
+      to.kind === 'make' ? d.pin === edge.to_pin : d.feedsInput,
+    )
+    if (wired) return null
+  }
+  if (edge.branch === FAILURE_BRANCH) return 'error'
+  const pin = edge.from_pin
+  if (pin) {
+    if (from.kind === 'cli' || from.kind === 'script') {
+      if (pin === 'stdout' || pin === 'stderr' || pin === 'exit_code') return pin
+    } else if (SPLIT_BY_PIN.includes(from.kind)) {
+      return pin === 'result' && from.kind === 'verify' ? 'nothing' : pin
+    } else if (from.kind === 'agent' && pin === 'status') {
+      return 'status'
+    } else if (from.kind === 'break') {
+      return pin
+    }
+  }
+  if (from.kind === 'retry' || from.kind === 'trycatch') {
+    // The wrapped node's output, unsplit (the arrow leaves the wrapper).
+    if (from.kind === 'trycatch' && edge.branch === 'caught') return 'error'
+    const wrapped = (from.config?.wrap as { kind?: string } | undefined)?.kind
+    if (!wrapped) return 'output'
+    if (SPLIT_BY_PIN.includes(wrapped)) return 'json'
+    return CARRIES[wrapped as WorkflowNode['kind']] ?? 'output'
+  }
+  // A reply-target output answers its decision JSON, not a receipt.
+  if (from.kind === 'output' && from.config?.target === 'reply') return 'reply'
+  return CARRIES[from.kind] ?? null
+}

@@ -3,6 +3,7 @@ import type { WorkflowNode } from './types/WorkflowNode'
 import type { WorkflowType } from './types/WorkflowType'
 import {
   edgeHandles,
+  execCarries,
   INPUT_TAKEN_MESSAGE,
   execOutputTaken,
   joinInHandleId,
@@ -351,5 +352,85 @@ describe('join inputs (naru task 2882)', () => {
     expect(wireKind(cli, null, join, null)).toBe('exec')
     expect(mixedWireReason(cli, null, join, null)).toBeNull()
     expect(mixedWireReason(cli, 'out', join, null)).toMatch(/data pin to an exec arrow/)
+  })
+})
+
+describe('execCarries (naru task 3034)', () => {
+  let nextId = 100
+  const wire = (
+    from: number,
+    to: number,
+    kind: 'exec' | 'data' = 'exec',
+    o: { branch?: string | null; from_pin?: string | null; to_pin?: string | null } = {},
+  ) => ({
+    id: nextId++, workflow_id: 1, from_node: from, to_node: to, kind,
+    branch: o.branch ?? null, from_pin: o.from_pin ?? null, to_pin: o.to_pin ?? null,
+  })
+  const cat = node(9, 'cli', { command: 'cat' })
+  const carries = (from: WorkflowNode, to: WorkflowNode = cat, o = {}, extra: ReturnType<typeof wire>[] = []) => {
+    const e = wire(from.id, to.id, 'exec', o)
+    return execCarries(e, from, to, [e, ...extra], [from, to])
+  }
+
+  it('names what each source kind passes on, as run_node does', () => {
+    const cases: [WorkflowNode['kind'], Record<string, unknown>, string][] = [
+      ['trigger', {}, 'input'],
+      ['schedule', {}, 'input'],
+      ['webhook', {}, 'body'],
+      ['cli', {}, 'stdout'],
+      ['script', {}, 'stdout'],
+      ['prompt', {}, 'reply'],
+      ['agent', {}, 'reply'],
+      ['delay', {}, 'input'],
+      ['notify', {}, 'input'],
+      ['parallel', {}, 'input'],
+      ['join', {}, 'input'],
+      ['decide', {}, 'choice'],
+      ['switch', {}, 'choice'],
+      ['output', {}, 'receipt'],
+      ['foreach', {}, 'results'],
+      ['mapfilter', {}, 'list'],
+      ['parse-json', {}, 'json'],
+      ['http', {}, 'response'],
+      ['git', {}, 'result'],
+      ['verify', {}, 'nothing'],
+      ['retry', { wrap: { kind: 'cli', config: {} } }, 'stdout'],
+      ['retry', { wrap: { kind: 'git', config: {} } }, 'json'],
+    ]
+    for (const [kind, config, want] of cases) expect([kind, carries(node(1, kind, config))]).toEqual([kind, want])
+  })
+
+  it('follows branches, failure exits and named source pins', () => {
+    expect(carries(node(1, 'branch', {}), cat, { branch: 'true' })).toBe('input')
+    expect(carries(node(1, 'cli', {}), cat, { branch: 'failure' })).toBe('error')
+    expect(carries(node(1, 'trycatch', { wrap: { kind: 'prompt' } }), cat, { branch: 'ok' })).toBe('reply')
+    expect(carries(node(1, 'trycatch', { wrap: { kind: 'prompt' } }), cat, { branch: 'caught' })).toBe('error')
+    expect(carries(node(1, 'cli', {}), cat, { from_pin: 'stderr' })).toBe('stderr')
+    expect(carries(node(1, 'git', {}), cat, { from_pin: 'status' })).toBe('status')
+    expect(carries(node(1, 'agent', {}), cat, { from_pin: 'status' })).toBe('status')
+    expect(carries(node(1, 'break', { struct: 'Review' }), cat, { from_pin: 'score' })).toBe('score')
+  })
+
+  it('shows nothing once a data wire feeds the target input', () => {
+    const src = node(1, 'cli', {})
+    const other = node(2, 'cli', {})
+    expect(carries(src, cat, {}, [wire(other.id, cat.id, 'data', { from_pin: 'stdout', to_pin: 'stdin' })])).toBeNull()
+    // A prompt's model pin replaces the model, not the input.
+    const p = node(3, 'prompt', {})
+    expect(carries(src, p, {}, [wire(other.id, p.id, 'data', { from_pin: 'stdout', to_pin: 'model' })])).toBe('stdout')
+    expect(carries(src, p, {}, [wire(other.id, p.id, 'data', { from_pin: 'stdout', to_pin: 'input' })])).toBeNull()
+    // Into a make, a data wire takes over only the field it fills.
+    const mk = node(4, 'make', { struct: 'Review' })
+    const field = [wire(other.id, mk.id, 'data', { from_pin: 'stdout', to_pin: 'score' })]
+    expect(carries(src, mk, { to_pin: 'score' }, field)).toBeNull()
+    expect(carries(src, mk, { to_pin: 'ok' }, field)).toBe('stdout')
+    expect(carries(src, mk)).toBeNull()
+    expect(carries(node(1, 'output', { target: 'reply' }))).toBe('reply')
+  })
+
+  it('shows nothing into an always node, and nothing on a data wire', () => {
+    expect(carries(node(1, 'cli', {}), node(5, 'cli', { always: true }))).toBeNull()
+    const d = wire(1, cat.id, 'data', { from_pin: 'stdout', to_pin: 'stdin' })
+    expect(execCarries(d, node(1, 'cli', {}), cat, [d], [cat])).toBeNull()
   })
 })
