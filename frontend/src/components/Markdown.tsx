@@ -106,9 +106,9 @@ export function Markdown({
 const CODE_TAG_CLASS = 'markdown-code-block'
 
 /**
- * The slab both fenced-block paths paint (task 812). vscDarkPlus carries VS
- * Code's own `#1e1e1e` warm grey on its `<pre>`, which reads as a foreign
- * panel dropped into mesa's near-black/cyan theme — and it arrives as an
+ * The slab both fenced-block paths paint (task 812). The Prism palette
+ * carries its own background on its `<pre>` (once VS Code's `#1e1e1e`, since
+ * task 3084 `--panel`) — and it arrives as an
  * INLINE style, so only `customStyle` can displace it (no class rule, at any
  * specificity, wins against it). The whole-file viewer and the editor overlay
  * already sidestep it by rendering on `background: transparent`; a markdown

@@ -295,7 +295,12 @@ create, on its own stricter gate (`docs/fs-browse.md`).
   line, brackets, fold marks) is written in the app's CSS variables, so every
   theme in `docs/themes.md` recolours the editor live, and the token colours are
   read from the same Prism palette object the read-only viewer renders with, so
-  the editor colours exactly what the viewer does. The **read-only viewer,
+  the editor colours exactly what the viewer does. That palette
+  (`syntaxHighlighter.ts`, naru task 3084) is one object for every theme whose
+  colours are the theme's CSS variables — comments `muted`, keywords `accent2`,
+  functions `accent`, strings `good`, numbers `warn`, tags and regexes `bad`,
+  types a blend of `accent` and `good` — so switching theme (`naru theme use`
+  or the Settings picker) recolours viewer and editor live. The **read-only viewer,
   rendered markdown, code fences and the diff views stay on Prism**; only the
   editor reads CodeMirror. This is also the only place a **markdown** grammar
   colours a whole file — a `.md` previews as prose (see below), but its Source

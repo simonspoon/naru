@@ -94,8 +94,8 @@
    `--cyan` holds in dark, so every glow, ring and tint retints), rose for
    violet, and a salmon `--red` kept distinct from the crimson accent so error
    text does not read as a link. Text clears 4.5:1 and muted text 4.5:1 on
-   --bg, --panel and --panel-raised. Prism keeps the dark token palette
-   (`prismStyleFor`). */
+   --bg, --panel and --panel-raised. Code token colours come from these
+   variables (`syntaxHighlighter.ts`). */
 :root[data-theme='crimson'] {
   color-scheme: dark;
   --bg-rgb: 15, 6, 8;

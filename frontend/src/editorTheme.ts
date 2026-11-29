@@ -11,8 +11,8 @@
 // - The token colours are read out of the same Prism palette object the
 //   read-only viewer beside it renders with (`usePrismStyle`), so a file looks
 //   the same before and after Edit is pressed and there is no second palette
-//   to keep in step. Prism has two palettes (dark and light), so there are two
-//   highlight styles, built once each.
+//   to keep in step. That palette's colours are CSS variables too (naru task
+//   3084), so the highlight style is built once and follows every theme.
 
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import type { TagStyle } from '@codemirror/language'
@@ -82,10 +82,8 @@ export const editorChrome: Extension = EditorView.theme({
 // Plain identifiers (`variableName`) are deliberately absent: Prism does not
 // tokenise them at all, so in the viewer they are body text, and colouring
 // every identifier here is what would make the two panes disagree most.
-// `propertyName` takes Prism's `constant` rather than its `property`: the two
-// are the same colour in the dark palette, but the light one paints `property`
-// red, which suits the handful of JSON keys Prism applies it to and not every
-// member access in a source file, which is what CodeMirror applies it to.
+// `propertyName` takes Prism's `constant`, the member colour (the palette keeps
+// `property` the same), since CodeMirror applies it to every member access.
 const TOKEN_SOURCES: readonly (readonly [string, readonly Tag[], Omit<TagStyle, 'tag'>?])[] = [
   ['comment', [t.comment]],
   ['prolog', [t.processingInstruction, t.documentMeta]],

@@ -42,12 +42,10 @@ import tsx from 'react-syntax-highlighter/dist/esm/languages/prism/tsx'
 import typescript from 'react-syntax-highlighter/dist/esm/languages/prism/typescript'
 import yaml from 'react-syntax-highlighter/dist/esm/languages/prism/yaml'
 import vscDarkPlus from 'react-syntax-highlighter/dist/esm/styles/prism/vsc-dark-plus'
-import vsLight from 'react-syntax-highlighter/dist/esm/styles/prism/vs'
-import { useSyncExternalStore } from 'react'
+import type { CSSProperties } from 'react'
 import { refractor } from 'refractor/core'
 import { hastLines } from './diffModel'
 import type { Seg } from './diffModel'
-import { onThemeChange } from './theme'
 
 // Registered once at module load, shared by every code-colouring surface
 // (the Files content pane and markdown fenced code blocks — task 521).
@@ -102,27 +100,109 @@ SyntaxHighlighter.registerLanguage('yaml', yaml)
 
 export { SyntaxHighlighter, vscDarkPlus }
 
-/** The Prism token palette for a resolved theme: the light theme gets `vs`,
- *  the dark ones keep `vscDarkPlus` (naru task 1784). */
-export function prismStyleFor(theme: string | undefined) {
-  return theme === 'light' ? vsLight : vscDarkPlus
+// The token colours, written in the theme's CSS variables (naru task 3084),
+// so every theme in docs/themes.md, built-in or custom, colours code from its
+// own nine slots and a theme switch recolours it live: an inline style or a
+// CodeMirror class rule holding `var(--…)` is resolved by the browser at paint
+// time. Roles: comments `muted`, keywords `accent2` (--violet), functions and
+// builtins `accent` (--cyan), strings `good` (--green), numbers and constants
+// `warn` (--amber), tags and regexes `bad` (--red), types a blend of accent and
+// good, members and attributes text tinted toward accent. `property` and
+// `constant` stay one colour: the editor paints every member access with
+// `constant` (`editorTheme.ts`).
+const COMMENT: CSSProperties = { color: 'var(--muted)', fontStyle: 'italic' }
+const KEYWORD = { color: 'var(--violet)' }
+const FUNCTION = { color: 'var(--cyan)' }
+const STRING = { color: 'var(--green)' }
+const NUMBER = { color: 'var(--amber)' }
+const TYPE = { color: 'color-mix(in srgb, var(--cyan) 50%, var(--green))' }
+const MEMBER = { color: 'color-mix(in srgb, var(--text) 65%, var(--cyan))' }
+const TAG = { color: 'var(--red)' }
+const PUNCT = { color: 'color-mix(in srgb, var(--text) 70%, var(--muted))' }
+const FAINT = { color: 'var(--muted)' }
+const SELECTION = { textShadow: 'none', background: 'rgba(var(--cyan-rgb), 0.3)' }
+
+/** The one Prism palette: vscDarkPlus's layout (font, tab size, padding) with
+ *  every colour taken from the active theme. */
+const themePrism: { [key: string]: CSSProperties } = {
+  'pre[class*="language-"]': {
+    ...vscDarkPlus['pre[class*="language-"]'],
+    color: 'var(--text)',
+    background: 'var(--panel)',
+  },
+  'code[class*="language-"]': { ...vscDarkPlus['code[class*="language-"]'], color: 'var(--text)' },
+  'pre[class*="language-"]::selection': SELECTION,
+  'code[class*="language-"]::selection': SELECTION,
+  'pre[class*="language-"] *::selection': SELECTION,
+  'code[class*="language-"] *::selection': SELECTION,
+  ':not(pre) > code[class*="language-"]': {
+    ...vscDarkPlus[':not(pre) > code[class*="language-"]'],
+    color: 'var(--magenta)',
+    background: 'var(--panel)',
+  },
+  '.namespace': { opacity: 0.7 },
+  comment: COMMENT,
+  prolog: COMMENT,
+  cdata: FAINT,
+  'doctype.doctype-tag': KEYWORD,
+  'doctype.name': MEMBER,
+  keyword: KEYWORD,
+  'keyword.module': KEYWORD,
+  'keyword.control-flow': KEYWORD,
+  'atrule.rule': KEYWORD,
+  important: KEYWORD,
+  entity: KEYWORD,
+  'operator.arrow': KEYWORD,
+  function: FUNCTION,
+  'function.maybe-class-name': FUNCTION,
+  'atrule.url.function': FUNCTION,
+  '.language-regex .token.anchor': FUNCTION,
+  builtin: FUNCTION,
+  string: STRING,
+  char: STRING,
+  atrule: STRING,
+  'attr-value': STRING,
+  'attr-value.punctuation': STRING,
+  inserted: STRING,
+  number: NUMBER,
+  boolean: NUMBER,
+  symbol: NUMBER,
+  unit: NUMBER,
+  selector: NUMBER,
+  escape: NUMBER,
+  'class-name': TYPE,
+  'maybe-class-name': TYPE,
+  namespace: TYPE,
+  property: MEMBER,
+  constant: MEMBER,
+  'attr-name': MEMBER,
+  variable: MEMBER,
+  parameter: MEMBER,
+  console: MEMBER,
+  interpolation: MEMBER,
+  'atrule.url': MEMBER,
+  'imports.maybe-class-name': MEMBER,
+  'exports.maybe-class-name': MEMBER,
+  tag: TAG,
+  regex: TAG,
+  deleted: TAG,
+  punctuation: PUNCT,
+  operator: PUNCT,
+  'attr-value.punctuation.attr-equals': PUNCT,
+  'punctuation.interpolation-punctuation': KEYWORD,
+  'atrule.url.punctuation': PUNCT,
+  'tag.punctuation': FAINT,
+  '.language-html .token.punctuation': FAINT,
+  '.language-css .token.string.url': { textDecoration: 'underline' },
+  italic: { fontStyle: 'italic' },
+  bold: { fontWeight: 'bold' },
 }
 
-/** Prism follows the colour scheme, not the id: `light` for the light theme or
- *  a custom theme whose computed `color-scheme` is light. */
-function activeScheme(): string {
-  const theme = document.documentElement.dataset.theme
-  if (theme === 'light') return 'light'
-  if (theme?.startsWith('custom-')) {
-    return getComputedStyle(document.documentElement).colorScheme.trim() === 'light' ? 'light' : 'dark'
-  }
-  return theme ?? 'dark'
-}
-
-/** The Prism style for the active theme, re-rendering on a theme switch. */
+/** The Prism style every code surface renders with (viewer, editor, markdown
+ *  fences, diffs). One object for every theme: its colours are CSS variables,
+ *  so a theme switch needs no re-render. */
 export function usePrismStyle() {
-  const theme = useSyncExternalStore(onThemeChange, activeScheme)
-  return prismStyleFor(theme)
+  return themePrism
 }
 
 // A language token -> the registered Prism grammar name it should render with.
