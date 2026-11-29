@@ -3721,6 +3721,10 @@ EXAMPLES
         /// call's timeout ends with it; `out_of_time` says it cut something
         #[arg(long, value_name = "SECS")]
         budget: Option<u64>,
+        /// Notes asked about at once (at least 1); writes stay one at a time
+        #[arg(long, value_name = "N", default_value_t = crate::core::kb::NOTE_WORKERS,
+            value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
+        workers: usize,
     },
     /// Print the kb's early-warning numbers as one JSON object
     ///
@@ -8913,6 +8917,7 @@ fn run_kb(cmd: KbCmd) -> Result<()> {
             paths,
             limit,
             budget,
+            workers,
         } => {
             let budget = budget.map(std::time::Duration::from_secs);
             let start = std::time::Instant::now();
@@ -8954,6 +8959,7 @@ fn run_kb(cmd: KbCmd) -> Result<()> {
                     paths,
                     limit,
                     budget: budget.map(|b| (start, b)),
+                    workers,
                 },
                 &ask("naru kb migrate"),
                 &mut ask("naru kb label"),

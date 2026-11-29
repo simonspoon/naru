@@ -1220,7 +1220,7 @@ under a stub `claude`, `non_contradicts_in_conflicts_txt=0`, and a second
 
 ## `kb migrate-claims` (naru task 3047)
 
-`naru kb migrate-claims [--paths <path>...] [--limit <n>] [--budget <secs>]` rewrites notes that
+`naru kb migrate-claims [--paths <path>...] [--limit <n>] [--budget <secs>] [--workers <n>]` rewrites notes that
 hold no claim line into claim lines (the phase A gate of the claims plan; the
 code is `src/core/kb/migrate.rs`). Prints `{backup, migrated: [{path, paths,
 claims, warnings?}], lossy: [{path, paths, claims, dropped, warnings?}], tried, retry_skipped, skipped, failed, clusters, cluster_pending, cluster_dropped, labels, rules, contradicts, resolved, errors,
@@ -1245,9 +1245,10 @@ note itself was written.
   is how many were tried.
   A note that already holds a claim line is `skipped` (`already migrated`), so
   a re-run is idempotent: no backup, no model call, no write.
-- **Four notes at once** (naru task 3075). The model call is the slow part of
-  a note (about a minute), so the notes are asked about by `NOTE_WORKERS` (4)
-  threads; one at a time a run reached 11 of its 50. Each note is still
+- **Several notes at once** (naru tasks 3075, 3080). The model call is the slow part of
+  a note (about a minute), so the notes are asked about by `--workers <n>`
+  threads (at least 1, default 10, `NOTE_WORKERS`; 3075 shipped a fixed 4);
+  one at a time a run reached 11 of its 50. Each note is still
   written alone, under the kb lock, and `--limit` holds exactly: a note is
   started only while it could still count toward n, and `tried` never passes
   3n. The report lists notes in path order whichever finished first. Notes
@@ -1256,7 +1257,7 @@ note itself was written.
   where one at a time the second would have resolved to the first.
 - **Time budget** (naru task 3056). `--budget <secs>` bounds the whole run.
   No new note is started past 60% of it (`unreached` counts the chosen notes left; they hold no
-  log row, so a later run takes them; up to four notes already being asked
+  log row, so a later run takes them; up to `--workers` notes already being asked
   about run on past it). The cluster and label passes get the
   rest: no model call starts after the budget, each call's timeout ends with
   it, and the label pass stops. The rules (no model) still run and the report

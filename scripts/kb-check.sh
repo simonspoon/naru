@@ -1696,11 +1696,12 @@ ok "migrate-claims: --limit counts only notes migrated whole (tried 4 of 3n=6), 
 KB="$TMP/kb-budget"
 export NARU_KB_DIR="$KB" NARU_HOME="$TMP/budget-home"
 mkdir -p "$KB/topics/lim"
-# 24 notes: four are asked about at once (naru task 3075), so 8 would all fit in the notes' 3 s.
+# 24 notes: four are asked about at once (naru task 3075; --workers 4, the
+# default is 10 since task 3080), so 8 would all fit in the notes' 3 s.
 for N in $(seq 10 33); do mnote "b$N" "77777777-7777-4777-8777-0000000000$N" 'The lim bar is 3.'; done
 stage migrate "$LIM"
 touch "$STUB_DIR/slowish"
-run 0 "$MESA" kb migrate-claims --budget 5
+run 0 "$MESA" kb migrate-claims --budget 5 --workers 4
 rm -f "$STUB_DIR/slowish"
 M=$(jqs '.migrated | length'); U=$(jqs '.unreached')
 [ "$(jqs '.out_of_time')" = true ] && [ "$M" -ge 1 ] && [ "$U" -ge 1 ] && [ $((M + U)) = 24 ] && [ "$(jqs '.failed | length')" = 0 ] || fail "a slow batch stops taking notes inside its budget: $STDOUT"
