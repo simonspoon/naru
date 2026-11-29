@@ -16,7 +16,7 @@ for v in "$max_bounce" "$max_fallback"; do printf '%s' "$v" | grep -Eq '^[0-9]+(
 naru cc router --since "$since" | jq -r \
   --argjson min "$min_n" --arg since "$since" --arg today "$(date -u +%Y-%m-%d)" \
   --argjson maxb "$max_bounce" --argjson maxf "$max_fallback" --argjson budget "$budget" '
-def levels: ["haiku","sonnet","opus","fable"];
+def levels: ["haiku","sonnet","opus"];
 def lvl($m): levels | index($m) // -1;
 def pct($a; $b): if $b == 0 then "-" else "\($a)/\($b) (\(($a * 100 / $b) | round)%)" end;
 def median: sort | if length == 0 then null elif length % 2 == 1 then .[length / 2 | floor]

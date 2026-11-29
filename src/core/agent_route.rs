@@ -92,7 +92,7 @@ swap
 # Step 2: the model, decided on the (possibly swapped) spawn. Any failure
 # leaves the model alone.
 model=$(printf '%s' "$input" | naru model-router subagent 2>/dev/null | jq -r '.model | strings' 2>/dev/null)
-case "$model" in haiku|sonnet|opus|fable) changed=1 ;; *) model= ;; esac
+case "$model" in haiku|sonnet|opus) changed=1 ;; *) model= ;; esac
 
 [ -n "$changed" ] || exit 0
 out=$(printf '%s' "$input" | jq -c --arg m "$model" \

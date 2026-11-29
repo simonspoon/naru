@@ -20777,7 +20777,7 @@ echo "backgrounded · deadbeef (idle — send a prompt to start)"
                     outcome(task, "bounced", "a"),
                     decision(task, "opus", "escalation", 2),
                     outcome(task, "bounced", "b"),
-                    decision(task, "fable", "escalation", 3),
+                    decision(task, "opus", "escalation", 3),
                     outcome(task, "failed", "session c died; re-queued"),
                 ]
                 .join("\n")
@@ -20797,7 +20797,7 @@ echo "backgrounded · deadbeef (idle — send a prompt to start)"
             assert!(
                 notes
                     .iter()
-                    .any(|n| n.body.contains("parked") && n.body.contains("fable")),
+                    .any(|n| n.body.contains("parked") && n.body.contains("opus")),
                 "{notes:?}"
             );
             drop(store);

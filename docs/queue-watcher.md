@@ -534,7 +534,7 @@ about it is in `docs/run-profile.md`.
 ## Model router (naru task 2683)
 
 Before `dispatch_task_session` spawns a task's session, a tool-less Haiku call
-picks the model (`haiku`/`sonnet`/`opus`/`fable`) from the task text and fills
+picks the model (`haiku`/`sonnet`/`opus`) from the task text and fills
 the template's `{model}`; any failure, the switch `watchers.model-router: off`,
 or a saved template without `{model}` means `opus` and no call. A re-dispatch
 or a cost-guard relay reuses the logged decision. `forget_dispatch` and a failed

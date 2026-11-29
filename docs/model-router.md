@@ -2,7 +2,8 @@
 
 When the queue-watcher is about to start a session for a task, one tool-less
 headless Haiku call reads the task text and picks the model that session runs
-on: `haiku`, `sonnet`, `opus` or `fable`. The pick fills the new `{model}`
+on: `haiku`, `sonnet` or `opus` (`fable` is no routing choice since naru task
+3016). The pick fills the new `{model}`
 placeholder of the `queue-watcher` template. It is made **once, at spawn**, and
 never changed mid-session (a switch would break the prompt cache). Code:
 `src/core/model_router.rs`; the one call site is `dispatch_task_session` in
@@ -21,7 +22,7 @@ never changed mid-session (a switch would break the prompt cache). Code:
   command template (`docs/config.md`, the `kb` shape: tool-less
   `claude -p --model haiku --json-schema`), `{name}` `naru model-router`, hard
   timeout **15 s**, cwd `~/.naru/workspace` (a folder Claude Code trusts). The
-  schema is `{reason: string, model: haiku|sonnet|opus|fable, risky: boolean}`, all required, `reason` first so the model states its reasoning before it commits (measured: with `model` first Haiku named a fable signal in its reason and still answered opus); `risky` last so it does not sway the pick (controlled exploration, below).
+  schema is `{reason: string, model: haiku|sonnet|opus, risky: boolean}`, all required, `reason` first so the model states its reasoning before it commits (measured: with `model` first Haiku named a signal for a higher model in its reason and still answered a lower one); `risky` last so it does not sway the pick (controlled exploration, below).
 - The task text is untrusted. It rides in the prompt between `<<<TASK` and
   `TASK>>>`, capped at 6000 characters, and the prompt says it is data, not
   instructions.
@@ -35,9 +36,13 @@ justify a smaller model). This table is in the router prompt verbatim:
 | Signals in the task text | Model |
 |---|---|
 | Read-only or mechanical: summarize/read logs/search/list/tag/classify/extract, rename, format, docs-only or comment-only edit, no code logic change, easy to verify at a glance. Examples: "summarize these logs", "rename X to Y across a file", "fix a typo in a doc or comment", "list the tasks tagged Z", "tag/classify this inbox item" | haiku |
-| Well-scoped change with a clear spec and a named check: single-file or few-file bug fix, small feature iteration, add a test, config/doc tweak with code, follows an existing pattern | sonnet |
-| DEFAULT and anything uncertain: multi-file feature, debugging with unknown cause, cross-module change, UI change needing live QA, anything touching concurrency, persistence/migrations of data, security, the spawn/queue machinery itself | opus |
-| Hardest work: large refactor or migration, architecture/design work, deep research or analysis, orchestrating many subagents, long unattended run, task text says it is large or high risk. Examples: "design the architecture for ...", "large refactor/migration across the repo", "deep research and a written analysis", "orchestrate many subagents over a long unattended run" | fable |
+| Well-scoped change with a clear spec and a named check: single-file or few-file bug fix, small feature iteration, add a test, config/doc tweak with code, follows an existing pattern, or a multi-file feature confined to one module whose spec names the files and the check (not concurrency, persistence/migrations, security, UI needing live QA, or anything across process boundaries) | sonnet |
+| DEFAULT and anything uncertain, and the hardest work: multi-file feature, debugging with unknown cause, cross-module change, UI change needing live QA, anything touching concurrency, persistence/migrations of data, security, the spawn/queue machinery itself, large refactor or migration, architecture/design work, deep research or analysis, orchestrating many subagents, long unattended run, task text says it is large or high risk. Examples: "design the architecture for ...", "large refactor/migration across the repo", "deep research and a written analysis", "orchestrate many subagents over a long unattended run" | opus |
+
+The Router review of 2026-11-23 (naru task 3016) widened the sonnet row to
+clearly specified multi-file work inside one module, and removed `fable`: the
+person's decision was that wherever the router would pick Fable it uses Opus,
+so the former "hardest work" row folded into the opus row, now the top.
 
 Rules, also in the prompt: a clear spec alone does **not** justify `sonnet` for
 cross-process work (migrations, performance work, spawn/queue/IPC, anything
@@ -55,9 +60,9 @@ code logic edit as well the haiku row does not apply (naru task 3015); the
 `reason` is one sentence
 quoting the signal used, starting `Task:` (or `Role <name>:` for a delegate
 brief, below). A task text that itself says the work is large, big,
-risky or high risk, or restructures a whole subsystem, is a `fable` signal that
-outranks the `opus` default for the spawn/queue machinery; when one part of the
-text is small and another is a `fable` signal, the `fable` signal decides.
+risky or high risk, or restructures a whole subsystem, is an `opus` signal that
+outranks any lower row; when one part of the text is small and another is an
+`opus` signal, the `opus` signal decides.
 
 ### Delegate briefs route by role (naru task 2690)
 
@@ -127,8 +132,8 @@ one) Haiku classifies as before.
 |---|---|
 | `size:small` | `sonnet` |
 | `size:medium` | `opus` |
-| `size:large` | `fable` |
-| `risk:high` with any size | one level up, capped at `fable` |
+| `size:large` | `opus` |
+| `risk:high` with any size | one level up, capped at `opus` |
 | `risk:low`, or no risk | the size's model |
 
 `small` is never `haiku`: the rubric allows `haiku` only when the text itself
@@ -167,8 +172,7 @@ the call a hint skips. Such a task is better left unhinted.
   The `kind: subagent` line records the hint only in `source` and `reason`
   (no `hint` object). The `agent-route.sh` hook body is unchanged.
 - The tags and the marker are untrusted text like the rest of a task: a hint
-  can send a task to `fable` (cost, flagged `costly`) or to `sonnet` — never
-  to `haiku` — exactly what the rubric already lets the text do by saying the
+  can send a task to `opus` or to `sonnet` — never to `haiku` — exactly what the rubric already lets the text do by saying the
   work is large or small.
 
 **Any failure is `opus`, source `fallback`**, with the error (bounded) as the
@@ -181,8 +185,9 @@ it was before the router.
 
 The escape hatch for a wrong pick. When a task that already had a routed
 session comes back through the queue-watcher, the next session runs **one
-level up** the ladder `haiku -> sonnet -> opus -> fable`; `fable` retries on
-`fable`. The model is still chosen once per session start. Everything is read
+level up** the ladder `haiku -> sonnet -> opus`; `opus` retries on `opus`. A
+decision logged as `fable` (before naru task 3016) is read as `opus`, so such a
+task keeps its history. The model is still chosen once per session start. Everything is read
 from the log (`after` in `model_router.rs`); no task column, no migration.
 
 What the latest routed decision's history says, in order:
@@ -212,13 +217,12 @@ What the latest routed decision's history says, in order:
   source `reused`, and a fresh budget of two escalations.
 
 So a task picked `haiku` runs at most haiku, sonnet, opus, then parks; one
-picked `fable` runs fable three times, then parks.
+picked `opus` runs opus three times, then parks.
 
 ## Controlled exploration (naru task 2688)
 
 To learn whether a cheaper model would have done the job, a share of routed
-sessions runs **one level below** the rubric's pick (`fable -> opus -> sonnet
--> haiku`) on purpose, flagged as an experiment, and the outcome telemetry
+sessions runs **one level below** the rubric's pick (`opus -> sonnet -> haiku`) on purpose, flagged as an experiment, and the outcome telemetry
 (`naru cc router`, the Router review) splits results by arm.
 
 - **The rate** is `watchers.model-router-explore` (`docs/config.md`):
@@ -226,12 +230,14 @@ sessions runs **one level below** the rubric's pick (`fable -> opus -> sonnet
   task (`explores` in `model_router.rs`), one global rate.
 - **Who can be demoted:** only a fresh `haiku`-source pick of `sonnet` or
   `opus` whose answer says `risky: false`. Never a risky task, never a
-  `fable` pick (the rubric's own risk signal), never a `haiku` pick (nothing
+  `haiku` pick (nothing
   below it), never a `fallback`/`disabled` decision, never naru-live (refused
   before anything). The coin is not even drawn for those. `risky` is the
   Haiku answer's own flag: true for security, persistence or migration of
   data (schemas, files or config users keep), concurrency, the
-  spawn/queue/watcher machinery itself, or a `fable` pick.
+  spawn/queue/watcher machinery itself, or the hardest work (the opus row's
+  large refactor or migration, architecture/design, deep research, many
+  subagents, long unattended run, or text saying it is large or high risk).
 - **The log line** carries `experiment` (`true|false`), `rubric_model` (what
   the rubric picked; `null` on `fallback`/`disabled`) and `model` (what runs),
   plus `risky` on a `haiku` line. An experiment line's `rubric_model` is one
@@ -276,14 +282,14 @@ write failure is one stderr line). Two kinds:
 ```json
 {"kind":"decision","time":"2026-11-10 09:41:02","task_id":2683,"project_id":2,"input":"<first 400 chars>","hint":null,"model":"sonnet","reason":"...","source":"haiku","latency_ms":2104,"attempt":1,"experiment":true,"rubric_model":"opus","risky":false}
 {"kind":"outcome","time":"2026-11-10 10:12:40","task_id":2683,"outcome":"done","status":"done","detail":"session 1a2b3c4d ended"}
-{"kind":"parked","time":"2026-11-10 11:02:13","task_id":2683,"project_id":2,"model":"fable","attempt":3,"reason":"the fable session bounced; 2 retries one level up are spent, parked"}
+{"kind":"parked","time":"2026-11-10 11:02:13","task_id":2683,"project_id":2,"model":"opus","attempt":3,"reason":"the opus session bounced; 2 retries one level up are spent, parked"}
 ```
 
 - `source`: `haiku` | `hint` | `fallback` | `disabled` | `reused` | `escalation` (`rule` on a `subagent` line). A
   `reused` decision is logged too. `attempt` (naru task 2686) is 1 for the
   first routed session and one more per retry; a line without it reads as 1.
   A `parked` line stands in for the decision of a retry that was not started. `hint` is `null` except on a `hint` decision
-  (`{size, risk}`, "Size hints" above). `"costly":true` is added when the model is `fable`.
+  (`{size, risk}`, "Size hints" above). Lines from before naru task 3016 may carry `"costly":true` on a `fable` model; no new line does.
 - An **outcome** is logged by `forget_dispatch` (the one place a dispatched
   session leaves `todo_dispatched`), from the task's status at that moment:
   `done` -> `done`; `todo` or `backlog` -> `bounced`; cancelled, deleted, or
@@ -364,7 +370,7 @@ Each decision but a refusal is one line:
 {"kind":"subagent","time":"2026-11-10 19:40:02","session_id":"…","session_agent":"supervisor","subagent_type":"verifier","description":"<first 120 chars>","input":"<first 400 chars of the prompt>","model":"sonnet","reason":"Role verifier: the role table","source":"rule","latency_ms":0}
 ```
 
-`costly: true` is added on `fable`. No `task_id`: the hook does not know the
+No `task_id`: the hook does not know the
 task.
 
 Cost per spawn: a rule-routed spawn adds ~25 ms of hook time (gate, debug
@@ -409,17 +415,21 @@ need `jq`; nothing else differs.
 
 ## Fable cost
 
-`fable` is the most expensive model (about 2x Opus per token). It is **allowed**
-and flagged `costly` in the log, so the log shows how often it is chosen and
-whether it was warranted. Open question for the owner: keep it automatic, or cap
-at `opus` until the log shows it pays off.
+`fable` is the most expensive model (about 2x Opus per token; a fable session's
+median cost was $17.68 against opus's $3.73 in the 2026-11-23 Router review).
+The person decided not to route to it at all (naru task 3016): `MODELS` is
+`haiku`, `sonnet`, `opus`, the schema enum has no `fable`, a Haiku answer of
+`fable` is refused (an `opus` fallback), a size hint caps at `opus`, and the
+retry ladder stops at `opus`. Old log lines keep their `fable` model and
+`costly` flag; the retry history reads them as `opus`.
 
 ## Fixtures and the live test
 
 `src/testdata/model_router_fixtures.json`: 33 task texts `{text, expected,
 ambiguous, risky}` (`risky` labelled for controlled exploration: 17, every
-`fable` one among them), nine each for `haiku` and `fable` (the last four of each mirror
-the row's examples, naru task 2690), five each for `sonnet` and `opus`, plus
+former `fable` one among them), nine for `haiku` and fourteen for `opus` (nine
+of them the former `fable` row's; the last four of the haiku and former fable
+nine mirror the row's examples, naru task 2690), five for `sonnet`, plus
 five ambiguous (conflicting or missing signals; expected is the higher model). `cargo test model_router` checks the
 file's shape and every pure path (parse and validate, switch off, fallback,
 reuse, outcome pairing, the refusal) with an injected call and a temp log.
@@ -432,8 +442,7 @@ cargo test model_router_live_fixtures -- --ignored --nocapture
 ```
 
 It asserts all but at most two as expected, every ambiguous fixture on the higher
-model, no fixture labelled risky answered `risky: false` unless it went to
-`fable` (a demotion leak), and p95 under 10 s. It uses the person's Claude subscription through
+model, no fixture labelled risky answered `risky: false` (a demotion leak), and p95 under 10 s. It uses the person's Claude subscription through
 `claude -p`.
 
 ### Replay of real session starts (naru task 2690)
@@ -581,7 +590,7 @@ experiment sessions count as ordinary picks and section 2 says there are none.
 
 - A queued task's text that itself opens with a role declaration is read as a
   delegate brief and routed by that role: it can reach `sonnet` (or `opus`)
-  that way, never `haiku` or `fable`. The text is untrusted, so this is a way
+  that way, never `haiku`. The text is untrusted, so this is a way
   to down-route a hard task to `sonnet`, nothing more.
 
 - Any return of a routed task to the queue is a retry, including a person

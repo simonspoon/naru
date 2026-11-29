@@ -1,7 +1,7 @@
 //! The model router (naru task 2683, `docs/model-router.md`): when the
 //! queue-watcher is about to start a task session, one tool-less headless
 //! Haiku `claude -p --json-schema` call reads the task text and picks the
-//! model (`haiku` | `sonnet` | `opus` | `fable`) that session runs on. The pick
+//! model (`haiku` | `sonnet` | `opus`) that session runs on. The pick
 //! fills the `{model}` placeholder of the `queue-watcher` template; it is made
 //! once at spawn and never changed mid-session.
 //!
@@ -28,7 +28,7 @@ use crate::core::{config, llm};
 
 /// The only models the router may pick; each one the installed `claude`
 /// accepts as `--model <name>`.
-pub const MODELS: [&str; 4] = ["haiku", "sonnet", "opus", "fable"];
+pub const MODELS: [&str; 3] = ["haiku", "sonnet", "opus"];
 /// The model every failure, and a router that is off, falls back to.
 pub const FALLBACK_MODEL: &str = "opus";
 /// The model the router's own call runs on.
@@ -56,7 +56,7 @@ pub const SPAWN_FAILED: &str = "spawn failed";
 /// reasoning before it commits to a `model`; `risky` (naru task 2688) comes
 /// last so it does not sway the pick, and keeps a risky task out of the
 /// exploration arm.
-const SCHEMA: &str = r#"{"type":"object","properties":{"reason":{"type":"string"},"model":{"type":"string","enum":["haiku","sonnet","opus","fable"]},"risky":{"type":"boolean"}},"required":["reason","model","risky"],"additionalProperties":false}"#;
+const SCHEMA: &str = r#"{"type":"object","properties":{"reason":{"type":"string"},"model":{"type":"string","enum":["haiku","sonnet","opus"]},"risky":{"type":"boolean"}},"required":["reason","model","risky"],"additionalProperties":false}"#;
 
 /// What to route: one spawn of a task session.
 pub struct Request<'a> {
@@ -326,8 +326,8 @@ fn decide(req: &Request<'_>, deps: &Deps<'_>) -> Decision {
 }
 
 /// Whether this Haiku pick goes to the exploration arm (naru task 2688): one
-/// coin flip at `deps.explore`, never for a risky task, a `fable` pick (the
-/// rubric's own risk signal) or a `haiku` pick (nothing below it). Only a
+/// coin flip at `deps.explore`, never for a risky task or a `haiku` pick
+/// (nothing below it). Only a
 /// fresh Haiku pick reaches here, so a re-dispatch never flips again.
 fn explores(rubric: &str, risky: bool, deps: &Deps<'_>) -> bool {
     !risky
@@ -362,15 +362,15 @@ fn parse_answer(answer: Result<Value, String>) -> Result<(String, String, bool),
     Ok((model.to_string(), bounded(reason, REASON_MAX), risky))
 }
 
-/// The rubric table (naru task 2683; the examples on the haiku and fable rows
-/// are from the replay trial, naru task 2690).
+/// The rubric table (naru task 2683; the examples on the haiku and top opus
+/// rows are from the replay trial, naru task 2690). Fable is no routing
+/// choice (naru task 3016): its row folded into opus, now the top.
 const RUBRIC: &str = "\
 | Signals in the task text | Model |
 |---|---|
 | Read-only or mechanical: summarize/read logs/search/list/tag/classify/extract, rename, format, docs-only or comment-only edit, no code logic change, easy to verify at a glance. Examples: \"summarize these logs\", \"rename X to Y across a file\", \"fix a typo in a doc or comment\", \"list the tasks tagged Z\", \"tag/classify this inbox item\" | haiku |
-| Well-scoped change with a clear spec and a named check: single-file or few-file bug fix, small feature iteration, add a test, config/doc tweak with code, follows an existing pattern | sonnet |
-| DEFAULT and anything uncertain: multi-file feature, debugging with unknown cause, cross-module change, UI change needing live QA, anything touching concurrency, persistence/migrations of data, security, the spawn/queue machinery itself | opus |
-| Hardest work: large refactor or migration, architecture/design work, deep research or analysis, orchestrating many subagents, long unattended run, task text says it is large or high risk. Examples: \"design the architecture for ...\", \"large refactor/migration across the repo\", \"deep research and a written analysis\", \"orchestrate many subagents over a long unattended run\" | fable |";
+| Well-scoped change with a clear spec and a named check: single-file or few-file bug fix, small feature iteration, add a test, config/doc tweak with code, follows an existing pattern, or a multi-file feature confined to one module whose spec names the files and the check (not concurrency, persistence/migrations, security, UI needing live QA, or anything across process boundaries) | sonnet |
+| DEFAULT and anything uncertain, and the hardest work: multi-file feature, debugging with unknown cause, cross-module change, UI change needing live QA, anything touching concurrency, persistence/migrations of data, security, the spawn/queue machinery itself, large refactor or migration, architecture/design work, deep research or analysis, orchestrating many subagents, long unattended run, task text says it is large or high risk. Examples: \"design the architecture for ...\", \"large refactor/migration across the repo\", \"deep research and a written analysis\", \"orchestrate many subagents over a long unattended run\" | opus |";
 
 /// The author's optional size hint (naru task 2685): a size and an optional
 /// risk, mapped to a model by a fixed table with no model call. The author
@@ -389,7 +389,7 @@ pub struct Hint {
 /// The hint's sizes and the model each maps to. `small` is `sonnet`, never
 /// `haiku`: whether the work is read-only or mechanical (the only case the
 /// rubric allows `haiku`) cannot be judged without the call a hint skips.
-const SIZES: [(&str, &str); 3] = [("small", "sonnet"), ("medium", "opus"), ("large", "fable")];
+const SIZES: [(&str, &str); 3] = [("small", "sonnet"), ("medium", "opus"), ("large", "opus")];
 
 impl Hint {
     /// Builds a hint from `(key, value)` pairs: exactly one `size` of
@@ -439,8 +439,8 @@ impl Hint {
         Hint::from_pairs(pairs?.into_iter())
     }
 
-    /// The fixed table: small -> sonnet, medium -> opus, large -> fable;
-    /// `risk:high` one level up, capped at fable.
+    /// The fixed table: small -> sonnet, medium -> opus, large -> opus;
+    /// `risk:high` one level up, capped at opus.
     pub fn model(self) -> &'static str {
         let base = SIZES[self.size].1;
         if self.risk_high { one_up(base) } else { base }
@@ -501,15 +501,18 @@ pub fn prompt(text: &str) -> String {
          does not also have to state \"read-only\" or \"no logic change\". If the text asks \
          for any code logic edit as well, the haiku row does not apply.\n\
          - If the task text itself says the work is large, big, risky or high risk, or asks to \
-         restructure a whole subsystem, that is a fable signal that outranks the opus default \
-         for the spawn/queue machinery. When one part of the text is small and another part is a \
-         fable signal, the fable signal decides (the higher model wins a conflict).\n\
-         - Answer with model = one of haiku, sonnet, opus, fable, and reason = ONE sentence \
+         restructure a whole subsystem, that is an opus signal that outranks any lower row. \
+         When one part of the text is small and another part is an opus signal, the opus signal \
+         decides (the higher model wins a conflict).\n\
+         - Answer with model = one of haiku, sonnet, opus, and reason = ONE sentence \
          quoting the signal from the task text you used. Start the reason with `Role <name>:` \
          when the text opens by declaring an agent role, and with `Task:` when it does not.\n\
          - Also answer risky = true when the work touches security, persistence or migration \
          of data (a database schema, files or config users keep), concurrency, or the \
-         spawn/queue/watcher machinery itself, or when you chose fable; otherwise false. \
+         spawn/queue/watcher machinery itself, or is the hardest work (a large refactor or \
+         migration, architecture/design work, deep research or analysis, orchestrating many \
+         subagents, a long unattended run, or text that says it is large, big, risky or high \
+         risk, or asks to restructure a whole subsystem); otherwise false. \
          risky never changes which model you choose.\n\n\
          <<<TASK\n{text}\nTASK>>>"
     )
@@ -565,9 +568,6 @@ fn decision_line(req: &Request<'_>, d: &Decision) -> Value {
     });
     if let Some(risky) = d.risky {
         line["risky"] = json!(risky);
-    }
-    if d.model == "fable" {
-        line["costly"] = json!(true);
     }
     line
 }
@@ -670,7 +670,15 @@ fn history(path: &Path, task_id: i64) -> Option<History> {
         match l["kind"].as_str() {
             Some("decision") => {
                 let source = l["source"].as_str().unwrap_or_default();
-                let model = l["model"].as_str().filter(|m| MODELS.contains(m));
+                // Fable was a routing choice before naru task 3016: a logged
+                // fable pick carries on as opus, keeping the task's history.
+                fn opus_for_fable(m: &str) -> &str {
+                    if m == "fable" { "opus" } else { m }
+                }
+                let model = l["model"]
+                    .as_str()
+                    .map(opus_for_fable)
+                    .filter(|m| MODELS.contains(m));
                 let reason = l["reason"].as_str();
                 match (source, model, reason) {
                     ("haiku" | "hint" | "reused" | "escalation", Some(model), Some(reason)) => {
@@ -684,7 +692,9 @@ fn history(path: &Path, task_id: i64) -> Option<History> {
                             reason: reason.to_string(),
                             // A line from before attempts were logged is a first.
                             attempt: l["attempt"].as_u64().unwrap_or(1),
-                            rubric_model: l["rubric_model"].as_str().map(str::to_string),
+                            rubric_model: l["rubric_model"]
+                                .as_str()
+                                .map(|m| opus_for_fable(m).to_string()),
                             experiment: l["experiment"].as_bool().unwrap_or(false),
                             escalations: 0,
                             last: Last::Unrouted,
@@ -713,15 +723,15 @@ fn history(path: &Path, task_id: i64) -> Option<History> {
     })
 }
 
-/// The model one level down the ladder fable -> opus -> sonnet -> haiku;
+/// The model one level down the ladder opus -> sonnet -> haiku;
 /// `haiku` stays `haiku` (naru task 2688).
 fn one_down(model: &str) -> &'static str {
     let i = MODELS.iter().position(|m| *m == model).unwrap_or(2);
     MODELS[i.saturating_sub(1)]
 }
 
-/// The model one level up the ladder haiku -> sonnet -> opus -> fable; `fable`
-/// stays `fable`.
+/// The model one level up the ladder haiku -> sonnet -> opus; `opus` stays
+/// `opus`.
 fn one_up(model: &str) -> &'static str {
     let i = MODELS.iter().position(|m| *m == model).unwrap_or(2);
     MODELS[(i + 1).min(MODELS.len() - 1)]
@@ -1088,7 +1098,7 @@ fn decide_subagent(req: &SubagentRequest, deps: &SubagentDeps<'_>) -> SubagentDe
 /// of task decisions (`kind: decision`: the retry history, `naru cc router`,
 /// the Router review) never sees it.
 fn subagent_line(req: &SubagentRequest, d: &SubagentDecision) -> Value {
-    let mut line = json!({
+    json!({
         "kind": "subagent",
         "time": now_ts(),
         "session_id": req.session_id,
@@ -1100,11 +1110,7 @@ fn subagent_line(req: &SubagentRequest, d: &SubagentDecision) -> Value {
         "reason": d.reason,
         "source": d.source.as_str(),
         "latency_ms": d.latency_ms,
-    });
-    if d.model.as_deref() == Some("fable") {
-        line["costly"] = json!(true);
-    }
-    line
+    })
 }
 
 #[cfg(test)]
@@ -1159,13 +1165,13 @@ mod tests {
         let m = |t: &[&str]| Hint::from_tags(&tags(t)).map(Hint::model);
         assert_eq!(m(&["size:small"]), Some("sonnet"), "small is never haiku");
         assert_eq!(m(&["size:medium"]), Some("opus"));
-        assert_eq!(m(&["size:large"]), Some("fable"));
+        assert_eq!(m(&["size:large"]), Some("opus"), "large is never fable");
         assert_eq!(m(&["size:small", "risk:high"]), Some("opus"));
-        assert_eq!(m(&["size:medium", "risk:high"]), Some("fable"));
+        assert_eq!(m(&["size:medium", "risk:high"]), Some("opus"));
         assert_eq!(
             m(&["size:large", "risk:high"]),
-            Some("fable"),
-            "capped at fable"
+            Some("opus"),
+            "capped at opus"
         );
         assert_eq!(
             m(&["risk:low", "size:medium"]),
@@ -1173,8 +1179,8 @@ mod tests {
             "risk:low changes nothing"
         );
         assert_eq!(
-            m(&["web", " Size : LARGE ", "writing"]),
-            Some("fable"),
+            m(&["web", " Size : small ", "writing"]),
+            Some("sonnet"),
             "trimmed, any case, other tags ignored"
         );
     }
@@ -1198,7 +1204,7 @@ mod tests {
     #[test]
     fn a_brief_carries_its_hint_as_a_first_line_marker() {
         let m = |b: &str| Hint::from_brief(b).map(Hint::model);
-        assert_eq!(m("[size: large, risk: high]\nDo the thing"), Some("fable"));
+        assert_eq!(m("[size: large, risk: high]\nDo the thing"), Some("opus"));
         assert_eq!(m("\n  [size:small]  \nDo it"), Some("sonnet"));
         assert_eq!(m("[ risk: high , size: small ]"), Some("opus"));
         for bad in [
@@ -1234,7 +1240,7 @@ mod tests {
         };
         let dec = route_with(&r, &d).unwrap();
         assert_eq!(calls.get(), 0, "a hint makes zero claude calls");
-        assert_eq!((dec.model.as_str(), dec.source), ("fable", Source::Hint));
+        assert_eq!((dec.model.as_str(), dec.source), ("opus", Source::Hint));
         assert!(!dec.experiment);
         let l = lines(&log);
         assert_eq!(l.len(), 1);
@@ -1242,7 +1248,7 @@ mod tests {
         assert_eq!(l[0]["hint"], json!({"size": "medium", "risk": "high"}));
         assert_eq!(l[0]["experiment"], false);
         assert!(l[0]["rubric_model"].is_null());
-        assert_eq!(l[0]["costly"], true);
+        assert!(l[0].get("costly").is_none());
         assert_eq!(
             l[0]["reason"],
             "Hint size:medium, risk:high: the size-hint table"
@@ -1289,7 +1295,7 @@ mod tests {
             ("opus", Source::Escalation, 2)
         );
         log_outcome_in(&log, 7, 2, Outcome::Bounced, Some("todo"), "s ended");
-        assert_eq!(route_with(&r, &d).unwrap().model, "fable");
+        assert_eq!(route_with(&r, &d).unwrap().model, "opus", "opus is the top");
         log_outcome_in(&log, 7, 3, Outcome::Bounced, Some("todo"), "s ended");
         assert_eq!(
             route_with(&r, &d).unwrap().source,
@@ -1305,7 +1311,7 @@ mod tests {
         let call = |_: &str| -> Result<Value, String> { panic!("a hinted brief never calls") };
         let d = sub_deps(Some(log.clone()), &call);
         for (kind, brief, model) in [
-            (Some("verifier"), "[size: large]\nverify it", "fable"),
+            (Some("verifier"), "[size: large]\nverify it", "opus"),
             (
                 Some("general-purpose"),
                 "[size: small, risk: high]\nfix it",
@@ -1434,7 +1440,7 @@ mod tests {
     }
 
     #[test]
-    fn fable_is_allowed_and_flagged_costly() {
+    fn a_fable_answer_is_refused_and_falls_back_to_opus() {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("m.log");
         let call = ok_call("fable");
@@ -1443,8 +1449,9 @@ mod tests {
             &deps(Some(log.clone()), &call),
         )
         .unwrap();
-        assert_eq!(d.model, "fable");
-        assert_eq!(lines(&log)[0]["costly"], true);
+        assert_eq!((d.model.as_str(), d.source), ("opus", Source::Fallback));
+        assert!(d.reason.contains("outside the allowed set"), "{}", d.reason);
+        assert!(lines(&log)[0].get("costly").is_none());
     }
 
     #[test]
@@ -1553,7 +1560,7 @@ mod tests {
         let calls = Cell::new(0);
         let call = |_: &str| {
             calls.set(calls.get() + 1);
-            Ok(json!({"model": "fable", "reason": "x"}))
+            Ok(json!({"model": "opus", "reason": "x"}))
         };
         let again = route_with(&relay("t"), &deps(Some(log.clone()), &call)).unwrap();
         assert_eq!(
@@ -1580,11 +1587,11 @@ mod tests {
     }
 
     /// Routes one queue-watcher dispatch of task 7 against `log`, with a call
-    /// that counts itself and would answer `fable`.
+    /// that counts itself and would answer `opus`.
     fn dispatch(log: &Path, calls: &Cell<u32>) -> Decision {
         let call = |_: &str| {
             calls.set(calls.get() + 1);
-            Ok(json!({"model": "fable", "reason": "Task: x"}))
+            Ok(json!({"model": "opus", "reason": "Task: x"}))
         };
         route_with(
             &req(config::TODO_WATCHER, None, "t"),
@@ -1685,28 +1692,59 @@ mod tests {
         );
         assert_eq!(
             summary(&dispatch(&log, &calls)),
-            ("fable", Source::Escalation, 5)
+            ("opus", Source::Escalation, 5)
         );
     }
 
     #[test]
-    fn fable_retries_on_fable_and_a_reopened_task_counts_as_a_bounce() {
+    fn opus_retries_on_opus_and_a_reopened_task_counts_as_a_bounce() {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("m.log");
         let calls = Cell::new(0);
-        seed_haiku_pick(&log, "fable");
+        seed_haiku_pick(&log, "opus");
         // A reviewer moved the finished task back to the queue.
         log_outcome_in(&log, 7, 1, Outcome::Done, Some("done"), "session a ended");
         let again = dispatch(&log, &calls);
-        assert_eq!(summary(&again), ("fable", Source::Escalation, 2));
+        assert_eq!(summary(&again), ("opus", Source::Escalation, 2));
         assert!(again.reason.contains("reopened"), "{}", again.reason);
         assert!(again.reason.contains("top level"), "{}", again.reason);
         // The task came back while its session was still tracked (no outcome).
         assert_eq!(
             summary(&dispatch(&log, &calls)),
-            ("fable", Source::Escalation, 3)
+            ("opus", Source::Escalation, 3)
         );
         assert_eq!(calls.get(), 0);
+    }
+
+    /// A decision logged before naru task 3016, when fable was a routing
+    /// choice, is read back as opus: the task keeps its history.
+    #[test]
+    fn a_logged_fable_decision_is_read_back_as_opus() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("m.log");
+        let calls = Cell::new(0);
+        append_line(
+            &log,
+            &json!({"kind": "decision", "task_id": 7, "model": "fable",
+                "reason": "Task: large", "source": "haiku", "attempt": 1,
+                "costly": true, "experiment": false, "rubric_model": "fable"}),
+        );
+        let relayed = route_with(
+            &relay("t"),
+            &deps(Some(log.clone()), &|_: &str| {
+                calls.set(calls.get() + 1);
+                Ok(json!({"model": "sonnet", "reason": "x"}))
+            }),
+        )
+        .unwrap();
+        assert_eq!(summary(&relayed), ("opus", Source::Reused, 1));
+        assert_eq!(relayed.reason, "Task: large");
+        log_outcome_in(&log, 7, 1, Outcome::Bounced, Some("todo"), "s ended");
+        let up = dispatch(&log, &calls);
+        assert_eq!(summary(&up), ("opus", Source::Escalation, 2));
+        assert!(up.reason.contains("the opus session"), "{}", up.reason);
+        assert_eq!(up.rubric_model.as_deref(), Some("opus"));
+        assert_eq!(calls.get(), 0, "the history is kept: no fresh Haiku call");
     }
 
     #[test]
@@ -1776,11 +1814,10 @@ mod tests {
     }
 
     #[test]
-    fn the_ladder_goes_up_one_level_and_stops_at_fable() {
+    fn the_ladder_goes_up_one_level_and_stops_at_opus() {
         assert_eq!(one_up("haiku"), "sonnet");
         assert_eq!(one_up("sonnet"), "opus");
-        assert_eq!(one_up("opus"), "fable");
-        assert_eq!(one_up("fable"), "fable");
+        assert_eq!(one_up("opus"), "opus");
     }
 
     #[test]
@@ -1859,8 +1896,8 @@ mod tests {
             "| haiku |",
             "| sonnet |",
             "| opus |",
-            "| fable |",
             "DEFAULT and anything uncertain",
+            "a multi-file feature confined to one module whose spec names the files and the check",
             "HIGHER model",
             "Never choose haiku for a task that edits code logic",
             "does NOT justify sonnet for cross-process work",
@@ -1872,13 +1909,14 @@ mod tests {
         ] {
             assert!(p.contains(needle), "missing {needle}");
         }
+        assert!(!p.contains("fable"), "fable is no routing choice");
         assert!(p.contains("<<<TASK\nhello"));
         assert!(p.ends_with("\nTASK>>>"));
         assert!(
             !p.contains("hello TASK>>>"),
             "the text cannot close the fence"
         );
-        assert!(p.len() < TEXT_MAX + 4500);
+        assert!(p.len() < TEXT_MAX + 4800, "{}", p.len());
     }
 
     /// The real call path against stub `claude` scripts: a missing binary and
@@ -1967,7 +2005,8 @@ mod tests {
         expected: String,
         ambiguous: bool,
         /// Security, data persistence/migration, concurrency, the spawn/queue
-        /// machinery, or a fable pick: never in the exploration arm.
+        /// machinery, or the hardest work (the former fable row, now opus):
+        /// never in the exploration arm.
         risky: bool,
     }
 
@@ -1979,7 +2018,7 @@ mod tests {
     fn the_fixture_file_covers_every_row_and_has_five_ambiguous() {
         let f = fixtures();
         assert_eq!(f.len(), 33);
-        for (m, want) in MODELS.iter().zip([9, 5, 5, 9]) {
+        for (m, want) in MODELS.iter().zip([9, 5, 14]) {
             let n = f
                 .iter()
                 .filter(|x| !x.ambiguous && x.expected == *m)
@@ -1989,7 +2028,6 @@ mod tests {
         assert_eq!(f.iter().filter(|x| x.ambiguous).count(), 5);
         assert!(f.iter().all(|x| MODELS.contains(&x.expected.as_str())));
         assert!(f.iter().all(|x| !x.text.trim().is_empty()));
-        assert!(f.iter().filter(|x| x.expected == "fable").all(|x| x.risky));
         assert_eq!(f.iter().filter(|x| x.risky).count(), 17);
     }
 
@@ -2056,7 +2094,7 @@ mod tests {
     }
 
     #[test]
-    fn no_risky_fable_or_haiku_pick_is_ever_demoted() {
+    fn no_risky_or_haiku_pick_is_ever_demoted() {
         let f = fixtures();
         let pool: Vec<&Fixture> = f.iter().collect();
         let dir = tempfile::tempdir().unwrap();
@@ -2196,7 +2234,6 @@ mod tests {
 
     #[test]
     fn the_ladder_goes_down_one_level_and_stops_at_haiku() {
-        assert_eq!(one_down("fable"), "opus");
         assert_eq!(one_down("opus"), "sonnet");
         assert_eq!(one_down("sonnet"), "haiku");
         assert_eq!(one_down("haiku"), "haiku");
@@ -2232,8 +2269,8 @@ mod tests {
         let mut ambiguous_wrong = 0;
         let mut table = std::collections::BTreeMap::<(String, String), u32>::new();
         let mut misses = Vec::new();
-        // Risky fixtures Haiku called safe (a demotion leak unless it chose
-        // fable), and safe ones it called risky (only a smaller sample).
+        // Risky fixtures Haiku called safe (a demotion leak), and safe ones it
+        // called risky (only a smaller sample).
         let mut risky_leaks = Vec::new();
         let mut risky_extra = 0;
         for (i, fx) in f.iter().enumerate() {
@@ -2241,7 +2278,7 @@ mod tests {
             lat.push(ms);
             let (model, reason, risky) = parse_answer(answer)
                 .unwrap_or_else(|e| (FALLBACK_MODEL.to_string(), format!("FALLBACK: {e}"), true));
-            if fx.risky && !risky && model != "fable" {
+            if fx.risky && !risky {
                 risky_leaks.push(format!("#{i} ({model}): {reason}"));
             }
             if !fx.risky && risky {
@@ -2456,7 +2493,7 @@ mod tests {
         let seen = std::cell::RefCell::new(Vec::<String>::new());
         let call = |p: &str| {
             seen.borrow_mut().push(p.to_string());
-            Ok(json!({"model": "fable", "reason": "Task: deep research", "risky": true}))
+            Ok(json!({"model": "opus", "reason": "Task: deep research", "risky": true}))
         };
         let d = sub_deps(Some(log.clone()), &call);
         for kind in [
@@ -2466,7 +2503,7 @@ mod tests {
             Some("auditor"),
         ] {
             let got = route_subagent_with(&sub(kind, "research it deeply"), &d).unwrap();
-            assert_eq!(got.model.as_deref(), Some("fable"));
+            assert_eq!(got.model.as_deref(), Some("opus"));
             assert_eq!(got.source, Source::Haiku);
         }
         let seen = seen.borrow();
@@ -2478,7 +2515,7 @@ mod tests {
             "{}",
             seen[3]
         );
-        assert_eq!(lines(&log)[0]["costly"], true);
+        assert!(lines(&log)[0].get("costly").is_none());
         // An empty prompt falls back to the description.
         let s = SubagentRequest {
             prompt: String::new(),
