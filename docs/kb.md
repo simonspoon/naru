@@ -1427,7 +1427,7 @@ note itself was written.
   leave a claim line that does not read back. `INDEX.md` and `index.db` are
   rebuilt after each note, so the next prompt shows the subjects just written.
 - **Subject-cluster pass** (`src/core/kb/cluster.rs`), in two steps. First the
-  clusters: the connected components of `kb dupes` at 0.2 (the old conflict
+  clusters: the connected components of the `kb dupes` pairs at 0.2 (the old conflict
   threshold) plus the notes that came from one note, holding a note of this
   run. One call per cluster (session `naru kb label`, schema with `claims` and
   `relations`; a cluster too big for one prompt is split by entity; at most 60
@@ -1646,11 +1646,17 @@ is `null` (docs/workflows.md, "KB: cleanup"). Later steps of the plan add their 
 tags; paths stay, so they feed `kb show` and `kb merge`). No model call: each
 pair scores 0.7 x the Jaccard overlap of the title+body words (lowercased,
 stop words and words under 3 letters dropped, crudely stemmed) + 0.15 x the
-title-word overlap + 0.15 x the tag overlap. Pairs at or above the threshold
-(default 0.3, `--threshold` to change) are joined into clusters (connected
-components); `score` is the mean of a cluster's pair scores. On the real kb
-(~1000 notes) 0.3 gave 35 clusters, the largest 6; 0.2 chains unrelated notes
-into one 145-note cluster.
+title-word overlap + 0.15 x the tag overlap. A body is scored on its claims'
+text and `about` subjects, never their attribute lines (naru task 3089: the
+shared keys, kinds and dates of those made unrelated claim notes alike).
+Groups are complete-link (naru task 3089): pairs at or above the threshold
+(default 0.3, `--threshold` to change) are taken best first, and a note joins
+a group only when it scores at least the threshold against every member, so
+A~B and B~C never group unrelated A and C; `score` is the group's lowest pair
+score. The connected components (single-link, which chained 847 unrelated notes
+into one cluster on the ~4800-note kb) survive only as `dupe_pairs`, for the
+subject-cluster pass and `kb conflicts`' note candidates (`dupe_components`),
+which must not lose a chained pair. On that kb 0.3 gives 519 groups, the largest 4.
 
 `kb merge <keep> <drop>...` keeps `<keep>` and appends to it each paragraph or
 bullet line of the drops it lacks (whitespace- and case-insensitive compare),
@@ -1661,6 +1667,20 @@ and a `delete` line per note in `log.jsonl` and rebuilds `INDEX.md`. Prints
 note cap is `validation`, and nothing is written. `kb ask` reads the files, so
 it never cites a removed note. A drop's title and `updated` are discarded, and
 the merged tags are capped at 8. `--threshold` must be above 0 and at most 1.
+
+A drop's claim whose text (bullet and prose, attribute line aside, compared
+like the units) a held claim already says is not written twice (naru task
+3089), when both are current or both retired, or they share an id (a current
+claim and a retired one with the same text are both kept): its provenance is folded into the held claim, which keeps its own id,
+status, `until` and `superseded-at` and takes the earliest `from` and
+`recorded`, every `ev` piece, `refs` up to 3, every link, the drop's `about`
+and `kind` only when it has none, and the wider `ctx` (a key both restrict
+keeps both values; a key only one restricts, or no ctx on either, is any).
+Every link naming the dropped claim id, in the merged note and in every other
+note (rewritten with a `merge` log row), then names the held claim, and a
+sighting `{op: "same-as", note: <kept note id>, claim: <held id>, from:
+<dropped id>, removed: true, source: "kb merge", text: <dropped claim>}` (the
+shape of a conflict `same` row) records the dropped claim exactly.
 
 ## Web page (`#/kb`, naru task 1928)
 

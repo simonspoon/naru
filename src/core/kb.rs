@@ -5201,8 +5201,8 @@ pub struct ClusterNote {
     pub tags: Vec<String>,
 }
 
-/// A group of near-duplicate notes; `score` is the mean similarity of the
-/// pairs that joined them (0..=1).
+/// A group of near-duplicate notes; `score` is the lowest similarity of any
+/// two of them (0..=1).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Cluster {
     pub score: f64,
@@ -5346,53 +5346,84 @@ fn fingerprint(
     }
 }
 
-fn find(parent: &mut [usize], mut x: usize) -> usize {
-    while parent[x] != x {
-        parent[x] = parent[parent[x]];
-        x = parent[x];
-    }
-    x
-}
+/// `(i, j, score)` with `i < j`: two notes of a [`scored_pairs`] list.
+type ScoredPair = (usize, usize, f64);
 
-/// `kb dupes`: clusters of near-duplicate notes (connected components of the
-/// pairs scoring at least `threshold`), biggest first. Read-only.
-pub fn dupes(root: &Path, threshold: f64) -> Result<Vec<Cluster>> {
+/// Every note and the pairs of them scoring at least `threshold`.
+fn scored_pairs(root: &Path, threshold: f64) -> Result<(Vec<NoteInfo>, Vec<ScoredPair>)> {
     check_threshold(threshold)?;
     let notes = scan(root)?;
     let mut ids = std::collections::HashMap::new();
     let prints: Vec<Fingerprint> = notes
         .iter()
         .map(|n| {
+            // Scored on the claims' text and subjects, not their attribute
+            // lines (naru task 3089): the shared keys, kinds and dates of
+            // those made unrelated claim notes look alike.
             let body = note_body(root, &n.path).unwrap_or_default();
+            let about: Vec<String> = parse_claims(&body)
+                .iter()
+                .filter_map(|c| c.meta.as_ref()?.about.clone())
+                .collect();
+            let body = format!("{} {}", claim_view(&body), about.join(" "));
             fingerprint(&n.title, &n.tags, &body, &mut ids)
         })
         .collect();
-    let mut parent: Vec<usize> = (0..notes.len()).collect();
     let mut edges = Vec::new();
     for i in 0..notes.len() {
         for j in i + 1..notes.len() {
             let s = similarity(&prints[i], &prints[j]);
             if s >= threshold {
                 edges.push((i, j, s));
-                let (a, b) = (find(&mut parent, i), find(&mut parent, j));
-                parent[a.max(b)] = a.min(b);
             }
         }
     }
+    Ok((notes, edges))
+}
+
+/// The path pairs scoring at least `threshold`, for a caller that wants the
+/// connected components (the subject-cluster pass) rather than [`dupes`].
+pub fn dupe_pairs(root: &Path, threshold: f64) -> Result<Vec<(String, String)>> {
+    let (notes, edges) = scored_pairs(root, threshold)?;
+    Ok(edges
+        .into_iter()
+        .map(|(i, j, _)| (notes[i].path.clone(), notes[j].path.clone()))
+        .collect())
+}
+
+/// The connected components of the pairs scoring at least `threshold`,
+/// `score` the mean of their pair scores: every chained pair stays in one
+/// cluster, for the conflict candidates (naru task 3089 kept them off
+/// [`dupes`], whose complete-link groups would drop a chained pair).
+fn dupe_components(root: &Path, threshold: f64) -> Result<Vec<Cluster>> {
+    let (notes, edges) = scored_pairs(root, threshold)?;
+    fn find(parent: &mut [usize], mut x: usize) -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    }
+    let mut parent: Vec<usize> = (0..notes.len()).collect();
+    for &(i, j, _) in &edges {
+        let (a, b) = (find(&mut parent, i), find(&mut parent, j));
+        parent[a.max(b)] = a.min(b);
+    }
     let mut groups: std::collections::BTreeMap<usize, (Vec<usize>, f64, usize)> =
         std::collections::BTreeMap::new();
-    for i in 0..notes.len() {
-        let r = find(&mut parent, i);
-        groups.entry(r).or_default().0.push(i);
-    }
-    for (i, _, s) in &edges {
-        let g = groups.get_mut(&find(&mut parent, *i)).unwrap();
+    for &(i, _, s) in &edges {
+        let g = groups.entry(find(&mut parent, i)).or_default();
         g.1 += s;
         g.2 += 1;
     }
-    let mut out: Vec<Cluster> = groups
+    for i in 0..notes.len() {
+        let r = find(&mut parent, i);
+        if let Some(g) = groups.get_mut(&r) {
+            g.0.push(i);
+        }
+    }
+    Ok(groups
         .into_values()
-        .filter(|(m, _, _)| m.len() > 1)
         .map(|(m, sum, n)| Cluster {
             score: (sum / n as f64 * 1000.0).round() / 1000.0,
             notes: m
@@ -5403,6 +5434,61 @@ pub fn dupes(root: &Path, threshold: f64) -> Result<Vec<Cluster>> {
                     tags: notes[i].tags.clone(),
                 })
                 .collect(),
+        })
+        .collect())
+}
+
+/// `kb dupes`: groups of near-duplicate notes, biggest first. Read-only.
+/// Complete-link (naru task 3089): pairs are taken best first, and a note
+/// joins a group only when it scores at least `threshold` against every
+/// member, so A~B and B~C never put unrelated A and C together. `score` is
+/// the group's lowest pair score.
+pub fn dupes(root: &Path, threshold: f64) -> Result<Vec<Cluster>> {
+    let (notes, mut edges) = scored_pairs(root, threshold)?;
+    let score: std::collections::HashMap<(usize, usize), f64> =
+        edges.iter().map(|&(i, j, s)| ((i, j), s)).collect();
+    let pair = |a: usize, b: usize| score.get(&(a.min(b), a.max(b))).copied();
+    edges.sort_by(|a, b| b.2.total_cmp(&a.2).then((a.0, a.1).cmp(&(b.0, b.1))));
+    let mut group_of: Vec<Option<usize>> = vec![None; notes.len()];
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for &(i, j, _) in &edges {
+        match (group_of[i], group_of[j]) {
+            (None, None) => {
+                group_of[i] = Some(groups.len());
+                group_of[j] = Some(groups.len());
+                groups.push(vec![i, j]);
+            }
+            (Some(g), None) | (None, Some(g)) => {
+                let new = if group_of[i].is_none() { i } else { j };
+                if groups[g].iter().all(|&m| pair(m, new).is_some()) {
+                    group_of[new] = Some(g);
+                    groups[g].push(new);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out: Vec<Cluster> = groups
+        .into_iter()
+        .map(|mut m| {
+            m.sort_unstable();
+            let mut low = f64::INFINITY;
+            for (x, &a) in m.iter().enumerate() {
+                for &b in &m[x + 1..] {
+                    low = low.min(pair(a, b).unwrap_or(0.0));
+                }
+            }
+            Cluster {
+                score: (low * 1000.0).round() / 1000.0,
+                notes: m
+                    .into_iter()
+                    .map(|i| ClusterNote {
+                        path: notes[i].path.clone(),
+                        title: notes[i].title.clone(),
+                        tags: notes[i].tags.clone(),
+                    })
+                    .collect(),
+            }
         })
         .collect();
     out.sort_by(|a, b| {
@@ -5504,11 +5590,39 @@ pub fn merge(root: &Path, keep: &str, drops: &[String]) -> Result<Value> {
         loaded.push((d.as_str(), load(d)?));
     }
     let mut known: HashSet<String> = units(&kept.body).iter().map(|(u, _)| squash(u)).collect();
+    // Naru task 3089: a drop's claim whose text a held claim already says is
+    // not written twice; its provenance is folded into the held claim and
+    // its id redirected there.
+    let claim_key = |c: &Claim| squash(&format!("{} {}", c.text, c.prose));
+    let mut by_text: std::collections::HashMap<String, (String, bool)> = parse_claims(&kept.body)
+        .iter()
+        .filter_map(|c| {
+            let m = c.meta.as_ref()?;
+            Some((claim_key(c), (m.id.clone(), is_current(m))))
+        })
+        .collect();
+    let mut folds: Vec<(String, ClaimMeta, String)> = Vec::new();
     let mut body = kept.body.clone();
     let mut last_bullet = units(&kept.body).last().is_some_and(|u| u.1);
     let mut closed = false;
     for (_, (_, p)) in &loaded {
         for (unit, bullet) in units(&p.body) {
+            let claim = parse_claims(&unit).into_iter().next();
+            if let Some(c) = claim.as_ref().filter(|c| c.meta.is_some()) {
+                let m = c.meta.as_ref().expect("filtered on meta");
+                // A current claim never folds into a retired one (or the
+                // reverse): both are kept, unless they are the one claim.
+                match by_text.get(&claim_key(c)) {
+                    Some((id, current)) if *id == m.id || *current == is_current(m) => {
+                        folds.push((id.clone(), m.clone(), unit.clone()));
+                        continue;
+                    }
+                    Some(_) => {}
+                    None => {
+                        by_text.insert(claim_key(c), (m.id.clone(), is_current(m)));
+                    }
+                }
+            }
             if !known.insert(squash(&unit)) {
                 continue;
             }
@@ -5535,6 +5649,27 @@ pub fn merge(root: &Path, keep: &str, drops: &[String]) -> Result<Value> {
             }
         }
     }
+    let redirect: std::collections::HashMap<String, String> = folds
+        .iter()
+        .filter(|(id, m, _)| *id != m.id)
+        .map(|(id, m, _)| (m.id.clone(), id.clone()))
+        .collect();
+    if !folds.is_empty() {
+        let mut claims = parse_claims(&body);
+        for (id, m, _) in &folds {
+            if let Some(k) = claims
+                .iter_mut()
+                .filter_map(|c| c.meta.as_mut())
+                .find(|k| k.id == *id)
+            {
+                fold_provenance(k, m);
+            }
+        }
+        for m in claims.iter_mut().filter_map(|c| c.meta.as_mut()) {
+            redirect_edges(m, &redirect);
+        }
+        body = render_claims(&claims);
+    }
     let body = body.trim();
     if body.len() > NOTE_MAX {
         return Err(Error::Validation(format!(
@@ -5558,6 +5693,17 @@ pub fn merge(root: &Path, keep: &str, drops: &[String]) -> Result<Value> {
     );
     write_atomic(&keep_file, &text)?;
     log_line(&root, "merge", keep, text.len(), "kb merge")?;
+    for (id, m, line) in folds.iter().filter(|(id, m, _)| *id != m.id) {
+        sighting(
+            &root,
+            json!({
+                "ts": now_iso(), "note": kept.id, "op": "same-as", "source": "kb merge",
+                "session": null, "machine": machine(), "arrival": null,
+                "text": line, "backfilled": false,
+                "claim": id, "from": m.id, "removed": true,
+            }),
+        )?;
+    }
     let mut removed = Vec::new();
     let mut failure = Ok(());
     for (path, (file, p)) in &loaded {
@@ -5571,10 +5717,128 @@ pub fn merge(root: &Path, keep: &str, drops: &[String]) -> Result<Value> {
         }
         removed.push(path.to_string());
     }
+    if failure.is_ok() && !redirect.is_empty() {
+        failure = redirect_links(&root, &redirect, &merged);
+    }
     // The index must match the files even when a delete failed midway.
     rebuild_index(&root)?;
     failure?;
     Ok(json!({"kept": keep, "removed": removed}))
+}
+
+/// Folds into the held claim `k` the provenance of `d`, a claim with the same
+/// text (naru task 3089): the earliest `from` and `recorded`, every `ev`
+/// piece, `refs` up to the cap of 3, every link, `about` and `kind` when `k`
+/// has none, and the wider `ctx` (a key both restrict keeps both values; one
+/// only one restricts, or either has no ctx, is any). Status, `until` and
+/// `superseded-at` stay `k`'s.
+fn fold_provenance(k: &mut ClaimMeta, d: &ClaimMeta) {
+    k.ctx = if k.ctx.is_empty() || d.ctx.is_empty() {
+        Vec::new()
+    } else {
+        k.ctx
+            .iter()
+            .filter_map(|(key, vals)| {
+                let (_, more) = d.ctx.iter().find(|(x, _)| x == key)?;
+                let mut vals = vals.clone();
+                vals.extend(
+                    more.iter()
+                        .filter(|v| !vals.contains(v))
+                        .cloned()
+                        .collect::<Vec<_>>(),
+                );
+                Some((key.clone(), vals))
+            })
+            .collect()
+    };
+    let earliest = |a: &Option<String>, b: &Option<String>| match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b).clone()),
+        _ => a.clone().or_else(|| b.clone()),
+    };
+    k.from = earliest(&k.from, &d.from);
+    k.recorded = earliest(&k.recorded, &d.recorded);
+    if let Some(dev) = &d.ev {
+        let mut pieces: Vec<&str> =
+            k.ev.as_deref()
+                .map(|e| e.split(", ").collect())
+                .unwrap_or_default();
+        for p in dev.split(", ") {
+            if !pieces.contains(&p) {
+                pieces.push(p);
+            }
+        }
+        k.ev = Some(pieces.join(", "));
+    }
+    for r in &d.refs {
+        if k.refs.len() < 3 && !k.refs.contains(r) {
+            k.refs.push(r.clone());
+        }
+    }
+    let own = k.id.clone();
+    for (edge, ids) in &d.edges {
+        for id in ids.iter().filter(|i| **i != own) {
+            add_edge(k, edge, id);
+        }
+    }
+    if k.about.is_none() {
+        k.about = d.about.clone();
+    }
+    if k.kind.is_none() {
+        k.kind = d.kind.clone();
+    }
+}
+
+/// Points every link of `m` naming a key of `redirect` at its value, dropping
+/// a link to `m` itself and a repeat. Whether anything changed.
+fn redirect_edges(m: &mut ClaimMeta, redirect: &std::collections::HashMap<String, String>) -> bool {
+    let mut changed = false;
+    for (_, ids) in m.edges.iter_mut() {
+        let mut out: Vec<String> = Vec::new();
+        for id in ids.iter() {
+            let to = redirect.get(id).unwrap_or(id);
+            changed |= to != id;
+            if *to != m.id && !out.contains(to) {
+                out.push(to.clone());
+            }
+        }
+        changed |= out.len() != ids.len();
+        *ids = out;
+    }
+    m.edges.retain(|(_, ids)| !ids.is_empty());
+    changed
+}
+
+/// Rewrites every note outside `merged` whose claims link to a merged-away
+/// claim id so they name the claim it was folded into (naru task 3089).
+fn redirect_links(
+    root: &Path,
+    redirect: &std::collections::HashMap<String, String>,
+    merged: &[&str],
+) -> Result<()> {
+    for (rel, _, p) in parsed_notes(root)? {
+        if merged.contains(&rel.as_str()) {
+            continue;
+        }
+        let mut claims = parse_claims(&p.body);
+        let mut changed = false;
+        for m in claims.iter_mut().filter_map(|c| c.meta.as_mut()) {
+            changed |= redirect_edges(m, redirect);
+        }
+        if !changed {
+            continue;
+        }
+        let Some((topic, slug)) = parse_rel(&rel) else {
+            continue;
+        };
+        let Some(file) = existing_note_file(root, &topic, &slug) else {
+            continue;
+        };
+        let text = fs::read_to_string(&file)?;
+        write_claims(
+            root, &rel, &slug, &file, &text, &claims, None, None, "merge", "kb merge", None,
+        )?;
+    }
+    Ok(())
 }
 
 /// A deleted drop's id goes with its file: one `merge` alias row keeps it, so
@@ -6392,7 +6656,7 @@ pub fn conflict_candidates(
         out.push(json!({"kind": "claims", "about": a["about"], "claims": [a, b]}));
     }
     drop(db);
-    for c in dupes(root, threshold)? {
+    for c in dupe_components(root, threshold)? {
         // Naru task 3047: only the unmigrated notes are judged whole; a
         // migrated note's claims are covered by the claim pairs above.
         let unmigrated: Vec<_> = c
@@ -8215,6 +8479,132 @@ mod tests {
         assert!(show(&root, &drop).is_err());
         let log = fs::read_to_string(root.join("log.jsonl")).unwrap();
         assert!(log.contains("\"op\":\"merge\"") && log.contains("\"op\":\"delete\""));
+    }
+
+    #[test]
+    fn dupes_never_chains_unrelated_notes() {
+        let (_d, root) = kb();
+        let words = |p: &str, n: std::ops::Range<u32>| -> String {
+            n.map(|i| format!("{p}x{i}")).collect::<Vec<_>>().join(" ")
+        };
+        let q = words("qz", 0..10);
+        let r = words("rz", 0..10);
+        put(&root, "t", "a", "alpha", &[], &format!("pzx1 pzx2 {q}"));
+        put(&root, "t", "b", "beta", &[], &format!("{q} {r}"));
+        put(&root, "t", "c", "gamma", &[], &format!("{r} szx1 szx2"));
+        let c = dupes(&root, 0.25).unwrap();
+        let first: Vec<&str> = c[0].notes.iter().map(|n| n.path.as_str()).collect();
+        assert_eq!(
+            first,
+            ["topics/t/a.md", "topics/t/b.md"],
+            "A~B and B~C score above 0.25"
+        );
+        for g in &c {
+            let paths: Vec<&str> = g.notes.iter().map(|n| n.path.as_str()).collect();
+            assert!(
+                !(paths.contains(&"topics/t/a.md") && paths.contains(&"topics/t/c.md")),
+                "{paths:?}"
+            );
+            assert!(g.score >= 0.25, "score is the lowest pair score");
+        }
+        // Three true duplicates still form one group.
+        let w = words("wz", 0..10);
+        for slug in ["d", "e", "f"] {
+            put(&root, "t", slug, "delta", &[], &w);
+        }
+        let c = dupes(&root, 0.25).unwrap();
+        let paths: Vec<&str> = c[0].notes.iter().map(|n| n.path.as_str()).collect();
+        assert_eq!(paths, ["topics/t/d.md", "topics/t/e.md", "topics/t/f.md"]);
+    }
+
+    #[test]
+    fn merge_folds_an_identical_claim_keeping_both_sources() {
+        let (_d, root) = kb();
+        put(
+            &root,
+            "t",
+            "k",
+            "Gate",
+            &[],
+            "- The gate is 5 minutes.\n  {about: e2e#gate; ctx: project=naru; from: 2026-10-10; recorded: 2026-10-11; kind: fact; ev: task 1} ^c-aaaa01",
+        );
+        put(
+            &root,
+            "t",
+            "d",
+            "Gate again",
+            &[],
+            "- The gate is 5 minutes.\n  {about: e2e#gate; ctx: project=wisp; from: 2026-10-01; recorded: 2026-10-02; kind: fact; ev: task 2; see-also: ^c-cccc03} ^c-bbbb02\n- A new fact.\n  {about: e2e#other; refines: ^c-bbbb02} ^c-dddd04",
+        );
+        put(
+            &root,
+            "u",
+            "o",
+            "Other",
+            &[],
+            "- Other.\n  {about: other#x; refines: ^c-bbbb02} ^c-cccc03",
+        );
+        merge(&root, "topics/t/k.md", &["topics/t/d.md".to_string()]).unwrap();
+        let body = show(&root, "topics/t/k.md").unwrap().body;
+        assert_eq!(body.matches("The gate is 5 minutes.").count(), 1, "{body}");
+        assert!(
+            body.contains("  {about: e2e#gate; ctx: project=naru, wisp; from: 2026-10-01; recorded: 2026-10-02; kind: fact; ev: task 1, task 2; see-also: ^c-cccc03} ^c-aaaa01"),
+            "{body}"
+        );
+        assert!(
+            body.contains("{about: e2e#other; refines: ^c-aaaa01} ^c-dddd04"),
+            "{body}"
+        );
+        assert!(!body.contains("c-bbbb02"), "{body}");
+        let other = show(&root, "topics/u/o.md").unwrap().body;
+        assert_eq!(
+            other,
+            "- Other.\n  {about: other#x; refines: ^c-aaaa01} ^c-cccc03"
+        );
+        let rows = fs::read_to_string(root.join("sightings.jsonl")).unwrap();
+        let row: Value = rows
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .find(|r| r["op"] == "same-as")
+            .expect("a same-as row for the folded claim");
+        assert_eq!(row["claim"], "c-aaaa01");
+        assert_eq!(row["from"], "c-bbbb02");
+        assert_eq!(row["source"], "kb merge");
+    }
+
+    #[test]
+    fn merge_folds_a_same_id_claim_and_keeps_a_retired_twin_apart() {
+        let (_d, root) = kb();
+        put(
+            &root,
+            "t",
+            "k",
+            "Gate",
+            &[],
+            "- The gate is 5 minutes.\n  {about: e2e#gate; kind: fact; ev: task 1} ^c-aaaa01\n- Old gate.\n  {about: e2e#old; status: superseded} ^c-eeee05",
+        );
+        put(
+            &root,
+            "t",
+            "d",
+            "Gate copy",
+            &[],
+            "- The gate is 5 minutes.\n  {about: e2e#gate; kind: fact; ev: task 2} ^c-aaaa01\n- Old gate.\n  {about: e2e#old; status: current} ^c-ffff06",
+        );
+        merge(&root, "topics/t/k.md", &["topics/t/d.md".to_string()]).unwrap();
+        let body = show(&root, "topics/t/k.md").unwrap().body;
+        assert_eq!(body.matches("^c-aaaa01").count(), 1, "{body}");
+        assert!(body.contains("ev: task 1, task 2} ^c-aaaa01"), "{body}");
+        // A current claim does not vanish into a superseded one.
+        assert!(
+            body.contains("^c-eeee05") && body.contains("^c-ffff06"),
+            "{body}"
+        );
+        let rows = fs::read_to_string(root.join("sightings.jsonl")).unwrap_or_default();
+        assert!(
+            !rows.contains("\"same-as\""),
+            "no alias for a claim folded into itself"
+        );
     }
 
     #[test]

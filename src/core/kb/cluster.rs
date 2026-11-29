@@ -94,8 +94,8 @@ fn clusters(
         x
     }
     let mut groups: Vec<Vec<String>> = joined.to_vec();
-    for c in dupes(root, threshold)? {
-        groups.push(c.notes.into_iter().map(|n| n.path).collect());
+    for (a, b) in dupe_pairs(root, threshold)? {
+        groups.push(vec![a, b]);
     }
     for g in &groups {
         let first = at(&g[0], &mut parent);
