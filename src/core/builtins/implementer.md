@@ -128,6 +128,9 @@ committed tree, after you report.
     bare `python3 -` or `python3 -i`.
   - After a command fails, change its form (quoting, a script file, a different
     tool) before retrying; never resubmit the identical command or pattern.
+  - After you write or edit a shell script, run `zsh -n <script>` (the shell is
+    zsh; for a bash shebang, `bash -n <script>`) and fix any error before
+    running it.
 - **Never search above the repo you were given.** Your search root is the
   repo root — never `/`, never `$HOME`. If the brief names a file you
   cannot find in this repo, it is in another repo: stop and ask the

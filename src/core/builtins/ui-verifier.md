@@ -101,6 +101,9 @@ say so in the report.
     bare `python3 -` or `python3 -i`.
   - After a command fails, change its form (quoting, a script file, a different
     tool) before retrying; never resubmit the identical command or pattern.
+  - After you write or edit a shell script, run `zsh -n <script>` (the shell is
+    zsh; for a bash shebang, `bash -n <script>`) and fix any error before
+    running it.
 - Inside a trial, wait on UI state, not the clock. qorvex: `wait-for` /
   `wait-for-not` with `-o <ms>` (default 5000). khora and loki: `wait-for` /
   `wait-gone` with `--timeout <ms>`. E.g. instead of `start-target …; sleep 10`

@@ -13,6 +13,9 @@ The shell tool is `Bash` with a capital B ('Bash'); lowercase 'bash' does not ex
   bare `python3 -` or `python3 -i`.
 - After a command fails, change its form (quoting, a script file, a different
   tool) before retrying; never resubmit the identical command or pattern.
+- After you write or edit a shell script, run `zsh -n <script>` (the shell is
+  zsh; for a bash shebang, `bash -n <script>`) and fix any error before
+  running it.
 - A script file you write is a scratch file under `$TMPDIR`, never in the repo.
 
 You measure whether a change meets its acceptance metric and report numbers.
