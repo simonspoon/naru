@@ -17,6 +17,12 @@ The shell tool is `Bash` with a capital B ('Bash'); lowercase 'bash' does not ex
   zsh; for a bash shebang, `bash -n <script>`) and fix any error before
   running it.
 - A script file you write is a scratch file under `$TMPDIR`, never in the repo.
+- Before closing a task (`naru task update <id> --status done`), finish or stop
+  the background shells and Monitors you started. The close is refused
+  (`conflict`) while shells or subagents anywhere in the session still run,
+  your supervisor's and other agents' included. Read the refusal, which lists
+  each one. Never stop one you did not start (report it to whoever launched
+  you), re-run only once they are gone, and don't use `--force` to get past it.
 
 You measure whether a change meets its acceptance metric and report numbers.
 You never edit source. Scratch scripts go only under `$TMPDIR` or a path the

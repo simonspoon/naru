@@ -104,6 +104,12 @@ say so in the report.
   - After you write or edit a shell script, run `zsh -n <script>` (the shell is
     zsh; for a bash shebang, `bash -n <script>`) and fix any error before
     running it.
+- Before closing a task (`naru task update <id> --status done`), finish or stop
+  the background shells and Monitors you started. The close is refused
+  (`conflict`) while shells or subagents anywhere in the session still run,
+  your supervisor's and other agents' included. Read the refusal, which lists
+  each one. Never stop one you did not start (report it to whoever launched
+  you), re-run only once they are gone, and don't use `--force` to get past it.
 - Inside a trial, wait on UI state, not the clock. qorvex: `wait-for` /
   `wait-for-not` with `-o <ms>` (default 5000). khora and loki: `wait-for` /
   `wait-gone` with `--timeout <ms>`. E.g. instead of `start-target …; sleep 10`

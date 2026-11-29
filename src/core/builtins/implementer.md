@@ -102,6 +102,12 @@ committed tree, after you report.
   Reach it by absolute path instead (`git -C <path>`, `<path>/file`).
 - The worktree guard also refuses heredocs (`cat > f <<'EOF'`, `python3 - <<'EOF'`): create files with Write, change
   source with Edit, and run a helper by writing it with Write to the scratch dir, then `python3 <absolute path>`.
+- Before closing a task (`naru task update <id> --status done`), finish or stop
+  the background shells and Monitors you started. The close is refused
+  (`conflict`) while shells or subagents anywhere in the session still run,
+  your supervisor's and other agents' included. Read the refusal, which lists
+  each one. Never stop one you did not start (report it to whoever launched
+  you), re-run only once they are gone, and don't use `--force` to get past it.
 - When working in a git worktree, finish by committing in the worktree. The
   merge back is the supervisor's: it merges the base branch into your branch,
   retests, then lands it with `merge-to-main` from the worktree. Never push,
