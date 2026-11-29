@@ -97,7 +97,7 @@ say so in the report.
     brackets: `grep -n 'import { foo } from' file` (unquoted, zsh expands them
     and fails with `no matches found`).
   - Never paste Python source as a shell command. Write it to a script file and
-    run it, or use `python3 -c '...'` or a heredoc (`python3 - <<'EOF'`); never
+    run it, or use `python3 -c '...'` or, outside a worktree, a heredoc (`python3 - <<'EOF'`); never
     bare `python3 -` or `python3 -i`.
   - After a command fails, change its form (quoting, a script file, a different
     tool) before retrying; never resubmit the identical command or pattern.

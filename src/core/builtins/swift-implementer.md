@@ -92,6 +92,8 @@ tier; the supervisor runs `full` once on the finished tree.
   throwaway repo, another agent's worktree): once it is gone Claude Code
   refuses your next Bash call ("Working directory ... no longer exists").
   Reach it by absolute path instead (`git -C <path>`, `<path>/file`).
+- The worktree guard also refuses heredocs (`cat > f <<'EOF'`, `python3 - <<'EOF'`): create files with Write, change
+  source with Edit, and run a helper by writing it with Write to the scratch dir, then `python3 <absolute path>`.
 - When working in a git worktree, finish by committing in the worktree.
   The merge back is the supervisor's: it merges the base branch into your
   branch, retests, then lands it with `merge-to-main` from the worktree. Never
@@ -116,7 +118,7 @@ tier; the supervisor runs `full` once on the finished tree.
     brackets: `grep -n 'import { foo } from' file` (unquoted, zsh expands them
     and fails with `no matches found`).
   - Never paste Python source as a shell command. Write it to a script file and
-    run it, or use `python3 -c '...'` or a heredoc (`python3 - <<'EOF'`); never
+    run it, or use `python3 -c '...'` or, outside a worktree, a heredoc (`python3 - <<'EOF'`); never
     bare `python3 -` or `python3 -i`.
   - After a command fails, change its form (quoting, a script file, a different
     tool) before retrying; never resubmit the identical command or pattern.

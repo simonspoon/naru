@@ -21,6 +21,8 @@
   throwaway repo, another agent's worktree): once it is gone Claude Code
   refuses your next Bash call ("Working directory ... no longer exists").
   Reach it by absolute path instead (`git -C <path>`, `<path>/file`).
+- The worktree guard also refuses heredocs (`cat > f <<'EOF'`, `python3 - <<'EOF'`): create files with Write, change
+  source with Edit, and run a helper by writing it with Write to the scratch dir, then `python3 <absolute path>`.
 - Edit files with Read/Edit, not sed. If sed is needed, macOS has BSD sed: use
   `sed -i '' ...` on a named file (never bare `-i`, never `-i` with stdin), or
   `perl -pi -e ...`.
