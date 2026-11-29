@@ -68,6 +68,12 @@ export type PluginPanelId = `plugin:${string}`
  *  characters (`panelLabel`), the hover title in full (`panelFullLabel`). */
 export type ProjectPanelId = `project:${number}`
 
+/** One workflow opened from a Workflows panel (naru task 3091, "Workflow
+ *  tabs" in docs/dock.md): `workflow:<id>`. Transient like a project tab:
+ *  never in `PANEL_IDS`, a close remembers no spot, and `parseState` drops it.
+ *  Its `labels` entry is the workflow's name as it was opened. */
+export type WorkflowPanelId = `workflow:${number}`
+
 /** One installed plugin's panel, as the plugin list reports it. */
 export type PluginPanelInfo = { id: PluginPanelId; label: string }
 
@@ -82,7 +88,7 @@ export type MultiInstancePanel = (typeof MULTI_INSTANCE_PANELS)[number]
  *  never in the reopen list; the menu offers the kind's next instance instead. */
 export type InstancePanelId = `${MultiInstancePanel}:${number}`
 
-export type PanelId = BasePanelId | AgentPanelId | CustomPanelId | PluginPanelId | InstancePanelId | ProjectPanelId
+export type PanelId = BasePanelId | AgentPanelId | CustomPanelId | PluginPanelId | InstancePanelId | ProjectPanelId | WorkflowPanelId
 
 export const PANEL_IDS: readonly BasePanelId[] = ['main', 'chat', 'board', 'agents', 'terminal', 'workflows', 'watcher', 'audio', 'projects', 'inbox', 'ambient', 'kb', 'workflows-all', 'library', 'settings', 'mic']
 
@@ -146,6 +152,7 @@ export function panelLabel(id: PanelId, state?: DockState): string {
   if (isPluginPanelId(id)) return state?.labels?.[id] ?? id.slice('plugin:'.length)
   if (isInstancePanelId(id)) return `${LABELS[instanceKind(id)]} ${id.slice(id.indexOf(':') + 1)}`
   if (isProjectPanelId(id)) return projectTabLabel(panelFullLabel(id, state))
+  if (isWorkflowPanelId(id)) return state?.labels?.[id] ?? `Workflow ${id.slice('workflow:'.length)}`
   return LABELS[id]
 }
 
@@ -185,6 +192,10 @@ export function isProjectPanelId(value: unknown): value is ProjectPanelId {
   return typeof value === 'string' && /^project:[1-9]\d*$/.test(value)
 }
 
+export function isWorkflowPanelId(value: unknown): value is WorkflowPanelId {
+  return typeof value === 'string' && /^workflow:[1-9]\d*$/.test(value)
+}
+
 /** The kind an instance belongs to (`terminal:2` → `terminal`). */
 export function instanceKind(id: InstancePanelId): MultiInstancePanel {
   return id.slice(0, id.indexOf(':')) as MultiInstancePanel
@@ -211,14 +222,14 @@ export function nextInstanceId(state: DockState, kind: MultiInstancePanel): Inst
 
 /** A tab that exists only while open: an agent tab, a custom panel or a
  *  project tab. */
-export function isTransientPanelId(value: unknown): value is AgentPanelId | CustomPanelId | ProjectPanelId {
-  return isAgentPanelId(value) || isCustomPanelId(value) || isProjectPanelId(value)
+export function isTransientPanelId(value: unknown): value is AgentPanelId | CustomPanelId | ProjectPanelId | WorkflowPanelId {
+  return isAgentPanelId(value) || isCustomPanelId(value) || isProjectPanelId(value) || isWorkflowPanelId(value)
 }
 
 /** Anything a tab may be dragged as: a fixed panel, an agent tab, a custom
  *  panel or a plugin's panel. */
 export function isDockPanelId(value: unknown): value is PanelId {
-  return isPanelId(value) || isAgentPanelId(value) || isCustomPanelId(value) || isPluginPanelId(value) || isInstancePanelId(value) || isProjectPanelId(value)
+  return isPanelId(value) || isAgentPanelId(value) || isCustomPanelId(value) || isPluginPanelId(value) || isInstancePanelId(value) || isProjectPanelId(value) || isWorkflowPanelId(value)
 }
 
 /** What a saved layout may hold: a fixed panel, a plugin's panel or a further
@@ -243,6 +254,10 @@ export function projectPanelId(projectId: number): ProjectPanelId {
   return `project:${projectId}`
 }
 
+export function workflowPanelId(workflowId: number): WorkflowPanelId {
+  return `workflow:${workflowId}`
+}
+
 // The drag payload a panel tab travels as — its own type so a drag of
 // anything else (a file path, a project-pane view tab) is never mistaken for it.
 export const PANEL_DRAG_MIME = 'application/x-naru-panel'
@@ -262,7 +277,7 @@ export type DockState = {
   nav: PanelId[]
   lastSpot: Partial<Record<PanelId, LastSpot>>
   /** Each open agent tab's label, set when it was opened (naru task 2313). */
-  labels?: Partial<Record<AgentPanelId | CustomPanelId | PluginPanelId | ProjectPanelId, string>>
+  labels?: Partial<Record<AgentPanelId | CustomPanelId | PluginPanelId | ProjectPanelId | WorkflowPanelId, string>>
 }
 
 // --- Building blocks ---------------------------------------------------
@@ -549,6 +564,33 @@ export function openProjectPanel(state: DockState, panel: ProjectPanelId, name: 
   while (at < g.tabs.length && isProjectPanelId(g.tabs[at])) at += 1
   const tabs = [...g.tabs.slice(0, at), panel, ...g.tabs.slice(at)]
   return { ...state, labels, groups: { ...state.groups, [gid]: { tabs, active: panel } } }
+}
+
+/**
+ * Opens a workflow tab (naru task 3091), or brings it to the front when it is
+ * already docked — opening a workflow twice never makes a duplicate. A new tab
+ * joins `anchor`'s group (the Workflows panel it was opened from), right after
+ * it and any workflow tabs already beside it; with the anchor in the nav or
+ * closed it goes on the root's right. `name` is the workflow's name.
+ */
+export function openWorkflowPanel(state: DockState, panel: WorkflowPanelId, name: string, anchor: PanelId): DockState {
+  if (inNav(state, panel) || groupOf(state, panel) !== null) return revealPanel(state, panel)
+  const labels = { ...state.labels, [panel]: name }
+  const gid = groupOf(state, anchor)
+  if (gid === null) return { ...appendAtRight(state, panel), labels }
+  const g = state.groups[gid]
+  let at = g.tabs.indexOf(anchor) + 1
+  while (at < g.tabs.length && isWorkflowPanelId(g.tabs[at])) at += 1
+  const tabs = [...g.tabs.slice(0, at), panel, ...g.tabs.slice(at)]
+  return { ...state, labels, groups: { ...state.groups, [gid]: { tabs, active: panel } } }
+}
+
+/** The workflow tabs docked anywhere, in no particular order. */
+export function workflowPanels(state: DockState): WorkflowPanelId[] {
+  const out: WorkflowPanelId[] = []
+  for (const g of Object.values(state.groups)) for (const t of g.tabs) if (isWorkflowPanelId(t)) out.push(t)
+  for (const p of state.nav) if (isWorkflowPanelId(p)) out.push(p)
+  return out
 }
 
 /** The project tabs docked anywhere, in no particular order. */

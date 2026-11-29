@@ -25,6 +25,7 @@ import {
   openAgentPanel,
   openCustomPanel,
   openProjectPanel,
+  openWorkflowPanel,
   panelInstances,
   panelVerb,
   pluginPanelId,
@@ -32,6 +33,8 @@ import {
   projectPanelId,
   projectPanels,
   revealNeedsNav,
+  workflowPanelId,
+  workflowPanels,
   type AgentPanelId,
   type PanelId,
 } from './dockLayout'
@@ -66,6 +69,7 @@ import { projectPageRoute } from './projectTabs'
 import { legacyScriptsRedirect, libraryPanelRoute, libraryRouteFromPath, type LibraryRoute } from './libraryTab'
 import { WorkflowsOverview } from './pages/WorkflowsOverview'
 import { WorkflowBuilderView } from './pages/WorkflowBuilderView'
+import type { Workflow } from './types/Workflow'
 import { SettingsView } from './pages/SettingsView'
 import { isSettingsPath, settingsTabFromPath, type SettingsTab } from './settingsTab'
 import { detectNativeHost } from './nativeHost'
@@ -428,6 +432,20 @@ function App() {
     },
     [dockUpdate, setNavOff],
   )
+  // A workflow opened from a Workflows panel gets its own tab beside that
+  // panel (naru task 3091, docs/dock.md "Workflow tabs"), never Main or its
+  // project's tab. `workflowTabs` keeps each one's project (for its builder)
+  // and the panel it was opened from (where its "← workflows" goes back to).
+  const [workflowTabs, setWorkflowTabs] = useState<Record<number, { projectId: number | null; from: PanelId }>>({})
+  const openWorkflowTab = useCallback(
+    (w: Workflow, from: PanelId) => {
+      const p = workflowPanelId(w.id)
+      setWorkflowTabs((t) => ({ ...t, [w.id]: { projectId: w.project_id, from } }))
+      if (revealNeedsNav(dockStateRef.current, p, navOffRef.current)) setNavOff(false)
+      dockUpdate((s) => openWorkflowPanel(s, p, w.name, from))
+    },
+    [dockUpdate, setNavOff],
+  )
   const openDashboard = useCallback(() => reveal(pluginPanelId(CC_PLUGIN_ID)), [reveal])
   const liveDock = useMemo<LiveDock | null>(
     () =>
@@ -580,11 +598,19 @@ function App() {
     const here = activeProjectId === null ? null : projectPanelId(activeProjectId)
     const closed = here !== null && seen.open.has(here) && !open.has(here)
     let to: string | null = null
+    let toMain = false
     if (raised !== undefined && raised !== 'main') {
       const id = Number(raised.slice('project:'.length))
       to = projectTabHashes[id] ?? `/projects/${id}`
-    } else if (closed || (raised === 'main' && here !== null)) to = mainHash ?? '/'
+    } else if (closed || (raised === 'main' && here !== null)) {
+      to = mainHash ?? '/'
+      toMain = true
+    }
     if (to === null || to === hash) return
+    // Main's address put back after a close is not a request to show Main:
+    // the route effect above would otherwise reveal it, opening a closed Main
+    // on whatever page it last had (naru task 3091).
+    if (toMain && raised !== 'main') bounced.current = true
     if (closed) window.location.replace(`#${to}`)
     else window.location.hash = `#${to}`
   }, [dock.state, docked, projectTabHashes, hash, mainHash, activeProjectId])
@@ -1024,7 +1050,33 @@ function App() {
             )
           })}
         {docked &&
-          createPortal(<WorkflowsPanel active={workflowsVisible} />, hostFor('workflows'))}
+          createPortal(
+            <WorkflowsPanel active={workflowsVisible} onOpen={(w) => openWorkflowTab(w, 'workflows')} />,
+            hostFor('workflows'),
+          )}
+        {/* One per workflow tab (naru task 3091). Always mounted while open,
+            like the Workflows panel's old in-place builder, so switching tabs
+            keeps the canvas. */}
+        {docked &&
+          workflowPanels(dock.state).map((id) => {
+            const wid = Number(id.slice('workflow:'.length))
+            const tab = workflowTabs[wid]
+            return createPortal(
+              <div className="dock-workflows">
+                <WorkflowBuilderView
+                  projectId={tab?.projectId ?? null}
+                  workflowId={wid}
+                  onDeleted={() => hide(id)}
+                  onBack={() => {
+                    hide(id)
+                    reveal(tab?.from ?? 'workflows-all')
+                  }}
+                />
+              </div>,
+              hostFor(id),
+              id,
+            )
+          })}
         {docked &&
           createPortal(<AgentWatcherView active={watcherVisible} />, hostFor('watcher'))}
         {docked && createPortal(<AudioAdminPanel active={audioVisible} />, hostFor('audio'))}
@@ -1049,10 +1101,13 @@ function App() {
             hostFor('kb'),
           )}
         {/* Mounted only while shown (naru task 3038): a hidden All workflows
-            panel does not poll the workflow list. Opening a workflow still
-            navigates main to its builder. */}
+            panel does not poll the workflow list. Opening a workflow opens its
+            own tab (naru task 3091). */}
         {docked &&
-          createPortal(workflowsAllVisible ? <WorkflowsOverview /> : null, hostFor('workflows-all'))}
+          createPortal(
+            workflowsAllVisible ? <WorkflowsOverview onOpen={(w) => openWorkflowTab(w, 'workflows-all')} /> : null,
+            hostFor('workflows-all'),
+          )}
         {/* Mounted only while shown (naru task 3039); the tab and the open run
             are the panel's own state, so the app's address never moves. */}
         {docked &&

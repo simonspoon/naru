@@ -20,6 +20,7 @@ import {
   installLine,
   isBuiltin,
 } from "../workflowBuiltin";
+import type { Workflow } from "../types/Workflow";
 import { useFetch } from "../useFetch";
 import {
   stateLabel,
@@ -35,8 +36,16 @@ import {
  * the workflow in its owning project's view. Mounted standalone at
  * `#/workflows` (an h1; on the dock tiers the `workflows-all` dock panel,
  * naru task 3038) and as the Library's Workflows tab (`embedded`, an h2
- * under the page's own h1). */
-export function WorkflowsOverview({ embedded = false }: { embedded?: boolean }) {
+ * under the page's own h1). `onOpen` (the dock's Workflows panels, naru task
+ * 3091) opens a row's workflow, and a just-created one, in its own dock panel
+ * instead of navigating to its route. */
+export function WorkflowsOverview({
+  embedded = false,
+  onOpen,
+}: {
+  embedded?: boolean;
+  onOpen?: (w: Workflow) => void;
+}) {
   const { data: workflows, error } = useFetch(
     () => listWorkflows(),
     "workflows-overview",
@@ -87,7 +96,8 @@ export function WorkflowsOverview({ embedded = false }: { embedded?: boolean }) 
       (w) => {
         setBusy(false);
         cancel();
-        window.location.hash = createdWorkflowHref(w.id);
+        if (onOpen) onOpen(w);
+        else window.location.hash = createdWorkflowHref(w.id);
       },
       (err: unknown) => {
         setBusy(false);
@@ -191,10 +201,19 @@ export function WorkflowsOverview({ embedded = false }: { embedded?: boolean }) 
             <tbody>
               {workflows.map((w) => {
                 const href = workflowHref(w);
+                // A plain click opens it in its own panel; a modified one
+                // keeps the link's own behaviour.
+                const open = onOpen
+                  ? (e: React.MouseEvent) => {
+                      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                      e.preventDefault();
+                      onOpen(w);
+                    }
+                  : undefined;
                 return (
                   <tr key={w.id}>
                     <td>
-                      {href ? <a href={href}>{w.name}</a> : w.name}
+                      {href ? <a href={href} onClick={open}>{w.name}</a> : w.name}
                       {isBuiltin(w) && (
                         <>
                           {" "}
@@ -208,7 +227,7 @@ export function WorkflowsOverview({ embedded = false }: { embedded?: boolean }) 
                         return b && href ? (
                           <>
                             {" "}
-                            <a className="library-badge" href={href} title={b.title} aria-label={b.label}>
+                            <a className="library-badge" href={href} onClick={open} title={b.title} aria-label={b.label}>
                               {b.text}
                             </a>
                           </>

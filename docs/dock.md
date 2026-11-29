@@ -12,7 +12,7 @@ or Rust surface.
 | `board` | the live whiteboard (`LiveBoardPanel`), or "No whiteboard yet" |
 | `agents` | `AgentSidebar` with its `docked` prop: the card list alone (naru task 2313, "Agent tabs" below) |
 | `terminal` | the global `TerminalPage` |
-| `workflows` | `WorkflowsPanel`: every workflow across all projects (naru task 3074), opened in place; the list is mounted only while visible (an open builder stays mounted; creating a workflow from the list still navigates main to its builder) (a saved layout naming the old `diagrams` id is renamed on load) |
+| `workflows` | `WorkflowsPanel`: every workflow across all projects (naru task 3074); a row, or creating one, opens that workflow in its own tab (naru task 3091, "Workflow tabs" below); the list is mounted only while visible (a saved layout naming the old `diagrams` id is renamed on load) |
 | `watcher` | `AgentWatcherView` (the Agent watcher timeline; polls only while the panel is visible; starts closed in every preset) |
 | `projects` | `ProjectsPanel`: the project tree with task counts (naru task 2808, [`projects-panel.md`](projects-panel.md)); starts closed in every preset |
 | `inbox` | `InboxView` with its New / Read / Archived tabs switching in place (naru task 3035, "Inbox panel" below); mounted only while visible; starts closed in every preset |
@@ -22,6 +22,7 @@ or Rust surface.
 | `library` | `LibraryView`, titled "Library": its tab and open script run are the panel's own state (naru task 3039, "Library panel" below); mounted only while visible; starts closed in every preset |
 | `settings` | `SettingsView`, titled "Settings": its tab is the panel's own state (naru task 3040, "Settings panel" below); mounted only while visible; starts closed in every preset |
 | `project:<id>` | `ProjectTasksPage` for one project, opened by any project route (naru task 3073, "Project tabs" below); transient |
+| `workflow:<id>` | `WorkflowBuilderView` for one workflow, opened from either Workflows panel (naru task 3091, "Workflow tabs" below); transient |
 | `mic` | `MicPanel`, titled "Mic": the microphone, its level and the page's input gain (naru task 3078, "Mic panel" below); mounted only while visible; starts closed in every preset; in a preset's own arrangement it first opens directly above Chat (a layout saved before it existed, or one without Chat, opens it on the right) |
 | `audio` | `AudioAdminPanel` (naru task 2676): naru-audio's own admin page (`<daemon>/admin`) in an iframe; Naru rebuilds none of it. Starts closed in every preset; reopen it from the `⋯` menu. See "Audio panel" below |
 
@@ -188,13 +189,34 @@ The address stays the router. A tab shows the last project address it was on
 (App's `projectTabHashes`), so its own links and views move it, not Main.
 Bringing a project tab forward (a click, or the tab left in front by a close)
 puts the address on that tab's view; bringing Main forward puts Main's address
-back; closing the tab the address is on replaces the address with Main's. Main
+back; closing the tab the address is on replaces the address with Main's
+without bringing Main on screen — a closed Main stays closed (naru task 3091;
+before, the route effect revealed it, showing whatever page it last had). Main
 keeps the latest address that is a Main page (`useMainHash`: never a project
 view, a panel verb or `#/live`), or "Select a project." when the page loaded
 on a project and has been on no Main page since. A tab body is mounted only
 while shown, and only the tab the address is on takes the create-task `a` key
 (`keysActive`). A project tab docked in the nav does not move the address. The
 phone tier, with no dock, keeps the project page in main.
+
+## Workflow tabs (naru task 3091)
+
+A workflow opened from the `workflows` or `workflows-all` panel (a row link, its
+update badge, or creating one there) opens in its own tab, `workflow:<id>`,
+titled with the workflow's name as it was opened — never in Main, never in its
+project's tab (`WorkflowsOverview`'s `onOpen`; a modified click keeps the
+link's own navigation). It joins the opening panel's group right after it and
+any workflow tabs already there, in front (`openWorkflowPanel`; with that panel
+in the nav or closed it goes on the root's right). Opening an open workflow
+only brings its tab forward, so a workflow never opens twice; several can be
+open at once. Its "← workflows" closes the tab and reveals the panel it was
+opened from (`onBack`); deleting the workflow closes it. Transient like a
+project tab: never in `PANEL_IDS`, a close records no spot, and `parseState`
+drops it. The tab's builder stays mounted while the tab is open, so switching
+tabs keeps the canvas. It does not touch the address. Workflow routes
+(`#/workflows/<id>`, `#/projects/<id>/workflows/<id>`) are unchanged: links
+elsewhere (a project's Workflows view, the Library) still open the builder
+where they did. The phone tier has no dock and keeps the routes.
 
 ## Inbox panel (naru task 3035)
 
@@ -245,9 +267,8 @@ a separate panel from `workflows`, which lists the same workflows (naru task
 two were not merged. `#/workflows` is a
 panel verb, so the nav row, the Go to palette's Workflows entry and the `⋯`
 menu reveal the panel and the hash goes back. Opening a workflow from it (a
-row, or creating one) navigates main to the builder (`#/workflows/<id>`,
-`#/projects/<id>/workflows/<id>`), which stays a page, while the panel stays
-open. The collapsed rail shows it as ◈. Mounted only while visible, so a hidden
+row, or creating one) opens it in its own tab beside the panel ("Workflow tabs"
+above, naru task 3091), while the panel stays open. The collapsed rail shows it as ◈. Mounted only while visible, so a hidden
 panel does not poll the list. The phone tier, with no dock, keeps the page.
 
 ## Library panel (naru task 3039)

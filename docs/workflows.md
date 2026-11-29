@@ -1458,8 +1458,10 @@ frontend only; the routes are the ones above). `#/projects/<id>/workflows` is th
 list, `#/projects/<id>/workflows/<wid>` the builder. The **Workflows** dock
 panel (`WorkflowsPanel`, panel id `workflows`, which a saved dock layout's old
 `diagrams` id is renamed to on load) lists every workflow across all projects
-(the overview above, mounted only while the panel is shown; naru task 3074) and
-opens a row's builder in place. The page reports the live
+(the overview above, mounted only while the panel is shown; naru task 3074).
+On the dock tiers a row in it or in the All workflows panel opens the builder
+in its own dock tab, `workflow:<id>` (naru task 3091, `docs/dock.md` "Workflow
+tabs"), never in Main or the project's tab. The page reports the live
 context kind `workflows`, with the workflow's id and name once one is open.
 
 - **List** (`WorkflowListView`): the project's workflows, each with its trigger

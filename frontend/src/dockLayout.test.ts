@@ -57,6 +57,10 @@ import {
   projectPanelId,
   projectPanels,
   isProjectPanelId,
+  isWorkflowPanelId,
+  openWorkflowPanel,
+  workflowPanelId,
+  workflowPanels,
   type DockState,
 } from './dockLayout'
 
@@ -943,5 +947,55 @@ describe('project tabs (naru task 3073)', () => {
     expect(panelFullLabel(a, renamed)).toBe('naru')
     expect(renamed.labels?.[projectPanelId(8)]).toBeUndefined()
     expect(applyProjectNames(renamed, [{ id: 7, name: 'naru' }])).toBe(renamed)
+  })
+})
+
+describe('workflow tabs (naru task 3091)', () => {
+  const a = workflowPanelId(156)
+  const b = workflowPanelId(14)
+  const withAll = () => revealPanel(talk(), 'workflows-all')
+  it('opens beside the panel it came from, in front; two can be open at once', () => {
+    let s = openWorkflowPanel(withAll(), a, 'UI Test 2421', 'workflows-all')
+    consistent(s)
+    const gid = groupOf(s, 'workflows-all')!
+    expect(s.groups[gid].active).toBe(a)
+    s = openWorkflowPanel(s, b, 'KB: cleanup', 'workflows-all')
+    consistent(s)
+    const at = s.groups[gid].tabs.indexOf('workflows-all')
+    expect(s.groups[gid].tabs.slice(at, at + 3)).toEqual(['workflows-all', a, b])
+    expect(workflowPanels(s).sort()).toEqual([a, b].sort())
+    // Never Main's tab, never a project tab.
+    expect(s.groups[groupOf(s, 'main')!].active).toBe('main')
+    expect(projectPanels(s)).toEqual([])
+    expect(panelLabel(a, s)).toBe('UI Test 2421')
+    expect(panelLabel(workflowPanelId(9))).toBe('Workflow 9')
+  })
+  it('opening an open workflow only focuses it', () => {
+    let s = openWorkflowPanel(openWorkflowPanel(withAll(), a, 'x', 'workflows-all'), b, 'y', 'workflows-all')
+    s = openWorkflowPanel(s, a, 'x', 'workflows-all')
+    consistent(s)
+    expect(s.groups[groupOf(s, a)!].active).toBe(a)
+    expect(workflowPanels(s).filter((p) => p === a)).toHaveLength(1)
+  })
+  it('with the opener closed it opens on the right', () => {
+    const s = openWorkflowPanel(talk(), a, 'x', 'workflows-all')
+    consistent(s)
+    expect(groupOf(s, a)).not.toBeNull()
+  })
+  it('closing forgets it; a reload drops it', () => {
+    const s = openWorkflowPanel(withAll(), a, 'x', 'workflows-all')
+    const back = parseState(JSON.parse(JSON.stringify(s)))
+    expect(back && workflowPanels(back)).toEqual([])
+    const closed = closePanel(s, a)
+    consistent(closed)
+    expect(workflowPanels(closed)).toEqual([])
+    expect(closed.labels?.[a]).toBeUndefined()
+    expect(closed.lastSpot[a]).toBeUndefined()
+    expect(closedPanels(closed)).not.toContain(a)
+  })
+  it('is a dock panel id only for a positive integer', () => {
+    expect(isWorkflowPanelId('workflow:7')).toBe(true)
+    expect(isDockPanelId('workflow:7')).toBe(true)
+    for (const v of ['workflow:', 'workflow:0', 'workflow:x', 'workflow:07', 7]) expect(isWorkflowPanelId(v)).toBe(false)
   })
 })

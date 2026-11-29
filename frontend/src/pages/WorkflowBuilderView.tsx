@@ -172,12 +172,15 @@ export function WorkflowBuilderView({
   projectId,
   workflowId,
   onDeleted,
+  onBack,
 }: {
   /** null = a global workflow (no project). */
   projectId: number | null
   workflowId: number
   /** Called after a delete instead of leaving for the list route (the dock panel has no route to leave). */
   onDeleted?: () => void
+  /** Called by "← workflows" instead of following its link (a dock workflow tab, naru task 3091). */
+  onBack?: () => void
 }) {
   const { data: view, error, refetch } = useFetch(
     () => getWorkflow(workflowId),
@@ -283,7 +286,20 @@ export function WorkflowBuilderView({
   return (
     <div className="workflow-page">
       <div className="workflow-head">
-        <a className="workflow-back" href={workflowsListHref(projectId)} title="Back to workflows">
+        <a
+          className="workflow-back"
+          href={workflowsListHref(projectId)}
+          title="Back to workflows"
+          onClick={
+            onBack
+              ? (e) => {
+                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
+                  e.preventDefault()
+                  onBack()
+                }
+              : undefined
+          }
+        >
           ←
         </a>
         <h2 className="workflow-title" ref={titleRef} tabIndex={-1}>
