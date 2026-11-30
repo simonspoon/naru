@@ -2252,16 +2252,16 @@ After:
 Why: <one or two sentences tying the change to the numbers, and what to watch in the next review>"#;
 
 /// The "File proposal task" cli node. A rubric change is a change to Naru's
-/// own source, so the approved proposals become a backlog task only where a
-/// project named `naru` exists; anywhere else they stay in the log.
+/// own source, so the proposals become a backlog task only where a project
+/// named `naru` exists; anywhere else they stay in the log.
 const ROUTER_REVIEW_FILE_TASK: &str = r#"set -euo pipefail
 body=$(cat)
 pid=$(naru project list | jq -r '[.[] | select((.name | ascii_downcase) == "naru") | .id] | if length == 1 then .[0] else empty end')
 if [ -n "$pid" ]; then
   id=$(printf '%s\n' "$body" | naru task create "$pid" --status backlog --description-file - | jq -r .id)
-  echo "approved: filed backlog task $id in project naru"
+  echo "filed backlog task $id in project naru"
 else
-  echo "approved: this install has no project named naru (the one Naru itself is developed in), so no task was filed. The report and proposals are in the workflow log: naru workflow log router-review"
+  echo "this install has no project named naru (the one Naru itself is developed in), so no task was filed. The report and proposals are in the workflow log: naru workflow log router-review"
 fi"#;
 
 /// The kb-mine helper, shipped inline in both KB built-ins' cli node so no
@@ -2501,30 +2501,21 @@ fn install_router_review(
             1160.0,
             40.0,
         ),
-        (
-            K::Gate,
-            "Approve proposals?",
-            json!({
-                "message": "Router review: the telemetry raised flags, and proposed rubric wording changes are in the workflow log (naru workflow log router-review). Approve to file them as a backlog task for a person to apply; reject to drop them.",
-                "timeout_secs": 86400,
-            }),
-            1440.0,
-            40.0,
-        ),
+        // No approval gate (naru task 3110): the proposals are filed as a
+        // backlog task straight away; a person applies them or not there.
         (
             K::Cli,
             "File proposal task",
             json!({"command": ROUTER_REVIEW_FILE_TASK, "timeout_secs": 60}),
-            1720.0,
+            1440.0,
             40.0,
         ),
-        (K::Output, "Log approval", log.clone(), 2000.0, 40.0),
-        (K::Output, "Log rejection", log.clone(), 1720.0, 200.0),
+        (K::Output, "Log filed task", log.clone(), 1720.0, 40.0),
         (K::Output, "Log report", log, 880.0, 200.0),
         // The three consumers of a raised flag, and the two of the prompt's
         // proposals, fanned out through parallel nodes (an exec output
-        // carries one edge, naru task 2868); the log and the gate also wait
-        // on what comes before them, so only the prompt runs on a branch.
+        // carries one edge, naru task 2868); the log and the filing also
+        // wait on what comes before them, so only the prompt runs on a branch.
         (
             K::Parallel,
             "Fan out",
@@ -2543,20 +2534,18 @@ fn install_router_review(
     let review_edges = vec![
         (0, 1, None),
         (1, 2, None),
-        (2, 9, Some("false")),
-        // The prompt reads the report; the log and the gate get the report,
-        // then the proposals (the gate also the log's receipt, last).
-        (2, 10, Some("true")),
-        (10, 3, Some("1")),
-        (10, 4, Some("2")),
-        (3, 11, None),
-        (11, 4, Some("1")),
-        (10, 5, Some("3")),
-        (11, 5, Some("2")),
+        (2, 7, Some("false")),
+        // The prompt reads the report; the log and the filing get the
+        // report, then the proposals (the filing also the log's receipt, last).
+        (2, 8, Some("true")),
+        (8, 3, Some("1")),
+        (8, 4, Some("2")),
+        (3, 9, None),
+        (9, 4, Some("1")),
+        (8, 5, Some("3")),
+        (9, 5, Some("2")),
         (4, 5, None),
-        (5, 6, Some("approved")),
-        (6, 7, None),
-        (5, 8, Some("rejected")),
+        (5, 6, None),
     ];
     let weekly = vec![
         (
@@ -2578,7 +2567,7 @@ fn install_router_review(
         (
             BUILTIN_ROUTER_REVIEW,
             ROUTER_REVIEW_WORKFLOW,
-            "Reads the model-router telemetry (naru cc router) and writes a review to the router-review workflow log: per-model outcomes, exploration arms, flags with numbers, and, when a flag is raised, proposed rubric wording changes behind an approval gate. Never edits the rubric. Input words: min_n=N days=N since=YYYY-MM-DD max_bounce=0.30 max_fallback=0.10 latency_budget_ms=10000. Needs jq; the proposals need claude.",
+            "Reads the model-router telemetry (naru cc router) and writes a review to the router-review workflow log: per-model outcomes, exploration arms, flags with numbers, and, when a flag is raised, proposed rubric wording changes, filed as a backlog task in the project named naru (when there is one). Never edits the rubric. Input words: min_n=N days=N since=YYYY-MM-DD max_bounce=0.30 max_fallback=0.10 latency_budget_ms=10000. Needs jq; the proposals need claude.",
             review,
             review_edges,
         ),
@@ -8804,7 +8793,9 @@ mod tests {
         );
         let review = s.find_workflow_by_name(ROUTER_REVIEW_WORKFLOW).unwrap();
         let view = s.get_workflow_view(review.id).unwrap();
-        assert_eq!((view.nodes.len(), view.edges.len()), (12, 14));
+        assert_eq!((view.nodes.len(), view.edges.len()), (10, 12));
+        // No approval gate: nothing waits on a person (naru task 3110).
+        assert!(view.nodes.iter().all(|n| n.kind != WorkflowNodeKind::Gate));
         for n in &view.nodes {
             assert!(!n.config.to_string().contains("/Users/"), "{}", n.title);
             // No sink needs a task or a project this install may not have.
@@ -8872,7 +8863,7 @@ mod tests {
             let w = s2.find_workflow_by_name(ROUTER_REVIEW_WORKFLOW).unwrap();
             assert_eq!(w.id, old.id);
             assert!(w.builtin && w.enabled && w.project_id.is_none());
-            assert_eq!(s2.get_workflow_view(w.id).unwrap().nodes.len(), 12);
+            assert_eq!(s2.get_workflow_view(w.id).unwrap().nodes.len(), 10);
             let wk = s2
                 .find_workflow_by_name(ROUTER_REVIEW_WEEKLY_WORKFLOW)
                 .unwrap();
@@ -8895,6 +8886,67 @@ mod tests {
                 .unwrap()
                 .builtin
         );
+    }
+
+    #[test]
+    fn router_review_files_its_proposals_without_waiting_and_nothing_without_flags() {
+        // The shipped graph, copied so its two cli nodes can be stubbed: the
+        // scorer prints the flag count, the filer records what it was given.
+        with_stub_claude(|tmp| {
+            let (st, _d) = store();
+            let filed = tmp.join("filed.txt");
+            let run_with = |flags: u32| {
+                let _ = std::fs::remove_file(&filed);
+                let wf = st.with(|s| {
+                    install_builtins(s).unwrap();
+                    let b = s.find_workflow_by_name(ROUTER_REVIEW_WORKFLOW).unwrap();
+                    let v = s.duplicate_workflow(b.id, Some(&format!("RR {flags}")))?;
+                    for (title, cmd) in [
+                        (
+                            "Score router telemetry",
+                            format!("echo 'Flags raised: {flags}'"),
+                        ),
+                        (
+                            "File proposal task",
+                            format!("cat > '{}'; echo filed", filed.display()),
+                        ),
+                    ] {
+                        let n = v.nodes.iter().find(|n| n.title == title).unwrap();
+                        s.update_workflow_node(
+                            n.id,
+                            WorkflowNodePatch {
+                                title: None,
+                                config: Some(json!({"command": cmd, "timeout_secs": 60})),
+                                x: None,
+                                y: None,
+                            },
+                        )?;
+                    }
+                    Ok::<_, Error>(v.workflow.id)
+                });
+                run_workflow(&st, wf.unwrap(), WorkflowTrigger::Manual, "").unwrap()
+            };
+            let run = run_with(2);
+            assert_eq!(run.status, WorkflowRunStatus::Succeeded, "{run:?}");
+            assert_eq!(
+                step(&run, "File proposal task").status,
+                WorkflowStepStatus::Ok
+            );
+            assert_eq!(step(&run, "Log filed task").status, WorkflowStepStatus::Ok);
+            // The filer gets the report, then the proposals (the stub's text).
+            let body = std::fs::read_to_string(&filed).unwrap();
+            let (report, proposals) = (body.find("Flags raised: 2"), body.find("model=opus"));
+            assert!(report.is_some() && report < proposals, "{body}");
+
+            let run = run_with(0);
+            assert_eq!(run.status, WorkflowRunStatus::Succeeded, "{run:?}");
+            assert_eq!(
+                step(&run, "File proposal task").status,
+                WorkflowStepStatus::Skipped
+            );
+            assert_eq!(step(&run, "Log report").status, WorkflowStepStatus::Ok);
+            assert!(!filed.exists());
+        });
     }
 
     #[test]

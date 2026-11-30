@@ -544,9 +544,10 @@ cc router --since`, `src/core/router_review.sh`) -> `branch` "Any flags?"
 `prompt` (opus, tool-less `claude -p` through the `workflow-prompt` template)
 drafts the before/after wording against the router's own prompt, which the
 node carries verbatim (`model_router::prompt`, so a rubric change reseeds the
-built-in), `output` "Log report + proposals" to the same log, then a `gate`
-(one day; the gate is what tells the person): approved runs `cli` "File
-proposal task", rejected (or timed out) logs it. Nothing in the graph names a
+built-in), `output` "Log report + proposals" to the same log, then `cli`
+"File proposal task" straight away, with no approval gate (naru task 3110: a
+gate with no answer held a self-deploy drain for hours; the backlog task is
+where the person decides). No flag files nothing. Nothing in the graph names a
 task, a project id or a path of one machine.
 
 "File proposal task" files the report and proposals as a **backlog** task in
