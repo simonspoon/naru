@@ -145,7 +145,7 @@ F1=$(jqs .finding.id)
 [ "$(jqs '.finding.session_ids | join(",")')" = "sess-1" ] ||
   fail "the recorded session id rides back: $STDOUT"
 FULL_KEYS=$(keys "$(jqs .finding)")
-[ "$FULL_KEYS" = "count,evidence,fingerprint,first_seen_at,id,inbox_item_id,kind,last_seen_at,session_ids,subject,summary" ] ||
+[ "$FULL_KEYS" = "count,detector,evidence,fingerprint,first_seen_at,fixes,id,inbox_item_id,kind,last_seen_at,session_ids,status,subject,summary" ] ||
   fail "finding key set: $FULL_KEYS"
 ok "finding record: a new fingerprint is {new: true, finding: {count 1, evidence as given, unlinked}}"
 
@@ -186,10 +186,10 @@ run 0 "$MESA" retro finding record --quiet --fingerprint swe/denial --subject sw
   fail "a repeat from a known session is idempotent: $STDOUT"
 # session_ids is a bounded set of pointers — the point of recording one — so
 # --quiet KEEPS it.
-[ "$(keys "$(jqs .finding)")" = "count,fingerprint,first_seen_at,id,inbox_item_id,kind,last_seen_at,session_ids,subject" ] ||
+[ "$(keys "$(jqs .finding)")" = "count,detector,fingerprint,first_seen_at,fixes,id,inbox_item_id,kind,last_seen_at,session_ids,status,subject" ] ||
   fail "quiet finding key set: $(keys "$(jqs .finding)")"
 run 0 "$MESA" retro finding show "$F1" --quiet
-[ "$(keys "$STDOUT")" = "count,fingerprint,first_seen_at,id,inbox_item_id,kind,last_seen_at,session_ids,subject" ] ||
+[ "$(keys "$STDOUT")" = "count,detector,fingerprint,first_seen_at,fixes,id,inbox_item_id,kind,last_seen_at,session_ids,status,subject" ] ||
   fail "quiet show key set: $(keys "$STDOUT")"
 run 0 "$MESA" retro finding show "$F1"
 [ "$(keys "$STDOUT")" = "$FULL_KEYS" ] || fail "default show is the full record: $(keys "$STDOUT")"
@@ -222,7 +222,7 @@ run 0 "$MESA" retro finding link --id "$F1" --inbox-item "$ITEM"
 [ "$(jqs '.session_ids | join(",")')" = "sess-1,sess-2" ] || fail "link derives the ids too: $STDOUT"
 [ "$(jqs .count)" = "3" ] || fail "link bumps nothing: $STDOUT"
 run 0 "$MESA" retro finding link --id "$F1" --inbox-item "$ITEM" --quiet
-[ "$(keys "$STDOUT")" = "count,fingerprint,first_seen_at,id,inbox_item_id,kind,last_seen_at,session_ids,subject" ] ||
+[ "$(keys "$STDOUT")" = "count,detector,fingerprint,first_seen_at,fixes,id,inbox_item_id,kind,last_seen_at,session_ids,status,subject" ] ||
   fail "quiet link key set: $(keys "$STDOUT")"
 run 1 "$MESA" retro finding link --id 9999 --inbox-item "$ITEM"
 [ "$(jqe .error.code)" = "not_found" ] || fail "linking an unknown finding is not_found: $STDERR"
@@ -265,6 +265,37 @@ run 0 "$MESA" retro finding list
 run 2 "$MESA" retro finding record --fingerprint f --subject s --kind k
 [ -z "$STDOUT" ] || fail "a missing required flag is a usage error with empty stdout"
 ok "every validation shape is exit 1 / validation writing nothing; a missing flag is exit 2"
+
+# ---- fix records (naru task 3115): add/list/show, the finding shows them ----
+
+DET='{"source":"errors.by_command","match":{"prefix":"python3","regex":"-i|stdin"},"count_as":"failure"}'
+run 0 "$MESA" retro fix add --finding "$F1" --kind task --ref "$TASK_A" --landed-at 2026-10-11 --detector "$DET"
+FIX1=$(jqs .id)
+[ "$(keys "$STDOUT")" = "attempt,checked_at,created_at,evidence,finding_ids,id,kind,landed_at,ref,status" ] ||
+  fail "fix key set: $(keys "$STDOUT")"
+[ "$(jqs '.finding_ids | join(",")'),$(jqs .kind),$(jqs .ref),$(jqs .landed_at),$(jqs .attempt),$(jqs .status)" = \
+  "$F1,task,$TASK_A,2026-10-11 00:00:00,1,pending" ] || fail "fix add stores what it was given: $STDOUT"
+run 0 "$MESA" retro fix show "$FIX1" --quiet
+[ "$(keys "$STDOUT")" = "attempt,checked_at,created_at,finding_ids,id,kind,landed_at,ref,status" ] ||
+  fail "quiet fix key set: $(keys "$STDOUT")"
+run 0 "$MESA" retro fix list
+[ "$(jqs 'map(.id) | join(",")')" = "$FIX1" ] || fail "fix list shows the fix: $STDOUT"
+run 0 "$MESA" retro fix list --finding "$F2"
+[ "$(jqs 'length')" = "0" ] || fail "fix list --finding filters: $STDOUT"
+run 0 "$MESA" retro finding show "$F1"
+[ "$(jqs '.fixes | map(.id) | join(",")'),$(jqs .status),$(jqs .detector.source)" = "$FIX1,open,errors.by_command" ] ||
+  fail "finding show carries its fix, status and detector: $STDOUT"
+run 1 "$MESA" retro fix add --finding 9999 --kind task --ref "$TASK_A"
+[ "$(jqe .error.code)" = "validation" ] || fail "an unknown finding is validation: $STDERR"
+run 1 "$MESA" retro fix add --finding "$F1" --kind task --ref "$TASK_A" --landed-at now
+[ "$(jqe .error.code)" = "validation" ] || fail "a landed-at that is not a date is validation: $STDERR"
+run 1 "$MESA" retro fix add --finding "$F1" --kind task --ref "$TASK_A" --detector '{"source":"denials"}'
+[ "$(jqe .error.code)" = "conflict" ] || fail "a second, different detector is conflict: $STDERR"
+run 0 "$MESA" retro fix list
+[ "$(jqs 'length')" = "1" ] || fail "a refused fix writes nothing: $STDOUT"
+run 1 "$MESA" retro fix verify
+[ "$(jqe .error.code)" = "unavailable" ] || fail "verify is a stub: $STDERR"
+ok "retro fix: add/show/list (--quiet drops evidence), finding show carries fixes+status+detector, validation/conflict refusals write nothing, verify unavailable"
 
 # ---- status on a fresh install: due, nothing to point at ----
 

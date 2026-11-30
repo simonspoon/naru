@@ -15,12 +15,12 @@ use super::types::{
     InboxItem, InboxKind, LibraryItem, LibraryKind, LibraryScope, LibraryVersion, LiveAction,
     LiveBoard, LiveBoardKind, LiveBoardSummary, LiveContext, LiveMemoryHit, LiveNotebookEntry,
     LiveNotice, LiveResult, LiveRole, LiveSession, LiveStatus, LiveSummary, LiveTurn, LiveWindow,
-    Priority, Project, ProjectCounts, RetroFinding, RetroRun, RetroStatus, RunProfile, Script,
-    ScriptArg, ScriptArgKind, ScriptRunRecord, ScriptRunStatus, Status, Task, TaskDigestEntry,
-    TaskEvent, TaskNote, TaskReceipt, Workflow, WorkflowBranch, WorkflowEdge, WorkflowEdgeKind,
-    WorkflowGate, WorkflowGateStatus, WorkflowLogEntry, WorkflowNode, WorkflowNodeKind,
-    WorkflowRun, WorkflowRunStatus, WorkflowStep, WorkflowStepStatus, WorkflowTrigger,
-    WorkflowType, WorkflowView, is_valid_artifact_content_type, task_name,
+    Priority, Project, ProjectCounts, RetroFinding, RetroFix, RetroRun, RetroStatus, RunProfile,
+    Script, ScriptArg, ScriptArgKind, ScriptRunRecord, ScriptRunStatus, Status, Task,
+    TaskDigestEntry, TaskEvent, TaskNote, TaskReceipt, Workflow, WorkflowBranch, WorkflowEdge,
+    WorkflowEdgeKind, WorkflowGate, WorkflowGateStatus, WorkflowLogEntry, WorkflowNode,
+    WorkflowNodeKind, WorkflowRun, WorkflowRunStatus, WorkflowStep, WorkflowStepStatus,
+    WorkflowTrigger, WorkflowType, WorkflowView, is_valid_artifact_content_type, task_name,
 };
 use super::types::{
     WorkflowBuiltinAction, WorkflowBuiltinUpdate, WorkflowRevision, WorkflowSnapEdge,
@@ -1707,6 +1707,25 @@ const MIGRATIONS: &[&str] = &[
      answer = 'closed: notice (naru task 3113 cleanup)', \
      read_at = COALESCE(read_at, datetime('now')) \
      WHERE kind = 'notice' AND status = 'open';",
+    // Naru task 3115: fix records for retro findings (`docs/retro.md`). One
+    // table; `finding_ids` is a JSON array of finding ids (one fix may answer
+    // several findings), read back with `json_each`. Findings are never
+    // deleted, so it needs no cascade. A finding gains its verdict `status`
+    // and the `detector` spec every fix for it is measured by (set once).
+    "ALTER TABLE retro_findings ADD COLUMN status TEXT NOT NULL DEFAULT 'open'; \
+     ALTER TABLE retro_findings ADD COLUMN detector TEXT; \
+     CREATE TABLE retro_fixes ( \
+       id INTEGER PRIMARY KEY, \
+       finding_ids TEXT NOT NULL, \
+       kind TEXT NOT NULL, \
+       ref INTEGER NOT NULL, \
+       landed_at TEXT, \
+       attempt INTEGER NOT NULL DEFAULT 1, \
+       status TEXT NOT NULL DEFAULT 'pending', \
+       checked_at TEXT, \
+       evidence TEXT, \
+       created_at TEXT NOT NULL DEFAULT (datetime('now')) \
+     );",
 ];
 
 /// Selects full task rows including the derived `blocked` flag.
@@ -2390,7 +2409,7 @@ pub struct ProjectDream {
 }
 
 const RETRO_FINDING_COLUMNS: &str = "id, fingerprint, subject, kind, summary, count, evidence, \
-                                     first_seen_at, last_seen_at, inbox_item_id";
+                                     first_seen_at, last_seen_at, inbox_item_id, status, detector";
 
 /// Builds a finding with an **empty** `session_ids` — the sibling rows are a
 /// second query, so every caller fills it in (`Store::attach_finding_sessions`)
@@ -2408,8 +2427,67 @@ fn row_to_retro_finding(row: &rusqlite::Row<'_>) -> rusqlite::Result<RetroFindin
         last_seen_at: row.get(8)?,
         inbox_item_id: row.get(9)?,
         session_ids: Vec::new(),
+        status: row.get(10)?,
+        detector: json_column(row.get(11)?),
+        fixes: Vec::new(),
     })
 }
+
+/// A JSON text column read back as a value; text that does not parse (never
+/// written by Naru) comes back as a JSON string rather than failing the read.
+fn json_column(text: Option<String>) -> Option<serde_json::Value> {
+    text.map(|t| serde_json::from_str(&t).unwrap_or(serde_json::Value::String(t)))
+}
+
+const RETRO_FIX_COLUMNS: &str =
+    "id, finding_ids, kind, ref, landed_at, attempt, status, checked_at, evidence, created_at";
+
+fn row_to_retro_fix(row: &rusqlite::Row<'_>) -> rusqlite::Result<RetroFix> {
+    let finding_ids: String = row.get(1)?;
+    Ok(RetroFix {
+        id: row.get(0)?,
+        finding_ids: serde_json::from_str(&finding_ids).unwrap_or_default(),
+        kind: row.get(2)?,
+        ref_id: row.get(3)?,
+        landed_at: row.get(4)?,
+        attempt: row.get(5)?,
+        status: row.get(6)?,
+        checked_at: row.get(7)?,
+        evidence: json_column(row.get(8)?),
+        created_at: row.get(9)?,
+    })
+}
+
+/// A detector spec as given to `retro fix add`, parsed and checked: a JSON
+/// object whose `source` is one of [`RETRO_DETECTOR_SOURCES`].
+fn validate_retro_detector(raw: &str) -> Result<serde_json::Value> {
+    let value: serde_json::Value = serde_json::from_str(raw)
+        .map_err(|e| Error::Validation(format!("detector is not JSON: {e}")))?;
+    let source = value
+        .as_object()
+        .ok_or_else(|| Error::Validation("detector must be a JSON object".into()))?
+        .get("source")
+        .and_then(|s| s.as_str());
+    match source {
+        Some(s) if RETRO_DETECTOR_SOURCES.contains(&s) => Ok(value),
+        _ => Err(Error::Validation(format!(
+            "detector.source must be one of {}",
+            RETRO_DETECTOR_SOURCES.join(" | ")
+        ))),
+    }
+}
+
+/// What a fix can be (`RetroFix::kind`).
+pub const RETRO_FIX_KINDS: &[&str] = &["task", "library", "workflow", "proposal"];
+/// Where a detector counts hits (`detector.source`, `docs/retro.md`).
+pub const RETRO_DETECTOR_SOURCES: &[&str] = &[
+    "errors.by_command",
+    "errors.by_tool",
+    "denials",
+    "retro_sessions",
+];
+/// The most `list_retro_fixes` will return.
+pub const RETRO_FIXES_LIST_MAX: i64 = 500;
 
 /// The evidence field after one more report: `line` appended after what is
 /// already there (newest last), then the **oldest** lines dropped until the
@@ -10848,6 +10926,8 @@ impl Store {
                 e => Error::Db(e),
             })?;
         finding.session_ids = self.finding_sessions(id)?;
+        finding.fixes = self.list_retro_fixes(Some(id), RETRO_FIXES_LIST_MAX)?;
+        finding.fixes.reverse();
         Ok(finding)
     }
 
@@ -10862,7 +10942,165 @@ impl Store {
         let rows = stmt.query_map([limit], row_to_retro_finding)?;
         let mut findings = rows.collect::<rusqlite::Result<Vec<_>>>()?;
         self.attach_finding_sessions(&mut findings)?;
+        // Every fix, once: a fix answers few findings and the table is small,
+        // so one scan beats a query per finding.
+        let fixes = self.list_retro_fixes(None, i64::MAX)?;
+        for finding in &mut findings {
+            finding.fixes = fixes
+                .iter()
+                .filter(|f| f.finding_ids.contains(&finding.id))
+                .cloned()
+                .collect();
+            finding.fixes.reverse();
+        }
         Ok(findings)
+    }
+
+    /// Records one fix for `finding_ids` (naru task 3115, `docs/retro.md`).
+    /// `validation` for: no finding, an unknown finding, a kind outside
+    /// [`RETRO_FIX_KINDS`], a `ref` naming no such task (`task`/`proposal`),
+    /// library item or workflow, a `landed_at` SQLite cannot read as a date,
+    /// an `attempt` outside 1..=3, or a detector that is not a JSON object
+    /// with a `source` in [`RETRO_DETECTOR_SOURCES`]. The detector is set
+    /// once per finding: a finding without one takes it, the same one again
+    /// is a no-op, a different one is `conflict`. Nothing is written unless
+    /// every check passes.
+    pub fn add_retro_fix(
+        &mut self,
+        finding_ids: &[i64],
+        kind: &str,
+        ref_id: i64,
+        landed_at: Option<&str>,
+        attempt: i64,
+        detector: Option<&str>,
+    ) -> Result<RetroFix> {
+        let mut ids = finding_ids.to_vec();
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.is_empty() {
+            return Err(Error::Validation("a fix needs at least one finding".into()));
+        }
+        let mut findings = Vec::with_capacity(ids.len());
+        for id in &ids {
+            match self.get_retro_finding(*id) {
+                Ok(f) => findings.push(f),
+                Err(Error::NotFound(_)) => {
+                    return Err(Error::Validation(format!("retro finding {id} not found")));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        if !RETRO_FIX_KINDS.contains(&kind) {
+            return Err(Error::Validation(format!(
+                "a fix's kind must be one of {}",
+                RETRO_FIX_KINDS.join(" | ")
+            )));
+        }
+        let found = match kind {
+            "library" => self.get_library_item(ref_id).map(|_| ()),
+            "workflow" => self.get_workflow(ref_id).map(|_| ()),
+            _ => self.get_task(ref_id).map(|_| ()),
+        };
+        match found {
+            Ok(()) => {}
+            Err(Error::NotFound(_)) => {
+                let what = match kind {
+                    "library" => "library item",
+                    "workflow" => "workflow",
+                    _ => "task",
+                };
+                return Err(Error::Validation(format!("{what} {ref_id} not found")));
+            }
+            Err(e) => return Err(e),
+        }
+        let landed_at = match landed_at {
+            None => None,
+            Some(raw) => {
+                // The two documented shapes only: SQLite's `datetime()` alone
+                // would also take `now`, a bare Julian day number or a zone.
+                let raw = raw.trim();
+                let shape = regex::Regex::new(r"^\d{4}-\d{2}-\d{2}( \d{2}:\d{2}:\d{2})?$")
+                    .expect("static regex");
+                let parsed: Option<String> = if !shape.is_match(raw) {
+                    None
+                } else {
+                    self.conn
+                        .query_row("SELECT datetime(?1)", [raw], |r| r.get(0))?
+                };
+                Some(parsed.ok_or_else(|| {
+                    Error::Validation(format!(
+                        "landed-at {raw:?} is not a date (YYYY-MM-DD or YYYY-MM-DD HH:MM:SS)"
+                    ))
+                })?)
+            }
+        };
+        if !(1..=3).contains(&attempt) {
+            return Err(Error::Validation(
+                "a fix's attempt must be 1, 2 or 3".into(),
+            ));
+        }
+        let detector = detector.map(validate_retro_detector).transpose()?;
+        if let Some(detector) = &detector {
+            for f in &findings {
+                if f.detector.as_ref().is_some_and(|d| d != detector) {
+                    return Err(Error::Conflict(format!(
+                        "retro finding {} already has a different detector (it is set once)",
+                        f.id
+                    )));
+                }
+            }
+        }
+        let tx = self.conn.transaction()?;
+        if let Some(detector) = &detector {
+            let text = detector.to_string();
+            for id in &ids {
+                tx.execute(
+                    "UPDATE retro_findings SET detector = ?2 WHERE id = ?1 AND detector IS NULL",
+                    (id, &text),
+                )?;
+            }
+        }
+        tx.execute(
+            "INSERT INTO retro_fixes (finding_ids, kind, ref, landed_at, attempt) \
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            (
+                serde_json::to_string(&ids).expect("json serialize"),
+                kind,
+                ref_id,
+                landed_at,
+                attempt,
+            ),
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.commit()?;
+        self.get_retro_fix(id)
+    }
+
+    pub fn get_retro_fix(&self, id: i64) -> Result<RetroFix> {
+        self.conn
+            .query_row(
+                &format!("SELECT {RETRO_FIX_COLUMNS} FROM retro_fixes WHERE id = ?1"),
+                [id],
+                row_to_retro_fix,
+            )
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => {
+                    Error::NotFound(format!("retro fix {id} not found"))
+                }
+                e => Error::Db(e),
+            })
+    }
+
+    /// Fixes, newest first; only those answering `finding` when given.
+    /// `limit` is clamped to at least 1.
+    pub fn list_retro_fixes(&self, finding: Option<i64>, limit: i64) -> Result<Vec<RetroFix>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {RETRO_FIX_COLUMNS} FROM retro_fixes \
+             WHERE ?1 IS NULL OR EXISTS (SELECT 1 FROM json_each(finding_ids) WHERE value = ?1) \
+             ORDER BY id DESC LIMIT ?2"
+        ))?;
+        let rows = stmt.query_map((finding, limit.max(1)), row_to_retro_fix)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     // ---- live memory: the notebook and the archive (mesa task 1147) ----
@@ -15101,7 +15339,7 @@ mod tests {
     fn reopen_before_fanout_migration(s: Store, path: &std::path::Path) -> Store {
         // Undo the later migration that creates a table, so it re-runs.
         s.conn
-            .execute_batch("DROP TABLE plugin_state; DROP TABLE plugin_approvals; DROP TABLE cc_session_projects")
+            .execute_batch("DROP TABLE retro_fixes; ALTER TABLE retro_findings DROP COLUMN detector; ALTER TABLE retro_findings DROP COLUMN status; DROP TABLE plugin_state; DROP TABLE plugin_approvals; DROP TABLE cc_session_projects")
             .unwrap();
         s.conn
             .pragma_update(None, "user_version", FANOUT_MIGRATION as i64)
@@ -15350,7 +15588,7 @@ mod tests {
     fn reopen_before_join_migration(s: Store, path: &std::path::Path) -> Store {
         // Undo the later migration that creates a table, so it re-runs.
         s.conn
-            .execute_batch("DROP TABLE plugin_state; DROP TABLE plugin_approvals; DROP TABLE cc_session_projects")
+            .execute_batch("DROP TABLE retro_fixes; ALTER TABLE retro_findings DROP COLUMN detector; ALTER TABLE retro_findings DROP COLUMN status; DROP TABLE plugin_state; DROP TABLE plugin_approvals; DROP TABLE cc_session_projects")
             .unwrap();
         s.conn
             .pragma_update(None, "user_version", JOIN_INPUTS_MIGRATION as i64)
@@ -21559,15 +21797,15 @@ mod tests {
         );
         assert_eq!(
             MIGRATIONS.len(),
-            116,
-            "a fresh db should report user_version 116"
+            117,
+            "a fresh db should report user_version 117"
         );
         let (store, _dir) = temp_store();
         let version: i64 = store
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 116);
+        assert_eq!(version, 117);
     }
 
     /// Naru task 2651: legacy loop reports stored as questions become
@@ -21720,7 +21958,7 @@ mod tests {
             store
                 .conn
                 .execute_batch(
-                    "DROP TABLE plugin_state; DROP TABLE plugin_approvals; DROP TABLE cc_session_projects; DROP TABLE phone_prompts; \
+                    "DROP TABLE retro_fixes; ALTER TABLE retro_findings DROP COLUMN detector; ALTER TABLE retro_findings DROP COLUMN status; DROP TABLE plugin_state; DROP TABLE plugin_approvals; DROP TABLE cc_session_projects; DROP TABLE phone_prompts; \
                      ALTER TABLE agent_questions DROP COLUMN choices;",
                 )
                 .unwrap();
@@ -21799,7 +22037,7 @@ mod tests {
             .conn
             // Undo what later migrations added, so they re-run cleanly.
             .execute_batch(&format!(
-                "DROP TABLE plugin_state; DROP TABLE plugin_approvals; DROP TABLE cc_session_projects; DROP TABLE phone_prompts; ALTER TABLE agent_questions DROP COLUMN choices; ALTER TABLE live_results DROP COLUMN report_file; ALTER TABLE live_results DROP COLUMN artifact_id; ALTER TABLE workflow_edges DROP COLUMN kind; ALTER TABLE cc_messages DROP COLUMN cache_creation_1h_tokens; ALTER TABLE projects DROP COLUMN run_restart; ALTER TABLE projects DROP COLUMN run_dir; ALTER TABLE projects DROP COLUMN run_health; DROP TABLE live_board_clips; PRAGMA user_version = {DROP_LOOP}"
+                "DROP TABLE retro_fixes; ALTER TABLE retro_findings DROP COLUMN detector; ALTER TABLE retro_findings DROP COLUMN status; DROP TABLE plugin_state; DROP TABLE plugin_approvals; DROP TABLE cc_session_projects; DROP TABLE phone_prompts; ALTER TABLE agent_questions DROP COLUMN choices; ALTER TABLE live_results DROP COLUMN report_file; ALTER TABLE live_results DROP COLUMN artifact_id; ALTER TABLE workflow_edges DROP COLUMN kind; ALTER TABLE cc_messages DROP COLUMN cache_creation_1h_tokens; ALTER TABLE projects DROP COLUMN run_restart; ALTER TABLE projects DROP COLUMN run_dir; ALTER TABLE projects DROP COLUMN run_health; DROP TABLE live_board_clips; PRAGMA user_version = {DROP_LOOP}"
             ))
             .unwrap();
         drop(store);
@@ -21856,7 +22094,7 @@ mod tests {
         store
             .conn
             .execute_batch(
-                "DROP TABLE plugin_state; DROP TABLE plugin_approvals; DROP TABLE cc_session_projects; DROP TABLE phone_prompts; ALTER TABLE live_results DROP COLUMN report_file; ALTER TABLE live_results DROP COLUMN artifact_id; DROP TABLE live_board_clips; ALTER TABLE projects DROP COLUMN run_restart; ALTER TABLE projects DROP COLUMN run_dir; ALTER TABLE projects DROP COLUMN run_health; ALTER TABLE cc_messages DROP COLUMN cache_creation_1h_tokens; DROP TABLE workflow_builtin_copies; DROP TABLE mark_skins; ALTER TABLE live_sessions DROP COLUMN listen_gen; DROP TABLE agent_questions; DROP TABLE custom_themes; DROP TABLE task_notes; ALTER TABLE live_sessions DROP COLUMN ambient_request_seq; ALTER TABLE live_sessions DROP COLUMN ambient_request; ALTER TABLE live_sessions DROP COLUMN host_seen_at; ALTER TABLE live_sessions DROP COLUMN host_ambient; ALTER TABLE live_notebook DROP COLUMN category; ALTER TABLE cc_messages DROP COLUMN cost_micro_usd; ALTER TABLE cc_sessions DROP COLUMN main_agent; ALTER TABLE live_boards DROP COLUMN pinned_at; DROP TABLE workflow_builtins; DROP TABLE workflow_revisions; DROP TABLE workflow_log; DROP TABLE workflow_gates; DROP TABLE workflow_runs; DROP TABLE workflow_edges; \
+                "DROP TABLE retro_fixes; ALTER TABLE retro_findings DROP COLUMN detector; ALTER TABLE retro_findings DROP COLUMN status; DROP TABLE plugin_state; DROP TABLE plugin_approvals; DROP TABLE cc_session_projects; DROP TABLE phone_prompts; ALTER TABLE live_results DROP COLUMN report_file; ALTER TABLE live_results DROP COLUMN artifact_id; DROP TABLE live_board_clips; ALTER TABLE projects DROP COLUMN run_restart; ALTER TABLE projects DROP COLUMN run_dir; ALTER TABLE projects DROP COLUMN run_health; ALTER TABLE cc_messages DROP COLUMN cache_creation_1h_tokens; DROP TABLE workflow_builtin_copies; DROP TABLE mark_skins; ALTER TABLE live_sessions DROP COLUMN listen_gen; DROP TABLE agent_questions; DROP TABLE custom_themes; DROP TABLE task_notes; ALTER TABLE live_sessions DROP COLUMN ambient_request_seq; ALTER TABLE live_sessions DROP COLUMN ambient_request; ALTER TABLE live_sessions DROP COLUMN host_seen_at; ALTER TABLE live_sessions DROP COLUMN host_ambient; ALTER TABLE live_notebook DROP COLUMN category; ALTER TABLE cc_messages DROP COLUMN cost_micro_usd; ALTER TABLE cc_sessions DROP COLUMN main_agent; ALTER TABLE live_boards DROP COLUMN pinned_at; DROP TABLE workflow_builtins; DROP TABLE workflow_revisions; DROP TABLE workflow_log; DROP TABLE workflow_gates; DROP TABLE workflow_runs; DROP TABLE workflow_edges; \
                  DROP TABLE workflow_nodes; DROP TABLE workflows; \
                  CREATE TABLE diagrams (id INTEGER PRIMARY KEY, title TEXT); \
                  INSERT INTO diagrams (title) VALUES ('stale'); \
@@ -22212,6 +22450,230 @@ mod tests {
         let field =
             append_retro_evidence(Some(&"z".repeat(RETRO_EVIDENCE_LINE_MAX)), Some(&max)).unwrap();
         assert_eq!(field, max);
+    }
+
+    #[test]
+    fn retro_fix_add_list_show_and_validation() {
+        let (mut store, _dir) = temp_store();
+        let (f1, _) = store
+            .record_retro_finding("python/stdin", "python", "stdin", "sum", None, None)
+            .unwrap();
+        let (f2, _) = store
+            .record_retro_finding("sed/inplace", "sed", "inplace", "sum", None, None)
+            .unwrap();
+        assert_eq!(f1.status, "open");
+        assert!(f1.detector.is_none() && f1.fixes.is_empty());
+        let hook = store
+            .create_library_item(
+                LibraryKind::Hook,
+                LibraryScope::User,
+                None,
+                "python-stdin-guard.py",
+                "#!/bin/sh",
+                None,
+                false,
+            )
+            .unwrap();
+        let hook_id = hook.id.unwrap();
+        let detector = r#"{"source":"errors.by_command","match":{"prefix":"python3","regex":"-i|stdin"},"count_as":"failure"}"#;
+
+        let fix = store
+            .add_retro_fix(
+                &[f1.id],
+                "library",
+                hook_id,
+                Some("2026-10-11"),
+                1,
+                Some(detector),
+            )
+            .unwrap();
+        assert_eq!(fix.finding_ids, vec![f1.id]);
+        assert_eq!(fix.kind, "library");
+        assert_eq!(fix.ref_id, hook_id);
+        assert_eq!(fix.landed_at.as_deref(), Some("2026-10-11 00:00:00"));
+        assert_eq!((fix.attempt, fix.status.as_str()), (1, "pending"));
+        assert!(fix.checked_at.is_none() && fix.evidence.is_none());
+        assert_eq!(store.get_retro_fix(fix.id).unwrap(), fix);
+
+        // The finding shows it, and took the detector.
+        let shown = store.get_retro_finding(f1.id).unwrap();
+        assert_eq!(shown.fixes, vec![fix.clone()]);
+        assert_eq!(
+            shown.detector,
+            Some(serde_json::from_str::<serde_json::Value>(detector).unwrap())
+        );
+        assert!(store.get_retro_finding(f2.id).unwrap().fixes.is_empty());
+
+        // A second fix over both findings: no detector given, f1 keeps its own.
+        let p = store.create_project("p", None, None, None, None).unwrap();
+        let task = store
+            .create_task(
+                p.id,
+                "fix it",
+                Priority::Medium,
+                &[],
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        let second = store
+            .add_retro_fix(&[f2.id, f1.id, f2.id], "task", task.id, None, 2, None)
+            .unwrap();
+        assert_eq!(second.finding_ids, vec![f1.id, f2.id]);
+        assert!(second.landed_at.is_none());
+        assert_eq!(
+            store.list_retro_fixes(None, 50).unwrap(),
+            vec![second.clone(), fix.clone()]
+        );
+        assert_eq!(
+            store.list_retro_fixes(Some(f2.id), 50).unwrap(),
+            vec![second.clone()]
+        );
+        // Oldest first on the finding, in show and in list alike.
+        assert_eq!(
+            store.get_retro_finding(f1.id).unwrap().fixes,
+            vec![fix.clone(), second.clone()]
+        );
+        let listed = store.list_retro_findings(10).unwrap();
+        let l1 = listed.iter().find(|f| f.id == f1.id).unwrap();
+        assert_eq!(l1.fixes, vec![fix.clone(), second.clone()]);
+
+        // Same detector again is fine; a different one is a conflict.
+        store
+            .add_retro_fix(&[f1.id], "task", task.id, None, 1, Some(detector))
+            .unwrap();
+        let before = store.list_retro_fixes(None, 50).unwrap().len();
+        assert!(matches!(
+            store
+                .add_retro_fix(
+                    &[f1.id],
+                    "task",
+                    task.id,
+                    None,
+                    1,
+                    Some(r#"{"source":"denials"}"#)
+                )
+                .unwrap_err(),
+            Error::Conflict(_)
+        ));
+
+        for (label, ids, kind, r, landed, attempt, det) in [
+            ("no finding", vec![], "task", task.id, None, 1, None),
+            ("unknown finding", vec![999], "task", task.id, None, 1, None),
+            ("bad kind", vec![f1.id], "hook", task.id, None, 1, None),
+            ("unknown task", vec![f1.id], "task", 999, None, 1, None),
+            (
+                "unknown proposal task",
+                vec![f1.id],
+                "proposal",
+                999,
+                None,
+                1,
+                None,
+            ),
+            (
+                "unknown library item",
+                vec![f1.id],
+                "library",
+                999,
+                None,
+                1,
+                None,
+            ),
+            (
+                "unknown workflow",
+                vec![f1.id],
+                "workflow",
+                999,
+                None,
+                1,
+                None,
+            ),
+            (
+                "bad landed-at",
+                vec![f1.id],
+                "task",
+                task.id,
+                Some("soon"),
+                1,
+                None,
+            ),
+            (
+                "landed-at now",
+                vec![f1.id],
+                "task",
+                task.id,
+                Some("now"),
+                1,
+                None,
+            ),
+            (
+                "landed-at julian day",
+                vec![f1.id],
+                "task",
+                task.id,
+                Some("35"),
+                1,
+                None,
+            ),
+            (
+                "landed-at month 13",
+                vec![f1.id],
+                "task",
+                task.id,
+                Some("2026-13-01"),
+                1,
+                None,
+            ),
+            ("attempt 0", vec![f1.id], "task", task.id, None, 0, None),
+            ("attempt 4", vec![f1.id], "task", task.id, None, 4, None),
+            (
+                "detector not json",
+                vec![f2.id],
+                "task",
+                task.id,
+                None,
+                1,
+                Some("{"),
+            ),
+            (
+                "detector not object",
+                vec![f2.id],
+                "task",
+                task.id,
+                None,
+                1,
+                Some("[]"),
+            ),
+            (
+                "detector bad source",
+                vec![f2.id],
+                "task",
+                task.id,
+                None,
+                1,
+                Some(r#"{"source":"x"}"#),
+            ),
+        ] {
+            assert!(
+                matches!(
+                    store
+                        .add_retro_fix(&ids, kind, r, landed, attempt, det)
+                        .unwrap_err(),
+                    Error::Validation(_)
+                ),
+                "{label}"
+            );
+        }
+        // Nothing was written by any refusal.
+        assert_eq!(store.list_retro_fixes(None, 50).unwrap().len(), before);
+        assert!(store.get_retro_finding(f2.id).unwrap().detector.is_none());
+        assert!(matches!(
+            store.get_retro_fix(999).unwrap_err(),
+            Error::NotFound(_)
+        ));
     }
 
     #[test]

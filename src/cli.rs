@@ -3812,6 +3812,73 @@ EXAMPLES
     /// The finding log — record/link/list/show
     #[command(subcommand)]
     Finding(RetroFindingCmd),
+    /// Fix records linking findings to the task/hook that fixed them — add/list/show/verify
+    #[command(subcommand)]
+    Fix(RetroFixCmd),
+}
+
+/// **Fix records** (naru task 3115, `docs/retro.md`): which task, library
+/// item (a hook), workflow or proposal was made to fix which findings, when
+/// it landed, and whether `retro verify` has found that it worked.
+#[derive(Subcommand)]
+enum RetroFixCmd {
+    /// Record a fix for one or more findings; prints the fix
+    ///
+    /// `validation` for an unknown finding, an unknown ref, a bad kind,
+    /// landed-at or attempt, or a detector that is not a JSON object with a
+    /// `source` of errors.by_command | errors.by_tool | denials |
+    /// retro_sessions. The detector is stored on each finding and set once:
+    /// a finding that already has a different one is `conflict`.
+    #[command(after_help = "\
+EXAMPLES
+  naru retro fix add --finding 14 --kind library --ref 35 --landed-at 2026-10-11 \\
+    --detector '{\"source\":\"errors.by_command\",\"match\":{\"prefix\":\"python3\",\"regex\":\"-i|stdin|timed out\"},\"count_as\":\"failure\"}'
+  naru retro fix add --finding 3 --finding 7 --kind task --ref 2200")]
+    Add {
+        /// A finding this fix answers (repeat for several)
+        #[arg(long = "finding", value_name = "ID", required = true)]
+        findings: Vec<i64>,
+        /// task | library | workflow | proposal
+        #[arg(long, value_name = "KIND")]
+        kind: String,
+        /// The task id (task, proposal), library item id or workflow id
+        #[arg(long = "ref", value_name = "ID")]
+        ref_id: i64,
+        /// When it landed: YYYY-MM-DD or YYYY-MM-DD HH:MM:SS (UTC); omit if not yet
+        #[arg(long, value_name = "DATE")]
+        landed_at: Option<String>,
+        /// Which try at these findings this is (1..=3)
+        #[arg(long, default_value_t = 1)]
+        attempt: i64,
+        /// JSON {source, match, count_as} stored on each finding that has none
+        #[arg(long, value_name = "JSON")]
+        detector: Option<String>,
+        /// Print the fix minus its evidence
+        #[arg(long)]
+        quiet: bool,
+    },
+    /// List fixes, newest first (no --quiet: already compact)
+    List {
+        /// Only fixes answering this finding
+        #[arg(long, value_name = "ID")]
+        finding: Option<i64>,
+        /// At most this many
+        #[arg(long, default_value_t = 50)]
+        limit: i64,
+    },
+    /// Print one fix in full
+    #[command(visible_alias = "get")]
+    Show {
+        /// The fix id
+        id: i64,
+        /// Print the fix minus its evidence
+        #[arg(long)]
+        quiet: bool,
+    },
+    /// Judge pending fixes before vs after landing (not implemented yet)
+    ///
+    /// Exits 1 with code "unavailable" until the check lands.
+    Verify,
 }
 
 /// The retrospective's **finding log**: one row per fingerprint, so the same
@@ -5930,6 +5997,10 @@ fn print_record<T: serde::Serialize>(record: &T, is_quiet: bool, drop: &[&str]) 
 /// unbounded free-text fields. A `RetroRun` and a `RetroStatus` have nothing
 /// to drop, so both pass through in declaration order.
 const QUIET_DROP_RETRO_FINDING: &[&str] = &["summary", "evidence"];
+
+/// Keys dropped from a `RetroFix` under `--quiet` (naru task 3115): the
+/// check's evidence JSON, the one field that grows with the data.
+const QUIET_DROP_RETRO_FIX: &[&str] = &["evidence"];
 
 /// Print one project: the full record, or the record minus `description`.
 fn print_project(project: &Project, is_quiet: bool) {
@@ -9127,6 +9198,7 @@ fn run_retro(cmd: RetroCmd) -> Result<()> {
             print_record(&store.retro_status(interval)?, quiet, &[]);
         }
         RetroCmd::Finding(cmd) => run_retro_finding(&mut store, cmd)?,
+        RetroCmd::Fix(cmd) => run_retro_fix(&mut store, cmd)?,
     }
     Ok(())
 }
@@ -9173,6 +9245,42 @@ fn run_retro_finding(store: &mut Store, cmd: RetroFindingCmd) -> Result<()> {
                 quiet,
                 QUIET_DROP_RETRO_FINDING,
             );
+        }
+    }
+    Ok(())
+}
+
+fn run_retro_fix(store: &mut Store, cmd: RetroFixCmd) -> Result<()> {
+    match cmd {
+        RetroFixCmd::Add {
+            findings,
+            kind,
+            ref_id,
+            landed_at,
+            attempt,
+            detector,
+            quiet,
+        } => {
+            let fix = store.add_retro_fix(
+                &findings,
+                &kind,
+                ref_id,
+                landed_at.as_deref(),
+                attempt,
+                detector.as_deref(),
+            )?;
+            print_record(&fix, quiet, QUIET_DROP_RETRO_FIX);
+        }
+        RetroFixCmd::List { finding, limit } => {
+            print_json(&store.list_retro_fixes(finding, limit)?)
+        }
+        RetroFixCmd::Show { id, quiet } => {
+            print_record(&store.get_retro_fix(id)?, quiet, QUIET_DROP_RETRO_FIX);
+        }
+        RetroFixCmd::Verify => {
+            return Err(Error::Unavailable(
+                "retro fix verify is not implemented yet".into(),
+            ));
         }
     }
     Ok(())
@@ -11318,7 +11426,7 @@ mod tests {
         WorkflowStepStatus,
     };
     use crate::core::{DiffStat, GitCommit, LiveContext, LiveContextKind, LiveWindow};
-    use crate::core::{RetroFinding, RetroRun, RetroStatus};
+    use crate::core::{RetroFinding, RetroFix, RetroRun, RetroStatus};
 
     /// `did_you_mean` offers a near miss and drops a far or opposite guess.
     #[test]
@@ -12582,7 +12690,55 @@ mod tests {
             last_seen_at: "2026-09-04 00:00:00".into(),
             inbox_item_id: Some(9),
             session_ids: vec!["abc".into(), "def".into()],
+            status: "open".into(),
+            detector: Some(json!({"source": "denials"})),
+            fixes: vec![sample_retro_fix()],
         }
+    }
+
+    fn sample_retro_fix() -> RetroFix {
+        RetroFix {
+            id: 2,
+            finding_ids: vec![4],
+            kind: "library".into(),
+            ref_id: 35,
+            landed_at: Some("2026-10-11 00:00:00".into()),
+            attempt: 1,
+            status: "pending".into(),
+            checked_at: None,
+            evidence: Some(json!({"before": 3, "after": 0})),
+            created_at: "2026-11-30 00:00:00".into(),
+        }
+    }
+
+    /// Key parity for a fix (naru task 3115): `--quiet` drops the evidence.
+    #[test]
+    fn retro_fix_quiet_drops_evidence() {
+        let full = keys(&sample_retro_fix());
+        assert_eq!(
+            sorted_owned(full.clone()),
+            sorted(&[
+                "id",
+                "finding_ids",
+                "kind",
+                "ref",
+                "landed_at",
+                "attempt",
+                "status",
+                "checked_at",
+                // The check's before/after counts. Dropped.
+                "evidence",
+                "created_at",
+            ]),
+            "RetroFix gained/lost a field: decide whether --quiet should drop it",
+        );
+        assert_eq!(
+            sorted_owned(value_keys(&quiet(
+                &sample_retro_fix(),
+                QUIET_DROP_RETRO_FIX
+            ))),
+            minus(&full, QUIET_DROP_RETRO_FIX),
+        );
     }
 
     /// Key parity for the finding (mesa task 1158): the quiet shape is the
@@ -12609,6 +12765,11 @@ mod tests {
                 // A bounded set of pointers, and the whole point of recording
                 // one. KEPT.
                 "session_ids",
+                // The verdict word, the small detector spec and the fixes
+                // linked to it (a handful per finding). KEPT.
+                "status",
+                "detector",
+                "fixes",
             ]),
             "RetroFinding gained/lost a field: decide whether it belongs in \
              the --quiet shape before updating this list",

@@ -5392,6 +5392,45 @@ pub struct RetroFinding {
     ///
     /// A bounded set of pointers, so `--quiet` keeps it.
     pub session_ids: Vec<String>,
+    /// `open` | `fixed-verified` | `fix-failed` (naru task 3115). `open`
+    /// until the verify check judges a fix for it.
+    pub status: String,
+    /// How a fix for this finding is measured (naru task 3115): a JSON object
+    /// `{source, match, count_as}`, set once — by the first `retro fix add`
+    /// that carries one — and reused by every later fix. Null until then.
+    pub detector: Option<serde_json::Value>,
+    /// The fixes made for this finding, oldest first. **Derived on every
+    /// read** from `retro_fixes.finding_ids`, never a column here.
+    pub fixes: Vec<RetroFix>,
+}
+
+/// One **fix** made for one or more retro findings (naru task 3115): the
+/// task, library item (a hook), workflow or proposal that was meant to stop
+/// the friction, and — once the verify check has looked — whether it did.
+/// The detector it is measured by lives on the finding, not here.
+///
+/// **Not ts-exported**, for [`RetroRun`]'s reason.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RetroFix {
+    pub id: i64,
+    /// The findings this fix answers, ascending; at least one.
+    pub finding_ids: Vec<i64>,
+    /// `task` | `library` | `workflow` | `proposal`.
+    pub kind: String,
+    /// The task id (`task`, `proposal`), library item id or workflow id.
+    #[serde(rename = "ref")]
+    pub ref_id: i64,
+    /// When the fix landed (`YYYY-MM-DD HH:MM:SS` UTC); null until it has.
+    pub landed_at: Option<String>,
+    /// 1..=3: which try at this finding this fix is.
+    pub attempt: i64,
+    /// `pending` | `verified` | `failed` | `inconclusive` | `superseded`.
+    pub status: String,
+    /// When the verify check last judged it; null until then.
+    pub checked_at: Option<String>,
+    /// The before/after counts the last check saw (JSON); null until then.
+    pub evidence: Option<serde_json::Value>,
+    pub created_at: String,
 }
 
 /// What `mesa retro status` prints (mesa task 1158): the last run, the

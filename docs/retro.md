@@ -239,6 +239,34 @@ The command prints the run row; the findings arrive when the job finishes
   calls is real API cost with no user request behind it. Independent of the other
   three watcher flags — none implies another.
 
+## Fix records — did the fix work?
+
+A finding says *what* hurt; a **fix record** (naru task 3115) says what was
+done about it, so a later check can tell whether it worked. `retro_fixes` is
+one table: `id`, `finding_ids` (a JSON array — one fix may answer several
+findings), `kind` (`task` | `library` | `workflow` | `proposal`), `ref` (the
+task id for `task`/`proposal`, else the library item or workflow id),
+`landed_at` (null until it has landed), `attempt` (1..3), `status`
+(`pending` | `verified` | `failed` | `inconclusive` | `superseded`, `pending`
+on add), `checked_at` and `evidence` (the check's before/after counts, JSON),
+`created_at`. A finding shows its fixes (`fixes`, oldest first, derived on
+every read) and carries two new columns: `status` (`open` | `fixed-verified` |
+`fix-failed`, `open` until a check judges it) and `detector`.
+
+The **detector** lives on the finding, not the fix: it describes how the
+friction shows up in Claude Code telemetry, which does not change between a
+first and a third attempt. It is a JSON object `{source, match, count_as}`
+with `source` one of `errors.by_command` | `errors.by_tool` | `denials` |
+`retro_sessions`; `match` and `count_as` are kept as given for the check to
+read. It is **set once**: the first `fix add --detector` stores it on every
+named finding that has none, the same spec again is a no-op, and a different
+one is `conflict`.
+
+Nothing in Naru creates fix records yet, and `naru retro fix verify` is a
+stub that exits `unavailable`: the before/after check, its schedule, and the
+triage/task-close hooks that add fixes are later tasks. The design is in the
+person's `failure-loops/verify-design.md`.
+
 ## CLI
 
 | Command | Prints |
@@ -249,6 +277,10 @@ The command prints the run row; the findings arrive when the job finishes
 | `mesa retro finding link --id <n> --inbox-item <n>` | the finding |
 | `mesa retro finding list [--limit <n>]` | a bare array, most recently seen first |
 | `mesa retro finding show <id>` | the finding |
+| `naru retro fix add --finding <n>… --kind --ref [--landed-at] [--attempt] [--detector]` | the fix |
+| `naru retro fix list [--finding <n>] [--limit <n>]` | a bare array, newest first |
+| `naru retro fix show <id>` | the fix |
+| `naru retro fix verify` | `unavailable` (not implemented yet) |
 
 `--quiet` is accepted on `run`, `status`, `finding record`, `finding link` and
 `finding show`, rejected (exit 2) on `finding list`. A quiet finding drops
@@ -257,6 +289,14 @@ through unchanged; `session_ids` is a bounded set of pointers and is **kept**
 under `--quiet`. Validation (`validation`, exit 1): fingerprint, subject, kind
 and (when given) session id non-empty and ≤ 200 characters, summary non-empty
 and ≤ 2000, one evidence line ≤ 2000.
+
+`fix add` and `fix show` take `--quiet` (drops the fix's `evidence`); `fix
+list` rejects it. `fix add` is `validation` for an unknown finding, a bad
+kind, a `ref` naming no such task/library item/workflow, a `landed-at`
+SQLite cannot read as a date (`YYYY-MM-DD` or `YYYY-MM-DD HH:MM:SS`, stored
+normalised), an attempt outside 1..3, or a detector that is not an object
+with a known `source`; `conflict` for a detector differing from a finding's
+own. Nothing is written unless every check passes.
 
 Gate: `scripts/retro-check.sh` — the finding CRUD and `--quiet` key sets, the
 dedup bump, a second `--session-id` on a known fingerprint keeping both ids,
