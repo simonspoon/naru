@@ -335,6 +335,18 @@ so the meter shows what the capture paths hear (it opens the device as
 If the browser left its audio context suspended (a reload with the panel in
 front and no click yet) a Start meter button resumes it.
 
+**Compact mode** (naru task 3107), for small screens: the arrows button at the
+end of the device row folds the panel into one row the height of the picker
+(the same button in that row unfolds it). A scrolling level graph is drawn
+behind the picker on a canvas: one bar per 50 ms (the loudest meter position
+in it), newest on the right, coloured by the meter's zones over a faint Good
+band, and red where a sample clipped. The gain is a small scrubbable number:
+drag the `↔` sideways (1% a pixel, in 5% steps; double-click resets to 100%)
+or type a percent (Enter or leaving the field applies it, Escape drops it,
+the arrow keys step 5). There is no clip light: on a clip the field's border
+glows red for the same 1.5 s hold. The mode is machine-local in
+`localStorage` (`naru.mic.compact`, absent for the full panel).
+
 ## Audio panel (naru task 2676)
 
 The `audio` panel embeds naru-audio's admin UI (voice clones, samples,

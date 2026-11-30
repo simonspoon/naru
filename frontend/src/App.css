@@ -17063,3 +17063,116 @@ main:has(> .plugin-shell-page[data-state='frame']) {
 .mic-start {
   align-self: flex-start;
 }
+
+.mic-mode {
+  display: inline-flex;
+  flex: none;
+  padding: 0.2rem;
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.mic-mode:hover,
+.mic-mode:focus-visible {
+  color: var(--cyan);
+}
+
+.mic-mode-glyph {
+  width: 1rem;
+  height: 1rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* Compact mode (naru task 3107): one row the height of the picker, a
+   scrolling level graph behind it, the border glowing red on a clip. */
+.mic-panel.compact {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  align-content: flex-start;
+  gap: 0.35rem;
+  padding: 0.35rem 0.45rem;
+}
+
+.mic-field {
+  position: relative;
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 0.4rem;
+  min-width: 0;
+  padding: 0.25rem 0.3rem 0.25rem 0.55rem;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  background: var(--surface-field);
+  box-shadow: var(--ring);
+  overflow: hidden;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.mic-field.clipping {
+  border-color: var(--red);
+  box-shadow: 0 0 0 1px var(--red), 0 0 10px rgba(var(--red-rgb), 0.6);
+}
+
+.mic-graph {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.mic-field > :not(.mic-graph) {
+  position: relative;
+}
+
+.mic-field .mic-device-choice {
+  padding-left: 0;
+  box-shadow: none;
+  text-shadow: 0 1px 3px rgba(var(--bg-rgb), 0.9);
+}
+
+.mic-scrub {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  padding: 0.1rem 0.4rem 0.1rem 0.3rem;
+  border: 1px solid var(--cyan-dim);
+  border-radius: var(--r-sm);
+  background: rgba(var(--bg-rgb), 0.75);
+  font-weight: 800;
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.mic-scrub-handle {
+  padding: 0 0.25rem;
+  color: var(--cyan);
+  cursor: ew-resize;
+  touch-action: none;
+  user-select: none;
+}
+
+.mic-scrub input {
+  width: 3ch;
+  padding: 0;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  color: inherit;
+  font: inherit;
+  text-align: right;
+}
+
+.mic-panel.compact > .mic-error,
+.mic-panel.compact > .mic-start {
+  flex-basis: 100%;
+}

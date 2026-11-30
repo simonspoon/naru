@@ -5,11 +5,17 @@ import {
   clampGainPct,
   DEFAULT_GAIN_PCT,
   isVoice,
+  MAX_BARS,
+  MAX_GAIN_PCT,
   meterPos,
   meterZone,
   PEAK_HOLD_MS,
+  pushBar,
+  readCompact,
   readGainPct,
+  scrubGainPct,
   stepPeak,
+  writeCompact,
   writeGainPct,
 } from './micGain'
 
@@ -85,5 +91,45 @@ describe('stepPeak', () => {
     expect(p.pos).toBeCloseTo(0.75)
     p = stepPeak(p, 0.2, 1000 + PEAK_HOLD_MS + 10000, 10000)
     expect(p.pos).toBe(0.2)
+  })
+})
+
+describe('readCompact / writeCompact', () => {
+  beforeEach(() => localStorage.clear())
+  it('defaults to the full panel and remembers compact as the only stored value', () => {
+    expect(readCompact()).toBe(false)
+    writeCompact(true)
+    expect(readCompact()).toBe(true)
+    expect(localStorage.getItem('naru.mic.compact')).toBe('1')
+    writeCompact(false)
+    expect(readCompact()).toBe(false)
+    expect(localStorage.getItem('naru.mic.compact')).toBeNull()
+  })
+})
+
+describe('scrubGainPct', () => {
+  it('moves in 5% steps and stays in range', () => {
+    expect(scrubGainPct(100, 0)).toBe(100)
+    expect(scrubGainPct(100, 12)).toBe(110)
+    expect(scrubGainPct(100, -13)).toBe(85)
+    expect(scrubGainPct(250, 400)).toBe(MAX_GAIN_PCT)
+    expect(scrubGainPct(20, -400)).toBe(0)
+  })
+})
+
+describe('pushBar', () => {
+  it('appends without mutating and keeps at most MAX_BARS', () => {
+    const one = pushBar([], { pos: 0.5, clip: false })
+    const two = pushBar(one, { pos: 1, clip: true })
+    expect(one).toHaveLength(1)
+    expect(two).toEqual([
+      { pos: 0.5, clip: false },
+      { pos: 1, clip: true },
+    ])
+    let bars: { pos: number; clip: boolean }[] = []
+    for (let i = 0; i < MAX_BARS + 5; i++) bars = pushBar(bars, { pos: i, clip: false })
+    expect(bars).toHaveLength(MAX_BARS)
+    expect(bars[0].pos).toBe(5)
+    expect(bars[MAX_BARS - 1].pos).toBe(MAX_BARS + 4)
   })
 })

@@ -124,3 +124,49 @@ export function stepPeak(
   if (now - peak.at < PEAK_HOLD_MS) return peak
   return { pos: Math.max(pos, peak.pos - (PEAK_FALL_PER_S * dtMs) / 1000), at: peak.at }
 }
+
+const COMPACT_KEY = 'naru.mic.compact'
+
+/** Whether the Mic panel shows its one-row compact mode (naru task 3107). */
+export function readCompact(): boolean {
+  try {
+    return localStorage.getItem(COMPACT_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+/** Remember the Mic panel's mode; the full panel is the default, kept as absence. */
+export function writeCompact(on: boolean): void {
+  try {
+    if (on) localStorage.setItem(COMPACT_KEY, '1')
+    else localStorage.removeItem(COMPACT_KEY)
+  } catch {
+    // Storage refused: the mode still holds while the panel is mounted.
+  }
+}
+
+/** Pixels of horizontal drag per 1% of gain on the compact scrubber. */
+export const SCRUB_PX_PER_PCT = 1
+
+/** The gain after dragging the compact scrubber `dx` pixels from `startPct`:
+ *  in 5% steps, like the slider, and clamped to its range. */
+export function scrubGainPct(startPct: number, dx: number): number {
+  return clampGainPct(Math.round((startPct + dx / SCRUB_PX_PER_PCT) / 5) * 5)
+}
+
+/** One bar of the compact graph: the loudest meter position over its slice
+ *  of time, and whether any sample in it clipped. */
+export type LevelBar = { pos: number; clip: boolean }
+
+/** How much time one graph bar covers. */
+export const BAR_MS = 50
+/** How many bars the graph remembers (more than the widest field shows). */
+export const MAX_BARS = 240
+
+/** The graph's bars with `bar` appended, the oldest dropped past `MAX_BARS`. */
+export function pushBar(bars: LevelBar[], bar: LevelBar): LevelBar[] {
+  const next = bars.length >= MAX_BARS ? bars.slice(bars.length - MAX_BARS + 1) : bars.slice()
+  next.push(bar)
+  return next
+}
