@@ -22,6 +22,17 @@ queues a question instead of guessing or stalling.
   loop's last node, the stale-claim sweep). A notice raises **no** notice turn
   and cannot be answered (`conflict`). `read_at` is when the live agent first
   saw it; existing rows are unread questions.
+- A notice is `open` only until it is dealt with (naru task 3113), so open
+  notices never pile up: reading it (`--mark-read`, `Store::mark_questions_read`)
+  closes it, and a new notice closes the older open notices about the same
+  thing — the same task, or for a task-less notice the same subject (the body
+  up to its first `:`, e.g. `KB cleanup`). A closed notice is `expired` with
+  `answered_at` stamped and the reason in `answer` (`closed: notice read`,
+  `closed: superseded by notice N`) and `read_at` set if it was unread, so
+  the `--unread` batch skips it. Its migration closed every notice that was
+  still open the same way. No TTL: an unread, unsuperseded notice stays open.
+  A task's newer notice replaces any older one on it, whatever its source (a
+  task-loop report and a stale-claim sweep replace each other).
 - `naru ask list [--status open|answered|expired] [--kind question|notice] [--unread]
   [--mark-read]` / `ask show <id>` read the queue. `--status open` with no
   `--kind` lists open **questions** only — a notice is never answered, so it

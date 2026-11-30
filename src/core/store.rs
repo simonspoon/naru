@@ -1699,6 +1699,14 @@ const MIGRATIONS: &[&str] = &[
        plugin_id TEXT PRIMARY KEY, \
        disabled INTEGER NOT NULL \
      );",
+    // Naru task 3113: a notice is closed once read or superseded
+    // (`Store::mark_questions_read`, `Store::add_question`); close the pile of
+    // notices that stayed `open` before that, with the reason in `answer`.
+    // Questions are untouched.
+    "UPDATE agent_questions SET status = 'expired', answered_at = datetime('now'), \
+     answer = 'closed: notice (naru task 3113 cleanup)', \
+     read_at = COALESCE(read_at, datetime('now')) \
+     WHERE kind = 'notice' AND status = 'open';",
 ];
 
 /// Selects full task rows including the derived `blocked` flag.
@@ -5492,12 +5500,50 @@ impl Store {
         let choices_json = (!choices.is_empty())
             .then(|| serde_json::to_string(&choices).expect("choices serialize"));
         let session = session.map(str::trim).filter(|s| !s.is_empty());
-        self.conn.execute(
+        let tx = self.conn.transaction()?;
+        tx.execute(
             "INSERT INTO agent_questions (task_id, session, body, kind, choices, created_at) \
              VALUES (?1, ?2, ?3, ?4, ?5, datetime('now'))",
             (task_id, session, body, kind, choices_json),
         )?;
-        self.get_question(self.conn.last_insert_rowid())
+        let id = tx.last_insert_rowid();
+        // Naru task 3113: a notice replaces the older open notices about the
+        // same thing instead of stacking: the same task, or for a task-less
+        // notice the same subject (the body up to its first `:`, e.g.
+        // `KB cleanup`).
+        if kind == "notice" {
+            let subject = Self::notice_subject(body);
+            let older: Vec<i64> = {
+                let mut stmt = tx.prepare(
+                    "SELECT id, body FROM agent_questions WHERE kind = 'notice' \
+                     AND status = 'open' AND id < ?1 AND task_id IS ?2",
+                )?;
+                let rows = stmt.query_map((id, task_id), |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                })?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+                    .into_iter()
+                    .filter(|(_, b)| task_id.is_some() || Self::notice_subject(b) == subject)
+                    .map(|(i, _)| i)
+                    .collect()
+            };
+            for old in older {
+                tx.execute(
+                    "UPDATE agent_questions SET status = 'expired', \
+                     answered_at = datetime('now'), answer = ?2, \
+                     read_at = COALESCE(read_at, datetime('now')) WHERE id = ?1",
+                    (old, format!("closed: superseded by notice {id}")),
+                )?;
+            }
+        }
+        tx.commit()?;
+        self.get_question(id)
+    }
+
+    /// What a task-less notice is about: its body up to the first `:`
+    /// (the whole body when it has none).
+    fn notice_subject(body: &str) -> &str {
+        body.split(':').next().unwrap_or(body).trim()
     }
 
     pub fn get_question(&self, id: i64) -> Result<AgentQuestion> {
@@ -5552,14 +5598,24 @@ impl Store {
     }
 
     /// Stamps `read_at` on these rows; the first read is kept, never moved.
+    /// A notice read while `open` is closed too (naru task 3113): it needs no
+    /// answer, so being seen is all it waits for.
     pub fn mark_questions_read(&mut self, ids: &[i64]) -> Result<()> {
+        let tx = self.conn.transaction()?;
         for id in ids {
-            self.conn.execute(
+            tx.execute(
                 "UPDATE agent_questions SET read_at = datetime('now') \
                  WHERE id = ?1 AND read_at IS NULL",
                 [id],
             )?;
+            tx.execute(
+                "UPDATE agent_questions SET status = 'expired', answered_at = datetime('now'), \
+                 answer = 'closed: notice read' \
+                 WHERE id = ?1 AND kind = 'notice' AND status = 'open'",
+                [id],
+            )?;
         }
+        tx.commit()?;
         Ok(())
     }
 
@@ -17847,6 +17903,101 @@ mod tests {
         assert_eq!(store.get_question(q.id).unwrap().task_id, None);
     }
 
+    /// Naru task 3113: a notice is open only until it is read or a newer
+    /// notice about the same task (or task-less subject) replaces it.
+    #[test]
+    fn notices_close_when_read_or_superseded() {
+        let (mut store, _dir) = temp_store();
+        let p = store.create_project("p", None, None, None, None).unwrap();
+        let (t1, t2) = (
+            add_task(&mut store, p.id, "a"),
+            add_task(&mut store, p.id, "b"),
+        );
+        let q = store
+            .add_question("which way?", Some(t1.id), None, "question", &[])
+            .unwrap();
+        let n1 = store
+            .add_question(
+                "Task loop notice - task a: done",
+                Some(t1.id),
+                None,
+                "notice",
+                &[],
+            )
+            .unwrap();
+        let n2 = store
+            .add_question(
+                "Task loop notice - task b: done",
+                Some(t2.id),
+                None,
+                "notice",
+                &[],
+            )
+            .unwrap();
+        let n3 = store
+            .add_question("KB cleanup: 3 groups open", None, None, "notice", &[])
+            .unwrap();
+        let open = |s: &Store| -> Vec<i64> {
+            s.list_questions(Some("open"), Some("notice"), false)
+                .unwrap()
+                .iter()
+                .map(|q| q.id)
+                .collect()
+        };
+        assert_eq!(open(&store), vec![n1.id, n2.id, n3.id]);
+        // Reading one closes it; the others stay open and unread.
+        store.mark_questions_read(&[n2.id]).unwrap();
+        let read = store.get_question(n2.id).unwrap();
+        assert_eq!(read.status, "expired");
+        assert_eq!(read.answer.as_deref(), Some("closed: notice read"));
+        assert!(read.read_at.is_some());
+        assert_eq!(open(&store), vec![n1.id, n3.id]);
+        // A repeat of the KB-cleanup notice replaces the older one.
+        let n4 = store
+            .add_question("KB cleanup: 4 groups open", None, None, "notice", &[])
+            .unwrap();
+        assert_eq!(open(&store), vec![n1.id, n4.id]);
+        let superseded = store.get_question(n3.id).unwrap();
+        assert_eq!(
+            superseded.answer.unwrap(),
+            format!("closed: superseded by notice {}", n4.id)
+        );
+        // Closed means read too, so the live agent's unread batch skips it.
+        assert!(superseded.read_at.is_some());
+        let unread: Vec<i64> = store
+            .list_questions(None, Some("notice"), true)
+            .unwrap()
+            .iter()
+            .map(|q| q.id)
+            .collect();
+        assert_eq!(unread, vec![n1.id, n4.id]);
+        // A newer notice on task a replaces the older one; another
+        // task-less subject does not touch the KB-cleanup one.
+        let n5 = store
+            .add_question(
+                "Queue-watcher notice - task a: swept",
+                Some(t1.id),
+                None,
+                "notice",
+                &[],
+            )
+            .unwrap();
+        let n6 = store
+            .add_question("Other report: x", None, None, "notice", &[])
+            .unwrap();
+        assert_eq!(open(&store), vec![n4.id, n5.id, n6.id]);
+        // The question is never touched by any of it, even once read.
+        store.mark_questions_read(&[q.id]).unwrap();
+        assert_eq!(store.get_question(q.id).unwrap().status, "open");
+        assert_eq!(
+            store
+                .list_questions(Some("open"), None, false)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
     #[test]
     fn task_notes_validate_and_need_a_task() {
         let (mut store, _dir) = temp_store();
@@ -21408,15 +21559,15 @@ mod tests {
         );
         assert_eq!(
             MIGRATIONS.len(),
-            115,
-            "a fresh db should report user_version 115"
+            116,
+            "a fresh db should report user_version 116"
         );
         let (store, _dir) = temp_store();
         let version: i64 = store
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 115);
+        assert_eq!(version, 116);
     }
 
     /// Naru task 2651: legacy loop reports stored as questions become
@@ -21462,7 +21613,11 @@ mod tests {
             .iter()
             .map(|q| q.id)
             .collect();
-        assert_eq!(unread, vec![4]);
+        // Migration 107 left the fresh notice 4 unread; naru task 3113's
+        // migration, applied after it here, then closes every open notice
+        // and marks it read, so none is left unread.
+        assert!(unread.is_empty());
+        assert_eq!(store.get_question(4).unwrap().status, "expired");
         assert_eq!(store.get_question(1).unwrap().kind, "notice");
         assert!(store.get_question(2).unwrap().read_at.is_none());
     }
