@@ -117,7 +117,7 @@ run 0 "$NARU" ask list --kind notice --unread
 [ "$(echo "$OUT" | jq length)" = 0 ] || fail "notices still unread after --mark-read"
 run 0 "$NARU" ask list --kind notice
 echo "$OUT" | jq -e 'all(.[]; .read_at != null)' >/dev/null || fail "read_at not stamped"
-echo "$OUT" | jq -e 'all(.[]; .status == "expired" and .answer == "closed: notice read")' >/dev/null ||
+echo "$OUT" | jq -e 'length == 5 and all(.[]; .status == "expired" and .answer == "closed: notice read")' >/dev/null ||
   fail "read notices not closed"
 run 0 "$NARU" ask list --kind question
 echo "$OUT" | jq -e 'all(.[]; .kind=="question")' >/dev/null || fail "kind filter"
