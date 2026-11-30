@@ -879,22 +879,32 @@ INBOX_TASK=$("$MESA" task create "$PROJ" "wire the inbox to its origin task" | j
 api 201 POST "/api/inbox" "{\"body\":\"unread on arrival\",\"author\":\"api-check\",\"task_id\":$INBOX_TASK}"
 READ_ID=$(jqb .id)
 [ "$(jqb .read_at)" = "null" ] || fail "inbox create: a new item must be unread"
-# Task 846: a create body that names no kind is a task summary — the kind that
-# waits for a person — so silence never gets an item auto-triaged.
-[ "$(jqb .kind)" = "task-summary" ] ||
-  fail "inbox create: an omitted kind must default to task-summary"
+# Naru task 3118: a create body that names no kind is a change request.
+[ "$(jqb .kind)" = "change-request" ] ||
+  fail "inbox create: an omitted kind must default to change-request"
 api 201 POST "/api/inbox" "{\"body\":\"please tint the rows\",\"kind\":\"change-request\",\"task_id\":$INBOX_TASK}"
 KIND_ID=$(jqb .id)
 [ "$(jqb .kind)" = "change-request" ] || fail "inbox create: kind must round-trip"
 api 422 POST "/api/inbox" "{\"body\":\"nope\",\"kind\":\"bug-report\",\"task_id\":$INBOX_TASK}"
+api 422 POST "/api/inbox" "{\"body\":\"nope\",\"kind\":\"task-summary\",\"task_id\":$INBOX_TASK}"
+api 201 POST "/api/inbox" '{"body":"ship tonight?","kind":"question"}'
+[ "$(jqb .question_status)" = "open" ] && [ "$(jqb .question_id)" != "null" ] ||
+  fail "inbox create: a question must queue an ask"
+api 200 DELETE "/api/inbox/$(jqb .id)"
 api 200 DELETE "/api/inbox/$KIND_ID"
-ok "POST /api/inbox: kind round-trips, defaults to task-summary, unknown kind is 422"
+ok "POST /api/inbox: kind round-trips, defaults to change-request, question queues an ask, unknown kind is 422"
 
-# task_id (mesa task 847): the origin task is REQUIRED, and the item carries
-# that task's name and project name back — both derived on read, so they can
-# never go stale against a task that was re-described.
-api 422 POST "/api/inbox" '{"body":"where did this come from?"}'
-ok "POST /api/inbox: a body with no task_id is 422"
+# task_id (mesa task 847) is optional since naru task 3118, and so is
+# project_id (a pre-route); an unknown project_id is 422.
+api 201 POST "/api/inbox" '{"body":"from an outside system","kind":"external"}'
+[ "$(jqb .task_id)" = "null" ] && [ "$(jqb .project_name)" = "null" ] ||
+  fail "inbox create without task_id: no origin"
+api 200 DELETE "/api/inbox/$(jqb .id)"
+api 201 POST "/api/inbox" "{\"body\":\"routed\",\"project_id\":$PROJ}"
+[ "$(jqb .project_id)" = "$PROJ" ] || fail "inbox create: project_id pre-routes"
+api 200 DELETE "/api/inbox/$(jqb .id)"
+api 422 POST "/api/inbox" '{"body":"nowhere","project_id":999999}'
+ok "POST /api/inbox: task_id and project_id optional, unknown project_id is 422"
 
 api 422 POST "/api/inbox" '{"body":"from nowhere","task_id":999999}'
 [ "$(jqb .error.code)" = "validation" ] ||

@@ -62,7 +62,8 @@ describe('summarize', () => {
     expect(summarize('trigger', { mode: 'ambient', events: ['idea', 'wake'] })).toBe('ambient · idea, wake')
     expect(summarize('trigger', { mode: 'voice', phrase: 'capture a thought' })).toBe('voice · “capture a thought”')
     expect(summarize('output', { target: 'log', log: 'ambient' })).toBe('log · ambient')
-    expect(summarize('output', { target: 'inbox', task_id: 7, kind: 'task-summary' })).toBe('inbox · task 7')
+    expect(summarize('output', { target: 'inbox', task_id: 7, kind: 'change-request' })).toBe('inbox · task 7')
+    expect(summarize('output', { target: 'inbox', kind: 'alert' })).toBe('inbox · alert')
   })
   it('clips a long command to one line', () => {
     const line = summarize('cli', { command: `echo ${'a'.repeat(100)}\nsecond line` })
@@ -231,17 +232,20 @@ describe('buildConfig', () => {
   })
 
   it('sends only the keys of the chosen output target', () => {
-    const stale = { log: 'old', project: 'p', task_id: '3', kind: 'task-summary', title: 't' }
+    const stale = { log: 'old', project: 'p', task_id: '3', kind: 'alert', title: 't' }
     expect(buildConfig('output', draft('output', { ...stale, target: 'log' })).config).toEqual({ target: 'log', log: 'old' })
     expect(buildConfig('output', draft('output', { ...stale, target: 'task' })).config).toEqual({ target: 'task', project: 'p' })
     expect(buildConfig('output', draft('output', { ...stale, target: 'inbox' })).config).toEqual({
       target: 'inbox',
       task_id: 3,
-      kind: 'task-summary',
+      kind: 'alert',
     })
     expect(buildConfig('output', draft('output', { ...stale, target: 'board' })).config).toEqual({ target: 'board', title: 't' })
     expect(buildConfig('output', draft('output', { target: 'board', title: '' })).config).toEqual({ target: 'board' })
-    expect(buildConfig('output', draft('output', { target: 'inbox', task_id: '' })).error).toMatch(/task id/)
+    // The task is optional: empty is omitted, a bad one is refused.
+    expect(buildConfig('output', draft('output', { target: 'inbox', task_id: '', kind: 'change-request' })).config).toEqual({ target: 'inbox', kind: 'change-request' })
+    expect(buildConfig('output', draft('output', { target: 'inbox', task_id: 'x' })).error).toMatch(/task id/)
+    expect(buildConfig('output', draft('output', { target: 'inbox', kind: 'task-summary' })).error).toMatch(/kind/)
     expect(buildConfig('output', draft('output', { target: 'task', project: '' })).error).toMatch(/project/)
     expect(buildConfig('output', draft('output', { target: 'log', log: '  ' })).config).toEqual({ target: 'log', log: 'default' })
   })

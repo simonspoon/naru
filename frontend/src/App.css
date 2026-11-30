@@ -564,7 +564,23 @@ header {
     var(--panel);
 }
 
-.inbox-item.inbox-kind-task-summary {
+.inbox-item.inbox-kind-alert {
+  background: linear-gradient(
+      rgba(var(--amber-rgb), 0.08),
+      rgba(var(--amber-rgb), 0.08)
+    ),
+    var(--panel);
+}
+
+.inbox-item.inbox-kind-question {
+  background: linear-gradient(
+      rgba(var(--cyan-rgb), 0.08),
+      rgba(var(--cyan-rgb), 0.08)
+    ),
+    var(--panel);
+}
+
+.inbox-item.inbox-kind-external {
   background: linear-gradient(
       rgba(var(--green-rgb), 0.08),
       rgba(var(--green-rgb), 0.08)
@@ -572,13 +588,21 @@ header {
     var(--panel);
 }
 
-/* The same two colours in the meta line, at full strength: the tint says it at
+/* The same colours in the meta line, at full strength: the tint says it at
    a glance, this says it in words. */
 .inbox-kind-change-request .inbox-kind {
   color: var(--violet);
 }
 
-.inbox-kind-task-summary .inbox-kind {
+.inbox-kind-alert .inbox-kind {
+  color: var(--amber);
+}
+
+.inbox-kind-question .inbox-kind {
+  color: var(--cyan);
+}
+
+.inbox-kind-external .inbox-kind {
   color: var(--green);
 }
 

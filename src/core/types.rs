@@ -2337,43 +2337,58 @@ mod task_name_tests {
     }
 }
 
-/// What one inbox item *is for* (mesa task 846) — the two things that arrive in
-/// the inbox, told apart so each reaches its reader. A **task summary** is an
-/// agent reporting what it did, for a person to read; a **change request** asks
-/// for work, which is what the inbox-watcher triages. Exactly two kinds: the
-/// pair is the whole point, so a third would mean deciding again who reads it.
+/// What one inbox item *is for* (mesa task 846, redesigned in naru task 3118).
+/// The inbox is the **live agent's** inbox: work asked for from outside a
+/// task, and anything an agent or workflow needs the live agent to see.
+/// - **change-request**: fix or build something; `serve --watch-inbox`
+///   triages it into a task. The default when a caller names no kind.
+/// - **alert**: something broke or stalled (the reapers, the cost guard); the
+///   live agent acts on it.
+/// - **question**: a thin route into the `naru ask` queue — creating one queues
+///   an ask and the item points at it (`question_id`); the answer lives there.
+/// - **external**: a message from an outside system (a webhook, an app).
+///
+/// The retired `task-summary` kind is gone: a task's record is its notes and
+/// result. Every stored `task-summary` row was migrated (`docs/inbox.md`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "kebab-case")]
 #[ts(export, export_to = "../frontend/src/types/")]
 pub enum InboxKind {
-    TaskSummary,
     ChangeRequest,
+    Alert,
+    Question,
+    External,
 }
 
 impl InboxKind {
+    pub const ALL: [InboxKind; 4] = [
+        InboxKind::ChangeRequest,
+        InboxKind::Alert,
+        InboxKind::Question,
+        InboxKind::External,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
-            InboxKind::TaskSummary => "task-summary",
             InboxKind::ChangeRequest => "change-request",
+            InboxKind::Alert => "alert",
+            InboxKind::Question => "question",
+            InboxKind::External => "external",
         }
     }
 
     pub fn parse(s: &str) -> Option<InboxKind> {
-        match s {
-            "task-summary" => Some(InboxKind::TaskSummary),
-            "change-request" => Some(InboxKind::ChangeRequest),
-            _ => None,
-        }
+        InboxKind::ALL.into_iter().find(|k| k.as_str() == s)
     }
 }
 
-/// The kind an item that names none is: a report, not a request. The default is
-/// deliberately the passive one — an unlabelled item waits for a person instead
-/// of being auto-triaged by the inbox-watcher, so nothing runs on a caller's
-/// silence (`docs/inbox.md`).
+/// The kind an item that names none is: a **change request** (naru task 3118).
+/// The old default, `task-summary`, was a kind nothing processed, so requests
+/// filed without `--kind` sat untriaged; an unlabelled item is now the one
+/// thing the inbox exists to take in.
 impl Default for InboxKind {
     fn default() -> Self {
-        InboxKind::TaskSummary
+        InboxKind::ChangeRequest
     }
 }
 
@@ -2476,12 +2491,10 @@ pub struct InboxItem {
     /// loses the pointer rather than the archived record of the request).
     #[ts(type = "number | null")]
     pub converted_task_id: Option<i64>,
-    /// The task this item is **about** (mesa task 847) — required at creation,
-    /// because every item arrives from an agent working a task and an item with
-    /// no origin cannot say where it came from. Null only on a row that
-    /// predates 847, or whose task was later deleted (the FK is
-    /// `ON DELETE SET NULL`, like the item's own `project_id`). It is not the
-    /// item's *assignment*: `project_id` stays null until a person triages.
+    /// The task this item is **about** (mesa task 847), or null: since naru
+    /// task 3118 it is optional at creation, so an external system with no
+    /// task can post. Also null on a row whose task was later deleted (the FK
+    /// is `ON DELETE SET NULL`, like the item's own `project_id`).
     #[ts(type = "number | null")]
     pub task_id: Option<i64>,
     /// The origin task's `name`, **derived on every read** from that task's
@@ -2489,10 +2502,18 @@ pub struct InboxItem {
     /// cannot go stale against a task that was re-described. Null exactly when
     /// `task_id` is.
     pub task_name: Option<String>,
-    /// The origin task's project name, derived on every read the same way.
-    /// This is the project the item is *about*; `project_id` above is where it
-    /// was triaged to, which is a different question and stays null.
+    /// The project the item is about, derived on every read: the project it
+    /// was pre-routed to (`project_id`, naru task 3118), else its origin
+    /// task's project. Null when it has neither.
     pub project_name: Option<String>,
+    /// The `naru ask` entry a `question` item queued (naru task 3118), or null
+    /// for every other kind. The question, its status and its answer live
+    /// there; the item only points at it.
+    #[ts(type = "number | null")]
+    pub question_id: Option<i64>,
+    /// That ask entry's status (`open`, `answered`, `expired`), derived on
+    /// every read; null exactly when `question_id` is.
+    pub question_status: Option<String>,
 }
 
 // ---- scripts (user-authored shell) ----
@@ -4907,7 +4928,8 @@ impl LiveAction {
 /// agent to pick the next Naru improvement when nothing is queued.
 /// `fix-failed` (naru task 3117) tells it a retro fix failed its check with
 /// no automatic next step left (`naru retro act`). Null on every turn the
-/// agent or the person actually said.
+/// agent or the person actually said. `inbox` (naru task 3118) says an alert
+/// or external message landed in the inbox.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "kebab-case")]
 #[ts(export, export_to = "../frontend/src/types/")]
@@ -4918,6 +4940,7 @@ pub enum LiveNotice {
     CacheWarm,
     IdleNudge,
     FixFailed,
+    Inbox,
 }
 
 impl LiveNotice {
@@ -4929,6 +4952,7 @@ impl LiveNotice {
             LiveNotice::CacheWarm => "cache-warm",
             LiveNotice::IdleNudge => "idle-nudge",
             LiveNotice::FixFailed => "fix-failed",
+            LiveNotice::Inbox => "inbox",
         }
     }
 
@@ -4940,6 +4964,7 @@ impl LiveNotice {
             "cache-warm" => Some(LiveNotice::CacheWarm),
             "idle-nudge" => Some(LiveNotice::IdleNudge),
             "fix-failed" => Some(LiveNotice::FixFailed),
+            "inbox" => Some(LiveNotice::Inbox),
             _ => None,
         }
     }

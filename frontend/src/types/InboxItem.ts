@@ -81,12 +81,10 @@ archive_outcome: ArchiveOutcome | null,
  */
 converted_task_id: number | null, 
 /**
- * The task this item is **about** (mesa task 847) — required at creation,
- * because every item arrives from an agent working a task and an item with
- * no origin cannot say where it came from. Null only on a row that
- * predates 847, or whose task was later deleted (the FK is
- * `ON DELETE SET NULL`, like the item's own `project_id`). It is not the
- * item's *assignment*: `project_id` stays null until a person triages.
+ * The task this item is **about** (mesa task 847), or null: since naru
+ * task 3118 it is optional at creation, so an external system with no
+ * task can post. Also null on a row whose task was later deleted (the FK
+ * is `ON DELETE SET NULL`, like the item's own `project_id`).
  */
 task_id: number | null, 
 /**
@@ -97,8 +95,19 @@ task_id: number | null,
  */
 task_name: string | null, 
 /**
- * The origin task's project name, derived on every read the same way.
- * This is the project the item is *about*; `project_id` above is where it
- * was triaged to, which is a different question and stays null.
+ * The project the item is about, derived on every read: the project it
+ * was pre-routed to (`project_id`, naru task 3118), else its origin
+ * task's project. Null when it has neither.
  */
-project_name: string | null, };
+project_name: string | null, 
+/**
+ * The `naru ask` entry a `question` item queued (naru task 3118), or null
+ * for every other kind. The question, its status and its answer live
+ * there; the item only points at it.
+ */
+question_id: number | null, 
+/**
+ * That ask entry's status (`open`, `answered`, `expired`), derived on
+ * every read; null exactly when `question_id` is.
+ */
+question_status: string | null, };

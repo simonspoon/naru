@@ -1793,38 +1793,47 @@ enum InboxCmd {
     /// Add an item to the global inbox; prints the full created item
     /// (`--quiet`: without its `body`)
     ///
-    /// A free-text update request that lands UNASSIGNED in the one shared inbox
-    /// — not tied to any project. Type the message after `add` (quoting is
-    /// optional; multiple words are joined). A person routes it to a project
-    /// later with `inbox assign`; naming a project in the text does nothing
-    /// automatic. `--task` says which task the item comes from and is
-    /// REQUIRED. Put every flag before the message text.
+    /// An item in the live agent's inbox: a change request (the default,
+    /// triaged into a task by `serve --watch-inbox`), an alert (something broke
+    /// or stalled), a question (queued in `naru ask`; the item points at it) or
+    /// an external message. Type the message after `add` (quoting is
+    /// optional; multiple words are joined). `--task` (the task it is about)
+    /// and `--project` (pre-routes it) are optional. Put every flag before the
+    /// message text.
     #[command(after_help = "\
 EXAMPLES
-  mesa inbox add --task 42 the auth refactor is ready for review
-  mesa inbox add --task 42 --author agent-7 \"deploy v2 to staging tonight\"
-  mesa inbox add --task 42 --kind change-request \"the board should sort by priority\"")]
+  naru inbox add \"the board should sort by priority\"
+  naru inbox add --project naru --author agent-7 \"cargo test --workspace fails 5 tests\"
+  naru inbox add --task 42 --kind alert \"the nightly backup failed\"
+  naru inbox add --kind question \"ship 2.0 tonight or wait for the fix?\"")]
     Add {
         /// The message (everything after `add`); quoting is optional
         #[arg(required = true, num_args = 1.., trailing_var_arg = true)]
         body: Vec<String>,
-        /// The task this item comes from (required)
+        /// The task this item is about (optional)
         ///
         /// Its project and name are what the reader sees on the item's first
         /// line. An unknown task id is a validation error. Place it before the
         /// message text.
-        #[arg(long = "task", value_name = "ID", required = true)]
-        task_id: i64,
+        #[arg(long = "task", value_name = "ID")]
+        task_id: Option<i64>,
+        /// The project this item belongs to, by id or name (optional)
+        ///
+        /// Pre-routes it: triage starts from this project. Place it before
+        /// the message text.
+        #[arg(long)]
+        project: Option<String>,
         /// Free-text actor id of the sender (an agent name or "user")
         #[arg(long)]
         author: Option<String>,
-        /// What the item is for: a summary a person reads, or a change
-        /// request the inbox-watcher triages
+        /// What the item is for: change-request | alert | question | external
         ///
-        /// Defaults to `task-summary` — the kind that waits for a person, so
-        /// an item nobody labelled never starts work on its own. Place it
-        /// before the message text.
-        #[arg(long, value_parser = parse_inbox_kind, default_value = "task-summary")]
+        /// Defaults to `change-request`, which the inbox-watcher triages into
+        /// a task. `alert`, `question` and `external` nudge a running live
+        /// conversation; `question` also queues a `naru ask` entry (the item's
+        /// `question_id`), answered with `naru ask answer`. Place it before
+        /// the message text.
+        #[arg(long, value_parser = parse_inbox_kind, default_value = "change-request")]
         kind: InboxKind,
         /// Print the item without its `body` instead of in full
         ///
@@ -1835,9 +1844,15 @@ EXAMPLES
     },
     /// List inbox items as a bare JSON array, newest first
     List {
-        /// Only items assigned to this project, by id or name (default: the whole inbox)
+        /// Only items routed to this project, by id or name (default: the whole inbox)
         #[arg(long)]
         project: Option<String>,
+        /// Only items that are not archived
+        #[arg(long)]
+        open: bool,
+        /// Only items of this kind: change-request | alert | question | external
+        #[arg(long, value_parser = parse_inbox_kind)]
+        kind: Option<InboxKind>,
     },
     /// Print one inbox item as a full JSON object
     #[command(visible_alias = "get")]
@@ -2731,7 +2746,7 @@ CONFIG BY KIND
   verify   {\"mode\":\"test|browser\",\"command\":\"...\",\"url\" (browser),\"expect\":\"...\",\"timeout_secs\":N}
   comment  {\"text\":\"...\",\"color\":\"accent|accent2|good|warn|bad|muted\"} (editor-only, never runs)
   output   {\"target\":\"log\",\"log\":\"name\"} | {\"target\":\"task\",\"project\":\"...\"} |
-           {\"target\":\"inbox\",\"task_id\":N,\"kind\":\"task-summary\"} | {\"target\":\"board\"} |
+           {\"target\":\"inbox\",\"task_id\":N (optional),\"kind\":\"change-request|alert|question|external\"} | {\"target\":\"board\"} |
            {\"target\":\"reply\",\"decision\":\"block|allow|context\",\"message\":\"... {input}\"} (a hook workflow's answer; see run --hook)
 
 EXAMPLES
@@ -4347,7 +4362,7 @@ EXAMPLES
   mesa live notice agent-ended
   naru live notice idle-nudge")]
     Notice {
-        /// `permission` | `agent-ended` | `question` | `idle-nudge` | `fix-failed`
+        /// `permission` | `agent-ended` | `question` | `idle-nudge` | `fix-failed` | `inbox`
         #[arg(value_name = "KIND", value_parser = parse_live_notice)]
         kind: LiveNotice,
         /// Print the turn without its `text` instead of in full
@@ -5561,7 +5576,8 @@ fn parse_priority(s: &str) -> std::result::Result<Priority, String> {
 }
 
 fn parse_inbox_kind(s: &str) -> std::result::Result<InboxKind, String> {
-    InboxKind::parse(s).ok_or_else(|| format!("'{s}' is not one of task-summary|change-request"))
+    InboxKind::parse(s)
+        .ok_or_else(|| format!("'{s}' is not one of change-request|alert|question|external"))
 }
 
 fn parse_archive_outcome(s: &str) -> std::result::Result<ArchiveOutcome, String> {
@@ -5641,7 +5657,7 @@ fn parse_ambient_state(s: &str) -> std::result::Result<bool, String> {
 /// `live notice <KIND>` names the report (mesa task 1157).
 fn parse_live_notice(s: &str) -> std::result::Result<LiveNotice, String> {
     LiveNotice::parse(s).ok_or_else(|| {
-        format!("'{s}' is not one of permission|agent-ended|question|idle-nudge|fix-failed")
+        format!("'{s}' is not one of permission|agent-ended|question|idle-nudge|fix-failed|inbox")
     })
 }
 
@@ -8192,15 +8208,31 @@ fn run_inbox(cmd: InboxCmd) -> Result<()> {
         InboxCmd::Add {
             body,
             task_id,
+            project,
             author,
             kind,
             quiet,
-        } => print_inbox_item(
-            &store.create_inbox_item(author.as_deref(), &body.join(" "), kind, task_id)?,
-            quiet,
-        ),
-        InboxCmd::List { project } => {
-            print_json(&store.list_inbox_items(resolve_project_opt(&store, project.as_deref())?)?)
+        } => {
+            let project = resolve_project_opt(&store, project.as_deref())?;
+            let item = store.create_inbox_item(
+                author.as_deref(),
+                &body.join(" "),
+                kind,
+                task_id,
+                project,
+            )?;
+            print_inbox_item(&item, quiet);
+        }
+        InboxCmd::List {
+            project,
+            open,
+            kind,
+        } => {
+            let mut items =
+                store.list_inbox_items(resolve_project_opt(&store, project.as_deref())?)?;
+            items
+                .retain(|i| (!open || i.archived_at.is_none()) && kind.is_none_or(|k| i.kind == k));
+            print_json(&items)
         }
         InboxCmd::Show { id, quiet } => print_inbox_item(&store.get_inbox_item(id)?, quiet),
         InboxCmd::Assign { id, project, quiet } => {
@@ -11865,10 +11897,12 @@ mod tests {
             archive_reason: None,
             archive_outcome: None,
             converted_task_id: None,
-            kind: InboxKind::TaskSummary,
+            kind: InboxKind::Question,
             task_id: Some(3),
             task_name: Some("the task this report is about".into()),
             project_name: Some("mesa".into()),
+            question_id: Some(4),
+            question_status: Some("open".into()),
         }
     }
 
@@ -12302,6 +12336,11 @@ mod tests {
                 "task_id",
                 "task_name",
                 "project_name",
+                // Naru task 3118: the ask a question item queued, and its
+                // status — an id and a fixed word, so bounded, and what says
+                // whether the question still waits.
+                "question_id",
+                "question_status",
             ]),
             "InboxItem gained/lost a field: decide whether it belongs in the \
              --quiet shape before updating this list",

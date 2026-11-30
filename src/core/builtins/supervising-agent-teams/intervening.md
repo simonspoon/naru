@@ -10,8 +10,8 @@ version that no longer exists.
 - **A defect outside the task's scope is reported, not fixed** — an inbox item
   naming the file, the defect and the proposed fix; the person decides:
   `naru inbox add --task <task id> --kind change-request --author supervisor "<file>: <defect> — proposed fix: …"`,
-  flags before the body (the body is a trailing var-arg); without
-  `--kind change-request` it lands as an untriaged `task-summary`. The
+  flags before the body (the body is a trailing var-arg); `change-request`
+  is also the default kind, so the watcher triages it into a task. The
   exception is a defect that blocks the task itself; then the closing report
   leads with it.
 - **Your own experiments live in scratch and get swept.** Throwaway agents,

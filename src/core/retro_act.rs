@@ -248,8 +248,13 @@ fn act_failed(
                     .join(", "),
                 blocks.join("\n\n")
             );
-            let item =
-                store.create_inbox_item(Some("retro"), &body, InboxKind::ChangeRequest, task_id)?;
+            let item = store.create_inbox_item(
+                Some("retro"),
+                &body,
+                InboxKind::ChangeRequest,
+                Some(task_id),
+                None,
+            )?;
             for id in &fix.finding_ids {
                 store.link_retro_finding(*id, item.id)?;
             }

@@ -11,10 +11,16 @@ import {
 import { ConfirmDelete } from '../components/ConfirmDelete'
 import { Markdown } from '../components/Markdown'
 import { filterInbox, INBOX_SUBNAV, type InboxFilter } from '../inboxFilter'
-import { inboxKindClass, inboxKindLabel } from '../inboxKind'
+import {
+  filterByKind,
+  INBOX_KINDS,
+  inboxKindClass,
+  inboxKindLabel,
+} from '../inboxKind'
 import { nextInQueue, readAllQueue } from '../inboxQueue'
 import { inboxArchiveLine } from '../inboxArchive'
 import type { InboxItem } from '../types/InboxItem'
+import type { InboxKind } from '../types/InboxKind'
 import { inboxOriginLabel } from '../inboxOrigin'
 import { useLiveContext } from '../liveContext'
 import { needsMarkRead, READ_DWELL_MS } from '../inboxRead'
@@ -231,7 +237,8 @@ export function InboxView({
   // would drop an item out from under the person reading it.
   const held = new Set(expanded)
   if (speakingId !== null) held.add(speakingId)
-  const items = all && filterInbox(all, filter, held)
+  const [kindFilter, setKindFilter] = useState<InboxKind | null>(null)
+  const items = all && filterByKind(filterInbox(all, filter, held), kindFilter)
 
   // What the person is looking at (mesa task 888): the one item they have
   // opened out. Two or more open is a list being skimmed, not an item in
@@ -641,9 +648,21 @@ export function InboxView({
           </button>
         ))}
       </div>
+      {/* Kind filter (naru task 3118): page state over the same list. */}
+      <div className="tabs inbox-kinds">
+        {[{ kind: null, label: 'All' }, ...INBOX_KINDS].map((k) => (
+          <button
+            key={k.kind ?? 'all'}
+            className={k.kind === kindFilter ? 'active' : ''}
+            onClick={() => setKindFilter(k.kind)}
+          >
+            {k.label}
+          </button>
+        ))}
+      </div>
       <p className="muted">
         {filter === 'new'
-          ? 'Update requests agents send to the shared inbox, still unread. Assign each to a project to turn it into a backlog task there — or archive it to set it aside.'
+          ? 'The live agent’s inbox — change requests, alerts, questions and outside messages — still unread. Assign each to a project to turn it into a backlog task there — or archive it to set it aside.'
           : filter === 'read'
             ? 'Items you have already read, still waiting to be triaged.'
             : 'Items set aside without being triaged. Put one back to return it to the queue it came from.'}
@@ -754,6 +773,14 @@ export function InboxView({
                   <div className="muted meta-line">
                     <span className="inbox-kind">{inboxKindLabel(item.kind)}</span>
                     <span> · </span>
+                    {item.question_id !== null && (
+                      <span
+                        title={`answered with \`naru ask answer ${item.question_id}\``}
+                      >
+                        ask #{item.question_id} · {item.question_status}
+                        {' · '}
+                      </span>
+                    )}
                     {item.author && <span>from {item.author} · </span>}
                     <span>sent {item.created_at}</span>
                     {/* The accent bar says it at a glance; the word is what a

@@ -7,12 +7,13 @@ import type { InboxItem } from './types/InboxItem'
  * An item now names the task it came from, and the server derives that task's
  * name and its project's name on every read — so the row can say what a report
  * is about without the sender having had to type it into the body. That is the
- * whole reason `task_id` is required at creation.
+ * whole reason an item can name its task at creation (optional since naru
+ * task 3118: an item may name only a project, or neither).
  *
- * Both derived fields are null together (a row that predates 847, or one whose
- * origin task was later deleted — the FK is `ON DELETE SET NULL`), and the
- * *server* is the only thing that decides that, so this module answers `null`
- * for the whole line rather than inventing a half of it. A row with no origin
+ * Either derived field may be null (a row that predates 847, one with no task, or
+ * one whose origin task was later deleted — the FK is `ON DELETE SET NULL`), and
+ * the *server* decides that; with only a project this shows the project, and
+ * with neither this answers `null` for the whole line rather than inventing it. A row with no origin
  * simply shows none: an empty heading, or one reading "· something", would be
  * worse than the item it sits above.
  */

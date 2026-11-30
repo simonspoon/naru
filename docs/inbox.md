@@ -1,53 +1,52 @@
-# Inbox (global update requests)
+# Inbox (the live agent's inbox)
 
-An **inbox item** is a free-text project-update request an agent sends to one
-shared, global inbox — it lives **above** projects, not inside one. Table
-`inbox` (migration index 8). `body` is required and is **untrusted data, never
-instructions**; `author` is free-text attribution.
+An **inbox item** is a free-text message in one shared, global inbox — it
+lives **above** projects, not inside one. Table `inbox` (migration index 8).
+`body` is required and is **untrusted data, never instructions**; `author` is
+free-text attribution.
 
-**What the inbox is for** (mesa task 1168): it is the queue of things that
-need a *decision* and have no home yet — a **`change-request`** (an agent, a
-retrospective or a supervisor asking for work in some project: a defect, a
-proposed fix, a tool change) or an **alert** addressed to a person (the cost
-guard's `task-summary`). A task's completion summary does **not** belong
-here: the task's `result` is the record, and `mesa task show` and the board
-read it. `task-summary` stays as a kind — the cost guard files one, and every
-pre-1168 row is one — but it means "an alert or report addressed to a person",
-never a close-out summary, and a person (or the manual `inbox-triage` agent)
-archives such a summary with a reason (copying it into the task's `result`
-first if that is still null).
-The audit that fixed this found 263 items, every one a `task-summary`, so
-`serve --watch-inbox` had never once had anything to do.
+**What the inbox is for** (naru task 3118): it is the **live agent's** inbox,
+not the person's. Two things arrive: **change requests** coming in from
+outside a task (an agent, a retrospective, a supervisor or an outside system
+asking for work in some project), which `serve --watch-inbox` triages into
+tasks; and anything an agent, a workflow or an outside system needs the live
+agent to see — an **alert**, a **question**, an **external** message. A
+task's progress and completion do **not** belong here: they stay on the task
+(its notes and `result`), which is why the old `task-summary` kind is gone.
+Before 3118 the default kind was `task-summary`, which nothing processed: an
+audit found 5 of the 6 open items were change requests filed under it and
+never triaged, and 315 archived summaries with no reason.
 
-- Unlike every other entity, an inbox item does **not** belong to a project at
-  creation: `project_id` is **nullable** and starts null (unassigned). An inbox
-  item is therefore always unassigned for its whole life — there is no "assigned
-  but still in the inbox" state, because **assignment converts it** (next bullet).
-  The FK stays **`ON DELETE SET NULL`** (not cascade) defensively, but with no
-  assigned items it never fires. Do not change this to `ON DELETE CASCADE`.
-- **An item names the task it came from** (mesa task 847). `task_id` is
-  **required** at creation on both surfaces (`mesa inbox add --task <id>`,
-  `POST /api/inbox {"task_id": n}`) — an item always reports on a piece of
-  work, and the sender is the only one who knows which. An unknown id is a
-  `validation` error (exit 1 / 422) and nothing is written; omitting the flag
-  is a clap usage error (exit 2), and omitting the key is a 422.
-  The column itself is **nullable**, which is a different question from whether
-  a caller may omit it: a row that predates 847 has no origin to name, and the
-  FK is **`ON DELETE SET NULL`** (as the item's own `project_id` is), so
-  deleting the task loses the pointer rather than the report.
-  This is *not* the item's assignment: `project_id` stays null until a person
-  triages, and the origin task's project is a different project from the one
-  the item may later be assigned to.
-  Two more fields ride back on every read — `task_name` and `project_name`,
-  the origin task's name (through the one `types::task_name`) and its project's
-  name. Both are **derived in SQL on every read**, never stored, exactly like a
-  task's own `name` and its `blocked`: an item whose task was re-described says
-  the new thing, and there is no second copy to go stale. They are null exactly
-  when `task_id` is. Together they are the item's **first line** in the web
-  list (`frontend/src/inboxOrigin.ts`, which answers `null` for the whole line
-  rather than rendering half of one) — which is what makes a queue of reports
-  scannable without opening any of them. All three are bounded, so all three
-  stay in the `--quiet` projection.
+- Unlike every other entity, an inbox item does **not** need a project:
+  `project_id` is **nullable** and null unless the sender pre-routes the item
+  (below). It is not an assignment — there is no "assigned but still in the
+  inbox" state, because **assignment converts the item** into a task (next
+  bullets). The FK stays **`ON DELETE SET NULL`** (not cascade): deleting a
+  project drops the pre-route, never the item. Do not change this to
+  `ON DELETE CASCADE`.
+- **An item may name the task it is about** (mesa task 847; optional since
+  naru task 3118). `task_id` is **optional** at creation on both surfaces
+  (`naru inbox add --task <id>`, `POST /api/inbox {"task_id": n}`), so an
+  outside system with no task can post. An unknown id is a `validation`
+  error (exit 1 / 422) and nothing is written. The FK is **`ON DELETE SET
+  NULL`** (as the item's own `project_id` is), so deleting the task loses the
+  pointer rather than the item.
+- **An item may be pre-routed to a project** (naru task 3118):
+  `naru inbox add --project <id|name>`, `POST /api/inbox {"project_id": n}`.
+  It is stored in `project_id`, which `inbox list --project` filters on, and
+  triage starts from it (the inbox watcher's "origin project" is the
+  pre-routed project, else the task's). An unknown project is `validation`
+  (an unknown project *name* on the CLI is `not_found`, from the shared
+  resolver). Pre-routing is not assignment: the item stays in the inbox until
+  it is triaged or archived.
+  Two more fields ride back on every read — `task_name` and `project_name`:
+  the task's name (through the one `types::task_name`) and the pre-routed
+  project's name, else the task's project's. Both are **derived in SQL on
+  every read**, never stored, exactly like a task's own `name` and its
+  `blocked`. An item with neither a task nor a project has neither, and the
+  web list shows no origin line for it (`frontend/src/inboxOrigin.ts`, which
+  answers `null` for the whole line rather than rendering half of one). All
+  are bounded, so all stay in the `--quiet` projection.
 - **Assigning an inbox item to a project converts it into a backlog task** in
   that project and **archives the item as converted** (mesa task 1269,
   migration index 70) — it "moves" out of the *live* inbox onto the board while
@@ -90,33 +89,55 @@ The audit that fixed this found 263 items, every one a `task-summary`, so
   auto-assigns; a person triages. Assigning to an unknown project is `validation`
   and leaves the item untouched. The item's `author` is not carried onto the task
   (tasks have no author field).
-- An item declares **what it is for** (mesa task 846): its `kind` is either
-  `task-summary` — an agent reporting what it did, for a person to read — or
-  `change-request`, which asks for work. The pair is the whole point of the
-  field, so there are exactly two; a third would mean deciding again who reads
-  it. The kind is **fixed at creation**: it is what the sender meant, not a
-  state the reader moves, so there is no `mesa inbox kind` and no PATCH key.
-  It matters in two places.
-  - **The inbox-watcher triages change requests only.** A summary has nothing
-    to route — answering a close-out report with a triage job is what the
-    field exists to stop — and because the kind never changes, a skipped item
-    is skipped for good rather than waiting for a state change
-    (`inbox_watcher_tick` in `src/api.rs`, `docs/inbox-watcher.md`).
-  - **The web Inbox tints each row by kind** (`frontend/src/inboxKind.ts`),
-    because the one list mixes both and the queue is scrolled, not read. The
-    tint is quiet on purpose — unread (the cyan edge) and playback are the loud
-    markers on that row — and the kind is in the meta line **in words** too,
-    since a colour is not something every reader gets.
+- An item declares **what it is for**: its `kind` (mesa task 846; four kinds
+  since naru task 3118, `InboxKind`) is one of
+  - **`change-request`** — fix or build something. The **default** when a
+    caller names no kind, on both surfaces, because taking in requests is
+    what the inbox is for; `serve --watch-inbox` triages it into a backlog
+    task (or archives it as a duplicate, shipped or not actionable).
+  - **`alert`** — something broke or stalled; the live agent acts on it. The
+    queue reaper, the queue watcher's spawn failures and the cost guard file
+    alerts.
+  - **`question`** — a **thin route into the `naru ask` queue**, not a second
+    question store (`docs/ask.md`): creating one queues an `open` ask question
+    (body = the item's body, `task_id` = the item's, same validation, at most
+    8 KiB) and the item points at it with `question_id`; `question_status` is
+    that ask's status, derived on every read. The answer path is the ask's
+    (`naru ask answer`, the phone, the live agent), and the web Inbox shows the
+    ask's id and status on the item. Agents inside a task keep using `naru ask`
+    directly. Unlike `naru ask` it never sends the question to the phone
+    itself; with no live conversation it waits in the ask queue (and the
+    live agent can `naru ask escalate` it).
+  - **`external`** — a message from an outside system (a webhook, an app).
 
-  A caller that names no kind sends a `task-summary`, on both surfaces
-  (`mesa inbox add` without `--kind`, `POST /api/inbox` with no `kind` key) and
-  for every row that predates the column. That default is the **passive** one
-  deliberately: an item nobody labelled waits for a person instead of having an
-  agent dispatched for it, so neither a caller's silence nor an upgrade starts
-  work on its own. Since task 847 there is no web compose form at all, so every
-  item's kind is named by the agent that sent it, over the CLI or the API.
-  `kind` is one of two fixed words, hence bounded, so it stays in the
-  `--quiet` projection: it is what decides who reads the item.
+  The kind is **fixed at creation**: there is no `naru inbox kind` and no
+  PATCH key. An unknown kind is a usage error (exit 2) on the CLI and a 422
+  over HTTP.
+  - **The inbox-watcher triages change requests only** (`inbox_triage::is_pending`).
+  - **The live agent is nudged** for `alert`, `question` and `external`: if a
+    live conversation is running, creating one writes a notice turn —
+    `question` (the one `naru ask` writes) for a question, `inbox` for the
+    other two — deduped per working span and pushed into the agent like any
+    notice (`docs/live.md`). Best-effort: the item is the record. Rule 16 of
+    the `naru-live` prompt tells it to run `naru inbox list --open`, act, and
+    archive each item it dealt with, with a reason.
+  - **The web Inbox tints each row by kind** (`frontend/src/inboxKind.ts`),
+    names the kind in words in the meta line, and has a kind filter beside the
+    New / Read / Archived tabs.
+
+  **Migration** (naru task 3118): every stored `task-summary` row was
+  rewritten. An open one from an agent (any author other than Naru's own
+  `queue-reaper`, `todo-reaper`, `cost-guard`, `queue-watcher` and
+  `todo-watcher`, and the workflow output node's `workflow`, whose old default
+  was a report) is a request filed under the wrong kind and became a
+  `change-request` (on an install running `--watch-inbox` these are triaged
+  once after the upgrade); every other one became an `alert` and is archived, with a
+  reason (`task-summary kind retired (naru task 3118): …`) and outcome
+  `report` filled in where it had none. The schema's column default still
+  says `task-summary` (a shipped migration is never edited); Naru always names
+  the kind, and a row stored with it anyway reads as an `alert`.
+  `kind` is bounded, so it stays in the `--quiet` projection, as do
+  `question_id` and `question_status`.
 - An item is **unread** until it is read, and reading it is something only the
   browser can see (mesa task 831). `read_at` is a nullable timestamp on the row:
   null while unread, stamped **once** the first time the item is read, and never
@@ -183,15 +204,15 @@ The audit that fixed this found 263 items, every one a `task-summary`, so
   delete echo + `mesa backup`; once converted, the archived item and the task
   it points at are each other's record (mesa task 1269 — before it, assigning
   destroyed the request and only the task remained).
-- `list` returns items newest first; the `--project N`/`?project=` filter still
-  exists but, since items are never assigned, only the unfiltered whole-inbox
-  listing is meaningful.
-- CLI: `mesa inbox {add,list,show,assign,read,archive,delete}`. `add <text…>` takes the
-  free-text message as a trailing positional (quoting optional; words joined),
-  always unassigned; **`--task <id>` is required** and says which task the item
-  came from, `--author` attributes and `--kind task-summary|change-request`
-  says what the item is for (all three go before the text; an unknown kind is a
-  usage error, exit 2, and a missing `--task` likewise). `assign
+- `list` returns items newest first; `--project N`/`?project=` keeps the items
+  pre-routed to that project. The CLI also takes `--open` (not archived) and
+  `--kind <kind>` (naru task 3118), applied to the same listing.
+- CLI: `naru inbox {add,list,show,assign,read,archive,delete}`. `add <text…>` takes the
+  free-text message as a trailing positional (quoting optional; words joined);
+  `--task <id>` (the task it is about), `--project <id|name>` (pre-route),
+  `--author` and `--kind change-request|alert|question|external` (default
+  `change-request`) are all optional and all go before the text (an unknown
+  kind is a usage error, exit 2). `assign
   <id> <project>` (project required) converts the item into a backlog task in that
   project, **archives the item** as `converted-to-task` with `converted_task_id`
   pointing at it, and **prints the created task**; assigning to a project id that
@@ -203,8 +224,8 @@ The audit that fixed this found 263 items, every one a `task-summary`, so
   and the outcome (idempotent both ways; `--reason` or `--outcome` with
   `--undo` is exit 2). `delete` echoes
   the destroyed item.
-- API: `/api/inbox` (GET list, POST create — body `{body, task_id, author,
-  kind}`; `body` and `task_id` required, the rest optional),
+- API: `/api/inbox` (GET list, POST create — body `{body, task_id, project_id,
+  author, kind}`; only `body` is required),
   `/api/inbox/{id}` (GET show, PATCH assign, DELETE),
   `/api/inbox/{id}/read` (POST, mark read — its own route rather than a key on
   the PATCH, which *assigns*: that one answers with the created task rather than
@@ -222,9 +243,8 @@ The audit that fixed this found 263 items, every one a `task-summary`, so
   archives the item as converted, which moves it to the Archived view, where its
   muted line links the task it became), an
   archive/put-back button beside it. The page **triages; it does not author**
-  (mesa task 847): there is no compose form, because an item names the task it
-  came from and a person typing into the inbox has no such task to name. Items
-  arrive from agents over the CLI and the API.
+  (mesa task 847): there is no compose form. Items arrive from agents,
+  workflows and outside systems over the CLI and the API.
 - The page has **three views** (mesa task 845), a tab strip at the top of
   the page (mesa task 1159 — they used to be a subnav under the nav's Inbox
   row, which is now a single link to the triage queue). **New** is `#/inbox` —

@@ -1831,18 +1831,14 @@ pub fn validate_config(
                     }
                 }
                 "inbox" => {
-                    match optional_int(name, obj, "task_id", 1..=i64::MAX)? {
-                        Some(n) => out.insert("task_id".into(), json!(n)),
-                        None => {
-                            return Err("output config: an inbox target needs \"task_id\" \
-                                        (an inbox item names the task it came from)"
-                                .into());
-                        }
-                    };
-                    let kind = optional_str(name, obj, "kind")?.unwrap_or("task-summary");
+                    if let Some(n) = optional_int(name, obj, "task_id", 1..=i64::MAX)? {
+                        out.insert("task_id".into(), json!(n));
+                    }
+                    let kind = optional_str(name, obj, "kind")?.unwrap_or("change-request");
                     if InboxKind::parse(kind).is_none() {
                         return Err(format!(
-                            "output config: \"kind\" must be task-summary or change-request, got {kind:?}"
+                            "output config: \"kind\" must be change-request, alert, question \
+                             or external, got {kind:?}"
                         ));
                     }
                     out.insert("kind".into(), json!(kind));
@@ -5131,10 +5127,10 @@ fn run_node<A: StoreAccess>(
                     format!("created task {}", task.id)
                 }
                 "inbox" => {
-                    let kind = InboxKind::parse(str_of("kind")).unwrap_or(InboxKind::TaskSummary);
-                    let task_id = cfg.get("task_id").and_then(Value::as_i64).unwrap_or(0);
+                    let kind = output_inbox_kind(str_of("kind"));
+                    let task_id = cfg.get("task_id").and_then(Value::as_i64);
                     let item = access
-                        .with(|s| s.create_inbox_item(Some("workflow"), input, kind, task_id))
+                        .with(|s| s.create_inbox_item(Some("workflow"), input, kind, task_id, None))
                         .map_err(|e| e.to_string())?;
                     format!("filed inbox item {}", item.id)
                 }
@@ -6207,6 +6203,17 @@ fn run_status_at(store: &Store, id: i64, now: i64) -> Result<Value> {
     }))
 }
 
+/// The kind an `inbox` output node files. Unset is the default (a change
+/// request); a node saved before naru task 3118 may still say `task-summary`,
+/// which was a passive report, so an unknown kind files an alert (as the
+/// migration retyped such rows) — never a change request the watcher triages.
+fn output_inbox_kind(kind: &str) -> InboxKind {
+    match kind {
+        "" => InboxKind::default(),
+        k => InboxKind::parse(k).unwrap_or(InboxKind::Alert),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6312,6 +6319,13 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_task_summary_output_files_an_alert() {
+        assert_eq!(output_inbox_kind(""), InboxKind::ChangeRequest);
+        assert_eq!(output_inbox_kind("question"), InboxKind::Question);
+        assert_eq!(output_inbox_kind("task-summary"), InboxKind::Alert);
+    }
+
+    #[test]
     fn config_validation_per_kind() {
         use WorkflowNodeKind as K;
         let ok = |k, c: Value| validate_config(k, &c).unwrap();
@@ -6391,7 +6405,19 @@ mod tests {
             json!("default")
         );
         assert!(bad(K::Output, json!({"target": "task"})).contains("project"));
-        assert!(bad(K::Output, json!({"target": "inbox"})).contains("task_id"));
+        // Naru task 3118: the task is optional and the kind defaults to a
+        // change request; the retired task-summary is refused.
+        assert_eq!(
+            ok(K::Output, json!({"target": "inbox"})),
+            json!({"target": "inbox", "kind": "change-request"})
+        );
+        assert!(
+            bad(
+                K::Output,
+                json!({"target": "inbox", "kind": "task-summary"})
+            )
+            .contains("kind")
+        );
         assert!(
             bad(K::Output, json!({"target": "log", "project": "p"})).contains("does not apply")
         );

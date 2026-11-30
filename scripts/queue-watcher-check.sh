@@ -848,7 +848,7 @@ run 0 "$MESA" inbox list
 [ "$(jqs 'length')" -eq 1 ] ||
   fail "expected exactly one reaper alert (the park), got $(jqs 'length'): $STDOUT"
 [ "$(jqs '.[0].author')" = "queue-reaper" ] || fail "the alert must be authored queue-reaper: $STDOUT"
-[ "$(jqs '.[0].kind')" = "task-summary" ] || fail "the alert is a task summary: $STDOUT"
+[ "$(jqs '.[0].kind')" = "alert" ] || fail "the alert is kind alert: $STDOUT"
 [ "$(jqs '.[0].task_id')" = "$REAP_T2" ] || fail "the alert must name task $REAP_T2: $STDOUT"
 [ "$(wc -l < "$REAP_STOPS")" -eq "$REAP_STOPS_BEFORE" ] ||
   fail "a dead session has nothing to stop: $(cat "$REAP_STOPS")"
@@ -938,8 +938,8 @@ ok "a failed spawn is tried once per task, then backed off; the pick moves past 
 
 run 0 "$MESA" inbox list
 [ "$(jqs 'length')" -eq 2 ] || fail "expected one alert per failed task, got $(jqs 'length'): $STDOUT"
-[ "$(jqs '[.[] | select(.author == "queue-watcher" and .kind == "task-summary")] | length')" -eq 2 ] ||
-  fail "the alerts are queue-watcher task summaries: $STDOUT"
+[ "$(jqs '[.[] | select(.author == "queue-watcher" and .kind == "alert")] | length')" -eq 2 ] ||
+  fail "the alerts are queue-watcher alerts: $STDOUT"
 SF_BODY=$(jq -r --argjson t "$SF_T1" '.[] | select(.task_id == $t) | .body' <<<"$STDOUT")
 grep -q "task $SF_T1 " <<<"$SF_BODY" || fail "the alert must name task $SF_T1: $SF_BODY"
 grep -qF "$SF_DIR" <<<"$SF_BODY" || fail "the alert must name the project folder $SF_DIR: $SF_BODY"

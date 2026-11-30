@@ -305,7 +305,7 @@ for AUTHOR in $(jqs '.[].author'); do
   [ "$AUTHOR" = "cost-guard" ] || fail "the alerts must be authored by the cost guard: $STDOUT"
 done
 for KIND in $(jqs '.[].kind'); do
-  [ "$KIND" = "task-summary" ] || fail "alerts are task summaries (never auto-triaged): $STDOUT"
+  [ "$KIND" = "alert" ] || fail "alerts are kind alert (never auto-triaged): $STDOUT"
 done
 RUN_BODY=$(jqs ".[] | select(.task_id==$TASK) | .body")
 LOOP_BODY=$(jqs ".[] | select(.task_id==$LOOP_TASK) | .body")
@@ -313,7 +313,7 @@ CTX_BODY=$(jqs ".[] | select(.task_id==$CTX_TASK) | .body")
 [ -n "$RUN_BODY" ] || fail "no alert filed against the runaway's claimed task: $STDOUT"
 [ -n "$LOOP_BODY" ] || fail "no alert filed against the looper's claimed task: $STDOUT"
 [ -n "$CTX_BODY" ] || fail "no alert filed against the context-only session's claimed task: $STDOUT"
-ok "watch_cost on: one alert each for the runaway, the looper and the context-only session, task-summary kind, filed against their claimed tasks"
+ok "watch_cost on: one alert each for the runaway, the looper and the context-only session, alert kind, filed against their claimed tasks"
 
 # The runaway's alert carries all three money rules — and nothing about the
 # orphan, which filed nothing at all.

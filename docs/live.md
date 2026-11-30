@@ -517,6 +517,12 @@ merged from that same poll, never the `turns` state a later render sets:
   (`live::NOTICE_FIX_FAILED_TEXT`) points at `naru retro status`'s
   `needs_design`, and rule 17 tells the agent to tell the person in one line
   and propose a different approach. `docs/retro.md` "Act".
+- **`inbox`** (naru task 3118) is written by `Store::create_inbox_item` when
+  an `alert` or `external` item lands in the inbox while a conversation is
+  live (a `question` item writes the `question` notice instead). Deduped per
+  span, spoken, and pushed to the agent like a `question` notice; its sentence
+  (`live::NOTICE_INBOX_TEXT`) points at `naru inbox list --open`, and rule 16
+  says to act on each item and archive it with a reason (`docs/inbox.md`).
 
 - **`permission`** is posted on the **rising edge** of `blocked` — this poll
   non-null where the previous one was null — and no `permission` notice

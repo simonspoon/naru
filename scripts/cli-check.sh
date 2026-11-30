@@ -984,13 +984,13 @@ run 0 "$MESA" inbox add --task "$TIQ" --author agent-q "$BODY"
 IQ=$(jqs .id)
 run 0 "$MESA" inbox show "$IQ"
 printf '%s' "$STDOUT" >"$TMP/ifull.json"
-# non-quiet output is unchanged: the full 15-key inbox item (task 831 added
+# non-quiet output is unchanged: the full 17-key inbox item (task 831 added
 # `read_at`, task 845 `archived_at`, task 846 `kind`, task 847 the origin
 # trio `task_id` + the derived `task_name`/`project_name`, task 1168
 # `archive_reason`, task 1248 `archive_outcome` and task 1269
-# `converted_task_id` — all bounded and therefore staying in the quiet shape
-# too)
-[ "$(jqs 'keys | join(",")')" = "archive_outcome,archive_reason,archived_at,author,body,converted_task_id,created_at,id,kind,project_id,project_name,read_at,task_id,task_name,updated_at" ] ||
+# `converted_task_id`, naru task 3118 `question_id` + `question_status` — all
+# bounded and therefore staying in the quiet shape too)
+[ "$(jqs 'keys | join(",")')" = "archive_outcome,archive_reason,archived_at,author,body,converted_task_id,created_at,id,kind,project_id,project_name,question_id,question_status,read_at,task_id,task_name,updated_at" ] ||
   fail "inbox show (no --quiet): full key set must be unchanged"
 [ "$(jqs 'has("body")')" = "true" ] || fail "inbox show (no --quiet): body present"
 run 0 "$MESA" inbox show "$IQ" --quiet
@@ -1148,29 +1148,65 @@ run 1 "$MESA" inbox read 999999
 [ "$(jqe .error.code)" = "not_found" ] || fail "inbox read: unknown id must be not_found"
 ok "inbox read: stamps read_at once, idempotent, --quiet drops the body"
 
-# kind (task 846): what the item is FOR — a summary a person reads, or a
-# change request the inbox-watcher triages. Fixed at creation, and an `add`
-# that names none is a summary: silence must never be the kind that gets an
-# agent dispatched for it.
+# kind (task 846, four kinds since naru task 3118): what the item is FOR.
+# Fixed at creation; an `add` that names none is a change request, the kind
+# the inbox-watcher triages (task-summary, which nothing processed, is gone).
 run 0 "$MESA" inbox add --task "$TIQ" unlabelled item
 IQK=$(jqs .id)
-[ "$(jqs .kind)" = "task-summary" ] || fail "inbox add: no --kind must default to task-summary"
+[ "$(jqs .kind)" = "change-request" ] || fail "inbox add: no --kind must default to change-request"
+run 0 "$MESA" inbox add --kind alert "the nightly backup failed"
+IQA=$(jqs .id)
+[ "$(jqs .kind)" = "alert" ] || fail "inbox add --kind alert"
+run 0 "$MESA" inbox add --kind external --author webhook "a message from outside"
+IQE=$(jqs .id)
+[ "$(jqs .kind)" = "external" ] || fail "inbox add --kind external"
+run 0 "$MESA" inbox add --kind question "ship tonight?"
+IQQ=$(jqs .id)
+IQQ_ASK=$(jqs .question_id)
+[ "$(jqs .kind)" = "question" ] && [ "$IQQ_ASK" != "null" ] &&
+  [ "$(jqs .question_status)" = "open" ] || fail "inbox add --kind question must queue an ask"
+run 0 "$MESA" ask show "$IQQ_ASK"
+[ "$(jqs .body)" = "ship tonight?" ] && [ "$(jqs .status)" = "open" ] ||
+  fail "inbox question: the ask must carry the body"
+run 0 "$MESA" ask answer "$IQQ_ASK" yes
+run 0 "$MESA" inbox show "$IQQ"
+[ "$(jqs .question_status)" = "answered" ] || fail "inbox question: status follows the ask"
+run 2 "$MESA" inbox add --task "$TIQ" --kind task-summary "retired kind"
+run 0 "$MESA" inbox list --open --kind alert
+[ "$(jqs "[.[] | .id] == [$IQA]")" = "true" ] || fail "inbox list --open --kind alert: $STDOUT"
+run 0 "$MESA" inbox archive "$IQA"
+run 0 "$MESA" inbox list --open --kind alert
+[ "$(jqs 'length')" = "0" ] || fail "inbox list --open must drop archived items"
+run 0 "$MESA" inbox delete "$IQA"
+run 0 "$MESA" inbox delete "$IQE"
+run 0 "$MESA" inbox delete "$IQQ"
 run 0 "$MESA" inbox add --task "$TIQ" --kind change-request "please tint the inbox rows"
 IQK2=$(jqs .id)
 [ "$(jqs .kind)" = "change-request" ] || fail "inbox add --kind change-request"
 run 0 "$MESA" inbox show "$IQK2" --quiet
 [ "$(jqs .kind)" = "change-request" ] || fail "inbox show --quiet: kind must survive (bounded)"
 run 2 "$MESA" inbox add --task "$TIQ" --kind bug-report "not a kind"
-ok "inbox add --kind: both kinds, task-summary default, unknown kind is exit 2"
+ok "inbox add --kind: four kinds, change-request default, question queues an ask, list --open/--kind, unknown kind is exit 2"
 run 0 "$MESA" inbox delete "$IQK"
 run 0 "$MESA" inbox delete "$IQK2"
 
-# --task (task 847): which task the item comes from. Required — every item
-# arrives from an agent working a task, and one with no origin cannot say
-# where it came from — so omitting it is a clap usage error, not a default.
-run 2 "$MESA" inbox add "no origin at all"
-[ -z "$STDOUT" ] || fail "inbox add without --task: stdout must be empty"
-ok "inbox add without --task: exit 2, empty stdout"
+# --task and --project (naru task 3118): both optional, so an outside system
+# can post. No task means no origin; --project pre-routes the item.
+run 0 "$MESA" inbox add "no origin at all"
+INT=$(jqs .id)
+[ "$(jqs .task_id)" = "null" ] && [ "$(jqs .project_name)" = "null" ] ||
+  fail "inbox add without --task: no task, no project"
+run 0 "$MESA" inbox add --project "Quiet inbox" "routed by name"
+INP=$(jqs .id)
+[ "$(jqs .project_id)" = "$PIQ" ] && [ "$(jqs .project_name)" = "Quiet inbox" ] ||
+  fail "inbox add --project: pre-routes the item"
+run 0 "$MESA" inbox list --project "$PIQ"
+[ "$(jqs "[.[] | .id] == [$INP]")" = "true" ] || fail "inbox list --project: $STDOUT"
+run 1 "$MESA" inbox add --project "no such project" "nowhere"
+[ "$(jqe .error.code)" = "not_found" ] || fail "inbox add --project <unknown name>: not_found"
+run 0 "$MESA" inbox delete "$INT"
+run 0 "$MESA" inbox delete "$INP"
+ok "inbox add: --task and --project optional, --project pre-routes"
 
 run 1 "$MESA" inbox add --task 999999 "from a task that does not exist"
 [ "$(jqe .error.code)" = "validation" ] ||

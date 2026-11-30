@@ -1730,6 +1730,28 @@ const MIGRATIONS: &[&str] = &[
     // and what it did (reopened a task, filed an inbox item, a live notice).
     "ALTER TABLE retro_fixes ADD COLUMN acted_at TEXT; \
      ALTER TABLE retro_fixes ADD COLUMN action TEXT;",
+    // Naru task 3118: the inbox is the live agent's, with four kinds
+    // (change-request, alert, question, external) and `task-summary` retired.
+    // An open `task-summary` from an agent (not one of Naru's own watchers) is
+    // a request filed under the wrong kind, so it becomes a change request the
+    // watcher triages; every other `task-summary` becomes an `alert` and is
+    // archived, a reason and outcome filled in where it had none. A `question`
+    // item points at the ask it queued.
+    "UPDATE inbox SET kind = 'change-request', updated_at = datetime('now') \
+     WHERE kind = 'task-summary' AND archived_at IS NULL \
+       AND COALESCE(author, '') NOT IN \
+           ('queue-reaper', 'todo-reaper', 'cost-guard', 'queue-watcher', 'todo-watcher', \
+            'workflow'); \
+     UPDATE inbox SET kind = 'alert', \
+       archive_reason = COALESCE(archive_reason, CASE WHEN archived_at IS NULL \
+         THEN 'task-summary kind retired (naru task 3118): an open report, not a request' \
+         ELSE 'task-summary kind retired (naru task 3118): archived before then without a reason' END), \
+       archive_outcome = COALESCE(archive_outcome, 'report'), \
+       archived_at = COALESCE(archived_at, datetime('now')), \
+       updated_at = datetime('now') \
+     WHERE kind = 'task-summary'; \
+     ALTER TABLE inbox ADD COLUMN question_id INTEGER \
+       REFERENCES agent_questions(id) ON DELETE SET NULL;",
 ];
 
 /// Selects full task rows including the derived `blocked` flag.
@@ -1951,9 +1973,13 @@ const NOT_HIDDEN_PROJECT: &str = "p.id NOT IN (SELECT id FROM hidden_projects)";
 /// description (the `task_name` is derived from it on every read, never stored)
 /// and its project's name. Both arrive through `INBOX_FROM`'s left joins, so
 /// they are null exactly when `task_id` is.
+///
+/// `project_name` is the pre-routed project's (naru task 3118) when the item
+/// has one, else the origin task's; `question_status` is the status of the
+/// ask a `question` item queued.
 const INBOX_COLUMNS: &str = "i.id, i.project_id, i.author, i.body, i.created_at, i.updated_at, \
-     i.read_at, i.archived_at, i.kind, i.task_id, t.description, p.name, i.archive_reason, \
-     i.archive_outcome, i.converted_task_id";
+     i.read_at, i.archived_at, i.kind, i.task_id, t.description, COALESCE(ip.name, p.name), \
+     i.archive_reason, i.archive_outcome, i.converted_task_id, i.question_id, q.status";
 
 /// Longest `archive_reason` an archive may carry (mesa task 1168): a verdict,
 /// not a report — the item's body is where the long text already is.
@@ -1963,7 +1989,9 @@ pub const INBOX_ARCHIVE_REASON_MAX: usize = 1000;
 /// item whose origin task was deleted (or that predates task 847) still reads.
 const INBOX_FROM: &str = "FROM inbox i \
      LEFT JOIN tasks t ON t.id = i.task_id \
-     LEFT JOIN projects p ON p.id = t.project_id";
+     LEFT JOIN projects p ON p.id = t.project_id \
+     LEFT JOIN projects ip ON ip.id = i.project_id \
+     LEFT JOIN agent_questions q ON q.id = i.question_id";
 
 fn row_to_inbox_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<InboxItem> {
     let kind: String = row.get(8)?;
@@ -1979,7 +2007,10 @@ fn row_to_inbox_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<InboxItem> {
         updated_at: row.get(5)?,
         read_at: row.get(6)?,
         archived_at: row.get(7)?,
-        kind: InboxKind::parse(&kind).expect("invalid inbox kind in db"),
+        // The schema's column default is still the retired 'task-summary'
+        // (a shipped migration is never edited); Naru always names the kind,
+        // so only a raw insert could store it, and it reads as an alert.
+        kind: InboxKind::parse(&kind).unwrap_or(InboxKind::Alert),
         task_id,
         task_name: match (task_id, description) {
             (Some(id), Some(d)) => Some(task_name(&d, id)),
@@ -1990,6 +2021,8 @@ fn row_to_inbox_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<InboxItem> {
         archive_outcome: outcome
             .map(|o| ArchiveOutcome::parse(&o).expect("invalid archive outcome in db")),
         converted_task_id: row.get(14)?,
+        question_id: row.get(15)?,
+        question_status: row.get(16)?,
     })
 }
 
@@ -8620,40 +8653,94 @@ impl Store {
 
     // ---- inbox (global update requests) ----
 
-    /// Adds an item to the global inbox: a free-text update request not yet tied
-    /// to any project. New items are always unassigned (`project_id` null); a
-    /// person routes them to a project later via `assign_inbox_item`. The single
-    /// write path for inbox items.
+    /// Files one inbox item — the single write path for inbox items. The
+    /// inbox is the live agent's (naru task 3118): change requests from
+    /// outside a task, and anything an agent or workflow needs it to see.
     ///
-    /// `kind` says what the item is for (mesa task 846) and is fixed at
-    /// creation: a caller that names none sends a task summary, the kind that
-    /// waits for a person.
+    /// `kind` is fixed at creation (`InboxKind`, default `change-request`).
+    /// `task_id` (the task the item is about) and `project_id` (a pre-route:
+    /// the project the item belongs to, which triage starts from) are both
+    /// optional, so an external system can post; an unknown one is a
+    /// `validation` error and nothing is written.
     ///
-    /// `task_id` is **required** (mesa task 847): an item always comes from an
-    /// agent working a task, and naming it is what lets the reader see the
-    /// project and the piece of work a report is about. An unknown task is a
-    /// `validation` error, mirroring `assign_inbox_item`'s unknown project.
+    /// A `question` item is a thin route into the `naru ask` queue: it queues
+    /// the ask (same rules as `add_question`) and the item points at it via
+    /// `question_id` (the ask is taken back if the item cannot be written).
+    /// The answer path is the ask's.
+    ///
+    /// An `alert`, `question` or `external` item nudges a running live
+    /// conversation with a notice turn (`inbox`, or `question` for a question
+    /// — the one `naru ask` writes), best-effort: the item is the record.
+    /// A change request does not: the inbox watcher triages it.
     pub fn create_inbox_item(
         &mut self,
         author: Option<&str>,
         body: &str,
         kind: InboxKind,
-        task_id: i64,
+        task_id: Option<i64>,
+        project_id: Option<i64>,
     ) -> Result<InboxItem> {
-        let task_exists: bool = self.conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM tasks WHERE id = ?1)",
-            [task_id],
-            |r| r.get(0),
-        )?;
-        if !task_exists {
-            return Err(Error::Validation(format!("task {task_id} not found")));
+        if let Some(task_id) = task_id {
+            let task_exists: bool = self.conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM tasks WHERE id = ?1)",
+                [task_id],
+                |r| r.get(0),
+            )?;
+            if !task_exists {
+                return Err(Error::Validation(format!("task {task_id} not found")));
+            }
         }
-        self.conn.execute(
-            "INSERT INTO inbox (project_id, author, body, kind, task_id, created_at, updated_at) \
-             VALUES (NULL, ?1, ?2, ?3, ?4, datetime('now'), datetime('now'))",
-            (author, body, kind.as_str(), task_id),
-        )?;
-        self.get_inbox_item(self.conn.last_insert_rowid())
+        if let Some(project_id) = project_id {
+            let project_exists: bool = self.conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM projects WHERE id = ?1)",
+                [project_id],
+                |r| r.get(0),
+            )?;
+            if !project_exists {
+                return Err(Error::Validation(format!("project {project_id} not found")));
+            }
+        }
+        // A question is queued first (`add_question` validates it and runs
+        // its own transaction); the item is then a plain insert, and should
+        // that fail the ask it queued is taken back.
+        let question_id = if kind == InboxKind::Question {
+            Some(self.add_question(body, task_id, None, "question", &[])?.id)
+        } else {
+            None
+        };
+        let inserted = self.conn.execute(
+            "INSERT INTO inbox (project_id, author, body, kind, task_id, question_id, \
+                                created_at, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, datetime('now'), datetime('now'))",
+            rusqlite::params![
+                project_id,
+                author,
+                body,
+                kind.as_str(),
+                task_id,
+                question_id
+            ],
+        );
+        if let Err(e) = inserted {
+            if let Some(q) = question_id {
+                let _ = self
+                    .conn
+                    .execute("DELETE FROM agent_questions WHERE id = ?1", [q]);
+            }
+            return Err(e.into());
+        }
+        let id = self.conn.last_insert_rowid();
+        let notice = match kind {
+            InboxKind::ChangeRequest => None,
+            InboxKind::Question => Some(LiveNotice::Question),
+            InboxKind::Alert | InboxKind::External => Some(LiveNotice::Inbox),
+        };
+        if let Some(notice) = notice
+            && let Ok(Some(live)) = self.current_live_session()
+        {
+            let _ = self.add_live_notice(live.id, notice);
+        }
+        self.get_inbox_item(id)
     }
 
     pub fn get_inbox_item(&self, id: i64) -> Result<InboxItem> {
@@ -8866,7 +8953,7 @@ impl Store {
     /// Archives every live stall alert the queue reaper filed whose task is no
     /// longer `in_progress` (naru task 2400): once the task has moved, closed
     /// or gone, an alert saying it is stalled is noise. A stall alert is a
-    /// `task-summary` by the reaper (`queue-reaper`, or `todo-reaper` before
+    /// `alert` (a `task-summary` before naru task 3118) by the reaper (`queue-reaper`, or `todo-reaper` before
     /// its rename) whose body is one of its three stall texts — silent, looks
     /// stalled, or ended without closing; its other alerts (a park, a
     /// force-stop) stay. Its park alert — the task sat idle and was moved to
@@ -8896,7 +8983,7 @@ impl Store {
                AND task_id IN (SELECT id FROM tasks WHERE status = ?3)",
             (
                 ArchiveOutcome::Report.as_str(),
-                InboxKind::TaskSummary.as_str(),
+                InboxKind::Alert.as_str(),
                 Status::Done.as_str(),
             ),
         )?;
@@ -8912,7 +8999,7 @@ impl Store {
                AND task_id NOT IN (SELECT id FROM tasks WHERE status = ?3)",
             (
                 ArchiveOutcome::Report.as_str(),
-                InboxKind::TaskSummary.as_str(),
+                InboxKind::Alert.as_str(),
                 Status::InProgress.as_str(),
             ),
         )?;
@@ -10235,9 +10322,9 @@ impl Store {
         Ok(turns)
     }
 
-    /// The undelivered user turns, `question`, `idle-nudge` and `fix-failed`
-    /// notices (the ask queue's, the idle workflow's and `retro act`'s nudges)
-    /// and delegate results of the
+    /// The undelivered user turns, `question`, `idle-nudge`, `fix-failed` and
+    /// `inbox` notices (the ask queue's, the idle workflow's, `retro act`'s and
+    /// the inbox's nudges) and delegate results of the
     /// session, oldest first, without stamping anything (naru task 2051) —
     /// what the push loop
     /// reads before it writes a message into the agent's run. Nothing is
@@ -10256,7 +10343,7 @@ impl Store {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {LIVE_TURN_COLUMNS} FROM live_turns \
              WHERE session_id = ?1 AND delivered_at IS NULL \
-               AND (role = ?2 OR (role = ?3 AND notice IN (?4, ?5, ?6))) ORDER BY id LIMIT 20"
+               AND (role = ?2 OR (role = ?3 AND notice IN (?4, ?5, ?6, ?7))) ORDER BY id LIMIT 20"
         ))?;
         let turns = stmt
             .query_map(
@@ -10267,6 +10354,7 @@ impl Store {
                     LiveNotice::Question.as_str(),
                     LiveNotice::IdleNudge.as_str(),
                     LiveNotice::FixFailed.as_str(),
+                    LiveNotice::Inbox.as_str(),
                 ),
                 row_to_live_turn,
             )?
@@ -15560,7 +15648,7 @@ mod tests {
     fn reopen_before_fanout_migration(s: Store, path: &std::path::Path) -> Store {
         // Undo the later migration that creates a table, so it re-runs.
         s.conn
-            .execute_batch("DROP TABLE retro_fixes; ALTER TABLE retro_findings DROP COLUMN detector; ALTER TABLE retro_findings DROP COLUMN status; DROP TABLE plugin_state; DROP TABLE plugin_approvals; DROP TABLE cc_session_projects")
+            .execute_batch("ALTER TABLE inbox DROP COLUMN question_id; DROP TABLE retro_fixes; ALTER TABLE retro_findings DROP COLUMN detector; ALTER TABLE retro_findings DROP COLUMN status; DROP TABLE plugin_state; DROP TABLE plugin_approvals; DROP TABLE cc_session_projects")
             .unwrap();
         s.conn
             .pragma_update(None, "user_version", FANOUT_MIGRATION as i64)
@@ -15809,7 +15897,7 @@ mod tests {
     fn reopen_before_join_migration(s: Store, path: &std::path::Path) -> Store {
         // Undo the later migration that creates a table, so it re-runs.
         s.conn
-            .execute_batch("DROP TABLE retro_fixes; ALTER TABLE retro_findings DROP COLUMN detector; ALTER TABLE retro_findings DROP COLUMN status; DROP TABLE plugin_state; DROP TABLE plugin_approvals; DROP TABLE cc_session_projects")
+            .execute_batch("ALTER TABLE inbox DROP COLUMN question_id; DROP TABLE retro_fixes; ALTER TABLE retro_findings DROP COLUMN detector; ALTER TABLE retro_findings DROP COLUMN status; DROP TABLE plugin_state; DROP TABLE plugin_approvals; DROP TABLE cc_session_projects")
             .unwrap();
         s.conn
             .pragma_update(None, "user_version", JOIN_INPUTS_MIGRATION as i64)
@@ -19796,8 +19884,9 @@ mod tests {
             .create_inbox_item(
                 Some("agent-7"),
                 "deploy v2 to staging",
-                InboxKind::TaskSummary,
-                origin,
+                InboxKind::Alert,
+                Some(origin),
+                None,
             )
             .unwrap();
         assert_eq!(item.project_id, None);
@@ -19837,7 +19926,8 @@ mod tests {
                 Some("agent-7"),
                 "ship the auth fix\nmore detail here",
                 InboxKind::ChangeRequest,
-                origin,
+                Some(origin),
+                None,
             )
             .unwrap();
 
@@ -19869,7 +19959,7 @@ mod tests {
 
         // A single-line item: body and name coincide, no duplication to avoid.
         let single = store
-            .create_inbox_item(None, "quick note", InboxKind::TaskSummary, origin)
+            .create_inbox_item(None, "quick note", InboxKind::Alert, Some(origin), None)
             .unwrap();
         let t2 = store.assign_inbox_item(single.id, p.id).unwrap();
         assert_eq!(t2.description, "quick note");
@@ -19885,7 +19975,13 @@ mod tests {
         let p = store.create_project("p", None, None, None, None).unwrap();
         let origin = origin_task(&mut store);
         let item = store
-            .create_inbox_item(None, "convert me once", InboxKind::ChangeRequest, origin)
+            .create_inbox_item(
+                None,
+                "convert me once",
+                InboxKind::ChangeRequest,
+                Some(origin),
+                None,
+            )
             .unwrap();
 
         let task = store.assign_inbox_item(item.id, p.id).unwrap();
@@ -19907,7 +20003,13 @@ mod tests {
         let p = store.create_project("p", None, None, None, None).unwrap();
         let origin = origin_task(&mut store);
         let item = store
-            .create_inbox_item(None, "second thoughts", InboxKind::ChangeRequest, origin)
+            .create_inbox_item(
+                None,
+                "second thoughts",
+                InboxKind::ChangeRequest,
+                Some(origin),
+                None,
+            )
             .unwrap();
         store
             .set_inbox_item_archived(
@@ -19936,7 +20038,13 @@ mod tests {
         let p = store.create_project("p", None, None, None, None).unwrap();
         let origin = origin_task(&mut store);
         let item = store
-            .create_inbox_item(None, "outlives its task", InboxKind::ChangeRequest, origin)
+            .create_inbox_item(
+                None,
+                "outlives its task",
+                InboxKind::ChangeRequest,
+                Some(origin),
+                None,
+            )
             .unwrap();
         let task = store.assign_inbox_item(item.id, p.id).unwrap();
 
@@ -19953,10 +20061,10 @@ mod tests {
         let (mut store, _dir) = temp_store();
         let origin = origin_task(&mut store);
         let a = store
-            .create_inbox_item(None, "one", InboxKind::TaskSummary, origin)
+            .create_inbox_item(None, "one", InboxKind::Alert, Some(origin), None)
             .unwrap();
         let b = store
-            .create_inbox_item(None, "two", InboxKind::TaskSummary, origin)
+            .create_inbox_item(None, "two", InboxKind::Alert, Some(origin), None)
             .unwrap();
         let all = store.list_inbox_items(None).unwrap();
         assert_eq!(
@@ -19973,7 +20081,13 @@ mod tests {
         let (mut store, _dir) = temp_store();
         let origin = origin_task(&mut store);
         let item = store
-            .create_inbox_item(None, "unread on arrival", InboxKind::TaskSummary, origin)
+            .create_inbox_item(
+                None,
+                "unread on arrival",
+                InboxKind::Alert,
+                Some(origin),
+                None,
+            )
             .unwrap();
         assert_eq!(item.read_at, None);
 
@@ -19994,7 +20108,13 @@ mod tests {
         let (mut store, _dir) = temp_store();
         let origin = origin_task(&mut store);
         let item = store
-            .create_inbox_item(None, "nothing to do here", InboxKind::TaskSummary, origin)
+            .create_inbox_item(
+                None,
+                "nothing to do here",
+                InboxKind::Alert,
+                Some(origin),
+                None,
+            )
             .unwrap();
         assert_eq!(item.archived_at, None);
 
@@ -20039,7 +20159,13 @@ mod tests {
         let (mut store, _dir) = temp_store();
         let origin = origin_task(&mut store);
         let item = store
-            .create_inbox_item(None, "nothing to do here", InboxKind::TaskSummary, origin)
+            .create_inbox_item(
+                None,
+                "nothing to do here",
+                InboxKind::Alert,
+                Some(origin),
+                None,
+            )
             .unwrap();
         let long = "x".repeat(INBOX_ARCHIVE_REASON_MAX + 1);
         assert!(matches!(
@@ -20069,7 +20195,8 @@ mod tests {
                 None,
                 "already filed as task 3",
                 InboxKind::ChangeRequest,
-                origin,
+                Some(origin),
+                None,
             )
             .unwrap();
         assert_eq!(item.archive_outcome, None);
@@ -20106,7 +20233,13 @@ mod tests {
         let (mut store, _dir) = temp_store();
         let origin = origin_task(&mut store);
         let item = store
-            .create_inbox_item(None, "nothing to do here", InboxKind::TaskSummary, origin)
+            .create_inbox_item(
+                None,
+                "nothing to do here",
+                InboxKind::Alert,
+                Some(origin),
+                None,
+            )
             .unwrap();
         let archived = store
             .set_inbox_item_archived(item.id, true, Some("read it, nothing to do"), None)
@@ -20137,31 +20270,25 @@ mod tests {
         ));
     }
 
-    /// Task 846: the kind is what the sender meant, so it round-trips exactly
-    /// as given — and a row written before the column existed reads back as a
-    /// task summary, the kind that waits for a person. The second half is the
-    /// upgrade path: it must not be an unlabelled item the inbox-watcher
-    /// suddenly starts dispatching agents for.
+    /// Naru task 3118: the four kinds round-trip as given, a kind outside them
+    /// does not parse, and an item that names none is a change request — the
+    /// kind the watcher triages, not one nobody processes. A raw row with the
+    /// schema's retired `task-summary` default reads as an alert.
     #[test]
-    fn inbox_kind_round_trips_and_defaults_to_task_summary() {
+    fn inbox_kinds_round_trip_and_default_to_change_request() {
         let (mut store, _dir) = temp_store();
         let origin = origin_task(&mut store);
+        for kind in InboxKind::ALL {
+            let item = store
+                .create_inbox_item(None, "something", kind, Some(origin), None)
+                .unwrap();
+            assert_eq!(store.get_inbox_item(item.id).unwrap().kind, kind);
+            assert_eq!(InboxKind::parse(kind.as_str()), Some(kind));
+        }
+        assert_eq!(InboxKind::parse("task-summary"), None);
+        assert_eq!(InboxKind::parse("Alert"), None);
+        assert_eq!(InboxKind::default(), InboxKind::ChangeRequest);
 
-        let request = store
-            .create_inbox_item(
-                None,
-                "make the board sort by priority",
-                InboxKind::ChangeRequest,
-                origin,
-            )
-            .unwrap();
-        assert_eq!(request.kind, InboxKind::ChangeRequest);
-        assert_eq!(
-            store.get_inbox_item(request.id).unwrap().kind,
-            InboxKind::ChangeRequest
-        );
-
-        // A pre-846 row: the column's own default is what it gets.
         store
             .conn
             .execute(
@@ -20173,7 +20300,239 @@ mod tests {
         let legacy = store
             .get_inbox_item(store.conn.last_insert_rowid())
             .unwrap();
-        assert_eq!(legacy.kind, InboxKind::TaskSummary);
+        assert_eq!(legacy.kind, InboxKind::Alert);
+    }
+
+    /// Naru task 3118: task and project are both optional. With neither the
+    /// item has no origin line; with a project it is pre-routed and reads
+    /// that project's name; an unknown project is `validation` and nothing is
+    /// written.
+    #[test]
+    fn inbox_item_task_and_project_are_optional() {
+        let (mut store, _dir) = temp_store();
+        let bare = store
+            .create_inbox_item(
+                Some("webhook"),
+                "from outside",
+                InboxKind::External,
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(bare.task_id, None);
+        assert_eq!(bare.task_name, None);
+        assert_eq!(bare.project_id, None);
+        assert_eq!(bare.project_name, None);
+
+        let origin = origin_task(&mut store);
+        let routed_to = store
+            .create_project("routed", None, None, None, None)
+            .unwrap();
+        let routed = store
+            .create_inbox_item(
+                None,
+                "fix it",
+                InboxKind::ChangeRequest,
+                Some(origin),
+                Some(routed_to.id),
+            )
+            .unwrap();
+        assert_eq!(routed.project_id, Some(routed_to.id));
+        assert_eq!(routed.project_name.as_deref(), Some("routed"));
+        assert_eq!(routed.task_id, Some(origin));
+        assert_eq!(store.list_inbox_items(Some(routed_to.id)).unwrap().len(), 1);
+
+        let before = store.list_inbox_items(None).unwrap().len();
+        let err = store
+            .create_inbox_item(None, "nowhere", InboxKind::ChangeRequest, None, Some(999))
+            .unwrap_err();
+        assert!(matches!(err, Error::Validation(_)));
+        assert_eq!(store.list_inbox_items(None).unwrap().len(), before);
+    }
+
+    /// Naru task 3118: a `question` item queues one `naru ask` question and
+    /// points at it; its status is derived from the ask, so answering there
+    /// shows on the item. A question the ask queue refuses (too long) writes
+    /// neither row.
+    #[test]
+    fn inbox_question_routes_into_the_ask_queue() {
+        let (mut store, _dir) = temp_store();
+        let origin = origin_task(&mut store);
+        let item = store
+            .create_inbox_item(
+                Some("app"),
+                "ship tonight?",
+                InboxKind::Question,
+                Some(origin),
+                None,
+            )
+            .unwrap();
+        let qid = item.question_id.expect("a question item points at its ask");
+        assert_eq!(item.question_status.as_deref(), Some("open"));
+        let q = store.get_question(qid).unwrap();
+        assert_eq!(q.body, "ship tonight?");
+        assert_eq!(q.kind, "question");
+        assert_eq!(q.task_id, Some(origin));
+        store.answer_question(qid, "yes").unwrap();
+        assert_eq!(
+            store
+                .get_inbox_item(item.id)
+                .unwrap()
+                .question_status
+                .as_deref(),
+            Some("answered")
+        );
+
+        let other = store
+            .create_inbox_item(None, "a request", InboxKind::ChangeRequest, None, None)
+            .unwrap();
+        assert_eq!(other.question_id, None);
+        assert_eq!(other.question_status, None);
+
+        let questions = store.list_questions(None, None, false).unwrap().len();
+        let items = store.list_inbox_items(None).unwrap().len();
+        let long = "x".repeat(Store::QUESTION_MAX + 1);
+        assert!(matches!(
+            store.create_inbox_item(None, &long, InboxKind::Question, None, None),
+            Err(Error::Validation(_))
+        ));
+        assert_eq!(
+            store.list_questions(None, None, false).unwrap().len(),
+            questions
+        );
+        assert_eq!(store.list_inbox_items(None).unwrap().len(), items);
+    }
+
+    /// Naru task 3118: with a live conversation running, an alert or external
+    /// item writes one `inbox` notice turn (deduped per span) and a question
+    /// the ask queue's `question` notice; a change request writes none.
+    /// Without a live conversation nothing fails.
+    #[test]
+    fn inbox_alerts_nudge_the_live_agent() {
+        let (mut store, _dir) = temp_store();
+        store
+            .create_inbox_item(None, "no one listening", InboxKind::Alert, None, None)
+            .unwrap();
+        let session = store.start_live_session(None).unwrap();
+        let notices = |store: &Store| -> Vec<LiveNotice> {
+            store
+                .list_live_turns(session.id, None, 100)
+                .unwrap()
+                .into_iter()
+                .filter_map(|t| t.notice)
+                .collect()
+        };
+        store
+            .create_inbox_item(None, "a request", InboxKind::ChangeRequest, None, None)
+            .unwrap();
+        assert!(notices(&store).is_empty());
+        store
+            .create_inbox_item(None, "backup failed", InboxKind::Alert, None, None)
+            .unwrap();
+        store
+            .create_inbox_item(None, "webhook", InboxKind::External, None, None)
+            .unwrap();
+        assert_eq!(notices(&store), vec![LiveNotice::Inbox]);
+        store
+            .create_inbox_item(None, "which?", InboxKind::Question, None, None)
+            .unwrap();
+        assert_eq!(
+            notices(&store),
+            vec![LiveNotice::Inbox, LiveNotice::Question]
+        );
+        let (_, pushed) = store.unacked_live_items(session.id).unwrap();
+        assert_eq!(pushed.len(), 2, "both notices are pushed to the agent");
+    }
+
+    /// Naru task 3118: the migration retiring `task-summary`. An open summary
+    /// from an agent becomes a change request; one from Naru's own watchers,
+    /// and every archived one, becomes an archived `alert` with a reason and
+    /// outcome (an existing reason and outcome are kept); change requests are
+    /// untouched. Running it a second time changes nothing. Found by content,
+    /// not by index, so a later migration cannot re-aim it.
+    #[test]
+    fn task_summary_migration_retypes_and_archives_idempotently() {
+        let at = MIGRATIONS
+            .iter()
+            .position(|m| m.contains("task-summary kind retired (naru task 3118)"))
+            .expect("the task-summary retirement migration");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("upgrade.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for sql in &MIGRATIONS[..at] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.pragma_update(None, "user_version", at as i64).unwrap();
+            conn.execute_batch(
+                "INSERT INTO inbox (id, author, body, kind, archived_at, archive_reason, \
+                                    archive_outcome, created_at, updated_at) VALUES \
+                 (1, 'task 3056', 'Flaky test: fix it', 'task-summary', NULL, NULL, NULL, \
+                  datetime('now'), datetime('now')), \
+                 (2, NULL, 'Change request: no author', 'task-summary', NULL, NULL, NULL, \
+                  datetime('now'), datetime('now')), \
+                 (3, 'queue-reaper', 'session looks stalled', 'task-summary', NULL, NULL, NULL, \
+                  datetime('now'), datetime('now')), \
+                 (4, 'claude', 'done: shipped it', 'task-summary', '2026-01-01 00:00:00', NULL, \
+                  NULL, datetime('now'), datetime('now')), \
+                 (5, 'cost-guard', 'runaway', 'task-summary', '2026-01-01 00:00:00', 'kept', \
+                  'duplicate', datetime('now'), datetime('now')), \
+                 (6, 'retro', 'a real request', 'change-request', NULL, NULL, NULL, \
+                  datetime('now'), datetime('now'));",
+            )
+            .unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        let get = |id| store.get_inbox_item(id).unwrap();
+        for id in [1, 2, 6] {
+            assert_eq!(get(id).kind, InboxKind::ChangeRequest, "{id}");
+            assert_eq!(get(id).archived_at, None, "{id}");
+        }
+        let stalled = get(3);
+        assert_eq!(stalled.kind, InboxKind::Alert);
+        assert!(stalled.archived_at.is_some());
+        assert!(stalled.archive_reason.unwrap().contains("an open report"));
+        assert_eq!(stalled.archive_outcome, Some(ArchiveOutcome::Report));
+        let old = get(4);
+        assert_eq!(old.kind, InboxKind::Alert);
+        assert_eq!(old.archived_at.as_deref(), Some("2026-01-01 00:00:00"));
+        assert!(old.archive_reason.unwrap().contains("without a reason"));
+        let kept = get(5);
+        assert_eq!(kept.archive_reason.as_deref(), Some("kept"));
+        assert_eq!(kept.archive_outcome, Some(ArchiveOutcome::Duplicate));
+        let none_left: i64 = store
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM inbox WHERE kind = 'task-summary'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(none_left, 0);
+
+        // Idempotent: the two UPDATEs again (the ALTER is the one-shot half).
+        let before = store.list_inbox_items(None).unwrap();
+        let updates = MIGRATIONS[at]
+            .split("ALTER TABLE")
+            .next()
+            .unwrap()
+            .to_string();
+        store.conn.execute_batch(&updates).unwrap();
+        let after = store.list_inbox_items(None).unwrap();
+        let strip = |v: Vec<InboxItem>| -> Vec<_> {
+            v.into_iter()
+                .map(|i| {
+                    (
+                        i.id,
+                        i.kind,
+                        i.archived_at,
+                        i.archive_reason,
+                        i.archive_outcome,
+                    )
+                })
+                .collect()
+        };
+        assert_eq!(strip(before), strip(after));
     }
 
     /// Naru task 2400: the reaper's stall alerts are archived once their task
@@ -20211,7 +20570,7 @@ mod tests {
                      The project queue is stalled until the task is moved.";
         let mut add = |author, body, task| {
             store
-                .create_inbox_item(Some(author), body, InboxKind::TaskSummary, task)
+                .create_inbox_item(Some(author), body, InboxKind::Alert, Some(task), None)
                 .unwrap()
                 .id
         };
@@ -20273,13 +20632,13 @@ mod tests {
         assert_eq!(store.archive_stall_alerts().unwrap(), 0, "idempotent");
     }
 
-    /// Task 847: the origin task is required and must exist — an unknown one is
+    /// Task 847: a named origin task must exist — an unknown one is
     /// a `validation` error, mirroring `assign_inbox_item`'s unknown project.
     #[test]
     fn create_inbox_item_unknown_task_is_validation_error() {
         let (mut store, _dir) = temp_store();
         let err = store
-            .create_inbox_item(None, "from nowhere", InboxKind::TaskSummary, 999)
+            .create_inbox_item(None, "from nowhere", InboxKind::Alert, Some(999), None)
             .unwrap_err();
         assert!(matches!(err, Error::Validation(_)));
         assert!(err.to_string().contains("999"));
@@ -20295,7 +20654,7 @@ mod tests {
         let (mut store, _dir) = temp_store();
         let origin = origin_task(&mut store);
         let item = store
-            .create_inbox_item(None, "done", InboxKind::TaskSummary, origin)
+            .create_inbox_item(None, "done", InboxKind::Alert, Some(origin), None)
             .unwrap();
 
         // Re-describing the task changes what the item reads back.
@@ -20341,8 +20700,9 @@ mod tests {
             .create_inbox_item(
                 None,
                 "the report outlives its task",
-                InboxKind::TaskSummary,
-                origin,
+                InboxKind::Alert,
+                Some(origin),
+                None,
             )
             .unwrap();
 
@@ -20359,7 +20719,7 @@ mod tests {
         let (mut store, _dir) = temp_store();
         let origin = origin_task(&mut store);
         let item = store
-            .create_inbox_item(None, "orphan", InboxKind::TaskSummary, origin)
+            .create_inbox_item(None, "orphan", InboxKind::Alert, Some(origin), None)
             .unwrap();
         let err = store.assign_inbox_item(item.id, 999).unwrap_err();
         assert!(matches!(err, Error::Validation(_)));
@@ -22019,15 +22379,15 @@ mod tests {
         );
         assert_eq!(
             MIGRATIONS.len(),
-            118,
-            "a fresh db should report user_version 118"
+            119,
+            "a fresh db should report user_version 119"
         );
         let (store, _dir) = temp_store();
         let version: i64 = store
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 118);
+        assert_eq!(version, 119);
     }
 
     /// Naru task 2651: legacy loop reports stored as questions become
@@ -22180,7 +22540,7 @@ mod tests {
             store
                 .conn
                 .execute_batch(
-                    "DROP TABLE retro_fixes; ALTER TABLE retro_findings DROP COLUMN detector; ALTER TABLE retro_findings DROP COLUMN status; DROP TABLE plugin_state; DROP TABLE plugin_approvals; DROP TABLE cc_session_projects; DROP TABLE phone_prompts; \
+                    "ALTER TABLE inbox DROP COLUMN question_id; DROP TABLE retro_fixes; ALTER TABLE retro_findings DROP COLUMN detector; ALTER TABLE retro_findings DROP COLUMN status; DROP TABLE plugin_state; DROP TABLE plugin_approvals; DROP TABLE cc_session_projects; DROP TABLE phone_prompts; \
                      ALTER TABLE agent_questions DROP COLUMN choices;",
                 )
                 .unwrap();
@@ -22259,7 +22619,7 @@ mod tests {
             .conn
             // Undo what later migrations added, so they re-run cleanly.
             .execute_batch(&format!(
-                "DROP TABLE retro_fixes; ALTER TABLE retro_findings DROP COLUMN detector; ALTER TABLE retro_findings DROP COLUMN status; DROP TABLE plugin_state; DROP TABLE plugin_approvals; DROP TABLE cc_session_projects; DROP TABLE phone_prompts; ALTER TABLE agent_questions DROP COLUMN choices; ALTER TABLE live_results DROP COLUMN report_file; ALTER TABLE live_results DROP COLUMN artifact_id; ALTER TABLE workflow_edges DROP COLUMN kind; ALTER TABLE cc_messages DROP COLUMN cache_creation_1h_tokens; ALTER TABLE projects DROP COLUMN run_restart; ALTER TABLE projects DROP COLUMN run_dir; ALTER TABLE projects DROP COLUMN run_health; DROP TABLE live_board_clips; PRAGMA user_version = {DROP_LOOP}"
+                "ALTER TABLE inbox DROP COLUMN question_id; DROP TABLE retro_fixes; ALTER TABLE retro_findings DROP COLUMN detector; ALTER TABLE retro_findings DROP COLUMN status; DROP TABLE plugin_state; DROP TABLE plugin_approvals; DROP TABLE cc_session_projects; DROP TABLE phone_prompts; ALTER TABLE agent_questions DROP COLUMN choices; ALTER TABLE live_results DROP COLUMN report_file; ALTER TABLE live_results DROP COLUMN artifact_id; ALTER TABLE workflow_edges DROP COLUMN kind; ALTER TABLE cc_messages DROP COLUMN cache_creation_1h_tokens; ALTER TABLE projects DROP COLUMN run_restart; ALTER TABLE projects DROP COLUMN run_dir; ALTER TABLE projects DROP COLUMN run_health; DROP TABLE live_board_clips; PRAGMA user_version = {DROP_LOOP}"
             ))
             .unwrap();
         drop(store);
@@ -22316,7 +22676,7 @@ mod tests {
         store
             .conn
             .execute_batch(
-                "DROP TABLE retro_fixes; ALTER TABLE retro_findings DROP COLUMN detector; ALTER TABLE retro_findings DROP COLUMN status; DROP TABLE plugin_state; DROP TABLE plugin_approvals; DROP TABLE cc_session_projects; DROP TABLE phone_prompts; ALTER TABLE live_results DROP COLUMN report_file; ALTER TABLE live_results DROP COLUMN artifact_id; DROP TABLE live_board_clips; ALTER TABLE projects DROP COLUMN run_restart; ALTER TABLE projects DROP COLUMN run_dir; ALTER TABLE projects DROP COLUMN run_health; ALTER TABLE cc_messages DROP COLUMN cache_creation_1h_tokens; DROP TABLE workflow_builtin_copies; DROP TABLE mark_skins; ALTER TABLE live_sessions DROP COLUMN listen_gen; DROP TABLE agent_questions; DROP TABLE custom_themes; DROP TABLE task_notes; ALTER TABLE live_sessions DROP COLUMN ambient_request_seq; ALTER TABLE live_sessions DROP COLUMN ambient_request; ALTER TABLE live_sessions DROP COLUMN host_seen_at; ALTER TABLE live_sessions DROP COLUMN host_ambient; ALTER TABLE live_notebook DROP COLUMN category; ALTER TABLE cc_messages DROP COLUMN cost_micro_usd; ALTER TABLE cc_sessions DROP COLUMN main_agent; ALTER TABLE live_boards DROP COLUMN pinned_at; DROP TABLE workflow_builtins; DROP TABLE workflow_revisions; DROP TABLE workflow_log; DROP TABLE workflow_gates; DROP TABLE workflow_runs; DROP TABLE workflow_edges; \
+                "ALTER TABLE inbox DROP COLUMN question_id; DROP TABLE retro_fixes; ALTER TABLE retro_findings DROP COLUMN detector; ALTER TABLE retro_findings DROP COLUMN status; DROP TABLE plugin_state; DROP TABLE plugin_approvals; DROP TABLE cc_session_projects; DROP TABLE phone_prompts; ALTER TABLE live_results DROP COLUMN report_file; ALTER TABLE live_results DROP COLUMN artifact_id; DROP TABLE live_board_clips; ALTER TABLE projects DROP COLUMN run_restart; ALTER TABLE projects DROP COLUMN run_dir; ALTER TABLE projects DROP COLUMN run_health; ALTER TABLE cc_messages DROP COLUMN cache_creation_1h_tokens; DROP TABLE workflow_builtin_copies; DROP TABLE mark_skins; ALTER TABLE live_sessions DROP COLUMN listen_gen; DROP TABLE agent_questions; DROP TABLE custom_themes; DROP TABLE task_notes; ALTER TABLE live_sessions DROP COLUMN ambient_request_seq; ALTER TABLE live_sessions DROP COLUMN ambient_request; ALTER TABLE live_sessions DROP COLUMN host_seen_at; ALTER TABLE live_sessions DROP COLUMN host_ambient; ALTER TABLE live_notebook DROP COLUMN category; ALTER TABLE cc_messages DROP COLUMN cost_micro_usd; ALTER TABLE cc_sessions DROP COLUMN main_agent; ALTER TABLE live_boards DROP COLUMN pinned_at; DROP TABLE workflow_builtins; DROP TABLE workflow_revisions; DROP TABLE workflow_log; DROP TABLE workflow_gates; DROP TABLE workflow_runs; DROP TABLE workflow_edges; \
                  DROP TABLE workflow_nodes; DROP TABLE workflows; \
                  CREATE TABLE diagrams (id INTEGER PRIMARY KEY, title TEXT); \
                  INSERT INTO diagrams (title) VALUES ('stale'); \
@@ -23265,7 +23625,13 @@ mod tests {
             .unwrap();
 
         let item = store
-            .create_inbox_item(Some("retro"), "friction", InboxKind::ChangeRequest, task.id)
+            .create_inbox_item(
+                Some("retro"),
+                "friction",
+                InboxKind::ChangeRequest,
+                Some(task.id),
+                None,
+            )
             .unwrap();
         let linked = store.link_retro_finding(finding.id, item.id).unwrap();
         assert_eq!(linked.inbox_item_id, Some(item.id));
@@ -23363,7 +23729,13 @@ mod tests {
             )
             .unwrap();
         let item = store
-            .create_inbox_item(Some("retro"), "friction", InboxKind::ChangeRequest, task.id)
+            .create_inbox_item(
+                Some("retro"),
+                "friction",
+                InboxKind::ChangeRequest,
+                Some(task.id),
+                None,
+            )
             .unwrap();
         assert_eq!(
             store

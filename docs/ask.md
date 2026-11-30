@@ -17,6 +17,13 @@ queues a question instead of guessing or stalling.
   (`LiveNotice::Question`, deduped per working span like every notice) so the
   live agent looks. With no live session the queue alone is the record and the
   command still exits 0 (and see "The phone" below).
+- `naru inbox add --kind question` (and `POST /api/inbox` with that kind) is
+  a thin route into this queue (naru task 3118): it queues an `open` question
+  through the same `add_question` (no session, no choices) plus an inbox item
+  pointing at it (`question_id`), raises the same `question` notice turn, and
+  is answered here like any other. Unlike `naru ask` it never sends to the
+  phone itself; with no live conversation the question waits here
+  (`ask escalate` sends it). See `docs/inbox.md`.
 - Rows have a `kind` (naru task 2065): `question` (default) or `notice`, from
   `naru ask --notice …` — a completion report that needs no answer (the task
   loop's last node, the stale-claim sweep). A notice raises **no** notice turn

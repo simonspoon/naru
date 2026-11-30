@@ -147,7 +147,7 @@ export const SWITCH_OPS = ['equals', 'contains', 'regex'] as const
 export const DEFAULT_DECIDE_THRESHOLD = 0.5
 /** The ambient engine's event vocabulary (`core::workflow::AMBIENT_EVENTS`). */
 export const AMBIENT_EVENTS = ['idea', 'can-help', 'wake'] as const
-export const INBOX_KINDS = ['task-summary', 'change-request'] as const
+export const INBOX_KINDS = ['change-request', 'alert', 'question', 'external'] as const
 
 /** The config a node of `kind` is created with — one the server accepts as it
  *  is, so a palette drop never fails on an empty field. A script node has no
@@ -311,7 +311,7 @@ export function summarize(kind: WorkflowNodeKind, config: NodeConfig): string {
       const target = str(config, 'target') || 'log'
       if (target === 'log') return `log · ${str(config, 'log') || 'default'}`
       if (target === 'task') return `task · ${str(config, 'project') || '?'}`
-      if (target === 'inbox') return `inbox · task ${str(config, 'task_id') || '?'}`
+      if (target === 'inbox') return str(config, 'task_id') ? `inbox · task ${str(config, 'task_id')}` : `inbox · ${str(config, 'kind') || 'change-request'}`
       if (target === 'reply') return `reply · ${str(config, 'decision') || '?'}`
       return `board${str(config, 'title') ? ` · ${clip(str(config, 'title'), 24)}` : ''}`
     }
@@ -810,7 +810,7 @@ export function draftFromConfig(kind: WorkflowNodeKind, config: NodeConfig): Con
     log: str(config, 'log'),
     project: str(config, 'project'),
     task_id: str(config, 'task_id'),
-    kind: str(config, 'kind') || 'task-summary',
+    kind: str(config, 'kind') || 'change-request',
     reply_decision: str(config, 'decision') || 'block',
     reply_message: str(config, 'message'),
     title: str(config, 'title'),
@@ -1063,10 +1063,11 @@ export function buildConfig(kind: WorkflowNodeKind, d: ConfigDraft): BuildResult
           if (d.project.trim() === '') return bad('a task target needs a project (id or name)')
           return ok({ target: 'task', project: d.project.trim() })
         case 'inbox': {
+          // The task is optional now: an empty id is left out of the config.
           const n = intIn(d.task_id, 1, Number.MAX_SAFE_INTEGER)
-          if (n === undefined || n === null) return bad('an inbox target needs the task id the item names')
-          if (!(INBOX_KINDS as readonly string[]).includes(d.kind)) return bad('kind must be task-summary or change-request')
-          return ok({ target: 'inbox', task_id: n, kind: d.kind })
+          if (n === null) return bad('the task id must be a whole number of at least 1')
+          if (!(INBOX_KINDS as readonly string[]).includes(d.kind)) return bad(`kind must be one of ${INBOX_KINDS.join(', ')}`)
+          return ok(n === undefined ? { target: 'inbox', kind: d.kind } : { target: 'inbox', task_id: n, kind: d.kind })
         }
         case 'board':
           return ok(d.title.trim() === '' ? { target: 'board' } : { target: 'board', title: d.title.trim() })

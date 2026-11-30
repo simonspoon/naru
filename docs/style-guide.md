@@ -84,7 +84,7 @@ Values below are the `dark` theme; every one is re-defined per theme
 | `--violet` (`-dim`, `-edge`) | second accent: the person's side, change-request kind, agent panes |
 | `--magenta` | blocked, rare emphasis (`--magenta-soft` one-off text) |
 | `--amber` | in progress, medium priority, warnings |
-| `--green` | done, success, task-summary kind |
+| `--green` | done, success, external inbox kind |
 | `--red` | errors, danger, high priority (`--stderr-text` for stderr) |
 | `--on-accent` | ink on a solid accent fill |
 | `--border`, `--border-bright`, `--hairline` | faint edge on opaque layers, hover edge, row divider |
@@ -132,7 +132,7 @@ with `1rem`; sections inside a page with `2.5rem` (`.project-settings`).
   `--border-bright` and adds a faint cyan glow. A state is an edge, not a
   recolour: unread is a 3px `--cyan` left border (padding reduced by 2px so
   rows still line up); kind is a faint wash over `--panel` (violet
-  change-request, green task-summary) and is also named in words in the meta.
+  change-request, amber alert, cyan question, green external) and is also named in words in the meta.
   A subtask is indented 1.5rem with a 2px `--cyan-dim` rail.
 - **Panel** (`.cc-panel`): `--surface`, `--r-md`, padding `1rem 1.1rem 1.1rem`,
   `h2` with `0 0 0.6rem` margin, then an optional `.cc-hint` (0.8rem muted).

@@ -177,10 +177,13 @@ pub struct Context {
 /// Reads the context for `item` from the store and the candidates' repos.
 pub fn gather(store: &Store, item: &InboxItem) -> Result<Context> {
     let projects = store.list_projects()?;
-    let origin_project = item
-        .task_id
-        .and_then(|t| store.get_task(t).ok())
-        .map(|t| t.project_id);
+    // A pre-routed item (naru task 3118) names its project; otherwise the
+    // origin task's project is the default.
+    let origin_project = item.project_id.or_else(|| {
+        item.task_id
+            .and_then(|t| store.get_task(t).ok())
+            .map(|t| t.project_id)
+    });
     let mut picked: Vec<&Project> = Vec::new();
     if let Some(p) = origin_project.and_then(|id| projects.iter().find(|p| p.id == id)) {
         picked.push(p);
@@ -1083,7 +1086,13 @@ mod tests {
 
     fn request(fx: &mut Fx, body: &str) -> InboxItem {
         fx.store
-            .create_inbox_item(Some("agent-7"), body, InboxKind::ChangeRequest, fx.task)
+            .create_inbox_item(
+                Some("agent-7"),
+                body,
+                InboxKind::ChangeRequest,
+                Some(fx.task),
+                None,
+            )
             .unwrap()
     }
 
@@ -1630,7 +1639,7 @@ mod tests {
             .unwrap();
         let summary = f
             .store
-            .create_inbox_item(None, "a report", InboxKind::TaskSummary, f.task)
+            .create_inbox_item(None, "a report", InboxKind::Alert, Some(f.task), None)
             .unwrap();
         for id in [item.id, summary.id, 9999] {
             let r = run_with(&mut f.store, id, &mut |_, _, _| {

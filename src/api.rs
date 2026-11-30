@@ -1090,8 +1090,9 @@ fn cost_watcher_tick(state: &AppState) {
                     .create_inbox_item(
                         Some(COST_GUARD_AUTHOR),
                         &body,
-                        InboxKind::TaskSummary,
-                        task_id,
+                        InboxKind::Alert,
+                        Some(task_id),
+                        None,
                     )
                     .map(|_| true)
                     .map_err(|e| e.to_string()),
@@ -1384,8 +1385,9 @@ fn relay_context_sessions(
         if let Err(e) = store.create_inbox_item(
             Some(COST_GUARD_AUTHOR),
             &body,
-            InboxKind::TaskSummary,
-            task_id,
+            InboxKind::Alert,
+            Some(task_id),
+            None,
         ) {
             eprintln!("cost-guard: filing the relay alert for session {sid} failed: {e}");
         }
@@ -2017,8 +2019,9 @@ fn queue_watcher_tick(state: &AppState) {
                     match store.create_inbox_item(
                         Some(QUEUE_WATCHER_AUTHOR),
                         &body,
-                        InboxKind::TaskSummary,
-                        task_id,
+                        InboxKind::Alert,
+                        Some(task_id),
+                        None,
                     ) {
                         Ok(_) => {
                             failure.alerted.insert(e);
@@ -2801,8 +2804,9 @@ fn file_reaper_alert(
         .create_inbox_item(
             Some(QUEUE_REAPER_AUTHOR),
             body,
-            InboxKind::TaskSummary,
-            task_id,
+            InboxKind::Alert,
+            Some(task_id),
+            None,
         )
         .map(|_| ())
         .map_err(|e| e.to_string())
@@ -6853,16 +6857,19 @@ struct InboxQuery {
 #[derive(Deserialize)]
 struct InboxCreate {
     body: String,
-    /// The task this item comes from (mesa task 847). **Required**: an item
-    /// always reports on a piece of work, and its task is what names the
-    /// project and the work on the reader's first line. An unknown id is a
-    /// `validation` error from `Store`.
-    task_id: i64,
+    /// The task this item is about (mesa task 847), optional since naru task
+    /// 3118 so an external system can post. An unknown id is a `validation`
+    /// error from `Store`.
+    #[serde(default)]
+    task_id: Option<i64>,
+    /// The project the item is pre-routed to (naru task 3118), optional. An
+    /// unknown id is a `validation` error from `Store`.
+    #[serde(default)]
+    project_id: Option<i64>,
     #[serde(default)]
     author: Option<String>,
-    /// What the item is for (mesa task 846). Optional: a body that names no
-    /// kind is a task summary, the kind that waits for a person rather than
-    /// one the inbox-watcher acts on.
+    /// What the item is for (`InboxKind`). Optional: a body that names no
+    /// kind is a change request (naru task 3118).
     #[serde(default)]
     kind: InboxKind,
 }
@@ -6905,8 +6912,13 @@ async fn create_inbox(
 ) -> ApiResult<Response> {
     let Json(body) = body?;
     let mut store = state.store.lock().unwrap();
-    let item =
-        store.create_inbox_item(body.author.as_deref(), &body.body, body.kind, body.task_id)?;
+    let item = store.create_inbox_item(
+        body.author.as_deref(),
+        &body.body,
+        body.kind,
+        body.task_id,
+        body.project_id,
+    )?;
     Ok((StatusCode::CREATED, Json(item)).into_response())
 }
 
@@ -21240,7 +21252,7 @@ echo "backgrounded · deadbeef (idle — send a prompt to start)"
             assert_eq!(items.len(), 1, "one alert for the failed spawn: {items:?}");
             let item = &items[0];
             assert_eq!(item.author.as_deref(), Some("queue-watcher"));
-            assert_eq!(item.kind, InboxKind::TaskSummary);
+            assert_eq!(item.kind, InboxKind::Alert);
             assert_eq!(item.task_id, Some(first));
             assert!(
                 item.body.contains(&format!("task {first}")),
@@ -22248,7 +22260,7 @@ exit 2
                 todo_reaper_tick(&state);
                 let expected = vec![(
                     Some(QUEUE_REAPER_AUTHOR.to_string()),
-                    InboxKind::TaskSummary,
+                    InboxKind::Alert,
                     Some(task),
                 )];
                 assert_eq!(inbox_rows(&state), expected);
@@ -22506,7 +22518,7 @@ exit 2
             assert_eq!(dispatched_task(&state, "job0001"), None);
             let expected = vec![(
                 Some(QUEUE_REAPER_AUTHOR.to_string()),
-                InboxKind::TaskSummary,
+                InboxKind::Alert,
                 Some(task),
             )];
             assert_eq!(inbox_rows(&state), expected);
@@ -22633,7 +22645,7 @@ exit 2
             todo_reaper_tick(&state);
             let expected = vec![(
                 Some(QUEUE_REAPER_AUTHOR.to_string()),
-                InboxKind::TaskSummary,
+                InboxKind::Alert,
                 Some(task),
             )];
             assert_eq!(inbox_rows(&state), expected);
@@ -22725,7 +22737,7 @@ exit 2
                 inbox_rows(&state),
                 vec![(
                     Some(QUEUE_REAPER_AUTHOR.to_string()),
-                    InboxKind::TaskSummary,
+                    InboxKind::Alert,
                     Some(task),
                 )]
             );
@@ -22821,7 +22833,7 @@ exit 2
             todo_reaper_tick(&state);
             let expected = vec![(
                 Some(QUEUE_REAPER_AUTHOR.to_string()),
-                InboxKind::TaskSummary,
+                InboxKind::Alert,
                 Some(task),
             )];
             assert_eq!(inbox_rows(&state), expected);
@@ -23613,6 +23625,8 @@ echo "backgrounded · deadbeef (idle — send a prompt to start)"
             task_id: Some(42),
             task_name: Some("make the watcher name sessions".into()),
             project_name: Some("mesa".into()),
+            question_id: None,
+            question_status: None,
         };
         assert_eq!(
             inbox_session_name(&item(
@@ -23703,7 +23717,8 @@ echo "backgrounded · deadbeef (idle — send a prompt to start)"
                     Some("agent-7"),
                     "khora: eval errors on undefined",
                     InboxKind::ChangeRequest,
-                    origin,
+                    Some(origin),
+                    None,
                 )
                 .unwrap();
             let second = state
@@ -23714,7 +23729,8 @@ echo "backgrounded · deadbeef (idle — send a prompt to start)"
                     None,
                     "loki: find exits 0 on no match",
                     InboxKind::ChangeRequest,
-                    origin,
+                    Some(origin),
+                    None,
                 )
                 .unwrap();
 
@@ -23772,7 +23788,8 @@ echo "backgrounded · deadbeef (idle — send a prompt to start)"
                     None,
                     "mesa: add an inbox watcher",
                     InboxKind::ChangeRequest,
-                    origin,
+                    Some(origin),
+                    None,
                 )
                 .unwrap();
             inbox_watcher_tick(&state);
@@ -23829,8 +23846,9 @@ echo "backgrounded · deadbeef (idle — send a prompt to start)"
                 .create_inbox_item(
                     Some("agent-7"),
                     "mesa task 846 is done: added inbox types",
-                    InboxKind::TaskSummary,
-                    origin,
+                    InboxKind::Alert,
+                    Some(origin),
+                    None,
                 )
                 .unwrap();
             let request = state
@@ -23841,7 +23859,8 @@ echo "backgrounded · deadbeef (idle — send a prompt to start)"
                     None,
                     "mesa: tint the inbox rows",
                     InboxKind::ChangeRequest,
-                    origin,
+                    Some(origin),
+                    None,
                 )
                 .unwrap();
 
@@ -23895,7 +23914,8 @@ echo "backgrounded · deadbeef (idle — send a prompt to start)"
                     None,
                     "mesa: something to triage",
                     InboxKind::ChangeRequest,
-                    origin,
+                    Some(origin),
+                    None,
                 )
                 .unwrap();
 
@@ -23926,10 +23946,16 @@ echo "backgrounded · deadbeef (idle — send a prompt to start)"
         let origin = inbox_origin(&state);
         let mut store = state.store.lock().unwrap();
         let request = store
-            .create_inbox_item(None, "mesa: a request", InboxKind::ChangeRequest, origin)
+            .create_inbox_item(
+                None,
+                "mesa: a request",
+                InboxKind::ChangeRequest,
+                Some(origin),
+                None,
+            )
             .unwrap();
         let summary = store
-            .create_inbox_item(None, "mesa: a report", InboxKind::TaskSummary, origin)
+            .create_inbox_item(None, "mesa: a report", InboxKind::Alert, Some(origin), None)
             .unwrap();
         assert!(inbox_item_pending(&request));
         assert!(!inbox_item_pending(&summary), "a summary is never triaged");
@@ -23968,7 +23994,13 @@ echo "backgrounded · deadbeef (idle — send a prompt to start)"
                 .store
                 .lock()
                 .unwrap()
-                .create_inbox_item(None, "mesa: a request", InboxKind::ChangeRequest, origin)
+                .create_inbox_item(
+                    None,
+                    "mesa: a request",
+                    InboxKind::ChangeRequest,
+                    Some(origin),
+                    None,
+                )
                 .unwrap();
             inbox_watcher_tick(&state);
             let log = job_lines(&log_path, 1);

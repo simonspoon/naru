@@ -1371,16 +1371,16 @@ export function getInboxItem(id: number): Promise<InboxItem> {
 export interface InboxCreate {
   body: string
   /**
-   * The task this item comes from (mesa task 847). Required: an item always
-   * reports on a piece of work, and that task is what names the project and
-   * the work on the reader's first line. An unknown id is a 422.
+   * The task this item comes from (mesa task 847). Optional since naru task
+   * 3118: an alert or a question may belong to no task. An unknown id is a 422.
    */
-  task_id: number
+  task_id?: number
+  /** The project to route the item to up front; optional. */
+  project_id?: number
   author?: string
   /**
-   * What the item is for (mesa task 846). Omitted, it is a `task-summary`:
-   * the server decides, so a caller that says nothing never has an item
-   * auto-triaged on its behalf.
+   * What the item is for. Omitted, it is a `change-request`: the server
+   * decides.
    */
   kind?: InboxKind
 }

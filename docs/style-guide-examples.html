@@ -28,9 +28,9 @@ body { padding: 1rem 1.5rem 3rem; }
 .inbox-item.unread { border-left: 3px solid var(--cyan); padding-left: calc(0.75rem - 2px); }
 .inbox-item.unread .inbox-preview { font-weight: 600; }
 .inbox-item.inbox-kind-change-request { background: linear-gradient(var(--violet-dim), var(--violet-dim)), var(--panel); }
-.inbox-item.inbox-kind-task-summary { background: linear-gradient(rgba(var(--green-rgb), 0.08), rgba(var(--green-rgb), 0.08)), var(--panel); }
+.inbox-item.inbox-kind-external { background: linear-gradient(rgba(var(--green-rgb), 0.08), rgba(var(--green-rgb), 0.08)), var(--panel); }
 .inbox-kind-change-request .inbox-kind { color: var(--violet); }
-.inbox-kind-task-summary .inbox-kind { color: var(--green); }
+.inbox-kind-external .inbox-kind { color: var(--green); }
 .inbox-origin { font-size: 0.8rem; font-weight: 600; color: var(--muted); margin-bottom: 0.15rem; overflow-wrap: anywhere; }
 .inbox-preview { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; cursor: pointer; }
 .meta { font-family: var(--font-mono); font-size: 10.5px; letter-spacing: 1.2px; color: var(--muted); }
@@ -132,9 +132,9 @@ body { padding: 1rem 1.5rem 3rem; }
         <div class="inbox-preview">Unread change request: a cyan left edge, bold preview, violet wash over the panel.</div></div>
         <div class="meta"><span class="inbox-kind">change-request</span> · 2m ago</div>
       </li>
-      <li class="inbox-item inbox-kind-task-summary">
-        <div class="inbox-preview">Read task summary: green wash, normal weight.</div>
-        <div class="meta"><span class="inbox-kind">task-summary</span> · 1h ago</div>
+      <li class="inbox-item inbox-kind-external">
+        <div class="inbox-preview">Read external message: green wash, normal weight.</div>
+        <div class="meta"><span class="inbox-kind">external</span> · 1h ago</div>
       </li>
     </ul>
   </section>

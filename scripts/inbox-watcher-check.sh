@@ -134,7 +134,7 @@ BOGUS=$(add_item "khora: a thing claimed shipped in a commit that does not exist
 SHARP=$(add_item "khora: eval errors on undefined, please fix")
 HOLD=$(add_item "which of the projects is this about?")
 FAILED=$(add_item "an item whose model call fails")
-SUMMARY=$(add_item "mesa task 846 is done: inbox items now carry a type" task-summary)
+SUMMARY=$(add_item "the nightly backup failed" alert)
 run 0 "$MESA" inbox show "$NA"
 [ "$(jqs .project_id)" = "null" ] || fail "a new inbox item must start unassigned"
 stage haiku "$NA" '{"verdict":{"decision":"not-actionable","reason":"an FYI, nothing to do"}}'
@@ -145,7 +145,7 @@ stage haiku "$SHARP" "{\"verdict\":{\"decision\":\"sharpen\",\"project_id\":$A,\
 stage sonnet "$SHARP" '{"title":"Fix khora eval on undefined","body":"Make `khora eval` print `undefined`.","acceptance":"- prints undefined","priority":"high"}'
 stage haiku "$HOLD" '{"verdict":{"decision":"hold","reason":"the project is ambiguous"}}'
 # $FAILED: nothing staged, so the stub fails the call.
-ok "fixtures: project A (real git repo), seven pending change requests and one task-summary"
+ok "fixtures: project A (real git repo), seven pending change requests and one alert"
 
 PORT=17782
 wait_for_server() {
@@ -297,10 +297,10 @@ ok "pending items left in place (hold, failed call) are not re-dispatched on lat
 
 # ---- only change requests are triaged (task 846) ----
 
-[ "$(calls "$SUMMARY" haiku)" -eq 0 ] || fail "a task summary must never be triaged"
+[ "$(calls "$SUMMARY" haiku)" -eq 0 ] || fail "an alert must never be triaged"
 run 0 "$MESA" inbox show "$SUMMARY"
-[ "$(jqs .kind)" = "task-summary" ] && [ "$(jqs .archived_at)" = "null" ] || fail "the watcher must not touch the summary"
-ok "a task-summary item is never dispatched"
+[ "$(jqs .kind)" = "alert" ] && [ "$(jqs .archived_at)" = "null" ] || fail "the watcher must not touch the alert"
+ok "an alert item is never dispatched"
 
 # ---- a newly-arrived item dispatches even while older ones are claimed ----
 

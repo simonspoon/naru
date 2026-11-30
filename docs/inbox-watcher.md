@@ -74,9 +74,9 @@ a task session.
 
 - Lists the whole inbox (`Store::list_inbox_items(None)`), keeps the items
   that are **pending** — `api::inbox_item_pending` (`inbox_triage::is_pending`),
-  the one definition: the `kind` is `change-request` (mesa task 846 — a
-  `task-summary` is an agent reporting to a person, so there is nothing to
-  triage; the kind never changes, so the skip is permanent rather than a wait,
+  the one definition: the `kind` is `change-request` (mesa task 846 — an
+  `alert`, `question` or `external` item is for the live agent, not work to
+  route (naru task 3118); the kind never changes, so the skip is permanent rather than a wait,
   and a skipped item is not even claimed in the dedup set) **and** the item is
   not archived (mesa task 1192 — archiving with a reason is the triage's own
   verdict on a duplicate, shipped or non-actionable request, and the listing
@@ -167,7 +167,7 @@ item pending. Without the set, that item would start a job every tick, forever.
   nothing), one JSON line per job in `logs/inbox-triage.log`, one check per
   outcome (not-actionable, duplicate, shipped with a real and a made-up sha,
   sharpen through sonnet into a backlog task, hold, a failed call), no
-  re-dispatch of a held or failed item, a task-summary never dispatched, a new
+  re-dispatch of a held or failed item, an alert never dispatched, a new
   item picked up, the whole queue in one tick, independence from `--watch-queue`,
   a restart re-dispatching the pending items but never the settled ones, and an
   unstartable job dispatching nothing without crashing the server. Rust unit

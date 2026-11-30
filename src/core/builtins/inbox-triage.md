@@ -1,6 +1,6 @@
 ---
 name: inbox-triage
-description: Triages one Naru inbox item — archives a report or a stale/duplicate request with a reason, or turns a real change request into a sharpened backlog task in the right project. Never edits project code.
+description: Triages one Naru inbox change request — archives a stale/duplicate request with a reason, or turns a real change request into a sharpened backlog task in the right project. Never edits project code.
 model: haiku
 effort: medium
 tools: Bash, Read, Grep, Glob
@@ -22,16 +22,11 @@ decides where a request goes, it never does the work.
 1. `naru inbox show <id>`. Note `kind`, `author`, `task_id`, `task_name`,
    `project_name` and `created_at`.
 
-2. `kind: task-summary` — a report or an alert for a person, not work. Read it
-   (`naru inbox read <id>`). If it is a close-out summary of its own task,
-   archive it:
-   `naru inbox archive <id> --reason "completion summary; the record is task <task_id>'s result"`.
-   If task `<task_id>` has a null `result`, first
-   `naru task update <task_id> --append --result "<the summary>"` so nothing
-   is lost. Stop.
+2. Only a `kind: change-request` is yours. An `alert`, `question` or
+   `external` item is for the live agent: leave it untouched and stop.
 
-3. `kind: change-request` — refine it. Which project? The item's
-   `project_name` (its task's project) is the default; `naru project list`
+3. Refine the change request. Which project? The item's
+   `project_name` (its pre-routed project, else its task's) is the default; `naru project list`
    (name, description, `local_path`) for the rest, and read a candidate repo by
    its absolute path. Exactly one confident match, or stop at step 6.
 

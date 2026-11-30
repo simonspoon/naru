@@ -242,8 +242,9 @@ run 1 "$NARU" workflow node create "$W" branch Bad --config '{"op":"score_above"
 [ "$(jqe .error.code)" = "validation" ] || fail "non-numeric score: validation"
 run 1 "$NARU" workflow node create "$W" branch Bad --config '{"op":"regex","value":"("}'
 [ "$(jqe .error.code)" = "validation" ] || fail "invalid regex: validation"
-run 1 "$NARU" workflow node create "$W" output Bad --config '{"target":"inbox"}'
-[ "$(jqe .error.code)" = "validation" ] || fail "inbox output needs task_id: validation"
+# Naru task 3118: task_id is optional, but the retired task-summary kind is refused.
+run 1 "$NARU" workflow node create "$W" output Bad --config '{"target":"inbox","kind":"task-summary"}'
+[ "$(jqe .error.code)" = "validation" ] || fail "inbox output with the retired task-summary kind: validation"
 run 1 "$NARU" workflow node create "$W" prompt Bad --config '{"model":"gpt","prompt":"x"}'
 [ "$(jqe .error.code)" = "validation" ] || fail "unknown model: validation"
 run 1 "$NARU" workflow node create "$W" cli Bad --config 'not json'

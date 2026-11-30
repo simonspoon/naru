@@ -176,8 +176,7 @@ Otherwise nothing changes: the context-only alert still says the session was
 left running. The relay runs `claude stop <old job>`, then the same dispatch
 the queue-watcher uses (`dispatch_task_session`: seed the definition, run the
 `queue-watcher` template), and swaps the old job for the new in the dispatch
-memory so the reaper tracks the new session. It files **one** `task-summary`
-alert (author `cost-guard`) naming the checkpoint artifact and the new job
+memory so the reaper tracks the new session. It files **one** `alert` (author `cost-guard`) naming the checkpoint artifact and the new job
 (`StopOutcome::Relayed`). A failed stop spawns nothing, retries next tick and
 files one alert; a failed spawn is `StopOutcome::RelaySpawnFailed`, and the task
 stays `in_progress` with nothing on it, which the reaper's abandoned-task path
@@ -319,7 +318,8 @@ attempt.
 
 One inbox item per session per tick, carrying every rule newly tripped.
 
-- `kind` is **`task-summary`** — an agent reporting for a person to read. That
+- `kind` is **`alert`** (a `task-summary` before naru task 3118) — something
+  the live agent acts on, which also nudges a running live conversation. That
   is not cosmetic: the inbox-watcher triages **change requests only**
   (`docs/inbox-watcher.md`), so a cost alert can never dispatch an agent of its
   own. Answering a runaway agent by spawning another agent is precisely the
@@ -422,7 +422,7 @@ short of the count, and a `ctxonly` session whose only breach is a 201,000-token
 context.
 
 It asserts the flag-off silence (no alerts *and* no stops), one alert each for
-the runaway and the looper (task-summary, authored `cost-guard`, filed against
+the runaway and the looper (kind `alert`, authored `cost-guard`, filed against
 their claimed tasks), that the looper's alert names `repeat` and `echo idle`
 and the 29-call sibling trips nothing, that each of the three breaching
 sessions is stopped **exactly once** and not again on later ticks, that the

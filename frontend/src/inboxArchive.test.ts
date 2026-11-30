@@ -19,6 +19,8 @@ function item(fields: Partial<InboxItem>): InboxItem {
     task_id: 42,
     task_name: 'the origin task',
     project_name: 'mesa',
+    question_id: null,
+    question_status: null,
     ...fields,
   }
 }

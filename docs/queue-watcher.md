@@ -179,7 +179,7 @@ because someone ran `mesa serve`.
   live: every spawn for a task failed with "Workspace not trusted", and the
   watcher claimed and reverted it on every tick, forever, with the error only
   on the server's stderr.
-  - The failure files an inbox alert (kind `task-summary`, so the
+  - The failure files an inbox alert (kind `alert`, so the
     inbox-watcher never triages it; author `queue-watcher`; against the task,
     through the same `Store::create_inbox_item` the reaper uses) naming the
     task id, the project folder the spawn ran in and the error text —
@@ -304,7 +304,7 @@ because someone ran `mesa serve`.
     where the outcome is `finished within the grace; session stopped`,
     `finished; session ended on its own`, or `still running after the grace;
     force-stopped`. Only that last outcome files an inbox alert (kind
-    `task-summary`, author `queue-reaper`, against the task) — saying the work
+    `alert`, author `queue-reaper`, against the task) — saying the work
     was cut off and naming `claude attach <id>`. A task deleted in the
     meantime has nothing to file against, so nothing is filed (one stderr
     line) and the grace still runs. A log that cannot be written is one stderr
@@ -324,7 +324,7 @@ because someone ran `mesa serve`.
       session=<job id> reason=session-died outcome=re-queued to todo (attempt
       n/2)`. The count is per task, in memory (`AppState::todo_requeued`),
       capped at `REAP_REQUEUE_MAX` = 2: the next death **parks** the task in
-      `backlog` and files one `task-summary` alert (author `queue-reaper`) that
+      `backlog` and files one `alert` (author `queue-reaper`) that
       the session died that many times, so a task that kills every agent is not
       retried forever (the park alert is best-effort: a failed filing is one stderr line, not retried, since the task already sits in backlog). The re-queue only happens while the dead session's entry is still current — not superseded by a relay or re-dispatch since the pass's snapshot — and removes that entry under the same lock. The count is dropped when the reaper next sees the task
       not `in_progress` (closed, deleted, moved by hand) and when it parks. A
@@ -396,7 +396,7 @@ because someone ran `mesa serve`.
     on the next pass.
     - **Stall alerts expire** (naru task 2400). Every reaper pass archives
       (outcome `report`, reason "its task left in_progress") each live
-      `task-summary` by `queue-reaper` (or the older `todo-reaper`) whose body
+      `alert` (`task-summary` before naru task 3118) by `queue-reaper` (or the older `todo-reaper`) whose body
       is a stall text — the watchdog's "has been silent for", the hour rule's
       "looks stalled", or "ended without closing task" — once its task is no
       longer `in_progress` (`Store::archive_stall_alerts`). Park, force-stop

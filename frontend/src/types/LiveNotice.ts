@@ -14,6 +14,7 @@
  * agent to pick the next Naru improvement when nothing is queued.
  * `fix-failed` (naru task 3117) tells it a retro fix failed its check with
  * no automatic next step left (`naru retro act`). Null on every turn the
- * agent or the person actually said.
+ * agent or the person actually said. `inbox` (naru task 3118) says an alert
+ * or external message landed in the inbox.
  */
-export type LiveNotice = "permission" | "agent-ended" | "question" | "cache-warm" | "idle-nudge" | "fix-failed";
+export type LiveNotice = "permission" | "agent-ended" | "question" | "cache-warm" | "idle-nudge" | "fix-failed" | "inbox";

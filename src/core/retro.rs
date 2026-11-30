@@ -522,7 +522,13 @@ pub fn apply_rollup(
                 cut_chars(raw["evidence"].as_str().unwrap_or("").trim(), EVIDENCE_MAX),
             );
             match store
-                .create_inbox_item(Some("retro"), &body, InboxKind::ChangeRequest, task)
+                .create_inbox_item(
+                    Some("retro"),
+                    &body,
+                    InboxKind::ChangeRequest,
+                    Some(task),
+                    None,
+                )
                 .and_then(|item| store.link_retro_finding(finding.id, item.id).map(|_| item))
             {
                 Ok(item) => {
