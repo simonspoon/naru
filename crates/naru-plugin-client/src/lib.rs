@@ -5,6 +5,4 @@
 pub mod client;
 pub mod codec;
 
-#[cfg(unix)]
-pub use client::run_from_env;
-pub use client::{ClientError, Core, Env, HandlerResult, serve_stream};
+pub use client::{ClientError, Core, Env, HandlerResult, run_from_env, serve_stream};
