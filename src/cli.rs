@@ -3812,6 +3812,22 @@ EXAMPLES
     /// The finding log — record/link/list/show
     #[command(subcommand)]
     Finding(RetroFindingCmd),
+    /// Judge every landed pending/inconclusive fix: did its findings' failure rate drop?
+    ///
+    /// Deterministic, no model call (naru task 3116, docs/retro.md). Syncs
+    /// the cc telemetry first, then for each fix compares the share of
+    /// sessions hitting its findings' detector in the 14 days before
+    /// `landed_at` with the share from landing + 1 day until now, and stores
+    /// a verdict: pending (under 7 days or 30 sessions after), verified,
+    /// failed or inconclusive (too rare, unclear, or a bad detector), with
+    /// the before/after hits, sessions and rate as the fix's evidence.
+    /// Verified/failed also stamp the findings fixed-verified / fix-failed.
+    /// Re-running never changes a decided verdict. Prints a bare array of the
+    /// fixes it looked at.
+    #[command(after_help = "\
+EXAMPLES
+  naru retro verify | jq '.[] | {id, status, evidence}'")]
+    Verify,
     /// Fix records linking findings to the task/hook that fixed them — add/list/show/verify
     #[command(subcommand)]
     Fix(RetroFixCmd),
@@ -3875,9 +3891,7 @@ EXAMPLES
         #[arg(long)]
         quiet: bool,
     },
-    /// Judge pending fixes before vs after landing (not implemented yet)
-    ///
-    /// Exits 1 with code "unavailable" until the check lands.
+    /// Judge pending fixes before vs after landing — the same as `retro verify`
     Verify,
 }
 
@@ -9199,6 +9213,7 @@ fn run_retro(cmd: RetroCmd) -> Result<()> {
         }
         RetroCmd::Finding(cmd) => run_retro_finding(&mut store, cmd)?,
         RetroCmd::Fix(cmd) => run_retro_fix(&mut store, cmd)?,
+        RetroCmd::Verify => run_retro_verify(&mut store)?,
     }
     Ok(())
 }
@@ -9250,6 +9265,17 @@ fn run_retro_finding(store: &mut Store, cmd: RetroFindingCmd) -> Result<()> {
     Ok(())
 }
 
+/// `retro verify` / `retro fix verify` (naru task 3116): best-effort cc sync
+/// (the retro gather's posture), then the deterministic check.
+fn run_retro_verify(store: &mut Store) -> Result<()> {
+    let _ = crate::core::cc::sync(store, false);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    print_json(&crate::core::retro_verify::verify(store, now)?);
+    Ok(())
+}
+
 fn run_retro_fix(store: &mut Store, cmd: RetroFixCmd) -> Result<()> {
     match cmd {
         RetroFixCmd::Add {
@@ -9277,11 +9303,7 @@ fn run_retro_fix(store: &mut Store, cmd: RetroFixCmd) -> Result<()> {
         RetroFixCmd::Show { id, quiet } => {
             print_record(&store.get_retro_fix(id)?, quiet, QUIET_DROP_RETRO_FIX);
         }
-        RetroFixCmd::Verify => {
-            return Err(Error::Unavailable(
-                "retro fix verify is not implemented yet".into(),
-            ));
-        }
+        RetroFixCmd::Verify => run_retro_verify(store)?,
     }
     Ok(())
 }

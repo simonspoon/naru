@@ -40,6 +40,7 @@ pub mod proc;
 pub mod project_memory;
 pub mod receipt;
 pub mod retro;
+pub mod retro_verify;
 pub mod run_profile;
 pub mod runner;
 pub mod stage;

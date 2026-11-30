@@ -262,10 +262,65 @@ read. It is **set once**: the first `fix add --detector` stores it on every
 named finding that has none, the same spec again is a no-op, and a different
 one is `conflict`.
 
-Nothing in Naru creates fix records yet, and `naru retro fix verify` is a
-stub that exits `unavailable`: the before/after check, its schedule, and the
+Nothing in Naru creates fix records yet: the check's schedule and the
 triage/task-close hooks that add fixes are later tasks. The design is in the
 person's `failure-loops/verify-design.md`.
+
+## Verify — the before/after check
+
+`naru retro verify` (naru task 3116, `core::retro_verify`; `retro fix verify`
+is the same command) judges every **landed** fix whose status is `pending` or
+`inconclusive`. It is **deterministic** — the module makes no model call and
+imports no `llm` — and measures Claude Code telemetry, not the retro log.
+After a best-effort `cc::sync`:
+
+- **Windows.** before = the 14 days ending at `landed_at`; after = from
+  `landed_at` + 1 day until now. A session belongs to the window it
+  **started** in, and its failed calls (top-level and sidechain) go with it.
+- **Rate** = distinct sessions with a detector hit / `cc_sessions` started in
+  the window.
+- **Detector** (the finding's): `match.prefix` — the Bash command head
+  (`cc::command_prefix`) starts with it; `match.tool` — the tool's name;
+  `match.regex` — found in the command/target or what the failure said
+  (signature, excerpt; for a denial also its reason). Every key is optional
+  and all must hold. `errors.by_command` (Bash only) and `errors.by_tool`
+  count failures that got through and **never a denial** — a guard's own
+  denial is the guard working; `denials` counts only denials. `count_as` is
+  kept, not read. A finding with no detector falls back to `retro_sessions`:
+  the sessions the log recorded it in, flagged `low_confidence`. A fix for
+  several findings hits on any of their detectors; one that cannot run (a
+  regex that does not compile) is dropped and named in `detector_error`, and
+  the fix is judged on the rest.
+- **Rules**, in order: under 7 days or 30 sessions after landing → `pending`
+  (the days count from landing, so at day 7 the after window holds six);
+  no detector that can run → `inconclusive` / `bad-detector`, final at once;
+  no hit before landing → `inconclusive` / `bad-detector`, final only from
+  day 28 (an unsynced window looks the same); expected = rate_before ×
+  sessions_after, under 3 → `inconclusive` / `too-rare`; hits_after ≤ 0.5 ×
+  expected → `verified` (zero counts); ≥ 0.8 × expected → `failed`; else
+  `inconclusive` / `unclear`.
+- **Checkpoints.** `verified` and `failed` are final. An `inconclusive` fix is
+  re-judged only when it crosses a checkpoint (day 14, then day 28) and is
+  closed as inconclusive for good from day 28. A fix not landed yet is
+  skipped; a `pending` one is re-judged every run.
+- **Evidence** (replaced, never appended): `verdict`, `reason`, `final`,
+  `stage` (7/14/28), `days_after`, `low_confidence`, the `detectors` used,
+  `before`/`after` `{from, to, sessions, hits, rate}` (after also
+  `hit_sessions`, at most 50), `expected` and `detector_error`. `checked_at`
+  is stamped on every judgement.
+- **Findings.** `verified` marks every finding the fix answers
+  `fixed-verified`, `failed` marks them `fix-failed`.
+- **Idempotent.** A decided fix is never selected again, and a final or
+  same-checkpoint inconclusive one is printed unchanged, so a re-run changes
+  no verdict and duplicates no evidence.
+
+It prints a bare array of the fixes it looked at, as they now stand.
+
+Caveat: the denominator counts every session, including headless `claude -p`
+ones (`sdk-cli`) that can never hit a Bash detector. Their share is not
+constant (on 2026-11-30, 20% of before-window sessions used Bash against 6%
+after, for the python-stdin-guard fix), so a shift in the mix moves the rate
+on its own.
 
 ## CLI
 
@@ -280,7 +335,7 @@ person's `failure-loops/verify-design.md`.
 | `naru retro fix add --finding <n>… --kind --ref [--landed-at] [--attempt] [--detector]` | the fix |
 | `naru retro fix list [--finding <n>] [--limit <n>]` | a bare array, newest first |
 | `naru retro fix show <id>` | the fix |
-| `naru retro fix verify` | `unavailable` (not implemented yet) |
+| `naru retro verify` (= `naru retro fix verify`) | a bare array of the fixes judged, each with its new status and evidence |
 
 `--quiet` is accepted on `run`, `status`, `finding record`, `finding link` and
 `finding show`, rejected (exit 2) on `finding list`. A quiet finding drops

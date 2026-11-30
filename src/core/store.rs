@@ -3947,6 +3947,24 @@ pub struct CcToolErrorRecord {
     /// What the call acted on, from the joined call row — for a `Bash` call
     /// that is the command itself (`cc::tool_target` lifts `input.command`).
     pub target: Option<String>,
+    /// What the failure said, cut (`cc_tool_errors.excerpt`).
+    pub excerpt: Option<String>,
+}
+
+fn row_to_cc_tool_error(r: &rusqlite::Row<'_>) -> rusqlite::Result<CcToolErrorRecord> {
+    Ok(CcToolErrorRecord {
+        tool_use_id: r.get(0)?,
+        session_id: r.get(1)?,
+        sidechain: r.get::<_, i64>(2)? != 0,
+        denial_kind: r.get(3)?,
+        denial_tool: r.get(4)?,
+        denial_command: r.get(5)?,
+        denial_reason: r.get(6)?,
+        signature: r.get(7)?,
+        name: r.get(8)?,
+        target: r.get(9)?,
+        excerpt: r.get(10)?,
+    })
 }
 
 /// One `cc_sessions` row as read back for the dashboard (`cc_read_sessions`).
@@ -11103,6 +11121,98 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// The fixes `retro verify` may judge (naru task 3116): `pending` or
+    /// `inconclusive`, oldest first.
+    pub fn retro_fixes_to_verify(&self) -> Result<Vec<RetroFix>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {RETRO_FIX_COLUMNS} FROM retro_fixes \
+             WHERE status IN ('pending', 'inconclusive') ORDER BY id"
+        ))?;
+        let rows = stmt.query_map([], row_to_retro_fix)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Stores one `retro verify` judgement (naru task 3116): the fix's
+    /// `status`, its `evidence` (replaced, never appended) and `checked_at`,
+    /// and — when given — `finding_status` on every finding it answers, all
+    /// in one transaction.
+    pub fn record_retro_fix_check(
+        &mut self,
+        id: i64,
+        status: &str,
+        evidence: &serde_json::Value,
+        finding_status: Option<&str>,
+    ) -> Result<RetroFix> {
+        let fix = self.get_retro_fix(id)?;
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "UPDATE retro_fixes SET status = ?2, evidence = ?3, checked_at = datetime('now') \
+             WHERE id = ?1",
+            (id, status, evidence.to_string()),
+        )?;
+        if let Some(finding_status) = finding_status {
+            for finding in &fix.finding_ids {
+                tx.execute(
+                    "UPDATE retro_findings SET status = ?2 WHERE id = ?1",
+                    (finding, finding_status),
+                )?;
+            }
+        }
+        tx.commit()?;
+        self.get_retro_fix(id)
+    }
+
+    /// How many cc sessions started in `[from, to)` (Unix seconds) — the
+    /// denominator of `retro verify`'s rate (naru task 3116).
+    pub fn cc_sessions_started_count(&self, from: i64, to: i64) -> Result<i64> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM cc_sessions WHERE start_ts >= ?1 AND start_ts < ?2",
+            (from, to),
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Every failed tool call (denials included) of the cc sessions that
+    /// started in `[from, to)`, joined to its call row as in
+    /// [`Store::cc_read_tool_errors`] — what `retro verify` matches a
+    /// detector against (naru task 3116). A session is judged by when it
+    /// started, so an error belongs to the same window as its session.
+    pub fn cc_tool_errors_of_sessions_started(
+        &self,
+        from: i64,
+        to: i64,
+    ) -> Result<Vec<CcToolErrorRecord>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT e.tool_use_id, e.session_id, e.sidechain, e.denial_kind, e.denial_tool, \
+                    e.denial_command, e.denial_reason, e.signature, c.name, c.target, e.excerpt \
+             FROM cc_tool_errors e \
+             JOIN cc_sessions s ON s.session_id = e.session_id \
+             LEFT JOIN cc_tool_calls c ON c.tool_use_id = e.tool_use_id \
+             WHERE s.start_ts >= ?1 AND s.start_ts < ?2",
+        )?;
+        let rows = stmt.query_map((from, to), row_to_cc_tool_error)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// The sessions a finding was recorded in whose cc session started in
+    /// `[from, to)` — `retro verify`'s low-confidence fallback for a finding
+    /// with no detector (naru task 3116).
+    pub fn retro_finding_sessions_started(
+        &self,
+        finding_id: i64,
+        from: i64,
+        to: i64,
+    ) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT f.session_id FROM retro_finding_sessions f \
+             JOIN cc_sessions s ON s.session_id = f.session_id \
+             WHERE f.finding_id = ?1 AND s.start_ts >= ?2 AND s.start_ts < ?3 \
+             ORDER BY f.session_id",
+        )?;
+        let rows = stmt.query_map((finding_id, from, to), |r| r.get::<_, String>(0))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     // ---- live memory: the notebook and the archive (mesa task 1147) ----
     //
     // Since mesa task 1333 one table holds several notebooks: `scope` `None`
@@ -14066,25 +14176,12 @@ impl Store {
     ) -> Result<Vec<CcToolErrorRecord>> {
         let mut stmt = self.conn.prepare(
             "SELECT e.tool_use_id, e.session_id, e.sidechain, e.denial_kind, e.denial_tool, \
-                    e.denial_command, e.denial_reason, e.signature, c.name, c.target \
+                    e.denial_command, e.denial_reason, e.signature, c.name, c.target, e.excerpt \
              FROM cc_tool_errors e \
              LEFT JOIN cc_tool_calls c ON c.tool_use_id = e.tool_use_id \
              WHERE (?1 IS NULL OR e.ts >= ?1) AND (?2 IS NULL OR e.session_id = ?2)",
         )?;
-        let rows = stmt.query_map(rusqlite::params![cutoff, session], |r| {
-            Ok(CcToolErrorRecord {
-                tool_use_id: r.get(0)?,
-                session_id: r.get(1)?,
-                sidechain: r.get::<_, i64>(2)? != 0,
-                denial_kind: r.get(3)?,
-                denial_tool: r.get(4)?,
-                denial_command: r.get(5)?,
-                denial_reason: r.get(6)?,
-                signature: r.get(7)?,
-                name: r.get(8)?,
-                target: r.get(9)?,
-            })
-        })?;
+        let rows = stmt.query_map(rusqlite::params![cutoff, session], row_to_cc_tool_error)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
@@ -22674,6 +22771,307 @@ mod tests {
             store.get_retro_fix(999).unwrap_err(),
             Error::NotFound(_)
         ));
+    }
+
+    /// A store for `retro verify` fixtures (naru task 3116): one finding with
+    /// a python3 detector (or none), one library fix landed 2026-10-11, and
+    /// `before`/`after` sessions of which the first `*_hits` failed a
+    /// `python3 -i` call. After-sessions start one per hour from landing + 1
+    /// day; each also carries a `python3 -i` *denial*, which must never count.
+    fn verify_fixture(
+        detector: Option<&str>,
+        before: (i64, i64),
+        after: (i64, i64),
+    ) -> (Store, tempfile::TempDir, i64, i64, i64) {
+        let (mut store, dir) = temp_store();
+        let (finding, _) = store
+            .record_retro_finding(
+                "python3-interactive/tool-failure",
+                "py",
+                "tf",
+                "s",
+                None,
+                None,
+            )
+            .unwrap();
+        let hook = store
+            .create_library_item(
+                LibraryKind::Hook,
+                LibraryScope::User,
+                None,
+                "python-stdin-guard.py",
+                "#!/bin/sh",
+                None,
+                false,
+            )
+            .unwrap();
+        let fix = store
+            .add_retro_fix(
+                &[finding.id],
+                "library",
+                hook.id.unwrap(),
+                Some("2026-10-11"),
+                1,
+                detector,
+            )
+            .unwrap();
+        let landed = crate::core::cc::parse_ts("2026-10-11 00:00:00").unwrap();
+        let mut n = 0;
+        let mut seed = |store: &mut Store, start: i64, hit: bool, deny: bool| {
+            n += 1;
+            let sid = format!("s{n}");
+            store
+                .conn
+                .execute(
+                    "INSERT INTO cc_sessions (session_id, start_ts) VALUES (?1, ?2)",
+                    rusqlite::params![sid, start],
+                )
+                .unwrap();
+            let err = |kind: Option<&str>, sig: &str| {
+                let id = format!("{sid}-{}", kind.unwrap_or("fail"));
+                store
+                    .conn
+                    .execute(
+                        "INSERT INTO cc_tool_calls (tool_use_id, message_uuid, session_id, name, ts, target) \
+                         VALUES (?1, 'm', ?2, 'Bash', ?3, 'python3 -i x.py')",
+                        rusqlite::params![id, sid, start],
+                    )
+                    .unwrap();
+                store
+                    .conn
+                    .execute(
+                        "INSERT INTO cc_tool_errors (tool_use_id, session_id, ts, sidechain, denial_kind, signature) \
+                         VALUES (?1, ?2, ?3, 1, ?4, ?5)",
+                        rusqlite::params![id, sid, start + 60, kind, sig],
+                    )
+                    .unwrap();
+            };
+            if hit {
+                err(None, "Traceback (most recent call last):");
+            }
+            if deny {
+                err(Some("hook"), "blocked python3 -i");
+            }
+        };
+        for i in 0..before.0 {
+            seed(
+                &mut store,
+                landed - 13 * 86_400 + i * 600,
+                i < before.1,
+                false,
+            );
+        }
+        for i in 0..after.0 {
+            seed(&mut store, landed + 86_400 + i * 3_600, i < after.1, true);
+        }
+        (store, dir, fix.id, finding.id, landed)
+    }
+
+    const PY_DETECTOR: &str = r#"{"source":"errors.by_command","match":{"prefix":"python3","regex":"-i|stdin|timed out"},"count_as":"failure"}"#;
+
+    #[test]
+    fn retro_verify_pending_until_seven_days_and_thirty_sessions() {
+        use crate::core::retro_verify::verify;
+        // 29 sessions after landing, ten days on: pending.
+        let (mut store, _d, fix, finding, landed) =
+            verify_fixture(Some(PY_DETECTOR), (100, 10), (29, 0));
+        let out = verify(&mut store, landed + 10 * 86_400).unwrap();
+        assert_eq!(out.len(), 1);
+        let ev = out[0].evidence.clone().unwrap();
+        assert_eq!(out[0].status, "pending");
+        assert_eq!(
+            (ev["reason"].as_str(), ev["after"]["sessions"].as_i64()),
+            (Some("waiting"), Some(29))
+        );
+        assert!(out[0].checked_at.is_some());
+        assert_eq!(store.get_retro_finding(finding).unwrap().status, "open");
+        // Enough sessions but only six days: still pending.
+        let (mut store, _d, _, _, landed) = verify_fixture(Some(PY_DETECTOR), (100, 10), (100, 0));
+        let out = verify(&mut store, landed + 6 * 86_400).unwrap();
+        assert_eq!(out[0].status, "pending");
+        // The same store on day 10: judged (zero hits counts as verified).
+        let out = verify(&mut store, landed + 10 * 86_400).unwrap();
+        assert_eq!(out[0].status, "verified");
+        let _ = fix;
+    }
+
+    #[test]
+    fn retro_verify_verified_failed_and_idempotent() {
+        use crate::core::retro_verify::verify;
+        // rate 10/100 × 100 after = 10 expected; 2 after-hits ≤ 5: verified.
+        let (mut store, _d, fix, finding, landed) =
+            verify_fixture(Some(PY_DETECTOR), (100, 10), (100, 2));
+        let now = landed + 10 * 86_400;
+        let out = verify(&mut store, now).unwrap();
+        let ev = out[0].evidence.clone().unwrap();
+        assert_eq!(out[0].status, "verified");
+        assert_eq!(ev["before"]["hits"], 10);
+        assert_eq!(ev["before"]["sessions"], 100);
+        assert_eq!(ev["before"]["rate"], 0.1);
+        // The guard's denials in every after-session are not hits.
+        assert_eq!(ev["after"]["hits"], 2);
+        assert_eq!(ev["after"]["sessions"], 100);
+        assert_eq!(ev["after"]["hit_sessions"].as_array().unwrap().len(), 2);
+        assert_eq!(ev["expected"], 10.0);
+        assert_eq!(
+            store.get_retro_finding(finding).unwrap().status,
+            "fixed-verified"
+        );
+        // Re-run: nothing selected, the verdict and evidence untouched.
+        let stored = store.get_retro_fix(fix).unwrap();
+        assert!(verify(&mut store, now + 86_400).unwrap().is_empty());
+        assert_eq!(store.get_retro_fix(fix).unwrap(), stored);
+
+        // 8 after-hits ≥ 0.8 × 10: failed.
+        let (mut store, _d, _, finding, landed) =
+            verify_fixture(Some(PY_DETECTOR), (100, 10), (100, 8));
+        let out = verify(&mut store, landed + 10 * 86_400).unwrap();
+        assert_eq!(out[0].status, "failed");
+        assert_eq!(
+            store.get_retro_finding(finding).unwrap().status,
+            "fix-failed"
+        );
+    }
+
+    #[test]
+    fn retro_verify_inconclusive_rechecks_at_14_and_closes_at_28() {
+        use crate::core::retro_verify::verify;
+        // 6 after-hits: between 5 and 8.
+        let (mut store, _d, fix, finding, landed) =
+            verify_fixture(Some(PY_DETECTOR), (100, 10), (100, 6));
+        let day = |d: i64| landed + d * 86_400;
+        let out = verify(&mut store, day(10)).unwrap();
+        let ev = out[0].evidence.clone().unwrap();
+        assert_eq!(
+            (out[0].status.as_str(), ev["reason"].as_str()),
+            ("inconclusive", Some("unclear"))
+        );
+        assert_eq!(
+            (ev["stage"].as_i64(), ev["final"].as_bool()),
+            (Some(7), Some(false))
+        );
+        // Same checkpoint: left exactly as it was.
+        let stored = store.get_retro_fix(fix).unwrap();
+        assert_eq!(verify(&mut store, day(12)).unwrap(), vec![stored.clone()]);
+        assert_eq!(store.get_retro_fix(fix).unwrap(), stored);
+        // Day 15: re-judged at stage 14, still open.
+        let out = verify(&mut store, day(15)).unwrap();
+        let ev = out[0].evidence.clone().unwrap();
+        assert_eq!(
+            (ev["stage"].as_i64(), ev["final"].as_bool()),
+            (Some(14), Some(false))
+        );
+        // Day 29: closed as inconclusive for good.
+        let out = verify(&mut store, day(29)).unwrap();
+        let ev = out[0].evidence.clone().unwrap();
+        assert_eq!(
+            (out[0].status.as_str(), ev["final"].as_bool()),
+            ("inconclusive", Some(true))
+        );
+        let closed = store.get_retro_fix(fix).unwrap();
+        assert_eq!(verify(&mut store, day(40)).unwrap(), vec![closed.clone()]);
+        assert_eq!(store.get_retro_fix(fix).unwrap(), closed);
+        assert_eq!(store.get_retro_finding(finding).unwrap().status, "open");
+    }
+
+    #[test]
+    fn retro_verify_too_rare_and_bad_detector() {
+        use crate::core::retro_verify::verify;
+        // rate 2/100 × 100 = 2 expected < 3: too rare to tell.
+        let (mut store, _d, _, _, landed) = verify_fixture(Some(PY_DETECTOR), (100, 2), (100, 0));
+        let out = verify(&mut store, landed + 10 * 86_400).unwrap();
+        let ev = out[0].evidence.clone().unwrap();
+        assert_eq!(
+            (out[0].status.as_str(), ev["reason"].as_str()),
+            ("inconclusive", Some("too-rare"))
+        );
+        assert_eq!(ev["expected"], 2.0);
+        // A detector that never fired before landing: rejected, final.
+        let never = r#"{"source":"errors.by_command","match":{"prefix":"python3","regex":"no such thing"}}"#;
+        let (mut store, _d, _, _, landed) = verify_fixture(Some(never), (100, 10), (100, 0));
+        let out = verify(&mut store, landed + 10 * 86_400).unwrap();
+        let ev = out[0].evidence.clone().unwrap();
+        assert_eq!(
+            (out[0].status.as_str(), ev["reason"].as_str()),
+            ("inconclusive", Some("bad-detector"))
+        );
+        // Not final yet (an unsynced window looks the same); final at day 28.
+        assert_eq!(ev["final"], false);
+        let out = verify(&mut store, landed + 28 * 86_400).unwrap();
+        assert_eq!(out[0].evidence.as_ref().unwrap()["final"], true);
+        // A regex that does not compile: the same, with the error named.
+        let broken = r#"{"source":"errors.by_command","match":{"regex":"("}}"#;
+        let (mut store, _d, _, _, landed) = verify_fixture(Some(broken), (100, 10), (100, 0));
+        let out = verify(&mut store, landed + 10 * 86_400).unwrap();
+        let ev = out[0].evidence.clone().unwrap();
+        assert_eq!(ev["reason"], "bad-detector");
+        assert_eq!(ev["final"], true);
+        assert!(ev["detector_error"].as_str().unwrap().contains("regex"));
+    }
+
+    #[test]
+    fn retro_verify_one_broken_detector_does_not_sink_the_fix() {
+        use crate::core::retro_verify::verify;
+        let (mut store, _d, fix, finding, landed) =
+            verify_fixture(Some(PY_DETECTOR), (100, 10), (100, 2));
+        let (other, _) = store
+            .record_retro_finding("other/x", "other", "x", "s", None, None)
+            .unwrap();
+        let hook = store.get_retro_fix(fix).unwrap().ref_id;
+        // `other` takes a broken detector (it is set once, per finding).
+        store
+            .add_retro_fix(
+                &[other.id],
+                "library",
+                hook,
+                Some("2026-10-11"),
+                1,
+                Some(r#"{"source":"errors.by_tool","match":{"regex":"("}}"#),
+            )
+            .unwrap();
+        let both = store
+            .add_retro_fix(
+                &[finding, other.id],
+                "library",
+                hook,
+                Some("2026-10-11"),
+                2,
+                None,
+            )
+            .unwrap();
+        let out = verify(&mut store, landed + 10 * 86_400).unwrap();
+        let judged = out.iter().find(|f| f.id == both.id).unwrap();
+        let ev = judged.evidence.clone().unwrap();
+        // Judged on the first finding's own detector; the broken one is named.
+        assert_eq!(judged.status, "verified");
+        assert_eq!(ev["before"]["hits"], 10);
+        assert_eq!(ev["after"]["hits"], 2);
+        assert!(
+            ev["detector_error"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("finding {}", other.id))
+        );
+    }
+
+    #[test]
+    fn retro_verify_no_detector_falls_back_to_retro_sessions() {
+        use crate::core::retro_verify::verify;
+        let (mut store, _d, _, finding, landed) = verify_fixture(None, (100, 0), (100, 0));
+        // The retro log saw it in 10 sessions before landing, 1 after.
+        for sid in [
+            "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s150",
+        ] {
+            store.add_retro_finding_session(finding, sid).unwrap();
+        }
+        let out = verify(&mut store, landed + 10 * 86_400).unwrap();
+        let ev = out[0].evidence.clone().unwrap();
+        assert_eq!(ev["low_confidence"], true);
+        assert_eq!(
+            (ev["before"]["hits"].as_i64(), ev["after"]["hits"].as_i64()),
+            (Some(10), Some(1))
+        );
+        assert_eq!(out[0].status, "verified");
     }
 
     #[test]

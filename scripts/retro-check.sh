@@ -293,9 +293,19 @@ run 1 "$MESA" retro fix add --finding "$F1" --kind task --ref "$TASK_A" --detect
 [ "$(jqe .error.code)" = "conflict" ] || fail "a second, different detector is conflict: $STDERR"
 run 0 "$MESA" retro fix list
 [ "$(jqs 'length')" = "1" ] || fail "a refused fix writes nothing: $STDOUT"
-run 1 "$MESA" retro fix verify
-[ "$(jqe .error.code)" = "unavailable" ] || fail "verify is a stub: $STDERR"
-ok "retro fix: add/show/list (--quiet drops evidence), finding show carries fixes+status+detector, validation/conflict refusals write nothing, verify unavailable"
+ok "retro fix: add/show/list (--quiet drops evidence), finding show carries fixes+status+detector, validation/conflict refusals write nothing"
+
+# ---- retro verify (naru task 3116): no telemetry yet, so the fix waits ----
+# An empty transcript tree, so the verify's cc sync reads nothing real.
+mkdir -p "$TMP/empty-tree"
+run 0 env MESA_CC_PROJECTS_DIR="$TMP/empty-tree" MESA_CC_LEDGER=/nonexistent "$MESA" retro verify
+[ "$(jqs 'map(.id) | join(",")'),$(jqs '.[0].status'),$(jqs '.[0].evidence.reason'),$(jqs '.[0].evidence.after.sessions')" = \
+  "$FIX1,pending,waiting,0" ] || fail "verify with no sessions leaves the fix pending: $STDOUT"
+[ -n "$(jqs '.[0].checked_at')" ] && [ "$(jqs '.[0].evidence.before | keys | join(",")')" = "from,hits,rate,sessions,to" ] ||
+  fail "verify stamps checked_at and before/after evidence: $STDOUT"
+run 0 env MESA_CC_PROJECTS_DIR="$TMP/empty-tree" MESA_CC_LEDGER=/nonexistent "$MESA" retro fix verify
+[ "$(jqs '.[0].status'),$(jqs '.[0].evidence.reason')" = "pending,waiting" ] || fail "fix verify is the same check: $STDOUT"
+ok "retro verify / fix verify: deterministic check prints the fix with evidence; no sessions = pending/waiting"
 
 # ---- status on a fresh install: due, nothing to point at ----
 
