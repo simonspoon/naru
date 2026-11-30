@@ -97,11 +97,25 @@ if [ "$1" = "-p" ]; then
     *" lookup") KEY=ask ;;
     *" migrate") KEY=migrate ;;
     *" label") KEY=label ;;
+    *" login") KEY=login ;;
     *) KEY=other ;;
   esac
   # The subject-cluster call (session `naru kb label`) is the one whose schema has `relations`.
   case "$SCHEMA" in *'"relations"'*) KEY=cluster ;; esac
   echo "$(pwd)|$NAME|$MODEL" >> "$STUB_DIR/../p.log"
+  # An expired login (naru task 2874): the real CLI's message, on every call
+  # once `login-expired` exists, or on every migrate call after the first
+  # <n> in `login-after` (counted in `login-count`).
+  LOGGED_OUT='Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again'
+  if [ -e "$STUB_DIR/login-expired" ]; then echo "$LOGGED_OUT" >&2; exit 1; fi
+  if [ "$KEY" = migrate ] && [ -e "$STUB_DIR/login-after" ]; then
+    C=$(( $(cat "$STUB_DIR/login-count" 2>/dev/null || echo 0) + 1 )); echo "$C" > "$STUB_DIR/login-count"
+    if [ "$C" -gt "$(cat "$STUB_DIR/login-after")" ]; then echo "$LOGGED_OUT" >&2; exit 1; fi
+  fi
+  if [ "$KEY" = login ]; then
+    printf '{"type":"result","subtype":"success","is_error":false,"result":"","structured_output":{"ok":true}}\n'
+    exit 0
+  fi
   printf '%s' "${NARU_KB_SKIP:-}" > "$STUB_DIR/skip-$KEY"
   [ -e "$STUB_DIR/slow" ] && sleep 30
   [ -e "$STUB_DIR/slowish" ] && sleep 1
@@ -1716,6 +1730,35 @@ rm -f "$STUB_DIR/slow"
 [ $((SECONDS - T0)) -lt 15 ] && [ "$(jqs '.out_of_time')" = true ] && [ "$(jqs '.migrated | length')" = 0 ] || fail "a call's timeout ends with the budget ($((SECONDS - T0)) s): $STDOUT"
 [ "$(jq -s '[.[] | select(.op == "migrate-failed")] | length' "$KB/log.jsonl")" = 0 ] || fail "a note cut by the budget is not logged as failed"
 ok "migrate-claims: --budget keeps what fit ($M of 24), the next run takes the other $U with 0 duplicates, and a hung call ends with the budget"
+
+# ---- an expired Claude login (naru task 2874) ----
+KB="$TMP/kb-login"
+export NARU_KB_DIR="$KB" NARU_HOME="$TMP/login-home"
+mkdir -p "$KB/topics/lim"
+for N in $(seq 10 15); do mnote "g$N" "55555555-5555-4555-8555-0000000000$N" 'The lim bar is 3.'; done
+stage migrate "$LIM"
+stage cluster '{"claims":[],"relations":[]}'
+SUM0=$(cat "$KB"/topics/lim/*.md | cksum)
+PLOG0=$(wc -l < "$P_LOG" | tr -d ' ')
+touch "$STUB_DIR/login-expired"
+run 1 "$MESA" kb migrate-claims --workers 1
+rm -f "$STUB_DIR/login-expired"
+jq -e '.error.code == "unavailable" and (.error.message | test("Claude login expired, run `claude auth login`"))' <<<"$STDERR" >/dev/null || fail "an expired login is unavailable with the login message: $STDERR"
+[ -z "$STDOUT" ] && [ "$(cat "$KB"/topics/lim/*.md | cksum)" = "$SUM0" ] && [ ! -e "$NARU_HOME/kb-backups" ] && [ ! -e "$KB/log.jsonl" ] && [ ! -e "$KB/cluster-pending.json" ] || fail "nothing is written: no report, note, backup, log or pending file"
+[ "$(tail -n +$((PLOG0 + 1)) "$P_LOG" | cut -d'|' -f2 | tr '\n' ,)" = "naru kb login," ] || fail "one login call and no other: $(tail -n +$((PLOG0 + 1)) "$P_LOG")"
+ok "migrate-claims: an expired login is found by one call before anything is processed (exit 1, unavailable, the login message, nothing written)"
+echo 2 > "$STUB_DIR/login-after"; rm -f "$STUB_DIR/login-count"
+run 1 "$MESA" kb migrate-claims --workers 1
+rm -f "$STUB_DIR/login-after" "$STUB_DIR/login-count"
+jq -e '.error.code == "unavailable" and (.error.message | test("claude auth login"))' <<<"$STDERR" >/dev/null || fail "a login lost mid-run is unavailable: $STDERR"
+[ "$(jqs '.migrated | length')" = 2 ] && [ "$(jqs '.unreached')" = 3 ] && [ "$(jqs '.failed | length')" = 1 ] && [ "$(jqs '.model_calls.label')" = 0 ] && [ "$(jqs '.login_error | test("Failed to authenticate")')" = true ] || fail "the run stops at the login error, report printed: $STDOUT"
+[ "$(jq -c '[.[].notes[]] | sort' "$KB/cluster-pending.json")" = "$(jq -c '[.migrated[].path] | sort' <<<"$STDOUT")" ] || fail "checkpoint: the migrated notes are pending for the cluster pass: $(cat "$KB/cluster-pending.json")"
+FIRST=$(jq -c '[.migrated[].path]' <<<"$STDOUT")
+[ "$(jq -s '[.[] | select(.op == "migrate-failed")] | length' "$KB/log.jsonl")" = 0 ] || fail "a login error is no verdict on a note"
+run 0 "$MESA" kb migrate-claims --workers 1
+[ "$(jqs '.migrated | length')" = 4 ] && [ "$(jqs '.login_error')" = null ] && [ "$(jq -c --argjson f "$FIRST" '[.migrated[].path | select(IN($f[]))]' <<<"$STDOUT")" = '[]' ] && [ "$(jqs '.model_calls.cluster')" -ge 1 ] && [ ! -e "$KB/cluster-pending.json" ] || fail "the re-run takes only the 4 left and clusters the first run's notes: $STDOUT"
+[ "$(jq -s '[.[] | select(.op == "migrate")] | length' "$KB/log.jsonl")" = 6 ] && [ "$(jq -s '[.[] | select(.op == "migrate") | .path] | unique | length' "$KB/log.jsonl")" = 6 ] && [ "$(sed -n 's/^id: //p' "$KB"/topics/lim/g??.md | sort -u | wc -l | tr -d ' ')" = 6 ] && [ "$(grep -l '\^c-' "$KB"/topics/lim/g??.md | wc -l | tr -d ' ')" = 6 ] || fail "every note migrated exactly once, every id kept"
+ok "migrate-claims: a login lost after 2 notes stops cleanly (exit 1, report printed, the 2 kept and pending for clustering, no migrate-failed row); the re-run migrates only the other 4 (6 of 6, no duplicates, no losses)"
 
 # a cluster pass the budget cuts is kept in cluster-pending.json and redone by the next batch
 KB="$TMP/kb-budget-cluster"

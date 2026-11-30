@@ -1255,7 +1255,7 @@ under a stub `claude`, `non_contradicts_in_conflicts_txt=0`, and a second
 hold no claim line into claim lines (the phase A gate of the claims plan; the
 code is `src/core/kb/migrate.rs`). Prints `{backup, migrated: [{path, paths,
 claims, fallback?, warnings?}], tried, retry_skipped, skipped, failed, clusters, cluster_pending, cluster_dropped, labels, rules, contradicts, resolved, errors,
-out_of_time, unreached, model_calls: {migrate, cluster, label, confirm}}`. `errors` lists a pass that
+out_of_time, unreached, login_error, model_calls: {migrate, cluster, label, confirm}}`. `errors` lists a pass that
 failed after notes were written (the report, with the backup path, is always
 printed); `warnings` a log, sighting or index write that failed after the
 note itself was written.
@@ -1351,6 +1351,32 @@ note itself was written.
   reported. Claim pairs left unlabeled stay candidates for the cleanup's
   conflict step. Local work after the budget (index, rules) is not
   interrupted.
+- **Login check** (naru task 2874). An expired Claude login fails every
+  call, so a batch would make them all and fail every note (task 2854's run
+  died at 307 of 360). When there is work (a note to migrate, or a claim or
+  pending cluster to redo), one tiny call (session `naru kb login`, haiku,
+  its answer unused) is made before the backup or any other write. A **login
+  error** (`llm::is_login_error`: `Failed to authenticate`, `claude auth
+  login`, `Please run /login`, `Invalid API key`, `OAuth token has expired`)
+  there is `unavailable` (`Claude login expired, run claude auth login and
+  re-run; nothing was written`, with the call's error), exit 1, no stdout; any other
+  failure of the check is left to the calls themselves, as before. A login
+  error in a later call stops the run cleanly: no note is started after it
+  (`unreached` counts them; the notes it failed are in `failed`, never logged
+  `migrate-failed`) and the cluster and label passes make no further call.
+  Stopped in the notes, this run's migrated notes are written to
+  `cluster-pending.json` as the checkpoint, so the next batch clusters and
+  labels them; in the cluster pass, the clusters it cut stay pending as the
+  budget leaves them, not counted toward the retry cap (a contradiction it
+  could not confirm is not reported); in the label pass, an unasked pair stays
+  a conflict candidate for the cleanup's conflict step. The report is
+  printed with `login_error` (the call's error, otherwise `null`), then
+  `unavailable` (`Claude login expired …; what was migrated is kept`), exit
+  1. After `claude auth login`, the same command takes only what is left: a
+  migrated note holds claim lines and is never asked about again. The
+  cleanup workflow's step 2a reports such a run as `migrate=failed` and goes
+  on. Only the CLI's own failure counts (an error that starts `claude exited`
+  or `claude reported an error`), never a note's text quoted elsewhere.
 - **One model call per note**, session `naru kb migrate`, haiku at `--effort
   low` (`MIGRATE_EFFORT`, the `kb` template's `{effort}`; the label calls keep
   the default; naru task 3081), through `llm::complete_structured_at` as `kb

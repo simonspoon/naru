@@ -41,8 +41,8 @@ mod metrics;
 mod migrate;
 pub use metrics::metrics;
 pub use migrate::{
-    LABEL_SCHEMA, MIGRATE_EFFORT, MIGRATE_SCHEMA, MigrateOpts, NOTE_WORKERS, migrate_claims,
-    prune_backups,
+    LABEL_SCHEMA, MIGRATE_EFFORT, MIGRATE_SCHEMA, MigrateOpts, NOTE_WORKERS,
+    migrate_claims_checked, prune_backups,
 };
 
 /// The model every kb call uses.

@@ -163,6 +163,8 @@ struct Turn {
     mine: Vec<String>,
     out_of_time: bool,
     unreached: usize,
+    /// The first login error of a note's call (naru task 2874).
+    login: Option<String>,
 }
 
 /// One note of the answer, as Naru will write it.
@@ -1545,13 +1547,30 @@ fn write_cluster_pending(root: &Path, groups: &[Pending]) -> std::io::Result<()>
 
 /// `kb migrate-claims` (naru task 3047): see docs/kb.md. `backups` is the
 /// folder the pre-migration copy goes in; `migrate` and `label` make the
-/// model calls (the sessions `naru kb migrate` and `naru kb label`).
-pub fn migrate_claims(
+/// model calls (the sessions `naru kb migrate` and `naru kb label`). No login
+/// check: [`migrate_claims_checked`] is the one the CLI runs.
+#[cfg(test)]
+fn migrate_claims(
     root: &Path,
     backups: &Path,
     opts: &MigrateOpts,
     migrate: &SharedCall,
     label: &SharedCall,
+) -> Result<Value> {
+    migrate_claims_checked(root, backups, opts, migrate, label, &|| Ok(()))
+}
+
+/// [`migrate_claims`] with `login`, one tiny model call (the session `naru kb
+/// login`), made before anything is written when there is work (naru task
+/// 2874). A login error there is `unavailable` with nothing written; one later
+/// stops the run cleanly and is the report's `login_error`.
+pub fn migrate_claims_checked(
+    root: &Path,
+    backups: &Path,
+    opts: &MigrateOpts,
+    migrate: &SharedCall,
+    label: &SharedCall,
+    login: &dyn Fn() -> std::result::Result<(), String>,
 ) -> Result<Value> {
     let notes = parsed_notes(root)?;
     // The notes to migrate, nothing written until every path is known.
@@ -1604,8 +1623,20 @@ pub fn migrate_claims(
     // The clusters an earlier run's budget cut: a batch redoes them, whether
     // or not it has a note of its own to migrate.
     let mut pending = read_cluster_pending(root);
+    // An expired login fails every call: found with one call before the
+    // backup or any other write (naru task 2874). Any other failure of it
+    // is left to the calls themselves, as before.
+    let batch = opts.paths.is_empty() && opts.limit != Some(0);
+    if (!chosen.is_empty() || !again.is_empty() || (batch && !pending.is_empty()))
+        && let Err(e) = login()
+        && crate::core::llm::is_login_error(&e)
+    {
+        return Err(Error::Unavailable(format!(
+            "Claude login expired, run `claude auth login` and re-run; nothing was written: {e}"
+        )));
+    }
     let mut redo: Vec<Pending> = Vec::new();
-    if opts.paths.is_empty() && opts.limit != Some(0) {
+    if batch {
         for group in &pending {
             let mut there = Vec::new();
             for path in &group.notes {
@@ -1638,7 +1669,7 @@ pub fn migrate_claims(
     let mut out = json!({
         "backup": null, "migrated": [], "skipped": skipped, "failed": [],
         "tried": 0, "retry_skipped": retry_skipped, "out_of_time": false, "unreached": 0, "cluster_pending": pending.len(), "cluster_dropped": [],
-        "labels": [], "rules": [], "contradicts": [], "errors": [], "model_calls": {"migrate": 0, "label": 0, "confirm": 0},
+        "labels": [], "rules": [], "contradicts": [], "errors": [], "login_error": null, "model_calls": {"migrate": 0, "label": 0, "confirm": 0},
     });
     if chosen.is_empty() && again.is_empty() {
         return Ok(out);
@@ -1709,7 +1740,8 @@ pub fn migrate_claims(
             let i = {
                 let mut t = turn.lock().unwrap();
                 loop {
-                    if t.next >= chosen.len() || t.out_of_time {
+                    // A login error: every later call would fail the same way.
+                    if t.next >= chosen.len() || t.out_of_time || t.login.is_some() {
                         return;
                     }
                     if let Some(n) = opts.limit {
@@ -1752,7 +1784,12 @@ pub fn migrate_claims(
                     t.mine.extend(ids);
                     t.done.push((i, v));
                 }
-                Err(e) => t.failed.push((i, json!({"path": chosen[i], "error": e}))),
+                Err(e) => {
+                    if t.login.is_none() && crate::core::llm::is_login_error(&e) {
+                        t.login = Some(e.clone());
+                    }
+                    t.failed.push((i, json!({"path": chosen[i], "error": e})));
+                }
             }
             drop(t);
             freed.notify_all();
@@ -1764,7 +1801,15 @@ pub fn migrate_claims(
         }
     });
     let turn = turn.into_inner().unwrap();
-    let (tried, out_of_time, unreached) = (turn.tried, turn.out_of_time, turn.unreached);
+    let (tried, out_of_time) = (turn.tried, turn.out_of_time);
+    // The notes a login error left unstarted are the next run's, as the
+    // budget's are.
+    let unreached = if turn.login.is_some() {
+        chosen.len() - turn.next
+    } else {
+        turn.unreached
+    };
+    let mut login_error = turn.login;
     mine.extend(turn.mine);
     // Reported in path order, whichever note finished first.
     let ordered = |mut v: Vec<(usize, Value)>| -> Vec<Value> {
@@ -1798,17 +1843,50 @@ pub fn migrate_claims(
     let mut cut: Option<Vec<Pending>> = None;
     let mut dropped: Vec<Value> = Vec::new();
     let mut dropped_notes: Vec<Vec<String>> = Vec::new();
-    if !mine.is_empty() {
-        match cluster_pass(
+    // This run's notes, kept for the next batch to cluster and label: the
+    // checkpoint of a run a login error stopped, or of a failed pass.
+    let keep = |joined: &[Vec<String>]| -> Vec<Pending> {
+        joined
+            .iter()
+            .map(|notes| Pending {
+                notes: notes.clone(),
+                failed: failed_runs(&pending, notes),
+            })
+            .collect()
+    };
+    // A login error in the cluster pass ends it as the budget does: no call
+    // after it, a call it failed is no verdict (not counted toward the retry
+    // cap, a contradiction it did not confirm is not reported), the cluster is
+    // cut and redone by the next batch.
+    let cluster_login: Mutex<Option<String>> = Mutex::new(None);
+    let cluster_call = |prompt: &str, schema: &str| {
+        let r = label(prompt, schema);
+        if let Err(e) = &r
+            && crate::core::llm::is_login_error(e)
+        {
+            cluster_login
+                .lock()
+                .unwrap()
+                .get_or_insert_with(|| e.clone());
+        }
+        r
+    };
+    let cluster_stop = || spent() || cluster_login.lock().unwrap().is_some();
+    if login_error.is_some() {
+        cut = Some(keep(&joined));
+    } else if !mine.is_empty() {
+        let pass = cluster_pass(
             root,
             &seeds,
             &joined,
-            label,
+            &cluster_call,
             opts.workers,
             &mut cluster_calls,
             &mut confirm_calls,
-            &spent,
-        ) {
+            &cluster_stop,
+        );
+        login_error = cluster_login.lock().unwrap().take();
+        match pass {
             Ok((report, co)) => {
                 let mut left = Vec::new();
                 for e in report.iter().filter(|e| e["cut"] == true) {
@@ -1832,15 +1910,7 @@ pub fn migrate_claims(
             }
             Err(e) => {
                 errors.push(format!("cluster pass: {e}"));
-                cut = Some(
-                    joined
-                        .iter()
-                        .map(|notes| Pending {
-                            notes: notes.clone(),
-                            failed: failed_runs(&pending, notes),
-                        })
-                        .collect(),
-                );
+                cut = Some(keep(&joined));
             }
         }
     }
@@ -1873,11 +1943,24 @@ pub fn migrate_claims(
     let label_calls = AtomicUsize::new(0);
     let confirms = AtomicUsize::new(confirm_calls);
     let id = |c: &Value| c["id"].as_str().unwrap_or("").to_string();
+    // The first login error of a label or confirm call (naru task 2874).
+    let label_login: Mutex<Option<String>> = Mutex::new(None);
+    let logged_out = |e: &str| {
+        let login = crate::core::llm::is_login_error(e);
+        if login {
+            label_login
+                .lock()
+                .unwrap()
+                .get_or_insert_with(|| e.to_string());
+        }
+        login
+    };
     // One pair: labeled, the label passed through the rules and a
-    // contradiction confirmed. `None`: not asked, the budget is used up; an
+    // contradiction confirmed. `None`: not asked, the budget is used up or
+    // the login is gone (the pair stays a candidate); an
     // entry with no line is reported as it is, one with a line is applied.
     let ask = |(a, b): &(Value, Value)| -> Option<(Value, Option<Value>)> {
-        if spent() {
+        if spent() || label_login.lock().unwrap().is_some() {
             return None;
         }
         label_calls.fetch_add(1, Ordering::Relaxed);
@@ -1885,6 +1968,9 @@ pub fn migrate_claims(
         let answer = match label(&label_prompt(a, b), LABEL_SCHEMA) {
             Ok(v) => v,
             Err(e) => {
+                if logged_out(&e) {
+                    return None;
+                }
                 entry["error"] = json!(e);
                 return Some((entry, None));
             }
@@ -1941,6 +2027,11 @@ pub fn migrate_claims(
             // Only a contradiction is shown to a person: confirm it first.
             confirms.fetch_add(1, Ordering::Relaxed);
             let confirmed = label(&confirm_prompt(a, b), LABEL_SCHEMA);
+            if let Err(e) = &confirmed
+                && logged_out(e)
+            {
+                return None;
+            }
             if confirmed.is_err() && spent() {
                 entry["error"] = json!("not confirmed: the --budget time is used up");
                 return Some((entry, None));
@@ -1957,8 +2048,11 @@ pub fn migrate_claims(
         entry["label"] = line["label"].clone();
         Some((entry, Some(line)))
     };
-    while label_calls.load(Ordering::Relaxed) < LABEL_CALLS_MAX && !mine.is_empty() {
-        if spent() {
+    while label_calls.load(Ordering::Relaxed) < LABEL_CALLS_MAX
+        && !mine.is_empty()
+        && login_error.is_none()
+    {
+        if spent() || label_login.lock().unwrap().is_some() {
             break;
         }
         let pairs = match claim_index(root).and_then(|db| claim_pairs(&db)) {
@@ -2085,6 +2179,7 @@ pub fn migrate_claims(
     out["model_calls"]["label"] = json!(label_calls.into_inner());
     out["model_calls"]["confirm"] = json!(confirms.into_inner());
     out["errors"] = json!(errors);
+    out["login_error"] = json!(login_error.or(label_login.into_inner().unwrap()));
     Ok(out)
 }
 
@@ -3133,6 +3228,180 @@ The shell is checked with khora before a landing.";
         assert_eq!(r["cluster_pending"], 1, "{r}");
         assert!(pending_notes(&root).concat().contains(&held), "{r}");
         assert_eq!(fs::read_to_string(root.join(&fresh)).unwrap(), before);
+    }
+
+    const LOGGED_OUT: &str = "claude exited 1: Failed to authenticate: this login reached its \
+        time limit and cannot be renewed. Run `claude auth login` to sign in again";
+
+    /// Naru task 2874: an expired login found by the check writes nothing.
+    #[test]
+    fn an_expired_login_is_found_before_anything_is_written() {
+        let (d, root) = kb();
+        let path = note(&root, "fresh", "kb-aaaa", "The pen gate works.");
+        let before = fs::read_to_string(root.join(&path)).unwrap();
+        let asked = AtomicUsize::new(0);
+        let call = |_: &str, _: &str| -> std::result::Result<Value, String> {
+            asked.fetch_add(1, Ordering::Relaxed);
+            Err("no call".into())
+        };
+        let o = MigrateOpts {
+            paths: vec![],
+            limit: None,
+            budget: None,
+            workers: NOTE_WORKERS,
+        };
+        let login = || Err(LOGGED_OUT.to_string());
+        let e = migrate_claims_checked(&root, &d.path().join("bk"), &o, &call, &call, &login)
+            .unwrap_err();
+        assert!(matches!(e, Error::Unavailable(_)), "{e}");
+        assert!(e.to_string().contains("claude auth login"), "{e}");
+        assert_eq!(asked.load(Ordering::Relaxed), 0);
+        assert!(!d.path().join("bk").exists());
+        assert!(!root.join("log.jsonl").exists());
+        assert_eq!(fs::read_to_string(root.join(&path)).unwrap(), before);
+        // Any other failure of the check is left to the calls, as before.
+        let other = || Err("claude exited 1: overloaded".to_string());
+        let r =
+            migrate_claims_checked(&root, &d.path().join("bk"), &o, &call, &call, &other).unwrap();
+        assert_eq!(r["login_error"], Value::Null, "{r}");
+        // Nothing to do: no check.
+        let (_e, empty) = kb();
+        let checked = AtomicUsize::new(0);
+        let count = || {
+            checked.fetch_add(1, Ordering::Relaxed);
+            Err(LOGGED_OUT.to_string())
+        };
+        migrate_claims_checked(&empty, &d.path().join("bk2"), &o, &call, &call, &count).unwrap();
+        assert_eq!(checked.into_inner(), 0);
+    }
+
+    /// Naru task 2874: a login lost mid-run stops the run; what was migrated
+    /// is kept (and pending for the cluster pass), a re-run takes the rest.
+    #[test]
+    fn a_login_lost_mid_run_stops_and_a_rerun_takes_only_the_rest() {
+        let (d, root) = kb();
+        let paths: Vec<String> = ["a", "b", "c", "d"]
+            .iter()
+            .enumerate()
+            .map(|(i, slug)| {
+                let id = format!("{i}{i}{i}{i}{i}{i}{i}{i}-1111-4111-8111-111111111111");
+                note(&root, slug, &id, "The pen gate works.")
+            })
+            .collect();
+        let answer = || {
+            let c = claim(
+                "a",
+                "The pen gate works.",
+                "NEW:pens|component|p#gate",
+                "",
+                "",
+            );
+            Ok(json!({"subjects": [{"title": "Pen gate", "slug": "t", "claims": [c]}]}))
+        };
+        let asked = AtomicUsize::new(0);
+        let call = |_: &str, _: &str| -> std::result::Result<Value, String> {
+            if asked.fetch_add(1, Ordering::Relaxed) == 0 {
+                answer()
+            } else {
+                Err(LOGGED_OUT.to_string())
+            }
+        };
+        let labelled = AtomicUsize::new(0);
+        let label = |_: &str, _: &str| -> std::result::Result<Value, String> {
+            labelled.fetch_add(1, Ordering::Relaxed);
+            Err("no label call".into())
+        };
+        let o = MigrateOpts {
+            paths: vec![],
+            limit: None,
+            budget: None,
+            workers: 1,
+        };
+        let ok = || Ok(());
+        let r =
+            migrate_claims_checked(&root, &d.path().join("bk"), &o, &call, &label, &ok).unwrap();
+        assert!(
+            r["login_error"]
+                .as_str()
+                .is_some_and(|e| e.contains("auth login")),
+            "{r}"
+        );
+        assert_eq!(r["migrated"][0]["path"], json!(paths[0]), "{r}");
+        assert_eq!(r["migrated"].as_array().map(Vec::len), Some(1), "{r}");
+        assert_eq!(
+            (&r["tried"], &r["unreached"]),
+            (&json!(2), &json!(2)),
+            "{r}"
+        );
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            2,
+            "no call after the login error"
+        );
+        assert_eq!(
+            labelled.load(Ordering::Relaxed),
+            0,
+            "no cluster or label call"
+        );
+        assert!(pending_notes(&root).concat().contains(&paths[0]), "{r}");
+        assert!(read_cluster_pending(&root).iter().all(|g| g.failed == 0));
+        let log = fs::read_to_string(root.join("log.jsonl")).unwrap_or_default();
+        assert!(!log.contains("migrate-failed"), "{log}");
+        // The re-run, logged in again: only the other three, each once.
+        let again = |_: &str, _: &str| answer();
+        let r =
+            migrate_claims_checked(&root, &d.path().join("bk"), &o, &again, &label, &ok).unwrap();
+        let done: Vec<&str> = r["migrated"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m["path"].as_str())
+            .collect();
+        assert_eq!(
+            done,
+            paths[1..].iter().map(String::as_str).collect::<Vec<_>>(),
+            "{r}"
+        );
+        assert_eq!(r["login_error"], Value::Null, "{r}");
+    }
+
+    /// Naru task 2874: a login lost in the cluster pass cuts the clusters,
+    /// never counted toward the retry cap, so a run of them drops nothing.
+    #[test]
+    fn a_login_lost_in_the_cluster_pass_never_drops_a_group() {
+        let (d, root) = kb();
+        for (slug, id) in [("a", "kb-aaaa"), ("b", "kb-bbbb")] {
+            note(&root, slug, id, "The pen gate works.");
+        }
+        let call = |_: &str, _: &str| -> std::result::Result<Value, String> {
+            let c = claim(
+                "a",
+                "The pen gate works.",
+                "NEW:pens|component|p#gate",
+                "",
+                "",
+            );
+            Ok(json!({"subjects": [{"title": "Pen gate", "slug": "t", "claims": [c]}]}))
+        };
+        let label = |_: &str, _: &str| -> std::result::Result<Value, String> {
+            Err(LOGGED_OUT.to_string())
+        };
+        let o = MigrateOpts {
+            paths: vec![],
+            limit: None,
+            budget: None,
+            workers: 1,
+        };
+        let ok = || Ok(());
+        for run in 0..=CLUSTER_FAILED_RUNS_MAX {
+            let r = migrate_claims_checked(&root, &d.path().join("bk"), &o, &call, &label, &ok)
+                .unwrap();
+            assert!(r["login_error"].is_string(), "run {run}: {r}");
+            assert_eq!(r["cluster_dropped"], json!([]), "run {run}: {r}");
+            assert_eq!(r["model_calls"]["label"], 0, "run {run}: {r}");
+            assert!(!pending_notes(&root).is_empty(), "run {run}: {r}");
+            assert!(read_cluster_pending(&root).iter().all(|g| g.failed == 0));
+        }
     }
 
     fn pending_notes(root: &Path) -> Vec<Vec<String>> {

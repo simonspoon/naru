@@ -8970,7 +8970,16 @@ fn run_kb(cmd: KbCmd) -> Result<()> {
                     )
                 }
             };
-            let report = kb::migrate_claims(
+            // The login check (naru task 2874): one tiny call, its answer unused.
+            let login_call = ask("naru kb login", Some(kb::MIGRATE_EFFORT));
+            let login = || {
+                login_call(
+                    "Reply with ok set to true.",
+                    r#"{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"]}"#,
+                )
+                .map(drop)
+            };
+            let report = kb::migrate_claims_checked(
                 &root,
                 &backups,
                 &kb::MigrateOpts {
@@ -8981,8 +8990,17 @@ fn run_kb(cmd: KbCmd) -> Result<()> {
                 },
                 &ask("naru kb migrate", Some(kb::MIGRATE_EFFORT)),
                 &ask("naru kb label", None),
+                &login,
             )?;
             print_json(&report);
+            // Stopped cleanly: what was written is kept, a re-run takes the rest.
+            if let Some(e) = report["login_error"].as_str() {
+                return Err(Error::Unavailable(format!(
+                    "Claude login expired, run `claude auth login` and re-run; what was \
+                     migrated is kept, the notes and clusters left are the next run's, \
+                     unlabeled pairs stay conflict candidates: {e}"
+                )));
+            }
         }
         KbCmd::Hook => run_kb_hook(&root),
         KbCmd::Metrics {

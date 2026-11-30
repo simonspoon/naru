@@ -293,6 +293,28 @@ fn ollama_base(host: Option<&str>) -> String {
     }
 }
 
+/// True when a failed call's error says the Claude login is gone (naru task
+/// 2874): every later call would fail the same way, so a batch stops. Matches
+/// the real CLI's `Failed to authenticate: this login reached its time limit …
+/// Run \`claude auth login\` …` and the older `Invalid API key · Please run /login`,
+/// in the error [`complete_structured_at`] makes of a failed call.
+pub fn is_login_error(e: &str) -> bool {
+    // Only the CLI's own failure, never a note's text quoted in some other error.
+    if !(e.starts_with("claude exited ") || e.starts_with("claude reported an error")) {
+        return false;
+    }
+    let e = e.to_lowercase();
+    [
+        "failed to authenticate",
+        "invalid api key",
+        "please run /login",
+        "claude auth login",
+        "oauth token has expired",
+    ]
+    .iter()
+    .any(|s| e.contains(s))
+}
+
 fn truncate(s: &str) -> String {
     let s = s.trim();
     match s.char_indices().nth(300) {
