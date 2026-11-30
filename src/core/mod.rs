@@ -40,6 +40,7 @@ pub mod proc;
 pub mod project_memory;
 pub mod receipt;
 pub mod retro;
+pub mod retro_act;
 pub mod retro_verify;
 pub mod run_profile;
 pub mod runner;
@@ -91,8 +92,8 @@ pub use types::{
     ModelRates, NaruVersion, Priority, Project, ProjectAgents, ProjectFileNames, ProjectFileTree,
     ProjectGitBranches, ProjectGitCommitInfo, ProjectGitLog, ProjectGitRepos, ProjectGitStashes,
     ProjectGitStatus, ProjectGitView, ProjectGitWorktreeDetails, ProjectVersion, RetroFinding,
-    RetroFix, RetroRun, RetroStatus, RunProfile, Script, ScriptArg, ScriptArgKind, ScriptRun,
-    ScriptRunEvent, ScriptRunRecord, ScriptRunStatus, ScriptStream, ServeBoolSetting,
+    RetroFix, RetroFixCounts, RetroRun, RetroStatus, RunProfile, Script, ScriptArg, ScriptArgKind,
+    ScriptRun, ScriptRunEvent, ScriptRunRecord, ScriptRunStatus, ScriptStream, ServeBoolSetting,
     ServeHostsSetting, ServeNumberSetting, Status, SystemInfo, SystemStats, Task, TaskDigestEntry,
     TaskNote, TaskReceipt, TaskSummary, Theme, ThemePreview, ThemeSlots, Workflow, WorkflowBranch,
     WorkflowBuiltinAction, WorkflowBuiltinUpdate, WorkflowEdge, WorkflowEdgeKind, WorkflowExport,

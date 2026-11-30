@@ -249,9 +249,9 @@ task id for `task`/`proposal`, else the library item or workflow id),
 `landed_at` (null until it has landed), `attempt` (1..3), `status`
 (`pending` | `verified` | `failed` | `inconclusive` | `superseded`, `pending`
 on add), `checked_at` and `evidence` (the check's before/after counts, JSON),
-`created_at`. A finding shows its fixes (`fixes`, oldest first, derived on
+`created_at`, plus `acted_at` and `action` (naru task 3117, "Act" below). A finding shows its fixes (`fixes`, oldest first, derived on
 every read) and carries two new columns: `status` (`open` | `fixed-verified` |
-`fix-failed`, `open` until a check judges it) and `detector`.
+`fix-failed` | `needs-design`, `open` until a check judges it) and `detector`.
 
 The **detector** lives on the finding, not the fix: it describes how the
 friction shows up in Claude Code telemetry, which does not change between a
@@ -262,9 +262,22 @@ read. It is **set once**: the first `fix add --detector` stores it on every
 named finding that has none, the same spec again is a no-op, and a different
 one is `conflict`.
 
-Nothing in Naru creates fix records yet: the check's schedule and the
-triage/task-close hooks that add fixes are later tasks. The design is in the
-person's `failure-loops/verify-design.md`.
+Fix records are created at two points (naru task 3117):
+
+- **Triage.** When the inbox watcher's triage turns a change-request into a
+  task (`sharpen`), every finding filed as that item (`inbox_item_id`) gets a
+  `task` fix on the new task, which is tagged `fixes:finding-<id>` per
+  finding. The manual `inbox-triage` agent's prompt does the same with `retro
+  fix add` (no `--attempt`, no `--landed-at`).
+- **Task close.** A task moving to `done` stamps `landed_at` = now on every
+  `task`/`proposal` fix naming it that has not landed yet.
+
+`fix add` with no `--attempt` counts it: one more than the findings' newest
+fix when that one `failed` (at most 3), else 1. Hooks and other guards are
+added by hand with their `landed_at`. A finding is not filed to the inbox
+again while one of its fixes is `pending` or it is `needs-design`; a repeat
+only adds to it. The design is in the person's
+`failure-loops/verify-design.md`.
 
 ## Verify — the before/after check
 
@@ -316,6 +329,55 @@ After a best-effort `cc::sync`:
 
 It prints a bare array of the fixes it looked at, as they now stand.
 
+## Act — what a verdict leads to
+
+`naru retro act` (naru task 3117, `core::retro_act`) handles each `failed`
+fix, and each `inconclusive` one whose verdict is final, **once**: it stamps
+`acted_at` and a one-line `action` (migration: two columns on
+`retro_fixes`), so a re-run does nothing. A fix "has a task" when it is a
+`task`/`proposal` fix whose task still exists.
+
+- **Failed, attempt 1, with a task.** The task is reopened (status `todo`
+  — only when it is `done` or `cancelled`; an open task keeps its status and
+  its claim), tag
+  `fix-failed`, a `REOPENED` line appended to its description (pointing at the
+  note, since the implementer reads the description), and a note with the
+  check's numbers, up to ten after-hit session ids and a reason. A fix attempt
+  2 is opened on the same task (not landed; it lands when the task is done
+  again). The reason is the only model call: sonnet, through the `retro`
+  template, reads the finding(s), the fix and up to 20 after-landing failures
+  that match the detector (framed as data, cut to one spawn argument) and
+  says in three sentences why the fix most likely missed. It never decides
+  anything; a failed call leaves `(no reason: …)` in the note and the reopen
+  still happens.
+- **Failed, attempt 2, with a task.** An inbox `change-request` from `retro`
+  against the task, first line `Fix failed twice: <fingerprint>`, holding both
+  attempts' numbers and evidence and asking for a different approach, not
+  another guard of the same kind. The findings are linked to the item, so
+  triage files the next fix (attempt 3) on the task it becomes. No model call.
+- **Failed, attempt 3, or failed with no task** (a library hook, a workflow,
+  a deleted task — nothing to reopen, and an inbox item needs a task). The
+  findings are marked `needs-design` and a `fix-failed` live notice is
+  written, in the same transaction as the fix's stamp — nothing else: no
+  task, no inbox item, never `naru ask` or the phone. With no live session
+  nothing is written (the findings stay `fix-failed`) and the next run tries
+  again.
+- **Inconclusive, final** (closed at day 28, or a detector that cannot run).
+  A task fix gets a note that it is closed unproven and the change stays;
+  any other is just stamped `unproven`.
+- `verified` needs nothing more: `retro verify` already marked its findings
+  `fixed-verified`.
+
+A fix whose handling fails is skipped and the rest are still handled; the
+first error is then reported (exit 1). An attempt 2 already opened on the
+task after a failed attempt 1 means an earlier run reopened it and stopped
+before stamping, so it is only stamped. The quoted failures in the reason
+prompt cannot close its `DATA>>>` fence.
+
+It prints a bare array of the fixes it acted on. The `Verify fixes` built-in
+workflow (`docs/workflows.md`) runs `retro verify` then `retro act` every day
+at 07:00 UTC.
+
 Caveat: the denominator counts every session, including headless `claude -p`
 ones (`sdk-cli`) that can never hit a Bash detector. Their share is not
 constant (on 2026-11-30, 20% of before-window sessions used Bash against 6%
@@ -327,7 +389,7 @@ on its own.
 | Command | Prints |
 | --- | --- |
 | `mesa retro run [--force]` | the `manual` run row; `conflict` inside the interval without `--force`, `unavailable` (row deleted) when the job cannot start |
-| `mesa retro status` | `{last_run, interval_hours, next_due_at, due, findings, linked}` |
+| `mesa retro status` | `{last_run, interval_hours, next_due_at, due, findings, linked, fixes, needs_design}` — `fixes` = counts by status (`pending`, `verified`, `failed`, `inconclusive`, `superseded`), `needs_design` = finding ids |
 | `mesa retro finding record --fingerprint --subject --kind --summary [--evidence] [--session-id]` | `{"new": bool, "finding": {…}}` |
 | `mesa retro finding link --id <n> --inbox-item <n>` | the finding |
 | `mesa retro finding list [--limit <n>]` | a bare array, most recently seen first |
@@ -336,6 +398,7 @@ on its own.
 | `naru retro fix list [--finding <n>] [--limit <n>]` | a bare array, newest first |
 | `naru retro fix show <id>` | the fix |
 | `naru retro verify` (= `naru retro fix verify`) | a bare array of the fixes judged, each with its new status and evidence |
+| `naru retro act` | a bare array of the fixes acted on, each with its `acted_at` and `action` |
 
 `--quiet` is accepted on `run`, `status`, `finding record`, `finding link` and
 `finding show`, rejected (exit 2) on `finding list`. A quiet finding drops
@@ -366,7 +429,9 @@ and running nothing, a new finding recorded, filed as a change-request and
 linked, a repeat bumping the count and filing nothing, a failed call writing
 nothing and keeping its run row (a session older than the previous run excluded), the config key over both CLI and
 `/api/config/watchers`, and the watcher starting exactly one job and not again
-inside the interval (and retrying a job that could not start). Rust unit tests
+inside the interval (and retrying a job that could not start). The last section drives `retro act` over verdicts forced into a fresh db
+(attempt 1 reopen, attempt 2 inbox item, attempt 3 waiting for a live session) and the
+new `status` keys. Rust unit tests
 cover the store's upsert, evidence trimming and validation, the apply step
 (new/repeat/rejected, listed-only tasks and sessions), attribution, the
 window, the prompt fences, the config key and the tick's dispatch-once and

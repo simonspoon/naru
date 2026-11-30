@@ -51,6 +51,15 @@ decides where a request goes, it never does the work.
    `naru task update <new id> --description "<crisp first line = task name>\n\n<the request restated with concrete files, commands, constraints>\n\nFrom inbox item <id> (<author>, <created_at>), originating task <task_id>." --acceptance "<verifiable checklist>"`.
    Leave it in `backlog` — that is the review queue. Promote it to queued (`--status todo`) only
    if it is ready to pick up exactly as written.
+   A retro item (`author: retro`) answers retro findings, so the new task is
+   their fix: find them with
+   `naru retro finding list --limit 500 | jq '[.[] | select(.inbox_item_id == <id>) | .id]'`,
+   then for those finding ids run
+   `naru retro fix add --finding <finding id> --kind task --ref <new id>` (one
+   `--finding` per id; no `--attempt` or `--landed-at`: Naru counts the
+   attempt and lands the fix when the task is done) and add one tag
+   `fixes:finding-<finding id>` each to the task's existing tags
+   (`naru task update <new id> --tags "<existing tags>,fixes:finding-<finding id>"`).
 
 6. No confident project, or it needs a person: `naru inbox read <id>` and
    stop, saying what is ambiguous. Never guess a project, never delete an item

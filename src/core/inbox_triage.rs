@@ -775,6 +775,9 @@ pub fn apply_sharpen(
     project_id: i64,
     s: &Sharpened,
 ) -> Result<Value> {
+    // A retro finding filed as this item is answered by the new task (naru
+    // task 3117).
+    let findings = store.retro_findings_of_inbox_item(item.id)?;
     let task = store.assign_inbox_item(item.id, project_id)?;
     let origin = item
         .task_id
@@ -790,6 +793,26 @@ pub fn apply_sharpen(
     let mut report = json!({"outcome": "sharpen", "task_id": task.id, "project_id": project_id});
     if let Err(e) = store.update_task(task.id, &patch) {
         report["update_error"] = json!(e.to_string());
+    }
+    if !findings.is_empty() {
+        let mut tags = task.tags.clone();
+        tags.extend(findings.iter().map(|f| format!("fixes:finding-{f}")));
+        let linked = store
+            .add_retro_fix(&findings, "task", task.id, None, None, None)
+            .and_then(|fix| {
+                store.update_task(
+                    task.id,
+                    &TaskPatch {
+                        tags: Some(tags),
+                        ..Default::default()
+                    },
+                )?;
+                Ok(fix)
+            });
+        match linked {
+            Ok(fix) => report["fix_id"] = json!(fix.id),
+            Err(e) => report["fix_error"] = json!(e.to_string()),
+        }
     }
     Ok(report)
 }

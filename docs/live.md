@@ -510,6 +510,13 @@ merged from that same poll, never the `turns` state a later render sets:
   agent to pick the next Naru improvement and queue it. Unlike every other
   kind it is **not** deduped per span: each call writes one. With no live
   session the command prints `null` and exits 0.
+- **`fix-failed`** (naru task 3117) is written by `naru retro act` (or by
+  hand, `naru live notice fix-failed`) when a retro fix failed with nothing automatic left to
+  try (attempt 3, or no task): a `naru`-role turn pushed to the agent like a
+  `question` notice, deduped per span like the others; its sentence
+  (`live::NOTICE_FIX_FAILED_TEXT`) points at `naru retro status`'s
+  `needs_design`, and rule 17 tells the agent to tell the person in one line
+  and propose a different approach. `docs/retro.md` "Act".
 
 - **`permission`** is posted on the **rising edge** of `blocked` — this poll
   non-null where the previous one was null — and no `permission` notice

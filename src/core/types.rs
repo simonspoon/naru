@@ -4869,8 +4869,10 @@ impl LiveAction {
 /// A second, `stalled`, was removed by mesa task 1218 and its rows cleared
 /// by migration. A second, `agent-ended` (naru task 1894), reports that the
 /// agent's `naru run` is over. `idle-nudge` (naru task 3057) asks the live
-/// agent to pick the next Naru improvement when nothing is queued. Null on
-/// every turn the agent or the person actually said.
+/// agent to pick the next Naru improvement when nothing is queued.
+/// `fix-failed` (naru task 3117) tells it a retro fix failed its check with
+/// no automatic next step left (`naru retro act`). Null on every turn the
+/// agent or the person actually said.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "kebab-case")]
 #[ts(export, export_to = "../frontend/src/types/")]
@@ -4880,6 +4882,7 @@ pub enum LiveNotice {
     Question,
     CacheWarm,
     IdleNudge,
+    FixFailed,
 }
 
 impl LiveNotice {
@@ -4890,6 +4893,7 @@ impl LiveNotice {
             LiveNotice::Question => "question",
             LiveNotice::CacheWarm => "cache-warm",
             LiveNotice::IdleNudge => "idle-nudge",
+            LiveNotice::FixFailed => "fix-failed",
         }
     }
 
@@ -4900,6 +4904,7 @@ impl LiveNotice {
             "question" => Some(LiveNotice::Question),
             "cache-warm" => Some(LiveNotice::CacheWarm),
             "idle-nudge" => Some(LiveNotice::IdleNudge),
+            "fix-failed" => Some(LiveNotice::FixFailed),
             _ => None,
         }
     }
@@ -5392,8 +5397,9 @@ pub struct RetroFinding {
     ///
     /// A bounded set of pointers, so `--quiet` keeps it.
     pub session_ids: Vec<String>,
-    /// `open` | `fixed-verified` | `fix-failed` (naru task 3115). `open`
-    /// until the verify check judges a fix for it.
+    /// `open` | `fixed-verified` | `fix-failed` (naru task 3115) |
+    /// `needs-design` (naru task 3117: a fix failed with no automatic next
+    /// step left). `open` until the verify check judges a fix for it.
     pub status: String,
     /// How a fix for this finding is measured (naru task 3115): a JSON object
     /// `{source, match, count_as}`, set once — by the first `retro fix add`
@@ -5431,6 +5437,13 @@ pub struct RetroFix {
     /// The before/after counts the last check saw (JSON); null until then.
     pub evidence: Option<serde_json::Value>,
     pub created_at: String,
+    /// When `naru retro act` handled this fix's verdict (naru task 3117):
+    /// a failed one reopened, escalated or reported, a closed inconclusive
+    /// one noted. Null until then; a fix is acted on at most once.
+    pub acted_at: Option<String>,
+    /// What `retro act` did, one line (`reopened task 12`, `filed inbox
+    /// item 40`, `live notice`, `noted unproven`, ...); null until then.
+    pub action: Option<String>,
 }
 
 /// What `mesa retro status` prints (mesa task 1158): the last run, the
@@ -5451,6 +5464,23 @@ pub struct RetroStatus {
     pub findings: i64,
     /// Findings that still point at an inbox item.
     pub linked: i64,
+    /// Fix records by status (naru task 3117).
+    pub fixes: RetroFixCounts,
+    /// Findings marked `needs-design`: a fix failed with no automatic next
+    /// step left, so a person has to decide (naru task 3117).
+    pub needs_design: Vec<i64>,
+}
+
+/// How many fix records stand at each status (`retro status`, naru task 3117).
+///
+/// **Not ts-exported**, for [`RetroRun`]'s reason.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct RetroFixCounts {
+    pub pending: i64,
+    pub verified: i64,
+    pub failed: i64,
+    pub inconclusive: i64,
+    pub superseded: i64,
 }
 
 /// What one live **board** holds — the four things a picture can be in a

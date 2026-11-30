@@ -3831,6 +3831,22 @@ EXAMPLES
     /// Fix records linking findings to the task/hook that fixed them — add/list/show/verify
     #[command(subcommand)]
     Fix(RetroFixCmd),
+    /// Act on judged fixes: reopen, escalate or report each failed one, note closed inconclusive ones
+    ///
+    /// Naru task 3117, docs/retro.md. Handles each fix once (`acted_at`):
+    /// a failed attempt 1 reopens its task (status todo, tag fix-failed, a
+    /// note with the evidence and a sonnet reason) and opens attempt 2 on
+    /// it; a failed attempt 2 files an inbox change-request "Fix failed
+    /// twice: <fingerprint>" against its task; a failed attempt 3 — or any
+    /// failed fix with no task to reopen — marks its findings needs-design
+    /// and writes a `fix-failed` live notice, nothing else (it waits for a
+    /// live session). A closed inconclusive task fix gets an "unproven" note.
+    /// The reason is the only model call (`retro` template, sonnet); it never
+    /// decides anything. Prints a bare array of the fixes acted on.
+    #[command(after_help = "\
+EXAMPLES
+  naru retro verify >/dev/null && naru retro act | jq '.[] | {id, status, action}'")]
+    Act,
 }
 
 /// **Fix records** (naru task 3115, `docs/retro.md`): which task, library
@@ -3863,9 +3879,10 @@ EXAMPLES
         /// When it landed: YYYY-MM-DD or YYYY-MM-DD HH:MM:SS (UTC); omit if not yet
         #[arg(long, value_name = "DATE")]
         landed_at: Option<String>,
-        /// Which try at these findings this is (1..=3)
-        #[arg(long, default_value_t = 1)]
-        attempt: i64,
+        /// Which try at these findings this is (1..=3); omitted, it is the
+        /// next after the findings' newest fix when that one failed, else 1
+        #[arg(long)]
+        attempt: Option<i64>,
         /// JSON {source, match, count_as} stored on each finding that has none
         #[arg(long, value_name = "JSON")]
         detector: Option<String>,
@@ -4309,9 +4326,10 @@ EXAMPLES
     ///
     /// KIND is `permission` (the agent's Claude Code session is blocked on a
     /// permission prompt), `agent-ended` (the agent's run is over, naru task
-    /// 1894), `question` (an agent queued a question) or `idle-nudge` (nothing
+    /// 1894), `question` (an agent queued a question), `idle-nudge` (nothing
     /// is queued; the live agent picks the next Naru improvement, naru task
-    /// 3057). Not the agent's verb — the web page posts these off its
+    /// 3057) or `fix-failed` (a retro fix failed with nothing automatic left,
+    /// written by `naru retro act`, naru task 3117). Not the agent's verb — the web page posts these off its
     /// poll (mesa task 1157) — so it takes no --lease. Written at most once
     /// per kind per working span: a repeat prints the existing turn and
     /// writes nothing. `idle-nudge` is not deduped (its caller keeps its own
@@ -4323,7 +4341,7 @@ EXAMPLES
   mesa live notice agent-ended
   naru live notice idle-nudge")]
     Notice {
-        /// `permission` | `agent-ended` | `question` | `idle-nudge`
+        /// `permission` | `agent-ended` | `question` | `idle-nudge` | `fix-failed`
         #[arg(value_name = "KIND", value_parser = parse_live_notice)]
         kind: LiveNotice,
         /// Print the turn without its `text` instead of in full
@@ -5616,8 +5634,9 @@ fn parse_ambient_state(s: &str) -> std::result::Result<bool, String> {
 
 /// `live notice <KIND>` names the report (mesa task 1157).
 fn parse_live_notice(s: &str) -> std::result::Result<LiveNotice, String> {
-    LiveNotice::parse(s)
-        .ok_or_else(|| format!("'{s}' is not one of permission|agent-ended|question|idle-nudge"))
+    LiveNotice::parse(s).ok_or_else(|| {
+        format!("'{s}' is not one of permission|agent-ended|question|idle-nudge|fix-failed")
+    })
 }
 
 /// `--kind` on `live board push` names one of the two **text** kinds. The
@@ -9214,6 +9233,7 @@ fn run_retro(cmd: RetroCmd) -> Result<()> {
         RetroCmd::Finding(cmd) => run_retro_finding(&mut store, cmd)?,
         RetroCmd::Fix(cmd) => run_retro_fix(&mut store, cmd)?,
         RetroCmd::Verify => run_retro_verify(&mut store)?,
+        RetroCmd::Act => run_retro_act(&mut store)?,
     }
     Ok(())
 }
@@ -9273,6 +9293,26 @@ fn run_retro_verify(store: &mut Store) -> Result<()> {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
     print_json(&crate::core::retro_verify::verify(store, now)?);
+    Ok(())
+}
+
+fn run_retro_act(store: &mut Store) -> Result<()> {
+    let prompts = crate::core::library::prompts(store)?;
+    let dir = config::workspace_dir().to_string_lossy().into_owned();
+    let mut reason = |name: &str, prompt: &str, schema: &str| {
+        crate::core::llm::complete_structured(
+            config::RETRO,
+            None,
+            name,
+            prompt,
+            schema,
+            Some(crate::core::retro_act::REASON_MODEL),
+            &prompts,
+            &dir,
+            std::time::Duration::from_secs(crate::core::retro_act::REASON_TIMEOUT_SECS),
+        )
+    };
+    print_json(&crate::core::retro_act::act(store, &mut reason)?);
     Ok(())
 }
 
@@ -12730,6 +12770,8 @@ mod tests {
             checked_at: None,
             evidence: Some(json!({"before": 3, "after": 0})),
             created_at: "2026-11-30 00:00:00".into(),
+            acted_at: None,
+            action: None,
         }
     }
 
@@ -12751,6 +12793,9 @@ mod tests {
                 // The check's before/after counts. Dropped.
                 "evidence",
                 "created_at",
+                // When and how `retro act` handled it: one short line. Kept.
+                "acted_at",
+                "action",
             ]),
             "RetroFix gained/lost a field: decide whether --quiet should drop it",
         );
@@ -12861,6 +12906,8 @@ mod tests {
             due: false,
             findings: 3,
             linked: 1,
+            fixes: Default::default(),
+            needs_design: vec![2],
         };
         assert_eq!(
             sorted_owned(keys(&status)),
@@ -12871,6 +12918,9 @@ mod tests {
                 "due",
                 "findings",
                 "linked",
+                // Counts, and a bounded list of finding ids. Kept.
+                "fixes",
+                "needs_design",
             ]),
             "RetroStatus gained/lost a field: decide whether --quiet should drop it"
         );

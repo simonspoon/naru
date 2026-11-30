@@ -83,6 +83,7 @@ if [ "$1" = "-p" ]; then
   for a in "$@"; do PROMPT=$a; done
   case "$NAME" in
     *" skim "*) KEY="skim-${NAME##* skim }" ;;
+    *"retro act fix "*) KEY="act-${NAME##* fix }" ;;
     *) KEY="rollup" ;;
   esac
   echo "$(pwd)|$NAME|$MODEL" >> "$STUB_DIR/../p.log"
@@ -271,12 +272,12 @@ ok "every validation shape is exit 1 / validation writing nothing; a missing fla
 DET='{"source":"errors.by_command","match":{"prefix":"python3","regex":"-i|stdin"},"count_as":"failure"}'
 run 0 "$MESA" retro fix add --finding "$F1" --kind task --ref "$TASK_A" --landed-at 2026-10-11 --detector "$DET"
 FIX1=$(jqs .id)
-[ "$(keys "$STDOUT")" = "attempt,checked_at,created_at,evidence,finding_ids,id,kind,landed_at,ref,status" ] ||
+[ "$(keys "$STDOUT")" = "acted_at,action,attempt,checked_at,created_at,evidence,finding_ids,id,kind,landed_at,ref,status" ] ||
   fail "fix key set: $(keys "$STDOUT")"
 [ "$(jqs '.finding_ids | join(",")'),$(jqs .kind),$(jqs .ref),$(jqs .landed_at),$(jqs .attempt),$(jqs .status)" = \
   "$F1,task,$TASK_A,2026-10-11 00:00:00,1,pending" ] || fail "fix add stores what it was given: $STDOUT"
 run 0 "$MESA" retro fix show "$FIX1" --quiet
-[ "$(keys "$STDOUT")" = "attempt,checked_at,created_at,finding_ids,id,kind,landed_at,ref,status" ] ||
+[ "$(keys "$STDOUT")" = "acted_at,action,attempt,checked_at,created_at,finding_ids,id,kind,landed_at,ref,status" ] ||
   fail "quiet fix key set: $(keys "$STDOUT")"
 run 0 "$MESA" retro fix list
 [ "$(jqs 'map(.id) | join(",")')" = "$FIX1" ] || fail "fix list shows the fix: $STDOUT"
@@ -317,7 +318,7 @@ run 0 "$MESA" retro status
 [ "$(jqs .findings)" = "2" ] || fail "status counts the log: $STDOUT"
 [ "$(jqs .linked)" = "0" ] || fail "status counts linked findings: $STDOUT"
 run 0 "$MESA" retro status --quiet
-[ "$(keys "$STDOUT")" = "due,findings,interval_hours,last_run,linked,next_due_at" ] ||
+[ "$(keys "$STDOUT")" = "due,findings,fixes,interval_hours,last_run,linked,needs_design,next_due_at" ] ||
   fail "status key set: $(keys "$STDOUT")"
 run 0 "$MESA" retro show
 [ "$(jqs .due)" = "true" ] || fail "show is an alias for status"
@@ -663,6 +664,88 @@ run 1 "$MESA" retro run
 [ "$(jqe .error.code)" = "conflict" ] || fail "a CLI run against the watcher's row is conflict: $STDERR"
 stop_server
 ok "watch_retro on: a job that cannot start leaves no row and retries; then exactly one 'watcher' job per interval, and the CLI sees its claim"
+
+# ---- retro act (naru task 3117): a failed fix climbs reopen -> inbox -> live notice ----
+# Verdicts are forced straight into the throwaway db, as `retro verify` would
+# store them; the gate checks what `retro act` does with each.
+force_failed() { # force_failed <fix id> <finding id>
+  /usr/bin/sqlite3 "$MESA_DB" "UPDATE retro_fixes SET status = 'failed', checked_at = datetime('now'), evidence = '{\"verdict\":\"failed\",\"reason\":\"still-hits\",\"final\":true,\"stage\":7,\"before\":{\"sessions\":100,\"hits\":10},\"after\":{\"sessions\":100,\"hits\":9,\"hit_sessions\":[\"sess-x\"]},\"expected\":10.0}' WHERE id = $1; UPDATE retro_findings SET status = 'fix-failed' WHERE id = $2;"
+}
+export MESA_DB="$TMP/act.db"
+run 0 "$MESA" project create "Act" --no-git
+A=$(jqs .id)
+run 0 "$MESA" retro finding record --fingerprint act/climb --subject act --kind climb --summary "keeps failing"
+FA=$(jqs .finding.id)
+run 0 "$MESA" task create "$A" "the first fix for act/climb"
+TA=$(jqs .id)
+run 0 "$MESA" retro fix add --finding "$FA" --kind task --ref "$TA"
+AF1=$(jqs .id)
+[ "$(jqs .attempt),$(jqs .landed_at)" = "1,null" ] || fail "a first task fix is attempt 1, not landed: $STDOUT"
+run 0 env -u CLAUDE_CODE_SESSION_ID "$MESA" task update "$TA" --status done --no-artifact "gate fixture"
+run 0 "$MESA" retro fix show "$AF1"
+[ "$(jqs .landed_at)" != "null" ] || fail "closing the task lands its fix: $STDOUT"
+ok "retro fix: no --attempt = 1, and a task's close stamps landed_at"
+
+force_failed "$AF1" "$FA"
+stage "act-$AF1" '{"reason":"the regex never matches the timeout"}'
+P0=$(wc -l < "$P_LOG" | tr -d ' ')
+run 0 "$MESA" retro act
+[ "$(jqs length)" = "1" ] && [ "$(jqs '.[0].id')" = "$AF1" ] || fail "act handles the failed fix: $STDOUT"
+AF2=$(( $(jqs '.[0].action' | sed 's/.*fix //') ))
+[ "$(jqs '.[0].action')" = "reopened task $TA; attempt 2 is fix $AF2" ] || fail "attempt 1 reopens the task: $STDOUT"
+[ "$(wc -l < "$P_LOG" | tr -d ' ')" = "$((P0 + 1))" ] && tail -1 "$P_LOG" | grep -q "retro act fix $AF1|sonnet" ||
+  fail "one sonnet reason call: $(tail -2 "$P_LOG")"
+grep -q '<<<DATA' "$STUB_DIR/prompt-act-$AF1" || fail "the reason prompt fences its data"
+run 0 "$MESA" task show "$TA"
+[ "$(jqs .status)" = "todo" ] && [ "$(jqs '.tags | index("fix-failed") != null')" = "true" ] ||
+  fail "the task is reopened and tagged fix-failed: $STDOUT"
+jqs '.notes[-1].body' | grep -q "the regex never matches the timeout" && jqs '.notes[-1].body' | grep -q "sess-x" ||
+  fail "the note carries the evidence and the reason: $(jqs '.notes[-1].body')"
+run 0 "$MESA" retro fix show "$AF2"
+[ "$(jqs .attempt),$(jqs .ref),$(jqs .status),$(jqs .landed_at)" = "2,$TA,pending,null" ] || fail "attempt 2 is open on the task: $STDOUT"
+run 0 "$MESA" retro act
+[ "$(jqs length)" = "0" ] && [ "$(wc -l < "$P_LOG" | tr -d ' ')" = "$((P0 + 1))" ] || fail "act is idempotent: $STDOUT"
+ok "retro act, attempt 1 failed: task reopened (todo, fix-failed, note with evidence + sonnet reason), attempt 2 opened; re-run does nothing"
+
+run 0 env -u CLAUDE_CODE_SESSION_ID "$MESA" task update "$TA" --status done --no-artifact "gate fixture"
+force_failed "$AF2" "$FA"
+run 0 "$MESA" retro act
+ITEM=$(( $(jqs '.[0].action' | sed 's/filed inbox item //') ))
+[ "$(jqs '.[0].action')" = "filed inbox item $ITEM" ] || fail "attempt 2 files an inbox item: $STDOUT"
+[ "$(wc -l < "$P_LOG" | tr -d ' ')" = "$((P0 + 1))" ] || fail "attempt 2 makes no model call"
+run 0 "$MESA" inbox show "$ITEM"
+[ "$(jqs .kind),$(jqs .author),$(jqs .task_id)" = "change-request,retro,$TA" ] || fail "a change-request from retro on the task: $STDOUT"
+jqs .body | head -1 | grep -qx "Fix failed twice: act/climb" && jqs .body | grep -q "Attempt 1: fix $AF1" && jqs .body | grep -q "Attempt 2: fix $AF2" ||
+  fail "the body names the fingerprint and both attempts: $(jqs .body)"
+run 0 "$MESA" retro finding show "$FA"
+[ "$(jqs .inbox_item_id)" = "$ITEM" ] || fail "the finding is linked to the new item: $STDOUT"
+run 0 "$MESA" task show "$TA"
+[ "$(jqs .status)" = "done" ] || fail "attempt 2 leaves the task alone: $STDOUT"
+ok "retro act, attempt 2 failed: an inbox change-request 'Fix failed twice: <fingerprint>' with both evidence blocks, finding linked, no model call"
+
+run 0 "$MESA" task create "$A" "a different approach for act/climb"
+T3=$(jqs .id)
+run 0 "$MESA" retro fix add --finding "$FA" --kind task --ref "$T3"
+AF3=$(jqs .id)
+[ "$(jqs .attempt)" = "3" ] || fail "the fix after a failed attempt 2 counts as attempt 3: $STDOUT"
+run 0 env -u CLAUDE_CODE_SESSION_ID "$MESA" task update "$T3" --status done --no-artifact "gate fixture"
+force_failed "$AF3" "$FA"
+run 0 "$MESA" retro act
+[ "$(jqs length)" = "0" ] || fail "with no live session the notice waits: $STDOUT"
+run 0 "$MESA" retro finding show "$FA"
+[ "$(jqs .status)" = "fix-failed" ] || fail "with no notice written the finding is not yet needs-design: $STDOUT"
+run 0 "$MESA" retro fix show "$AF3"
+[ "$(jqs .acted_at)" = "null" ] || fail "an undelivered notice leaves the fix un-acted: $STDOUT"
+run 0 "$MESA" task show "$T3"
+# Its one note is the close's own --no-artifact note.
+[ "$(jqs .status)" = "done" ] && [ "$(jqs '.notes | length')" = "1" ] || fail "attempt 3 touches no task: $STDOUT"
+run 1 "$MESA" inbox show "$((ITEM + 1))"
+[ "$(jqe .error.code)" = "not_found" ] || fail "attempt 3 files no inbox item: $STDERR"
+[ ! -s "$BG_CALLS" ] || fail "act never spawns an agent: $(cat "$BG_CALLS")"
+run 0 "$MESA" retro status
+[ "$(jqs .fixes.failed),$(jqs '.needs_design | length')" = "3,0" ] || fail "status counts fixes by status; needs_design waits for the notice: $STDOUT"
+[ "$(jqs '.fixes | keys | join(",")')" = "failed,inconclusive,pending,superseded,verified" ] || fail "status fix count keys: $STDOUT"
+ok "retro act, attempt 3 failed: nothing at all until a live session exists (the notice and needs-design wait; Rust tests cover the notice); retro status shows fix counts"
 
 echo
 echo "retro check passed ($CHECKS checks)"

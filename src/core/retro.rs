@@ -399,6 +399,16 @@ fn slug(s: &str) -> String {
         .join("-")
 }
 
+/// Whether a finding needs no new inbox item: it points at one, or a fix for
+/// it is still in play — an open (pending) attempt, such as a reopened task,
+/// or a finding left `needs-design` for a person (naru task 3117). A repeat
+/// then only adds to the finding.
+fn is_filed(f: &crate::core::RetroFinding) -> bool {
+    f.inbox_item_id.is_some()
+        || f.status == "needs-design"
+        || f.fixes.iter().any(|x| x.status == "pending")
+}
+
 /// Applies the roll-up answer: every finding is tried on its own, a refusal
 /// is a `rejected`/`failed` entry and never blocks the rest. `listed` maps
 /// the gathered session ids to their task.
@@ -409,12 +419,15 @@ pub fn apply_rollup(
     out: &Value,
 ) -> Value {
     let tasks: HashSet<i64> = listed.values().copied().collect();
-    // Known fingerprints and whether each already points at an inbox item.
+    // Known fingerprints and whether each is already filed (`is_filed`).
     let mut known: HashMap<String, bool> = store
         .list_retro_findings(RETRO_FINDINGS_LIST_MAX)
         .map(|v| {
             v.into_iter()
-                .map(|f| (f.fingerprint, f.inbox_item_id.is_some()))
+                .map(|f| {
+                    let filed = is_filed(&f);
+                    (f.fingerprint, filed)
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -484,7 +497,7 @@ pub fn apply_rollup(
                 continue;
             }
         };
-        known.insert(fingerprint.clone(), finding.inbox_item_id.is_some());
+        known.insert(fingerprint.clone(), is_filed(&finding));
         for s in sessions.iter().skip(1) {
             if let Err(e) = store.add_retro_finding_session(finding.id, s) {
                 rejected.push(reject(&e.to_string()));
@@ -494,7 +507,7 @@ pub fn apply_rollup(
             "fingerprint": fingerprint, "new": is_new, "count": finding.count,
             "finding_id": finding.id,
         });
-        if finding.inbox_item_id.is_none()
+        if !is_filed(&finding)
             && let Some(task) = task
         {
             let body = format!(

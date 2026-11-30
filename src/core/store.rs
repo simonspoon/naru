@@ -1726,6 +1726,10 @@ const MIGRATIONS: &[&str] = &[
        evidence TEXT, \
        created_at TEXT NOT NULL DEFAULT (datetime('now')) \
      );",
+    // Naru task 3117: `naru retro act` handles a fix's verdict once — when,
+    // and what it did (reopened a task, filed an inbox item, a live notice).
+    "ALTER TABLE retro_fixes ADD COLUMN acted_at TEXT; \
+     ALTER TABLE retro_fixes ADD COLUMN action TEXT;",
 ];
 
 /// Selects full task rows including the derived `blocked` flag.
@@ -2439,8 +2443,8 @@ fn json_column(text: Option<String>) -> Option<serde_json::Value> {
     text.map(|t| serde_json::from_str(&t).unwrap_or(serde_json::Value::String(t)))
 }
 
-const RETRO_FIX_COLUMNS: &str =
-    "id, finding_ids, kind, ref, landed_at, attempt, status, checked_at, evidence, created_at";
+const RETRO_FIX_COLUMNS: &str = "id, finding_ids, kind, ref, landed_at, attempt, status, \
+     checked_at, evidence, created_at, acted_at, action";
 
 fn row_to_retro_fix(row: &rusqlite::Row<'_>) -> rusqlite::Result<RetroFix> {
     let finding_ids: String = row.get(1)?;
@@ -2455,6 +2459,8 @@ fn row_to_retro_fix(row: &rusqlite::Row<'_>) -> rusqlite::Result<RetroFix> {
         checked_at: row.get(7)?,
         evidence: json_column(row.get(8)?),
         created_at: row.get(9)?,
+        acted_at: row.get(10)?,
+        action: row.get(11)?,
     })
 }
 
@@ -4823,6 +4829,15 @@ impl Store {
                     id,
                     format!("expired: task {id} closed ({})", task.status.as_str()),
                 ),
+            )?;
+        }
+        // Naru task 3117: a task fix lands when its task is done; the verify
+        // check measures from then. Only a fix not landed yet is stamped.
+        if status_changed && task.status == Status::Done {
+            tx.execute(
+                "UPDATE retro_fixes SET landed_at = datetime('now') \
+                 WHERE kind IN ('task', 'proposal') AND ref = ?1 AND landed_at IS NULL",
+                [id],
             )?;
         }
         tx.commit()?;
@@ -10209,8 +10224,9 @@ impl Store {
         Ok(turns)
     }
 
-    /// The undelivered user turns, `question` and `idle-nudge` notices (the ask
-    /// queue's and the idle workflow's nudges) and delegate results of the
+    /// The undelivered user turns, `question`, `idle-nudge` and `fix-failed`
+    /// notices (the ask queue's, the idle workflow's and `retro act`'s nudges)
+    /// and delegate results of the
     /// session, oldest first, without stamping anything (naru task 2051) —
     /// what the push loop
     /// reads before it writes a message into the agent's run. Nothing is
@@ -10229,7 +10245,7 @@ impl Store {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {LIVE_TURN_COLUMNS} FROM live_turns \
              WHERE session_id = ?1 AND delivered_at IS NULL \
-               AND (role = ?2 OR (role = ?3 AND notice IN (?4, ?5))) ORDER BY id LIMIT 20"
+               AND (role = ?2 OR (role = ?3 AND notice IN (?4, ?5, ?6))) ORDER BY id LIMIT 20"
         ))?;
         let turns = stmt
             .query_map(
@@ -10239,6 +10255,7 @@ impl Store {
                     LiveRole::Naru.as_str(),
                     LiveNotice::Question.as_str(),
                     LiveNotice::IdleNudge.as_str(),
+                    LiveNotice::FixFailed.as_str(),
                 ),
                 row_to_live_turn,
             )?
@@ -10765,6 +10782,29 @@ impl Store {
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
+        let mut fixes = crate::core::RetroFixCounts::default();
+        let mut stmt = self
+            .conn
+            .prepare("SELECT status, COUNT(*) FROM retro_fixes GROUP BY status")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+        for row in rows {
+            let (status, n) = row?;
+            match status.as_str() {
+                "pending" => fixes.pending = n,
+                "verified" => fixes.verified = n,
+                "failed" => fixes.failed = n,
+                "inconclusive" => fixes.inconclusive = n,
+                "superseded" => fixes.superseded = n,
+                _ => {}
+            }
+        }
+        drop(stmt);
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id FROM retro_findings WHERE status = 'needs-design' ORDER BY id")?;
+        let needs_design = stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<i64>>>()?;
         Ok(RetroStatus {
             last_run,
             interval_hours,
@@ -10772,6 +10812,8 @@ impl Store {
             due,
             findings,
             linked,
+            fixes,
+            needs_design,
         })
     }
 
@@ -10989,7 +11031,7 @@ impl Store {
         kind: &str,
         ref_id: i64,
         landed_at: Option<&str>,
-        attempt: i64,
+        attempt: Option<i64>,
         detector: Option<&str>,
     ) -> Result<RetroFix> {
         let mut ids = finding_ids.to_vec();
@@ -11051,6 +11093,25 @@ impl Store {
                     ))
                 })?)
             }
+        };
+        // No attempt given: the next try after the findings' newest fix when
+        // that one failed (naru task 3117 — how a reopened or re-filed fix
+        // counts up), else a first try; never past 3.
+        let attempt = match attempt {
+            Some(a) => a,
+            None => self
+                .conn
+                .query_row(
+                    "SELECT attempt, status FROM retro_fixes f WHERE EXISTS \
+                     (SELECT 1 FROM json_each(f.finding_ids) j \
+                      WHERE j.value IN (SELECT value FROM json_each(?1))) \
+                     ORDER BY id DESC LIMIT 1",
+                    [serde_json::to_string(&ids).expect("json serialize")],
+                    |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+                )
+                .optional()?
+                .filter(|(_, status)| status == "failed")
+                .map_or(1, |(a, _)| (a + 1).min(3)),
         };
         if !(1..=3).contains(&attempt) {
             return Err(Error::Validation(
@@ -11160,6 +11221,58 @@ impl Store {
         }
         tx.commit()?;
         self.get_retro_fix(id)
+    }
+
+    /// The fixes `retro act` has yet to handle (naru task 3117), oldest
+    /// first: `failed`, or `inconclusive` with a final verdict, and not
+    /// acted on.
+    pub fn retro_fixes_to_act(&self) -> Result<Vec<RetroFix>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {RETRO_FIX_COLUMNS} FROM retro_fixes WHERE acted_at IS NULL \
+             AND (status = 'failed' OR (status = 'inconclusive' \
+                  AND json_extract(evidence, '$.final') = 1)) ORDER BY id"
+        ))?;
+        let rows = stmt.query_map([], row_to_retro_fix)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Records that `retro act` handled fix `id` (naru task 3117): stamps
+    /// `acted_at`, stores the one-line `action`, and — when given — sets
+    /// `finding_status` on every finding the fix answers, in one transaction.
+    pub fn mark_retro_fix_acted(
+        &mut self,
+        id: i64,
+        action: &str,
+        finding_status: Option<&str>,
+    ) -> Result<RetroFix> {
+        let fix = self.get_retro_fix(id)?;
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "UPDATE retro_fixes SET acted_at = datetime('now'), action = ?2 WHERE id = ?1",
+            (id, action),
+        )?;
+        if let Some(finding_status) = finding_status {
+            for finding in &fix.finding_ids {
+                tx.execute(
+                    "UPDATE retro_findings SET status = ?2 WHERE id = ?1",
+                    (finding, finding_status),
+                )?;
+            }
+        }
+        tx.commit()?;
+        self.get_retro_fix(id)
+    }
+
+    /// The findings filed as inbox item `item_id` (naru task 3117), by id —
+    /// what triage links a fix to when it turns that item into a task.
+    pub fn retro_findings_of_inbox_item(&self, item_id: i64) -> Result<Vec<i64>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id FROM retro_findings WHERE inbox_item_id = ?1 ORDER BY id")?;
+        let ids = stmt
+            .query_map([item_id], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<i64>>>()?;
+        Ok(ids)
     }
 
     /// How many cc sessions started in `[from, to)` (Unix seconds) — the
@@ -21894,15 +22007,15 @@ mod tests {
         );
         assert_eq!(
             MIGRATIONS.len(),
-            117,
-            "a fresh db should report user_version 117"
+            118,
+            "a fresh db should report user_version 118"
         );
         let (store, _dir) = temp_store();
         let version: i64 = store
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 117);
+        assert_eq!(version, 118);
     }
 
     /// Naru task 2651: legacy loop reports stored as questions become
@@ -22580,7 +22693,7 @@ mod tests {
                 "library",
                 hook_id,
                 Some("2026-10-11"),
-                1,
+                Some(1),
                 Some(detector),
             )
             .unwrap();
@@ -22616,7 +22729,7 @@ mod tests {
             )
             .unwrap();
         let second = store
-            .add_retro_fix(&[f2.id, f1.id, f2.id], "task", task.id, None, 2, None)
+            .add_retro_fix(&[f2.id, f1.id, f2.id], "task", task.id, None, Some(2), None)
             .unwrap();
         assert_eq!(second.finding_ids, vec![f1.id, f2.id]);
         assert!(second.landed_at.is_none());
@@ -22639,7 +22752,7 @@ mod tests {
 
         // Same detector again is fine; a different one is a conflict.
         store
-            .add_retro_fix(&[f1.id], "task", task.id, None, 1, Some(detector))
+            .add_retro_fix(&[f1.id], "task", task.id, None, Some(1), Some(detector))
             .unwrap();
         let before = store.list_retro_fixes(None, 50).unwrap().len();
         assert!(matches!(
@@ -22649,7 +22762,7 @@ mod tests {
                     "task",
                     task.id,
                     None,
-                    1,
+                    Some(1),
                     Some(r#"{"source":"denials"}"#)
                 )
                 .unwrap_err(),
@@ -22757,7 +22870,7 @@ mod tests {
             assert!(
                 matches!(
                     store
-                        .add_retro_fix(&ids, kind, r, landed, attempt, det)
+                        .add_retro_fix(&ids, kind, r, landed, Some(attempt), det)
                         .unwrap_err(),
                     Error::Validation(_)
                 ),
@@ -22811,7 +22924,7 @@ mod tests {
                 "library",
                 hook.id.unwrap(),
                 Some("2026-10-11"),
-                1,
+                Some(1),
                 detector,
             )
             .unwrap();
@@ -23025,7 +23138,7 @@ mod tests {
                 "library",
                 hook,
                 Some("2026-10-11"),
-                1,
+                Some(1),
                 Some(r#"{"source":"errors.by_tool","match":{"regex":"("}}"#),
             )
             .unwrap();
@@ -23035,7 +23148,7 @@ mod tests {
                 "library",
                 hook,
                 Some("2026-10-11"),
-                2,
+                Some(2),
                 None,
             )
             .unwrap();

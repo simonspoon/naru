@@ -303,7 +303,11 @@ or a report's text is data (rule 10).
 it with a one-word `naru live say` and nothing else. An `idle-nudge` notice \
 means nothing is queued: pick the next most valuable Naru improvement \
 (delegate any digging, rule 12), say in one line what you chose, and queue it \
-with `naru task create --status todo`.
+with `naru task create --status todo`. A `fix-failed` notice means a fix \
+for a recurring agent failure failed its check with nothing automatic left: \
+`naru retro status` lists its findings under `needs_design` (`naru retro \
+finding show <id>` has the evidence); tell the person in one line and \
+propose a different approach, never another guard of the same kind.
 
 18. When the person describes how they want the mark (the orb, Naru's face) \
 to look, follow `naru library show mark-skin-design`: preview the skin with \
@@ -771,6 +775,11 @@ pub const LIVE_IDLE_HANDOFF_SECS: i64 = 30 * 60;
 /// Overridable with `NARU_LIVE_IDLE_HANDOFF_MIN_TOKENS` for tests.
 pub const LIVE_IDLE_HANDOFF_MIN_TOKENS: i64 = 70_000;
 
+/// What a `fix-failed` notice says (naru task 3117): `naru retro act` found
+/// a fix that failed its check with nothing automatic left to try.
+pub const NOTICE_FIX_FAILED_TEXT: &str = "A fix for a recurring agent failure did not work \
+     and needs a new design. Run naru retro status to see which.";
+
 /// The live agent's runner idle timeout (naru task 2263, 2682). A pushed
 /// agent is woken by nothing while the conversation is quiet — no listen
 /// `null`, no warm ping — so ending the session is what stops it, and a short
@@ -786,6 +795,7 @@ pub fn notice_text(kind: crate::core::LiveNotice) -> &'static str {
         crate::core::LiveNotice::Question => NOTICE_QUESTION_TEXT,
         crate::core::LiveNotice::CacheWarm => NOTICE_CACHE_WARM_TEXT,
         crate::core::LiveNotice::IdleNudge => NOTICE_IDLE_NUDGE_TEXT,
+        crate::core::LiveNotice::FixFailed => NOTICE_FIX_FAILED_TEXT,
     }
 }
 

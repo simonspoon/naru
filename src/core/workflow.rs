@@ -2221,6 +2221,10 @@ pub const KB_CLEANUP_WORKFLOW: &str = "KB: cleanup";
 /// 2571), embedded at compile time; consecutive nodes are wired in a chain.
 const KB_CLEANUP_DEF: &str = include_str!("kb_cleanup_workflow.json");
 
+/// The retro fix check built-in (naru task 3117, `docs/retro.md`).
+pub const BUILTIN_VERIFY_FIXES: &str = "verify-fixes";
+pub const VERIFY_FIXES_WORKFLOW: &str = "Verify fixes";
+
 /// The model router's review built-ins (naru task 2694; the graph is naru
 /// task 2689's, `docs/model-router.md` "Router review").
 pub const BUILTIN_ROUTER_REVIEW: &str = "router-review";
@@ -2415,7 +2419,77 @@ pub fn install_builtins(store: &mut Store) -> Result<(Vec<WorkflowView>, Vec<Str
         None => skipped.push(KB_CLEANUP_WORKFLOW.to_string()),
     }
     install_router_review(store, &mut created, &mut skipped)?;
+    install_verify_fixes(store, &mut created, &mut skipped)?;
     Ok((created, skipped))
+}
+
+/// Creates or reseeds "Verify fixes" (naru task 3117): every day it runs
+/// `naru retro verify` (deterministic, no model call) and then `naru retro
+/// act` on what it judged. Global and created enabled: the only model call is
+/// one sonnet reason when a first fix has failed. A same-named workflow that
+/// is not yet the built-in is a person's own and is renamed `"<name>
+/// (custom)"`.
+fn install_verify_fixes(
+    store: &mut Store,
+    created: &mut Vec<WorkflowView>,
+    skipped: &mut Vec<String>,
+) -> Result<()> {
+    use WorkflowNodeKind as K;
+    if store.builtin_workflow_id(BUILTIN_VERIFY_FIXES)?.is_none() {
+        match store.find_workflow_by_name(VERIFY_FIXES_WORKFLOW) {
+            Ok(w) => {
+                store.rename_workflow_to_custom(w.id, BUILTIN_VERIFY_FIXES)?;
+            }
+            Err(Error::NotFound(_)) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    let log = json!({"target": "log", "log": "verify-fixes"});
+    let nodes = vec![
+        (
+            K::Schedule,
+            "Daily 07:00 UTC",
+            json!({"cron": "0 7 * * *"}),
+            40.0,
+            40.0,
+        ),
+        (
+            K::Cli,
+            "Judge landed fixes",
+            json!({
+                "command": "set -o pipefail; naru retro verify | jq -c '[.[] | {id, status, reason: .evidence.reason}]'",
+                "timeout_secs": 600
+            }),
+            320.0,
+            40.0,
+        ),
+        (
+            K::Cli,
+            "Act on failed fixes",
+            json!({
+                "command": "set -o pipefail; naru retro act | jq -c '[.[] | {id, status, attempt, action}]'",
+                "timeout_secs": 900
+            }),
+            600.0,
+            40.0,
+        ),
+        (K::Output, "Log what was done", log, 880.0, 40.0),
+    ];
+    match seed_loop_workflow(
+        store,
+        None,
+        BUILTIN_VERIFY_FIXES,
+        VERIFY_FIXES_WORKFLOW,
+        "Every day at 07:00 UTC: naru retro verify judges each landed retro fix by the before/after failure rate in Claude Code telemetry (no model call), then naru retro act handles each verdict once: a failed first fix reopens its task with the evidence, a failed second one files an inbox change-request, a failed third one (or one with no task) sends a fix-failed live notice only, a closed inconclusive one gets an unproven note. Needs jq; the reason for a failed first fix needs claude.",
+        Vec::new(),
+        nodes,
+        vec![(0, 1, None), (1, 2, None), (2, 3, None)],
+        true,
+    )? {
+        Some(v) => created.push(v),
+        None => skipped.push(VERIFY_FIXES_WORKFLOW.to_string()),
+    }
+    Ok(())
 }
 
 /// Creates or reseeds the two router-review built-ins (naru task 2694), both
@@ -8558,7 +8632,7 @@ mod tests {
         let (st, _d) = store();
         let mut s = st.lock().unwrap();
         let (done, _) = install_builtins(&mut s).unwrap();
-        assert_eq!(done.len(), 5);
+        assert_eq!(done.len(), 6);
         for v in &done {
             assert!(v.workflow.builtin);
             assert_eq!(v.workflow.project_id, None);
@@ -8566,7 +8640,7 @@ mod tests {
         // Idempotent: nothing changed, nothing renamed.
         let (again, _) = install_builtins(&mut s).unwrap();
         assert!(again.is_empty());
-        assert_eq!(s.list_workflows(None).unwrap().len(), 5);
+        assert_eq!(s.list_workflows(None).unwrap().len(), 6);
         let parent = s.find_workflow_by_name(KB_MINE_WORKFLOW).unwrap();
         let node = s.get_workflow_view(parent.id).unwrap().nodes[0].clone();
         let refused = |e: Error| matches!(e, Error::Validation(m) if m.contains("duplicate it"));
@@ -8730,11 +8804,12 @@ mod tests {
                 KB_MINE_WORKFLOW,
                 KB_CAPTURE_WORKFLOW,
                 ROUTER_REVIEW_WORKFLOW,
-                ROUTER_REVIEW_WEEKLY_WORKFLOW
+                ROUTER_REVIEW_WEEKLY_WORKFLOW,
+                VERIFY_FIXES_WORKFLOW
             ]
         );
         install_builtins(&mut s2).unwrap();
-        assert_eq!(names(&s2).len(), 5);
+        assert_eq!(names(&s2).len(), 6);
         // A copy the person changed is never renamed, rewritten or doubled.
         let (st3, _d3) = store();
         let mut s3 = st3.lock().unwrap();
@@ -8745,8 +8820,39 @@ mod tests {
             assert_eq!(w.id, edited.id);
             assert!(!w.builtin);
             assert!(s3.get_workflow_view(w.id).unwrap().nodes.is_empty());
-            assert_eq!(names(&s3).len(), 5);
+            assert_eq!(names(&s3).len(), 6);
         }
+    }
+
+    /// Naru task 3117: "Verify fixes" runs `retro verify` then `retro act`
+    /// every day, and ships on.
+    #[test]
+    fn verify_fixes_builtin_runs_verify_then_act_daily() {
+        let (st, _d) = store();
+        let mut s = st.lock().unwrap();
+        install_builtins(&mut s).unwrap();
+        let w = s.find_workflow_by_name(VERIFY_FIXES_WORKFLOW).unwrap();
+        assert!(w.builtin && w.enabled && w.project_id.is_none());
+        assert_eq!(
+            s.builtin_workflow_id(BUILTIN_VERIFY_FIXES).unwrap(),
+            Some(w.id)
+        );
+        let view = s.get_workflow_view(w.id).unwrap();
+        let kinds: Vec<_> = view.nodes.iter().map(|n| n.kind).collect();
+        use WorkflowNodeKind as K;
+        assert_eq!(kinds, [K::Schedule, K::Cli, K::Cli, K::Output]);
+        assert_eq!(view.nodes[0].config["cron"], "0 7 * * *");
+        let command = |i: usize| {
+            view.nodes[i].config["command"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        assert!(command(1).contains("naru retro verify"));
+        assert!(command(2).contains("naru retro act"));
+        assert_eq!(view.edges.len(), 3);
+        let (again, _) = install_builtins(&mut s).unwrap();
+        assert!(again.is_empty());
     }
 
     #[test]
@@ -9300,7 +9406,7 @@ esac
         let (st, _d) = store();
         let mut s = st.lock().unwrap();
         let (done, _) = install_builtins(&mut s).unwrap();
-        assert_eq!(done.len(), 5);
+        assert_eq!(done.len(), 6);
         for v in &done {
             for n in &v.nodes {
                 let mut found = Vec::new();

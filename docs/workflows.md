@@ -1141,9 +1141,10 @@ default is never overwritten.
 
 ## Built-in workflows (naru task 2103)
 
-Five workflows ship in the binary and are **managed**: the two KB mining
-workflows and `KB: cleanup` (see "The KB built-ins" below), and the two
-router-review workflows ("The router review built-ins"). The Task loop workflows that shipped before
+Six workflows ship in the binary and are **managed**: the two KB mining
+workflows and `KB: cleanup` (see "The KB built-ins" below), the two
+router-review workflows ("The router review built-ins") and `Verify fixes`
+("The Verify fixes built-in"). The Task loop workflows that shipped before
 naru task 2264 are gone: migration index 101 deletes the managed rows (their
 nodes, edges, runs and revisions cascade), and a user's own `Task loop (custom)`
 copy is untouched. `serve` installs or updates the built-ins on **every start**,
@@ -1239,6 +1240,19 @@ telemetry; what the graph does is `docs/model-router.md` "Router review".
   in place (id, runs, revisions and `enabled` kept; made global; graph reseeded
   as a `seed` revision). Any other same-named workflow is a person's own and
   is renamed `"<name> (custom)"`, as for the KB mining built-ins.
+
+### The Verify fixes built-in (naru task 3117)
+
+**`Verify fixes`** — a `schedule` (cron `0 7 * * *`, every day 07:00 UTC), a
+`cli` node running `naru retro verify`, a `cli` node running `naru retro act`
+(each piped through `jq -c` to one line per fix) and an `output` to the
+`verify-fixes` log. What the two commands do is `docs/retro.md` "Verify" and
+"Act".
+
+- **Installed on.** `retro verify` makes no model call, and `retro act` makes
+  one (sonnet, through the `retro` template) only for a failed first fix.
+- **Rename.** A same-named workflow that is not yet the built-in is a person's
+  own and is renamed `"<name> (custom)"`.
 
 ### KB: cleanup (naru task 2571)
 
