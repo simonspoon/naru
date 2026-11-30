@@ -6,7 +6,9 @@
 #   * --quiet drops body (and answer on show/answer);
 #   * with no live session a bare `ask` exits 0 and writes no notice; with a
 #     live session it writes exactly one `question` notice turn (deduped);
-#   * closing a task expires its open questions (naru task 2661).
+#   * closing a task expires its open questions (naru task 2661);
+#   * a notice is closed (`expired`) once read or superseded by a newer notice
+#     on the same task (naru task 3113).
 set -euo pipefail
 unset $(env | sed -n 's/^\(NARU_[A-Za-z0-9_]*\)=.*/\1/p')
 unset CLAUDE_CODE_SESSION_ID
@@ -66,7 +68,9 @@ run 0 "$NARU" ask --notice drop -- --force
 [ "$(echo "$OUT" | jq -r .body)" = "drop -- --force" ] || fail "mid-text -- body"
 # those notices must not count in the notice checks below
 run 0 "$NARU" ask list --kind notice --unread --mark-read
-BASE_NOTICES=$("$NARU" ask list --kind notice | jq length)
+run 0 "$NARU" ask list --kind notice
+echo "$OUT" | jq -e 'length == 3 and all(.[]; .status == "expired" and .answer == "closed: notice read")' >/dev/null ||
+  fail "read notices not closed"
 ok "flags inside the text are refused and queue nothing; -- keeps them as words"
 run 0 "$NARU" ask show "$Q" --quiet
 echo "$OUT" | jq -e 'has("body")|not' >/dev/null || fail "show --quiet kept body"
@@ -106,13 +110,15 @@ N2=$(echo "$OUT" | jq '[.[]|select(.notice=="question")]|length')
 run 0 "$NARU" ask list --status open
 echo "$OUT" | jq -e 'all(.[]; .kind=="question")' >/dev/null || fail "list --status open listed a notice"
 run 0 "$NARU" ask list --status open --kind notice
-[ "$(echo "$OUT" | jq length)" = $((BASE_NOTICES + 2)) ] || fail "list --status open --kind notice"
+[ "$(echo "$OUT" | jq length)" = 2 ] || fail "list --status open --kind notice"
 run 0 "$NARU" ask list --kind notice --unread --mark-read
 [ "$(echo "$OUT" | jq length)" = 2 ] || fail "wanted 2 unread notices"
 run 0 "$NARU" ask list --kind notice --unread
 [ "$(echo "$OUT" | jq length)" = 0 ] || fail "notices still unread after --mark-read"
 run 0 "$NARU" ask list --kind notice
 echo "$OUT" | jq -e 'all(.[]; .read_at != null)' >/dev/null || fail "read_at not stamped"
+echo "$OUT" | jq -e 'all(.[]; .status == "expired" and .answer == "closed: notice read")' >/dev/null ||
+  fail "read notices not closed"
 run 0 "$NARU" ask list --kind question
 echo "$OUT" | jq -e 'all(.[]; .kind=="question")' >/dev/null || fail "kind filter"
 NID=$("$NARU" ask list --kind notice | jq -r '.[0].id')
@@ -121,6 +127,20 @@ echo "$ERR" | grep -q conflict || fail "answering a notice must be conflict"
 run 1 "$NARU" ask list --kind bogus
 echo "$ERR" | grep -q validation || fail "bad kind must be validation"
 ok "notice rows: no question notice turn, batched read, kind filter"
+run 0 "$NARU" ask --notice --task "$TASK" "first report"
+OLD=$(echo "$OUT" | jq -r .id)
+run 0 "$NARU" ask --notice --task "$TASK" "second report"
+NEW=$(echo "$OUT" | jq -r .id)
+run 0 "$NARU" ask list --status open --kind notice
+echo "$OUT" | jq -e --argjson t "$TASK" --argjson n "$NEW" '[.[] | select(.task_id == $t) | .id] == [$n]' >/dev/null ||
+  fail "wanted exactly one open notice for task $TASK"
+run 0 "$NARU" ask show "$OLD"
+[ "$(echo "$OUT" | jq -r .status)" = expired ] || fail "superseded notice must be expired"
+[ "$(echo "$OUT" | jq -r .answer)" = "closed: superseded by notice $NEW" ] || fail "supersede reason"
+[ "$(echo "$OUT" | jq -r .read_at)" != null ] || fail "superseded notice must not stay unread"
+run 1 "$NARU" ask answer "$NEW" nope
+echo "$ERR" | grep -q conflict || fail "answering an open notice must be conflict"
+ok "a second notice on a task supersedes the first (naru task 3113)"
 T2=$("$NARU" task create "$PROJ" "closing task" | jq -r .id)
 run 0 "$NARU" ask --task "$T2" "still needed?"
 EQ=$(echo "$OUT" | jq -r .id)
