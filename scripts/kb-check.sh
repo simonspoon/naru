@@ -940,7 +940,9 @@ run 0 "$MESA" kb add Ambient transcripts are now kept 10 minutes instead of 2.
 wait_jobs $((N + 1))
 LAST=$(tail -1 "$JOBLOG")
 jq -e '.model_ops == 0 and (.applied | length) == 1 and .applied[0].recovered == true' <<<"$LAST" >/dev/null || fail "a zero-op chunk with a note about it must be filed and logged with model_ops 0: $LAST"
-grep -q '10 minutes' "$KB/topics/audio/ambient-retention.md" || { SILENT=$((SILENT + 1)); echo "silent: ambient: $LAST" >&2; }
+# since naru task 3088 a recovered unit is one claim in a note of its own beside the shown note, never appended to it
+grep -q '10 minutes' "$KB/topics/audio/ambient-retention.md" && fail "a recovered unit must not be appended to the shown note: $LAST"
+grep -rq '10 minutes' "$KB/topics/audio" || { SILENT=$((SILENT + 1)); echo "silent: ambient: $LAST" >&2; }
 N=$(job_count)
 stage add '{"ops":[{"op":"skip","topic":"audio","slug":"wake-word-limit","title":"","tags":[],"claims":[{"text":"Wake word phrases are limited.","about":"","ctx":{},"kind":"","ev":""}],"old":"","src":"","dst":"","type":""}]}'
 run 0 "$MESA" kb add Wake word phrases are limited to 60 chars.
@@ -973,13 +975,14 @@ stage add '{"ops":[]}'
 run 0 "$MESA" kb add naru live boards lists the diagram boards the live agent can show
 wait_jobs $((N + 1))
 LAST=$(tail -1 "$JOBLOG")
-if grep -q 'lists the diagram boards' "$KB/topics/live/live-boards.md"; then
+grep -q 'lists the diagram boards' "$KB/topics/live/live-boards.md" && fail "a recovered unit must not be appended to the shown note: $LAST"
+if grep -rq 'lists the diagram boards' "$KB/topics/live"; then
   jq -e '.applied[0].recovered == true' <<<"$LAST" >/dev/null || { SILENT=$((SILENT + 1)); echo "silent: boards written but not reported: $LAST" >&2; }
 else
   jq -e '(.not_written | length) >= 1' <<<"$LAST" >/dev/null || { SILENT=$((SILENT + 1)); echo "silent: boards: $LAST" >&2; }
 fi
 [ "$SILENT" = 0 ] || fail "dropped_facts_silent=$SILENT"
-ok "dropped_facts_silent=0: zero ops recovers the ambient fact into its note, a skip lacking 60 chars still files it, a numberless fact a note shares only words with (live boards) is recovered, a fact no note is about is reported in not_written; model_ops logged"
+ok "dropped_facts_silent=0: zero ops recovers the ambient fact as a claim in a new note beside its note (never appended to it), a skip lacking 60 chars still files it, a numberless fact a note shares only words with (live boards) is recovered, a fact no note is about is reported in not_written; model_ops logged"
 
 # a model that paraphrases a correct claim must not also get a recovered copy
 cat > "$KB/topics/audio/ambient-cap.md" <<'NOTE'
