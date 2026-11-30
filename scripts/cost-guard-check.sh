@@ -41,7 +41,7 @@ export MESA_DB="$TMP/mesa.db"
 export MESA_CC_PROJECTS_DIR="$TMP/tree"
 FAKE_HOME="$TMP/home"
 mkdir -p "$FAKE_HOME" "$MESA_CC_PROJECTS_DIR"
-CONFIG="$FAKE_HOME/.mesa/config.json"
+CONFIG="$FAKE_HOME/.naru/config.json"
 PORT=17798
 
 STOPS="$TMP/stops.log"
@@ -378,7 +378,7 @@ ok "the fire-once and already-stopped sets hold across ticks"
 
 : > "$STOPS"
 BEFORE=$(inbox_count)
-mkdir -p "$FAKE_HOME/.mesa"
+mkdir -p "$FAKE_HOME/.naru"
 echo '{"guard": {"action": "report"}}' > "$CONFIG"
 start_server --watch-cost
 wait_inbox $((BEFORE + 3))
@@ -563,7 +563,7 @@ stop_server
 export MESA_DB="$TMP/relay.db"
 export MESA_CC_PROJECTS_DIR="$TMP/rtree"
 FAKE_HOME="$TMP/rhome"
-CONFIG="$FAKE_HOME/.mesa/config.json"
+CONFIG="$FAKE_HOME/.naru/config.json"
 mkdir -p "$FAKE_HOME" "$MESA_CC_PROJECTS_DIR/-relay"
 
 BGLOG="$TMP/bg.log"        # cwd|name|prompt|job id, one line per --bg
@@ -724,7 +724,7 @@ stop_server
 ok "relay: a checkpoint already on the task at dispatch is not relayed until the session rewrites it"
 
 # action: report keeps the alert-only behaviour even with a checkpoint.
-mkdir -p "$FAKE_HOME/.mesa"
+mkdir -p "$FAKE_HOME/.naru"
 echo '{"guard": {"action": "report"}}' > "$CONFIG"
 : > "$STOPS"
 mkproject relayC; PC=$P_ID; DC=$P_DIR; TC=$T_ID
