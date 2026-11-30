@@ -23,13 +23,19 @@ Before any other work, check for questions an earlier attempt left on this task:
 
 Note decisions and progress as you go: `naru task note $ARGUMENTS "<text>"`. Blocked on the person? `naru ask --task $ARGUMENTS "<question>"` returns at once (pass `--choice "<option>"` once per option, before the text, when the answer is one of a few options); read the answer later with `naru ask show <id>`, and keep going on what you can.
 
+## Acceptance ticks
+
+The task's `acceptance` is its checks, one bullet line each, numbered from 1 in order. You may add a line; drop one only with a note giving the reason. Before starting, read the `notes` in `naru task show $ARGUMENTS` (not `--quiet`) for ticks an earlier attempt left and continue from them.
+
+When a line is done, tick it: `naru task note $ARGUMENTS "line <n> PASS <proof>"` (or `FAIL`). The proof is a pointer someone can check, never a prose claim: a command and its exit code, a commit sha, or a path. The note records your session id, so a later attempt can tell whose tick it is.
+
 ## Ending
 
 Before `--status done`, let this session's subagents, background shells and Monitors finish, or stop them: the close is refused (`conflict`) while shells or subagents still run. If it is refused, read the message (it lists each blocker and how to stop it), re-run only once they are gone, and don't add `--force` just to get past it.
 
 End in exactly one of:
-- **Done**: `naru task update $ARGUMENTS --status done --result "<what changed, where, how verified>"`. Commit with a message citing `task $ARGUMENTS:` first and the close records that commit as the artifact; otherwise pass `--artifact <commit sha, PR url or path>`, or `--no-artifact "<reason>"` when there is honestly none (e.g. config only, no code change).
-- **Parked**: note what is finished, what is left and why, then `--status backlog` if it needs the person (a release tag, a physical device, an unanswered question) or `--status todo` if another attempt can finish it.
+- **Done**: first check every acceptance line has a `PASS` tick; if any has none, say which in your final message and a note (this only warns, it does not block the close). Then `naru task update $ARGUMENTS --status done --result "<what changed, where, how verified>"`. Commit with a message citing `task $ARGUMENTS:` first and the close records that commit as the artifact; otherwise pass `--artifact <commit sha, PR url or path>`, or `--no-artifact "<reason>"` when there is honestly none (e.g. config only, no code change).
+- **Parked**: note what is finished, what is left and why (list the ticked and unticked acceptance lines by number), then `--status backlog` if it needs the person (a release tag, a physical device, an unanswered question) or `--status todo` if another attempt can finish it.
   Parking because a `naru ask` went unanswered: `--status backlog`, and the note must start with the first thing to do, naming the ask and repeating the question: `FIRST: get an answer to ask <id>: <question>`.
 
 Never end the session with the task still `in_progress`: it holds the project's queue slot.

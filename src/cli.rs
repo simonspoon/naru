@@ -1207,9 +1207,14 @@ enum TaskCmd {
     /// The description is required and is the task's whole identity: its first
     /// non-empty line, cut to 50 chars, is the `name` the board and every agent
     /// session show. Give it positionally, with --description, or from a file.
+    ///
+    /// --acceptance holds the task's checks, one bullet line each (`- ` prefix),
+    /// written by the task's author; lines are referred to by 1-based number
+    /// ("line 2"). A small task may have a single verify line. A create with no
+    /// acceptance still succeeds but warns on stderr.
     #[command(after_help = "\
 EXAMPLES
-  mesa task create 1 \"Draft homepage copy\"
+  mesa task create 1 \"Draft homepage copy\" --acceptance \"- copy reviewed\"
   mesa task create mesa \"Review copy\" --priority high --tags writing,review
   mesa task create 1 \"In flight\" --status in_progress  # straight into a column
   mesa task create --project 1 --description \"Outline\" --parent 7  # flag form; subtask of task 7
@@ -1253,7 +1258,8 @@ EXAMPLES
         /// Parent task id (makes this a subtask; same project required)
         #[arg(long)]
         parent: Option<i64>,
-        /// Definition-of-done for this task; free text
+        /// Definition-of-done for this task: one check per bullet line
+        /// (`- ` prefix), numbered from 1 in order. Empty = a warning on stderr
         #[arg(long, allow_hyphen_values = true)]
         acceptance: Option<String>,
         /// Read the acceptance from a file (`-` = stdin); conflicts with --acceptance
@@ -7525,20 +7531,28 @@ fn run_task(cmd: TaskCmd) -> Result<()> {
             let acceptance = resolve_field(acceptance, acceptance_file, &mut stdin_used)?;
             let tags = tags.map(parse_tags).unwrap_or_default();
             let project = resolve_project(&store, &project)?;
-            print_task(
-                &receipt::create_task(
-                    &mut store,
-                    project,
-                    &description,
-                    priority,
-                    &tags,
-                    parent,
-                    acceptance.as_deref(),
-                    artifact.as_deref(),
-                    Some(status),
-                )?,
-                quiet,
-            );
+            let task = receipt::create_task(
+                &mut store,
+                project,
+                &description,
+                priority,
+                &tags,
+                parent,
+                acceptance.as_deref(),
+                artifact.as_deref(),
+                Some(status),
+            )?;
+            print_task(&task, quiet);
+            if task
+                .acceptance
+                .as_deref()
+                .is_none_or(|a| a.trim().is_empty())
+            {
+                eprintln!(
+                    "warning: task {} has no acceptance; add its checks, one bullet line each, with naru task update {} --acceptance \"- <check>\"",
+                    task.id, task.id
+                );
+            }
         }
         TaskCmd::List {
             project_pos,
