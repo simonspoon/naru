@@ -2004,6 +2004,41 @@ pub struct TaskReceipt {
     /// Free-text human addendum. The one field on a receipt that is meant to
     /// be written by hand rather than regenerated.
     pub note: Option<String>,
+    /// The task's acceptance bullet lines with their latest tick (naru task
+    /// 3121), derived on every read from the task's `acceptance` and its
+    /// `line <n> PASS|FAIL <proof>` notes (`receipt::acceptance_ticks`),
+    /// never stored. Absent when the task has no acceptance bullet lines, so
+    /// such a receipt reads exactly as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub acceptance: Option<Vec<AcceptanceTick>>,
+}
+
+/// One acceptance bullet line of a task and its latest tick (naru task 3121).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../frontend/src/types/")]
+pub struct AcceptanceTick {
+    /// 1-based position among the task's acceptance bullet lines.
+    #[ts(type = "number")]
+    pub line: i64,
+    /// The bullet line's text, without its `- ` marker.
+    pub text: String,
+    /// `pass` or `fail` from the newest tick note naming this line, else
+    /// `unticked`.
+    pub status: TickStatus,
+    /// The newest tick's proof pointer (the note's text after PASS/FAIL);
+    /// `None` when unticked or the tick gave none.
+    pub proof: Option<String>,
+}
+
+/// The state of one acceptance line (naru task 3121).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export, export_to = "../frontend/src/types/")]
+pub enum TickStatus {
+    Pass,
+    Fail,
+    Unticked,
 }
 
 /// `GET /api/projects/{id}/git/log` response. Mirrors ProjectGitView's

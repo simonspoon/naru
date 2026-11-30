@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { receiptIsEmpty, summarizeStat, transcriptLabel } from './receiptView'
+import {
+  receiptIsEmpty,
+  summarizeStat,
+  tickBadge,
+  tickSummary,
+  transcriptLabel,
+} from './receiptView'
+import type { AcceptanceTick } from './types/AcceptanceTick'
 import type { TaskReceipt } from './types/TaskReceipt'
 
 const BASE_RECEIPT: TaskReceipt = {
@@ -83,5 +90,27 @@ describe('transcriptLabel', () => {
         transcript_path: '/path/to/transcript.jsonl',
       }),
     ).toBe('/path/to/transcript.jsonl')
+  })
+})
+
+describe('acceptance ticks', () => {
+  const tick = (line: number, status: AcceptanceTick['status']): AcceptanceTick => ({
+    line,
+    text: `check ${line}`,
+    status,
+    proof: status === 'unticked' ? null : 'exit 0',
+  })
+
+  it('badges PASS, FAIL and unticked lines', () => {
+    expect(tickBadge(tick(1, 'pass')).label).toBe('PASS')
+    expect(tickBadge(tick(1, 'fail')).label).toBe('FAIL')
+    expect(tickBadge(tick(1, 'unticked'))).toEqual({ label: 'unticked', className: 'badge' })
+  })
+
+  it('counts each status and leaves zero counts out', () => {
+    expect(tickSummary([tick(1, 'pass'), tick(2, 'pass'), tick(3, 'unticked')])).toBe(
+      '2 pass · 1 unticked',
+    )
+    expect(tickSummary([tick(1, 'fail')])).toBe('1 fail')
   })
 })

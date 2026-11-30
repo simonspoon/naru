@@ -7,7 +7,7 @@
 
 use super::git;
 use super::store::{Error, Result, Store, TaskPatch};
-use super::types::{Priority, Status, Task, TaskReceipt};
+use super::types::{AcceptanceTick, Priority, Status, Task, TaskNote, TaskReceipt, TickStatus};
 
 /// THE function `cli.rs` and `api.rs` call for a task update (spec D3) — the
 /// same "one chokepoint, several call sites" shape `agents::spawn_bg` uses
@@ -343,6 +343,7 @@ pub fn generate(
         transcript_path,
         edited: false,
         note: None,
+        acceptance: None,
     })
 }
 
@@ -409,6 +410,56 @@ pub fn regenerate(store: &mut Store, id: i64) -> Result<TaskReceipt> {
         generated.edited = generated.note.is_some();
     }
     store.put_task_receipt(&generated)
+}
+
+/// A task's acceptance bullet lines with their latest tick (naru task 3121),
+/// the `acceptance` a receipt shows. Lines are the `- ` bullets of
+/// `acceptance`, numbered from 1; prose lines are not checks and are skipped.
+/// A tick is a note whose body starts `line <n> PASS|FAIL` (any case), the
+/// rest of it the proof pointer (docs/task-notes.md); among several for one
+/// line the newest wins (`notes` come oldest first). A tick naming no line is
+/// ignored. Empty when `acceptance` has no bullet line.
+pub fn acceptance_ticks(acceptance: &str, notes: &[TaskNote]) -> Vec<AcceptanceTick> {
+    let mut lines: Vec<AcceptanceTick> = acceptance
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("- ").map(str::trim))
+        .filter(|t| !t.is_empty())
+        .zip(1..)
+        .map(|(text, line)| AcceptanceTick {
+            line,
+            text: text.to_string(),
+            status: TickStatus::Unticked,
+            proof: None,
+        })
+        .collect();
+    for note in notes {
+        // The next word of `s` and what follows it, any run of whitespace
+        // apart.
+        fn word(s: &str) -> (&str, &str) {
+            let s = s.trim_start();
+            s.split_once(char::is_whitespace).unwrap_or((s, ""))
+        }
+        let (kw, rest) = word(&note.body);
+        let (n, rest) = word(rest);
+        let (verdict, proof) = word(rest);
+        let status = match verdict.to_ascii_uppercase().as_str() {
+            "PASS" => TickStatus::Pass,
+            "FAIL" => TickStatus::Fail,
+            _ => continue,
+        };
+        let Some(tick) = kw
+            .eq_ignore_ascii_case("line")
+            .then(|| n.parse::<i64>().ok())
+            .flatten()
+            .and_then(|n| lines.iter_mut().find(|t| t.line == n))
+        else {
+            continue;
+        };
+        tick.status = status;
+        let proof = proof.trim();
+        tick.proof = (!proof.is_empty()).then(|| proof.to_string());
+    }
+    lines
 }
 
 #[cfg(test)]
@@ -983,5 +1034,153 @@ mod tests {
         assert_eq!(strip_commit_lead("Commit abc1234.", sha), "");
         assert_eq!(cut_to("abcdef", 4), "abc…");
         assert_eq!(cut_to("abc", 4), "abc");
+    }
+
+    fn tick_note(body: &str) -> TaskNote {
+        TaskNote {
+            id: 0,
+            task_id: 1,
+            body: body.to_string(),
+            session: None,
+            created_at: "2026-11-30 00:00:00".into(),
+        }
+    }
+
+    fn summary(ticks: &[AcceptanceTick]) -> Vec<(i64, &str, TickStatus, Option<&str>)> {
+        ticks
+            .iter()
+            .map(|t| (t.line, t.text.as_str(), t.status, t.proof.as_deref()))
+            .collect()
+    }
+
+    const THREE: &str = "- tests pass\nprose, not a check\n  - live check\n- no push\n";
+
+    #[test]
+    fn acceptance_ticks_all_lines_ticked() {
+        let notes = [
+            tick_note("line 1 PASS cargo test exit 0"),
+            tick_note("line 2 pass /tmp/shot.png"),
+            tick_note("line 3 PASS git log origin/main..main empty"),
+        ];
+        assert_eq!(
+            summary(&acceptance_ticks(THREE, &notes)),
+            [
+                (1, "tests pass", TickStatus::Pass, Some("cargo test exit 0")),
+                (2, "live check", TickStatus::Pass, Some("/tmp/shot.png")),
+                (
+                    3,
+                    "no push",
+                    TickStatus::Pass,
+                    Some("git log origin/main..main empty")
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn acceptance_ticks_one_fail_and_newest_tick_wins() {
+        let notes = [
+            tick_note("line 1 PASS abc1234"),
+            tick_note("line 2 PASS first try"),
+            tick_note("line 2 FAIL cargo test exit 101"),
+            tick_note("line 3 PASS"),
+            tick_note("line  1\tPASS   abc1234\n"),
+        ];
+        assert_eq!(
+            summary(&acceptance_ticks(THREE, &notes)),
+            [
+                (1, "tests pass", TickStatus::Pass, Some("abc1234")),
+                (
+                    2,
+                    "live check",
+                    TickStatus::Fail,
+                    Some("cargo test exit 101")
+                ),
+                (3, "no push", TickStatus::Pass, None),
+            ]
+        );
+    }
+
+    #[test]
+    fn acceptance_ticks_lists_an_unticked_line_and_ignores_other_notes() {
+        let notes = [
+            tick_note("line 1 PASS abc1234"),
+            tick_note("line 3 PASS sha def5678"),
+            tick_note("decided to skip the cache"),
+            tick_note("line 2 MAYBE later"),
+            tick_note("line 9 PASS no such line"),
+            tick_note("line two PASS not a number"),
+        ];
+        assert_eq!(
+            summary(&acceptance_ticks(THREE, &notes)),
+            [
+                (1, "tests pass", TickStatus::Pass, Some("abc1234")),
+                (2, "live check", TickStatus::Unticked, None),
+                (3, "no push", TickStatus::Pass, Some("sha def5678")),
+            ]
+        );
+    }
+
+    #[test]
+    fn acceptance_ticks_empty_without_acceptance_lines() {
+        let notes = [tick_note("line 1 PASS abc1234")];
+        assert!(acceptance_ticks("", &notes).is_empty());
+        assert!(acceptance_ticks("just prose, no bullets", &notes).is_empty());
+    }
+
+    /// The read path: a receipt carries the ticks, and a task with no
+    /// acceptance gets a receipt whose JSON has no `acceptance` key.
+    #[test]
+    fn get_task_receipt_derives_acceptance_ticks_on_read() {
+        let repo = synthetic_repo();
+        let (mut store, project_id) = store_with_project_at(repo.path());
+        let close = |store: &mut Store, acceptance: Option<&str>| {
+            let task = store
+                .create_task(
+                    project_id,
+                    "do the thing",
+                    Priority::Medium,
+                    &[],
+                    None,
+                    acceptance,
+                    None,
+                    None,
+                )
+                .unwrap();
+            store.claim_task(task.id, "session_abc", false).unwrap();
+            update_task(
+                store,
+                task.id,
+                &TaskPatch {
+                    status: Some(Status::Done),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            task.id
+        };
+        let plain = close(&mut store, None);
+        store.add_task_note(plain, "line 1 PASS x", None).unwrap();
+        let receipt = store.get_task_receipt(plain).unwrap().unwrap();
+        assert_eq!(receipt.acceptance, None);
+        let json = serde_json::to_value(&receipt).unwrap();
+        assert!(json.get("acceptance").is_none());
+
+        let checked = close(&mut store, Some(THREE));
+        store
+            .add_task_note(checked, "line 1 PASS abc1234", None)
+            .unwrap();
+        store
+            .add_task_note(checked, "line 3 FAIL exit 1", None)
+            .unwrap();
+        let receipt = store.get_task_receipt(checked).unwrap().unwrap();
+        assert_eq!(
+            summary(receipt.acceptance.as_deref().unwrap()),
+            [
+                (1, "tests pass", TickStatus::Pass, Some("abc1234")),
+                (2, "live check", TickStatus::Unticked, None),
+                (3, "no push", TickStatus::Fail, Some("exit 1")),
+            ]
+        );
     }
 }

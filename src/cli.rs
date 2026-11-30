@@ -12007,6 +12007,7 @@ mod tests {
             transcript_path: None,
             edited: false,
             note: Some("n".into()),
+            acceptance: None,
         }
     }
 

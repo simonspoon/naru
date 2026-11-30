@@ -3,6 +3,7 @@
 // invariant: predicates/formatters worth testing belong in a *.ts module
 // with a vitest test, not inline in a component.
 
+import type { AcceptanceTick } from './types/AcceptanceTick'
 import type { DiffStat } from './types/DiffStat'
 import type { TaskReceipt } from './types/TaskReceipt'
 
@@ -37,4 +38,30 @@ export function receiptIsEmpty(r: TaskReceipt): boolean {
 export function transcriptLabel(r: TaskReceipt): string | null {
   if (r.transcript_path === null) return null
   return r.session_id ?? r.transcript_path
+}
+
+/**
+ * Label and badge class for one acceptance line's tick (naru task 3121):
+ * PASS and FAIL reuse the agent done/failed badge colours; an unticked line
+ * gets the plain badge.
+ */
+export function tickBadge(t: AcceptanceTick): { label: string; className: string } {
+  if (t.status === 'pass') return { label: 'PASS', className: 'badge agent-state-done' }
+  if (t.status === 'fail') return { label: 'FAIL', className: 'badge agent-state-failed' }
+  return { label: 'unticked', className: 'badge' }
+}
+
+/** A count line for the acceptance list, e.g. "2 pass · 1 unticked"; zero counts are left out. */
+export function tickSummary(ticks: AcceptanceTick[]): string {
+  const count = (s: AcceptanceTick['status']) => ticks.filter((t) => t.status === s).length
+  return (
+    [
+      [count('pass'), 'pass'],
+      [count('fail'), 'fail'],
+      [count('unticked'), 'unticked'],
+    ] as const
+  )
+    .filter(([n]) => n > 0)
+    .map(([n, s]) => `${n} ${s}`)
+    .join(' · ')
 }

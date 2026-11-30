@@ -179,6 +179,21 @@ A negated mention ("no live check needed", "did not use khora") is neither an as
 evidence. CLI only: the API close path (`api.rs::update_task`) returns the task unchanged
 and carries no warning, by design like the artifact rule.
 
+## Acceptance ticks (naru task 3121)
+
+A receipt also lists the task's acceptance lines with their latest tick, so
+the person reviewing proof sees which checks passed. `acceptance` is an array
+of `{line, text, status, proof}`: one entry per `- ` bullet line of the task's
+`acceptance`, numbered from 1; `status` is `pass` or `fail` from the newest
+note starting `line <n> PASS|FAIL` (any case; the rest of the note is `proof`),
+else `unticked` with `proof: null` (`receipt::acceptance_ticks`; the tick
+format is `docs/task-notes.md`). Unlike the rest of the receipt it is derived
+on every read in `Store::get_task_receipt`, never stored, so a tick written
+after the close still shows. A task with no acceptance bullet line has no
+`acceptance` key, so its receipt reads exactly as before. The task panel's
+receipt section lists the lines with a PASS/FAIL/unticked badge and the proof.
+Nothing here blocks a close.
+
 ## CLI surface
 
 ```

@@ -1863,6 +1863,7 @@ fn row_to_receipt(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskReceipt> {
         transcript_path: row.get(12)?,
         edited: row.get::<_, i64>(13)? != 0,
         note: row.get(14)?,
+        acceptance: None,
     })
 }
 
@@ -5467,7 +5468,7 @@ impl Store {
     /// (no receipt was ever generated). `NotFound` only when the task itself
     /// doesn't exist — a task with no receipt yet is a normal, quiet answer.
     pub fn get_task_receipt(&self, task_id: i64) -> Result<Option<TaskReceipt>> {
-        self.get_task(task_id)?;
+        let task = self.get_task(task_id)?;
         let row = self
             .conn
             .query_row(
@@ -5479,7 +5480,17 @@ impl Store {
                 row_to_receipt,
             )
             .optional()?;
-        Ok(row)
+        // Acceptance ticks are derived on read (naru task 3121), so every
+        // surface reading a receipt sees the task's current ticks.
+        let Some(mut receipt) = row else {
+            return Ok(None);
+        };
+        let ticks = super::receipt::acceptance_ticks(
+            task.acceptance.as_deref().unwrap_or(""),
+            &self.list_task_notes(task_id)?,
+        );
+        receipt.acceptance = (!ticks.is_empty()).then_some(ticks);
+        Ok(Some(receipt))
     }
 
     // ---- task notes (task 1724) ----
@@ -18107,6 +18118,7 @@ mod tests {
             transcript_path: None,
             edited: false,
             note: None,
+            acceptance: None,
         }
     }
 

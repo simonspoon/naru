@@ -20,7 +20,13 @@ import {
   updateTaskReceipt,
 } from '../api'
 import { noteToSubmit, sessionLabel } from '../taskNotes'
-import { receiptIsEmpty, summarizeStat, transcriptLabel } from '../receiptView'
+import {
+  receiptIsEmpty,
+  summarizeStat,
+  tickBadge,
+  tickSummary,
+  transcriptLabel,
+} from '../receiptView'
 import { parseTags } from '../tags'
 import { statusLabel } from '../taskStatus'
 import { formatTimestamp, timeAgo } from '../time'
@@ -318,6 +324,29 @@ function ReceiptSection({
         </ul>
       )}
       {label !== null && <p className="muted">Transcript: {label}</p>}
+      {receipt.acceptance !== undefined && (
+        <>
+          <p className="muted">
+            Acceptance: {tickSummary(receipt.acceptance)}
+          </p>
+          <ul className="card-list">
+            {receipt.acceptance.map((t) => {
+              const badge = tickBadge(t)
+              return (
+                <li key={t.line}>
+                  <span className={badge.className}>{badge.label}</span>{' '}
+                  <span>
+                    {t.line}. {t.text}
+                  </span>
+                  {t.proof !== null && (
+                    <div className="muted git-file-label">{t.proof}</div>
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+        </>
+      )}
       <div className="description">
         <InlineEdit
           value={receipt.note ?? ''}
