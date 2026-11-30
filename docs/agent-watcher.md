@@ -1,4 +1,4 @@
-# Agent watcher (naru tasks 1909, 2541, 2551, 2564, 2568)
+# Agent watcher (naru tasks 1909, 2541, 2551, 2564, 2568, 3122)
 
 A live map of the whole machine, a dock panel (`watcher`, starts closed; reopen from the header `⋯` menu) and, on the phone tier, a full page at `#/agent-watcher` (nav
 entry "Agent watcher", right after Terminal). Since naru task 2541 the page
@@ -123,8 +123,15 @@ said): `now`, `naru`, `agentsAvailable`, `jobs[]`, `queue[]`, `projects[]`.
   - **Stage**: a stage driver's declared stage, else the newest unfinished
     agent's role, as `recon` `plan` `build` `review` `verify` (test and
     check) or `working`.
-  - **Progress**: with subtasks, done ÷ non-cancelled subtasks
-    (`progressEstimated: false`). Otherwise an estimate from the furthest
+  - **Checks** (naru task 3122): the task's acceptance bullet lines with
+    their latest tick, `receipt::acceptance_ticks` over its notes (the same
+    `{line, text, status, proof}` a receipt lists, `docs/receipts.md`;
+    `status` `pass`, `fail` or `unticked`). `from_store` reads the notes of
+    `in_progress` tasks with an acceptance text only. Empty (`[]`) for a task
+    with no bullet line and for every workflow job.
+  - **Progress**: with checks, passed lines ÷ lines (a `fail` is not done;
+    `progressEstimated: false`). Else with subtasks, done ÷ non-cancelled
+    subtasks (`progressEstimated: false`). Otherwise an estimate from the furthest
     stage seen (recon .15, plan .25, build .5, review .7, verify .85; .05
     before any) — a guess, flagged `progressEstimated: true`.
   - **State**: `waiting` while the task has an open `naru ask` question;
@@ -197,7 +204,9 @@ while the panel is visible.
   in the top half, above it in the bottom half) — or on the outer side when
   the node is nearer Naru than 240, where the inner side has no room but the
   gap out to its dots has grown; the stage line says `needs you` (amber) or
-  `stalled` (red) instead when the state is that. Titles clip by crowding
+  `stalled` (red) instead when the state is that, and `idle` when idle. A
+  task with checks says `<passed>/<lines> checks` there instead of its
+  inferred stage (`stageText`). Titles clip by crowding
   (`titleChars`: 16, 14, then 11 characters).
 - **Relaxing**: when the full age range would paint two things over each
   other (a crowded ring), `layoutOrbit` narrows it towards the ring 15 units
@@ -233,6 +242,22 @@ while the panel is visible.
   old, alternating and spread over the scale, and asserts no two painted
   boxes (estimated text widths; Naru as a disc) meet and all stay inside the
   viewBox. Nine slots and up are not covered, as nine jobs never were.
+- **Checks** (naru task 3122; `checkCards` in `agentOrbit.ts`, tested): a
+  panel in flow between the canvas and the stats, headed `Checks (n)`, with
+  one card per task job that has checks, in feed order: the task's
+  acceptance lines drawn as its stages. A card: the task's title (a link to
+  its task panel), project name in the project colour, `passed/lines`, a
+  segmented bar (one segment per line: green pass, red fail, grey pending),
+  then each line with a ✓ (pass), ✕ (fail) or empty (pending) mark, its text
+  and its proof pointer (red on a fail, cut with an ellipsis, full text on
+  hover). The card's top edge is red when any line failed, green when every
+  line passed, else cyan. The cards sit in a grid of
+  `minmax(min(100%, 22rem), 1fr)` columns, so a narrow tab or the phone
+  page shows one column with no horizontal overflow; the panel takes at most
+  45% of the view and scrolls. **Fallback**: a task with no acceptance
+  bullet line gets no card and its orbit node is drawn exactly as before;
+  with no such task at all the panel is not shown. It collapses like the
+  others (`naru-watcher-checks-collapsed`).
 - **Stats** (a strip below the canvas): CPU, memory and GPU sparklines
   over the stats history and a disk bar, each with its newest percent; GPU
   says "unavailable" when the host cannot report it.
@@ -263,7 +288,7 @@ while the panel is visible.
   which no grown label meets anything (`safeBoost`); the auto-fit takes the
   grown labels in (`orbitBoxes(layout, b)`). Naru's own name stays its size.
   Zooming in fades the boost.
-- **Collapse** (naru task 2563): each panel head is a button
+- **Collapse** (naru task 2563; the checks panel since naru task 3122): each panel head is a button
   (`aria-expanded`): the stats collapse to one line of `CPU MEM GPU DISK`
   percents with no graphs, the queue to a `Queue (n)` chip. The stats strip
   is in flow under the canvas, so neither form ever covers a node; the
@@ -297,8 +322,9 @@ while the panel is visible.
 
 `cc.rs` (`coalesce_runs`, `watch_from_text`, tool pairing), `agents.rs` (`watch_includes`,
 `parse_lsof`), `orbit.rs` (colours, stage names, roles, and one store-backed
-scenario through `from_store`, tool calls per node included), `api.rs` (`/api/agents/orbit` pairing and
+scenario through `from_store`, tool calls per node included; checks from
+acceptance lines and ticks, and the no-lines fallback), `api.rs` (`/api/agents/orbit` pairing and
 Host refusal), `frontend/src/agentOrbit.test.ts` (layout, overlap, queue
-grouping, sparklines), `frontend/src/toolBurst.test.ts` (kinds, details,
+grouping, sparklines, check cards and the `n/m checks` stage line), `frontend/src/toolBurst.test.ts` (kinds, details,
 coalescing, new-call diffing, chip placement), and a section of
 `scripts/agents-check.sh` (route, parent links, window clamp, foreign Host).

@@ -11,11 +11,12 @@ use std::collections::{HashMap, HashSet};
 
 use crate::core::Result;
 use crate::core::cc;
+use crate::core::receipt;
 use crate::core::store::Store;
 use crate::core::types::{
-    AgentOrbit, AgentSession, AgentWatchKind, AgentWatchRow, LiveRole, LiveSession, LiveTurn,
-    OrbitAgent, OrbitJob, OrbitNaru, OrbitProject, OrbitQueued, OrbitTool, OrbitTurn, Project,
-    Status, Task, Workflow, WorkflowRun, WorkflowStepStatus,
+    AcceptanceTick, AgentOrbit, AgentSession, AgentWatchKind, AgentWatchRow, LiveRole, LiveSession,
+    LiveTurn, OrbitAgent, OrbitJob, OrbitNaru, OrbitProject, OrbitQueued, OrbitTool, OrbitTurn,
+    Project, Status, Task, TaskNote, TickStatus, Workflow, WorkflowRun, WorkflowStepStatus,
 };
 
 /// One colour per project, chosen by `project id % len` — so a project keeps
@@ -86,6 +87,9 @@ pub struct Inputs {
     pub gated_runs: HashSet<i64>,
     /// Task ids with an open `naru ask` question.
     pub asked_tasks: HashSet<i64>,
+    /// The notes of every `in_progress` task with an acceptance text, oldest
+    /// first: its line ticks (naru task 3122).
+    pub notes: HashMap<i64, Vec<TaskNote>>,
     /// The live session and its newest few turns.
     pub live: Option<(LiveSession, Vec<LiveTurn>)>,
     /// The Claude Code session list, or `None` when it could not be read.
@@ -118,10 +122,18 @@ pub fn from_store(
         }
         None => None,
     };
+    let tasks = store.list_tasks(None)?;
+    let mut notes = HashMap::new();
+    for t in &tasks {
+        if t.status == Status::InProgress && t.acceptance.as_deref().is_some_and(|a| !a.is_empty())
+        {
+            notes.insert(t.id, store.list_task_notes(t.id)?);
+        }
+    }
     Ok(build(Inputs {
         now,
         projects: store.list_projects()?,
-        tasks: store.list_tasks(None)?,
+        tasks,
         workflows: store.list_workflows(None)?,
         runs: store.running_workflow_runs()?,
         gated_runs: store
@@ -134,6 +146,7 @@ pub fn from_store(
             .into_iter()
             .filter_map(|q| q.task_id)
             .collect(),
+        notes,
         live,
         sessions,
         watch_rows,
@@ -170,6 +183,10 @@ pub fn build(i: Inputs) -> AgentOrbit {
             &matched,
             &i.watch_rows,
             i.asked_tasks.contains(&t.id),
+            receipt::acceptance_ticks(
+                t.acceptance.as_deref().unwrap_or(""),
+                i.notes.get(&t.id).map_or(&[], Vec::as_slice),
+            ),
             i.now,
         ));
     }
@@ -389,6 +406,7 @@ fn stage_weight(stage: &str) -> f64 {
 /// The progress a just-started job shows before any stage is seen.
 const STARTED: f64 = 0.05;
 
+#[allow(clippy::too_many_arguments)]
 fn task_job(
     t: &Task,
     project: &str,
@@ -396,6 +414,7 @@ fn task_job(
     matched: &[(&AgentSession, Option<String>)],
     rows: &[AgentWatchRow],
     asked: bool,
+    checks: Vec<AcceptanceTick>,
     now: i64,
 ) -> OrbitJob {
     let mut agents: Vec<OrbitAgent> = Vec::new();
@@ -427,7 +446,15 @@ fn task_job(
             .to_string(),
     };
 
-    let (progress, estimated) = if children.is_empty() {
+    // Acceptance lines are the task's own stages (naru task 3122): progress is
+    // the PASS count, a FAIL is not done. Else subtasks, else the estimate.
+    let (progress, estimated) = if !checks.is_empty() {
+        let passed = checks
+            .iter()
+            .filter(|c| c.status == TickStatus::Pass)
+            .count();
+        (passed as f64 / checks.len() as f64, false)
+    } else if children.is_empty() {
         let seen = agents
             .iter()
             .map(|a| stage_weight(stage_of(&a.role)))
@@ -484,6 +511,7 @@ fn task_job(
             .or_else(|| t.claimed_at.as_deref().and_then(cc::parse_ts)),
         agents,
         tools,
+        checks,
     }
 }
 
@@ -542,6 +570,7 @@ fn workflow_job(
             })
             .collect(),
         tools: Vec::new(),
+        checks: Vec::new(),
     }
 }
 
@@ -646,6 +675,72 @@ mod tests {
             "lastEventAt": last, "finished": finished, "tools": []
         }))
         .unwrap()
+    }
+
+    /// Acceptance lines are a task's stages (naru task 3122): three lines
+    /// with one PASS tick are three checks, one passed, and progress is
+    /// their PASS count, not the estimate; a task with no bullet line keeps
+    /// the estimate and carries no checks.
+    #[test]
+    fn acceptance_lines_are_checks_and_no_lines_fall_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut st = Store::open(&dir.path().join("t.db")).unwrap();
+        let p = st
+            .create_project("checks-p", None, None, None, None)
+            .unwrap();
+        let lined = st
+            .create_task(
+                p.id,
+                "Lined job",
+                Priority::Medium,
+                &[],
+                None,
+                Some("Prose is not a check\n- first\n- second\n- third"),
+                None,
+                Some(Status::InProgress),
+            )
+            .unwrap();
+        st.add_task_note(lined.id, "line 1 FAIL cargo test exit 1", Some("s1"))
+            .unwrap();
+        st.add_task_note(lined.id, "line 1 PASS cargo test exit 0", Some("s1"))
+            .unwrap();
+        st.add_task_note(lined.id, "line 3 FAIL shot.png", Some("s1"))
+            .unwrap();
+        let plain = st
+            .create_task(
+                p.id,
+                "Plain job",
+                Priority::Medium,
+                &[],
+                None,
+                None,
+                None,
+                Some(Status::InProgress),
+            )
+            .unwrap();
+        let orbit = from_store(&st, 1_000, None, Vec::new()).unwrap();
+        let job = |id| orbit.jobs.iter().find(|j| j.id == id).unwrap();
+
+        let j = job(lined.id);
+        let seen: Vec<(i64, &str, TickStatus, Option<&str>)> = j
+            .checks
+            .iter()
+            .map(|c| (c.line, c.text.as_str(), c.status, c.proof.as_deref()))
+            .collect();
+        assert_eq!(
+            seen,
+            vec![
+                (1, "first", TickStatus::Pass, Some("cargo test exit 0")),
+                (2, "second", TickStatus::Unticked, None),
+                (3, "third", TickStatus::Fail, Some("shot.png")),
+            ]
+        );
+        assert!(!j.progress_estimated && (j.progress - 1.0 / 3.0).abs() < 1e-9);
+
+        let j = job(plain.id);
+        assert!(j.checks.is_empty());
+        assert!(j.progress_estimated && (j.progress - STARTED).abs() < 1e-9);
+        assert_eq!(j.stage, "working");
     }
 
     /// One scenario through the store: a claimed leaf with a build subagent

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { getAgentOrbit, getCcSessionChat, getCcSubagentChat, getSystemStats } from '../api'
 import {
+  checkCards,
+  type CheckCard,
   C,
   DOT_PX,
   DOT_R,
@@ -46,6 +48,7 @@ import type { CcSessionChat } from '../types/CcSessionChat'
 import type { OrbitAgent } from '../types/OrbitAgent'
 import type { OrbitNaru } from '../types/OrbitNaru'
 import type { SystemStats } from '../types/SystemStats'
+import type { TickStatus } from '../types/TickStatus'
 import { useFetch } from '../useFetch'
 
 // Agent watcher: the orbit map (naru tasks 2541, 2551, docs/agent-watcher.md).
@@ -106,6 +109,7 @@ export function AgentWatcherView({ active = true }: { active?: boolean } = {}) {
   const [hover, setHover] = useState<Hover | null>(null)
   const [statsCollapsed, setStatsCollapsed] = usePanel('stats')
   const [queueCollapsed, setQueueCollapsed] = usePanel('queue')
+  const [checksCollapsed, setChecksCollapsed] = usePanel('checks')
   // null = fitted to the content on every update; the first pan or zoom
   // makes it the person's, held across live updates until Fit (naru task 2564).
   const [view, setView] = useState<ViewBox | null>(null)
@@ -138,6 +142,7 @@ export function AgentWatcherView({ active = true }: { active?: boolean } = {}) {
     onMouseLeave: () => setHover(null),
   })
   const groups = groupQueue(data.queue, data.projects)
+  const cards = checkCards(data.jobs)
   const nodeAt = anchors(layout)
 
   return (
@@ -337,6 +342,7 @@ export function AgentWatcherView({ active = true }: { active?: boolean } = {}) {
         </section>
         {hover && <HoverBlock hover={hover} naru={data.naru} />}
       </div>
+      {cards.length > 0 && <CheckCards cards={cards} collapsed={checksCollapsed} onToggle={() => setChecksCollapsed(!checksCollapsed)} />}
       {stats && <StatGraphs stats={stats} collapsed={statsCollapsed} onToggle={() => setStatsCollapsed(!statsCollapsed)} />}
     </div>
   )
@@ -589,6 +595,58 @@ function PanelToggle({ collapsed, onToggle, children }: { collapsed: boolean; on
       {children}
       <span className="orbit-panel-chevron" aria-hidden="true">{collapsed ? '▸' : '▾'}</span>
     </button>
+  )
+}
+
+const CHECK_MARK: Record<TickStatus, string> = { pass: '✓', fail: '✕', unticked: '' }
+const CHECK_WORD: Record<TickStatus, string> = { pass: 'passed', fail: 'failed', unticked: 'pending' }
+
+/** Each task's acceptance lines as its stages (naru task 3122): one card per
+ *  task, a segment per line, PASS/FAIL/pending from its tick notes. */
+function CheckCards({ cards, collapsed, onToggle }: { cards: CheckCard[]; collapsed: boolean; onToggle: () => void }) {
+  return (
+    <section className={`orbit-checks${collapsed ? ' collapsed' : ''}`}>
+      <PanelToggle collapsed={collapsed} onToggle={onToggle}>
+        <span className="orbit-panel-title">Checks ({cards.length})</span>
+      </PanelToggle>
+      {!collapsed && (
+        <div className="orbit-check-grid">
+          {cards.map(({ job, passed, tone }) => (
+            <article key={job.id} className={`orbit-check-card ${tone}`} style={{ '--proj': job.color } as React.CSSProperties}>
+              <div className="orbit-check-head">
+                <a href={jobHref(job)} className="orbit-check-title" title={job.title}>
+                  {job.title}
+                </a>
+                {job.projectName && <span className="orbit-check-proj">{job.projectName}</span>}
+                <span className="orbit-check-count" aria-label={`${passed} of ${job.checks.length} checks passed`}>
+                  {passed}/{job.checks.length}
+                </span>
+              </div>
+              <div className="orbit-check-bar" aria-hidden="true">
+                {job.checks.map((c) => (
+                  <i key={c.line} className={c.status} />
+                ))}
+              </div>
+              <ol className="orbit-check-lines">
+                {job.checks.map((c) => (
+                  <li key={c.line} className={c.status}>
+                    <span className="orbit-check-icon" role="img" aria-label={CHECK_WORD[c.status]}>
+                      {CHECK_MARK[c.status]}
+                    </span>
+                    <span className="orbit-check-text">{c.text}</span>
+                    {c.proof && (
+                      <code className="orbit-check-proof" title={c.proof}>
+                        {c.proof}
+                      </code>
+                    )}
+                  </li>
+                ))}
+              </ol>
+            </article>
+          ))}
+        </div>
+      )}
+    </section>
   )
 }
 

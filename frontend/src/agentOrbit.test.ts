@@ -37,6 +37,7 @@ import {
   queuedHref,
   sparkPoints,
   stageText,
+  checkCards,
   subagentRef,
   visibleAgents,
   orbitIndicator,
@@ -44,6 +45,7 @@ import {
   rgbHex,
   screenBox,
 } from './agentOrbit'
+import type { AcceptanceTick } from './types/AcceptanceTick'
 import type { OrbitAgent } from './types/OrbitAgent'
 import type { OrbitJob } from './types/OrbitJob'
 import type { OrbitQueued } from './types/OrbitQueued'
@@ -69,6 +71,7 @@ function job(id: number, over: Partial<OrbitJob> = {}): OrbitJob {
     startedAt: null,
     agents: [agent('recon', 'done', 1), agent('build', 'done', 2), agent('review', 'done', 3), agent('test', 'working', 4), agent('check', 'waiting', 5), agent('build', 'done', 6)],
     tools: [],
+    checks: [],
     ...over,
   }
 }
@@ -76,6 +79,12 @@ function job(id: number, over: Partial<OrbitJob> = {}): OrbitJob {
 function queued(id: number, over: Partial<OrbitQueued> = {}): OrbitQueued {
   return { kind: 'task', id, title: `T${id}`, projectId: 2, projectName: 'naru', color: '#3fb950', blocked: false, nextRunAt: null, ...over }
 }
+
+const THREE_CHECKS: AcceptanceTick[] = [
+  { line: 1, text: 'tests pass', status: 'pass', proof: 'cargo test exit 0' },
+  { line: 2, text: 'browser check', status: 'unticked', proof: null },
+  { line: 3, text: 'docs updated', status: 'unticked', proof: null },
+]
 
 const NOW = 100_000
 /** Every job the same age, alternating new and hours old, or spread over the scale. */
@@ -206,6 +215,9 @@ describe('words', () => {
     expect(stageText(job(1, { stage: 'verify' }))).toBe('testing')
     expect(stageText(job(1, { state: 'waiting' }))).toBe('needs you')
     expect(stageText(job(1, { kind: 'workflow', stage: 'Send Brief' }))).toBe('send brief')
+    // Acceptance lines replace the inferred stage, but not a state that needs attention.
+    expect(stageText(job(1, { checks: THREE_CHECKS }))).toBe('1/3 checks')
+    expect(stageText(job(1, { checks: THREE_CHECKS, state: 'waiting' }))).toBe('needs you')
   })
 
   it('ticks a done dot, and uses the node title for a workflow step', () => {
@@ -389,5 +401,23 @@ describe('safeBoost', () => {
       expect(box.y1).toBeLessThanOrEqual(v.y + v.h)
     }
     expect(safeBoost(layoutOrbit([job(1)], [], NOW), 1)).toBe(1)
+  })
+})
+
+describe('checkCards (naru task 3122)', () => {
+  it('gives a card only to a task with acceptance lines, counting passes', () => {
+    const cards = checkCards([job(1, { checks: THREE_CHECKS }), job(2), job(3, { kind: 'workflow', checks: THREE_CHECKS })])
+    expect(cards.map((c) => [c.job.id, c.passed, c.job.checks.length, c.tone])).toEqual([[1, 1, 3, 'live']])
+  })
+
+  it('tones a card fail on any failed line, done when every line passed', () => {
+    const fail = THREE_CHECKS.map((c, i) => (i === 2 ? { ...c, status: 'fail' as const } : c))
+    const done = THREE_CHECKS.map((c) => ({ ...c, status: 'pass' as const }))
+    expect(checkCards([job(1, { checks: fail }), job(2, { checks: done })]).map((c) => c.tone)).toEqual(['fail', 'done'])
+  })
+
+  it('leaves the no-lines fallback untouched: no cards, the inferred stage', () => {
+    expect(checkCards([job(1), job(2)])).toEqual([])
+    expect(stageText(job(1))).toBe('building')
   })
 })

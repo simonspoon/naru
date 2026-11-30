@@ -93,12 +93,37 @@ const STAGE_WORDS: Record<string, string> = {
   working: 'working',
 }
 
-/** A job's second line: what it is doing, in one or two words. */
+/** A job's second line: what it is doing, in one or two words; a task with
+ *  acceptance lines says how many of them have passed (naru task 3122). */
 export function stageText(job: OrbitJob): string {
   if (job.state === 'waiting') return 'needs you'
   if (job.state === 'stalled') return 'stalled'
   if (job.state === 'idle') return 'idle'
+  if (job.checks.length > 0) return `${passedCount(job)}/${job.checks.length} checks`
   return STAGE_WORDS[job.stage] ?? job.stage.toLowerCase()
+}
+
+const passedCount = (job: OrbitJob) => job.checks.filter((c) => c.status === 'pass').length
+
+/** One task's acceptance lines drawn as its stages (naru task 3122). */
+export interface CheckCard {
+  job: OrbitJob
+  passed: number
+  /** The card's edge: `fail` when any line failed, `done` when every line
+   *  passed, else `live`. */
+  tone: 'fail' | 'done' | 'live'
+}
+
+/** The check cards: every task job with acceptance lines, in feed order. A
+ *  task with none gets no card and keeps only its orbit node, as before. */
+export function checkCards(jobs: OrbitJob[]): CheckCard[] {
+  return jobs
+    .filter((j) => j.kind === 'task' && j.checks.length > 0)
+    .map((job) => {
+      const passed = passedCount(job)
+      const tone = job.checks.some((c) => c.status === 'fail') ? 'fail' : passed === job.checks.length ? 'done' : 'live'
+      return { job, passed, tone }
+    })
 }
 
 /** A dot's label: its role (a workflow step: its node title), ticked when done. */
@@ -399,7 +424,7 @@ export function placeHover(anchor: Rect, w: number, h: number, vw: number, vh: n
 }
 
 /** Which watcher side panel a collapse state belongs to (naru task 2563). */
-export type WatchPanel = 'stats' | 'queue'
+export type WatchPanel = 'stats' | 'queue' | 'checks'
 
 /** localStorage key holding a panel's collapsed state; absent = expanded. */
 export const panelKey = (panel: WatchPanel) => `naru-watcher-${panel}-collapsed`

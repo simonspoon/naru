@@ -13717,6 +13717,175 @@ body.dock-resizing .dock-body {
   width: min(22rem, 100%);
 }
 
+/* Check cards (naru task 3122): each task's acceptance lines as its stages,
+   in flow between the canvas and the stats. The grid drops to one column
+   when the panel is narrower than two cards. */
+.orbit-checks {
+  flex: 0 1 auto;
+  max-height: 45%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 0.7rem 0.8rem;
+  border-radius: var(--r-md);
+  background: var(--surface);
+}
+
+.orbit-checks.collapsed {
+  flex: none;
+  align-self: flex-start;
+  padding: 0.35rem 0.6rem;
+}
+
+.orbit-check-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 22rem), 1fr));
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.orbit-check-card {
+  min-width: 0;
+  padding: 0.5rem 0.7rem 0.6rem;
+  border-radius: var(--r-sm);
+  border-top: 3px solid var(--cyan);
+  background: var(--panel);
+}
+
+.orbit-check-card.fail {
+  border-top-color: var(--red);
+}
+
+.orbit-check-card.done {
+  border-top-color: var(--green);
+}
+
+.orbit-check-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.orbit-check-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  color: var(--text-h);
+  text-decoration: none;
+}
+
+.orbit-check-title:hover {
+  text-decoration: underline;
+}
+
+.orbit-check-proj {
+  flex: none;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.75rem;
+  color: var(--proj);
+}
+
+.orbit-check-count {
+  flex: none;
+  font: 0.75rem var(--font-mono);
+  color: var(--muted);
+}
+
+.orbit-check-bar {
+  display: flex;
+  gap: 3px;
+  margin: 0.4rem 0;
+}
+
+.orbit-check-bar i {
+  flex: 1;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--border);
+}
+
+.orbit-check-bar i.pass {
+  background: var(--green);
+}
+
+.orbit-check-bar i.fail {
+  background: var(--red);
+}
+
+.orbit-check-lines {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.orbit-check-lines li {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  min-width: 0;
+  padding: 0.15rem 0;
+  font-size: 0.85rem;
+}
+
+.orbit-check-lines li.unticked .orbit-check-text {
+  color: var(--muted);
+}
+
+.orbit-check-icon {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 1rem;
+  height: 1rem;
+  border-radius: 50%;
+  border: 2px solid var(--border);
+  font-size: 0.65rem;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--bg);
+  transform: translateY(0.15rem);
+}
+
+.orbit-check-lines li.pass .orbit-check-icon {
+  border-color: var(--green);
+  background: var(--green);
+}
+
+.orbit-check-lines li.fail .orbit-check-icon {
+  border-color: var(--red);
+  background: var(--red);
+}
+
+.orbit-check-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+
+.orbit-check-proof {
+  flex: 0 1 auto;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 0.72rem var(--font-mono);
+  color: var(--muted);
+}
+
+.orbit-check-lines li.fail .orbit-check-proof {
+  color: var(--red);
+}
+
 .orbit-queue:not(.collapsed) {
   width: min(18rem, 100%);
 }

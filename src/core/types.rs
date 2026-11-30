@@ -517,6 +517,12 @@ pub struct OrbitJob {
     /// oldest first (its sub-agents' are on each agent).
     #[serde(default)]
     pub tools: Vec<OrbitTool>,
+    /// A task's acceptance bullet lines with their latest tick (naru task
+    /// 3122, `receipt::acceptance_ticks`): the watcher draws them as the
+    /// task's stages. Empty for a task with no bullet line and for a
+    /// workflow job.
+    #[serde(default)]
+    pub checks: Vec<AcceptanceTick>,
 }
 
 /// One recent tool call of an orbit node (naru task 2568): what the page
