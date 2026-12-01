@@ -4571,6 +4571,12 @@ EXAMPLES
         /// Say this while the board appears; without it nothing is spoken
         #[arg(long, value_name = "TEXT")]
         say: Option<String>,
+        /// The lease from the first line of your prompt (mesa task 1150)
+        ///
+        /// A stale lease is `conflict` and nothing is pushed. Must come
+        /// BEFORE the body text, like --quiet.
+        #[arg(long, value_name = "N")]
+        lease: Option<i64>,
         /// Print the board without its `body` instead of in full
         ///
         /// Must come BEFORE the body text.
@@ -10011,8 +10017,12 @@ fn run_live_board(store: &mut Store, cmd: LiveBoardCmd) -> Result<()> {
             template,
             title,
             say,
+            lease,
             quiet,
         } => {
+            if let Some(lease) = lease {
+                store.check_live_lease(session.id, lease)?;
+            }
             if !audio.is_empty() {
                 // Audio clips (naru task 2645): each type from its extension
                 // through the clip allowlist, never a sniff; `Store` checks

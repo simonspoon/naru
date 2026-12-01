@@ -4159,9 +4159,15 @@ run 1 "$MESA" live navigate --lease 1 '#/inbox'
 [ "$(jqe .error.code)" = "conflict" ] || fail "navigate --lease 1 after the handoff: conflict"
 run 1 "$MESA" live sidebars collapse --lease 1
 [ "$(jqe .error.code)" = "conflict" ] || fail "sidebars --lease 1 after the handoff: conflict"
+run 0 "$MESA" live board list
+BOARDS_BEFORE=$(jq -c '[.[].id]' <<<"$STDOUT")
+run 1 "$MESA" live board push --lease 1 --say "stale board" "hi"
+[ "$(jqe .error.code)" = "conflict" ] || fail "board push --lease 1 after the handoff: conflict"
+run 0 "$MESA" live board list
+[ "$(jq -c '[.[].id]' <<<"$STDOUT")" = "$BOARDS_BEFORE" ] || fail "a refused lease pushes no board (got $STDOUT, was $BOARDS_BEFORE)"
 run 0 "$MESA" live turns
 [ "$(jqs length)" = "12" ] || fail "a refused lease writes no turn (got $(jqs length))"
-ok "a stale lease: listen/say/navigate/sidebars are all conflict naming the handoff, and nothing is written"
+ok "a stale lease: listen/say/navigate/sidebars/board push are all conflict naming the handoff, and nothing is written"
 
 # ---- (d) the successor's first listen takes the queue; the predecessor was already stopped ----
 api 201 POST "/api/live/utterance" '{"text":"spoken during the swap"}'
@@ -4174,6 +4180,8 @@ run 0 "$MESA" live listen --lease 2 --wait 0
 [ "$STDOUT" = "null" ] || fail "nothing else queued"
 run 0 "$MESA" live say --lease 2 "Picking up where we left off."
 [ "$(jqs .role)" = "naru" ] || fail "say --lease 2 writes the turn"
+run 0 "$MESA" live board push --quiet --lease 2 "hi"
+[ "$(jqs .kind)" = "markdown" ] || fail "board push --lease 2 pushes the board"
 ok "the successor's first listen --lease 2 takes the queued utterance; the predecessor is long stopped and the successor untouched"
 
 # ---- (e) a lease-less person still drives ----
@@ -4183,7 +4191,9 @@ run 0 "$MESA" live listen --wait 0
 ! run_marker "$HA2" || fail "a lease-less listen stops nobody"
 run 0 "$MESA" live say "a person at a terminal"
 [ "$(jqs .text)" = "a person at a terminal" ] || fail "a lease-less say still speaks"
-ok "without --lease nothing is checked: listen/say behave exactly as before"
+run 0 "$MESA" live board push --quiet "hi"
+[ "$(jqs .kind)" = "markdown" ] || fail "a lease-less board push still pushes"
+ok "without --lease nothing is checked: listen/say/board push behave exactly as before"
 
 # ---- (f) a failed successor spawn leaves the session untouched ----
 MESA_SELF_BIN="$TMP/no-such-naru" run 1 "$MESA" live handoff "doomed"

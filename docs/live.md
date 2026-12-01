@@ -622,7 +622,8 @@ the other side, one step later.
 
 `live_sessions.lease` (migration index 56, `DEFAULT 1`) is a counter, and it
 is what stops the outgoing agent from driving on after it has handed off.
-Every driving verb — `listen`, `say`, `navigate`, `sidebars` — takes
+Every driving verb — `listen`, `say`, `navigate`, `sidebars`, `ambient`,
+`board push` — takes
 `--lease <n>`, and the agent definition tells the agent to pass the lease
 from the first line of its prompt (`Drive naru live session <id> (lease
 <n>).`; a fresh conversation's is 1) on every one of them. When a lease is
