@@ -30,28 +30,39 @@ The live orb is **not** a panel (naru task 1798; it was one, `orb`, from mesa
 task 1574): see "The nav's orb" below. Each panel appears at most once, except a multi-instance kind (Terminal, below). The phone tier (`usePhoneTier()`) is **not**
 docked and keeps its drawers, tab bar and the old live aside unchanged.
 
-## Edge zones (naru task 3131)
+## Edge zones (naru tasks 3131, 3132)
 
 VS Code's side bars and panel: around the split tree (the **centre**) sit
 three zones, **left**, **right** and **bottom** — left spans the full height,
-bottom spans under the centre and the right zone. Each zone is one tab stack
-kept in `groups` under the reserved id `zone:<side>` (`zoneGroupId`), outside
-the tree, so close/reopen, the `⋯` menu, instances, plugins and the
-`open*Panel` helpers treat a zoned panel like any other; a zone with no panel
-has no group. `DockState.zones` holds each zone's fold and size (px; width for
+bottom spans under the centre and the right zone. Each zone is its own **split
+tree** of tab groups, the same `SplitNode<'group'>` the centre uses, held in
+`DockState.zoneTrees[side]` (naru task 3132; before it a zone was one tab
+stack). A zone's groups live in `groups` like the centre's, under ids
+starting `zone:<side>` (`zone:<side>` itself, then `zone:<side>:<n>` for each
+split-off group; `zoneOfGroup` maps one back to its zone), so close/reopen,
+the `⋯` menu, instances, plugins and the `open*Panel` helpers treat a zoned
+panel like any other; a zone with no panel has no group. The tree helpers act
+on a named tree (`treeOf(state, 'center' | side)`): `dropPanel`,
+`withoutPanel` and `setRatios` split, prune and resize whichever tree the
+target group is in. `DockState.zones` holds each zone's fold and size (px; width for
 a side, height for the bottom; clamped 160–1200; a missing entry is open at
 320 / 380 / 260), `DockState.folded` the zones fold-all folded.
 
-- **Docking.** Any panel's tab (or a strip icon, a nav item, a `⋯` row) dropped
-  on a zone joins its stack in front (`dockToZone`); on an open zone's body the
-  drop shield shows one "Drop to dock" target whatever the spot (`dropPanel`
-  onto a zone group always stacks). A zoned panel's tab drags back into the
-  centre like any tab. With every centre group gone the centre lists the
+- **Docking and splitting.** Inside an open zone everything works as in the
+  centre: a tab dropped on a zone group's edge splits it left/right/top/bottom
+  (nested splits too), its middle stacks it as a tab, the dividers between a
+  zone's groups drag to resize, and a tab drags between zone groups, between
+  zones and to or from the centre. A panel dropped on a zone's strip (folded or
+  empty), or reopened into it, joins the zone's first group in front, an empty
+  zone getting a one-group tree (`dockToZone`). With every centre group gone the centre lists the
   closed panels and takes a dropped one (`dockToCenter`).
-- **Folding.** An open zone ends its tab strip with a fold button showing its
-  chord. A folded or empty zone is an **icon strip** (44px wide at the sides,
-  40px high at the bottom): one icon per panel (`RAIL_GLYPH`, else the label's
-  initial), the front one lit, and the zone's name and chord. An icon click
+- **Folding.** An open zone's first group ends its tab strip with the zone's
+  fold button showing its chord. Folding hides the whole zone, every group of
+  it; unfolding brings back the same splits, ratios and front tabs (the tree is
+  untouched by a fold). A folded or empty zone is an **icon strip** (44px wide
+  at the sides, 40px high at the bottom): one icon per panel across all its
+  groups in tree order (`RAIL_GLYPH`, else the label's initial), each group's
+  front one lit, and the zone's name and chord. An icon click
   opens the zone with that panel in front; clicking the front icon of an open
   zone's strip folds it (`zoneIconClick`). A panel in a folded zone is not
   visible (`isVisible`), so it is parked like a background tab; any reveal of
@@ -66,9 +77,12 @@ a side, height for the bottom; clamped 160–1200; a missing entry is open at
   xterm sent to the shell is left alone, and no fold — strip, button or key —
   hides a board holding unsent ink (`guardLocked`).
 - **Resizing.** The zone's edge toward the centre drags its size.
-- **Persistence.** Zones, sizes and folds are part of the layout's state in
-  `naru-dock-layouts`; a layout saved before them loads with empty, open
-  zones. A closed zoned panel's `lastSpot` is `{zone}` and it reopens there.
+- **Persistence.** Zones, their trees, sizes and folds are part of the
+  layout's state in `naru-dock-layouts`; a layout saved before them loads with
+  empty, open zones, and one saved in the 3131 one-stack shape (a `zone:<side>`
+  group, no `zoneTrees`) loads as that zone holding a one-group tree with the
+  same tabs (`parseState`; no store version bump). A leaf named in two trees
+  rejects the layout; a leaf in the wrong tree or without a group is pruned. A closed zoned panel's `lastSpot` is `{zone}` and it reopens there.
 - **The Dock layout.** A fourth built-in, `dock`, follows the mockup
   (`~/.naru/mockups/dock-panels/`): Main alone in the centre, Agents in the
   right zone, Chat, Whiteboard and Terminal stacked in the bottom zone, the left

@@ -61,6 +61,7 @@ import {
   openWorkflowPanel,
   workflowPanelId,
   workflowPanels,
+  dockToCenter,
   dockToZone,
   foldAll,
   setZoneSize,
@@ -71,6 +72,8 @@ import {
   zoneOpen,
   zonePanels,
   zoneState,
+  zoneTree,
+  ZONE_IDS,
   type DockState,
 } from './dockLayout'
 
@@ -81,11 +84,14 @@ function docked(s: DockState): string[] {
 }
 
 function consistent(s: DockState) {
-  // Every leaf has a group and every group but a zone's (naru task 3131) a
-  // leaf; each panel at most once; a zone's group is never empty.
-  const leaves = collectLeafIds(s.tree).sort()
-  expect(Object.keys(s.groups).filter((g) => zoneOfGroup(g) === null).sort()).toEqual(leaves)
-  for (const g of Object.keys(s.groups)) if (zoneOfGroup(g) !== null) expect(leaves).not.toContain(g)
+  // Every leaf of the centre's or a zone's tree (naru task 3132) has a group
+  // and every group exactly one leaf, in the tree its id names; each panel at
+  // most once.
+  const centre = collectLeafIds(s.tree)
+  for (const g of centre) expect(zoneOfGroup(g)).toBeNull()
+  const zoned = ZONE_IDS.flatMap((z) => collectLeafIds(zoneTree(s, z)).map((g) => (expect(zoneOfGroup(g)).toBe(z), g)))
+  const leaves = [...centre, ...zoned].sort()
+  expect(Object.keys(s.groups).sort()).toEqual(leaves)
   const tabs = Object.values(s.groups).flatMap((g) => g.tabs)
   expect(new Set(tabs).size).toBe(tabs.length)
   for (const g of Object.values(s.groups)) expect(g.tabs).toContain(g.active)
@@ -1041,16 +1047,16 @@ describe('edge zones (naru task 3131)', () => {
       consistent(s)
       expect(zoneOf(s, 'chat')).toBe(z)
       expect(isVisible(s, 'chat')).toBe(true)
-      expect(groupOf(s, 'chat')).toBe(`zone:${z}`)
+      expect(zoneOfGroup(groupOf(s, 'chat')!)).toBe(z)
       // g-chat emptied and was pruned from the tree.
       expect(collectLeafIds(s.tree)).not.toContain('g-chat')
       expect(s.lastSpot.chat).toEqual({ anchor: 'board', edge: 'right' })
     }
   })
-  it('a drop on a zone group stacks whatever the spot', () => {
-    const s = dropPanel(dock(), 'main', 'zone:right', 'left')
+  it('a centre drop on a zone group stacks it there', () => {
+    const s = dropPanel(dock(), 'main', 'zone:right', 'center')
     consistent(s)
-    expect(zonePanels(s, 'right')).toEqual(['agents', 'main'])
+    expect(s.groups['zone:right'].tabs).toEqual(['agents', 'main'])
     expect(isVisible(s, 'main')).toBe(true)
   })
   it('a panel leaves a zone for the tree, and the emptied zone has no group', () => {
@@ -1135,5 +1141,131 @@ describe('edge zones (naru task 3131)', () => {
   it('the menu lists a zoned panel as open', () => {
     expect(closedPanels(dock())).not.toContain('agents')
     expect(closedPanels(dock())).toContain('projects')
+  })
+})
+
+describe('edge zones as split trees (naru task 3132)', () => {
+  const dock = () => PRESETS.dock.make()
+  const shape = (n: PaneNode<'group'>): unknown => (n.kind === 'leaf' ? n.id : { o: n.orientation, c: n.children.map((c) => shape(c.node)) })
+  // A root holding one split (a top/bottom drop under the row root) reads as that split.
+  const top = (r: PaneNode<'group'>): PaneNode<'group'> => (r.kind === 'split' && r.children.length === 1 ? r.children[0].node : r)
+  it('an edge drop splits each zone both ways, in the zone and not the centre', () => {
+    for (const z of ZONE_IDS) {
+      const base = dockToZone(dock(), 'projects', z)
+      const gid = groupOf(base, 'projects')!
+      const centre = shape(base.tree)
+      for (const [edge, o] of [['right', 'row'], ['bottom', 'column']] as const) {
+        const s = dropPanel(base, 'kb', gid, edge)
+        consistent(s)
+        expect(zoneOf(s, 'kb')).toBe(z)
+        expect(groupOf(s, 'kb')).not.toBe(gid)
+        expect(shape(top(zoneTree(s, z)))).toEqual({ o, c: [gid, groupOf(s, 'kb')] })
+        expect(shape(s.tree)).toEqual(centre)
+        expect(isVisible(s, 'kb') && isVisible(s, 'projects')).toBe(true)
+      }
+    }
+  })
+  it('a group that is one half of a zone split splits again the other way', () => {
+    let s = dropPanel(dock(), 'kb', 'zone:right', 'right')
+    s = dropPanel(s, 'projects', groupOf(s, 'kb')!, 'bottom')
+    consistent(s)
+    expect(shape(zoneTree(s, 'right'))).toEqual({ o: 'row', c: ['zone:right', { o: 'column', c: [groupOf(s, 'kb'), groupOf(s, 'projects')] }] })
+    expect(zonePanels(s, 'right')).toEqual(['agents', 'kb', 'projects'])
+  })
+  it('a tab moves from the centre into a zone split, from a zone group to the centre and to another zone', () => {
+    let s = dropPanel(dock(), 'main', 'zone:bottom', 'left')
+    consistent(s)
+    expect(s.tree.children).toHaveLength(0)
+    expect(shape(zoneTree(s, 'bottom'))).toEqual({ o: 'row', c: [groupOf(s, 'main'), 'zone:bottom'] })
+    s = dropPanel(s, 'chat', 'zone:right', 'top')
+    consistent(s)
+    expect(zoneOf(s, 'chat')).toBe('right')
+    s = dockToCenter(s, 'board')
+    consistent(s)
+    expect(zoneOf(s, 'board')).toBeNull()
+    expect(collectLeafIds(s.tree)).toEqual([groupOf(s, 'board')])
+    // Stacks within a zone group.
+    s = dropPanel(s, 'board', groupOf(s, 'main')!, 'center')
+    expect(s.groups[groupOf(s, 'main')!].tabs).toEqual(['main', 'board'])
+  })
+  it('emptying a zone split group prunes it from the zone tree', () => {
+    let s = dropPanel(dock(), 'kb', 'zone:right', 'bottom')
+    s = dropPanel(s, 'kb', 'g-main', 'center')
+    consistent(s)
+    expect(collectLeafIds(zoneTree(s, 'right'))).toEqual(['zone:right'])
+  })
+  it('a zone divider sets the zone tree ratios only', () => {
+    let s = dropPanel(dock(), 'kb', 'zone:right', 'right')
+    const centre = JSON.stringify(s.tree)
+    s = setRatios(s, [], [1.5, 0.5], 'right')
+    expect(zoneTree(s, 'right').children.map((c) => c.ratio)).toEqual([1.5, 0.5])
+    expect(JSON.stringify(s.tree)).toBe(centre)
+  })
+  it('folding keeps the zone split: unfolding restores splits, ratios and front tabs', () => {
+    let s = dropPanel(dock(), 'kb', 'zone:bottom', 'right')
+    s = dropPanel(s, 'projects', groupOf(s, 'kb')!, 'center')
+    s = setRatios(s, [], [0.7, 1.3], 'bottom')
+    s = activateTab(s, 'zone:bottom', 'board')
+    const before = JSON.stringify([zoneTree(s, 'bottom'), s.groups])
+    let f = toggleZone(s, 'bottom')
+    expect(zonePanels(f, 'bottom')).toEqual(['chat', 'board', 'terminal', 'kb', 'projects'])
+    expect(isVisible(f, 'board') || isVisible(f, 'projects')).toBe(false)
+    f = toggleZone(f, 'bottom')
+    expect(JSON.stringify([zoneTree(f, 'bottom'), f.groups])).toBe(before)
+    f = foldAll(foldAll(s))
+    expect(JSON.stringify([zoneTree(f, 'bottom'), f.groups])).toBe(before)
+    // A strip icon in a split group unfolds with it in front.
+    f = zoneIconClick(toggleZone(s, 'bottom'), 'bottom', 'kb')
+    expect(isVisible(f, 'kb')).toBe(true)
+  })
+  it('zone trees, ratios, folds and sizes round-trip through the store', () => {
+    let s = dropPanel(dock(), 'kb', 'zone:right', 'right')
+    s = dropPanel(s, 'projects', groupOf(s, 'kb')!, 'bottom')
+    s = setRatios(s, [], [0.4, 1.6], 'right')
+    s = setZoneSize(toggleZone(s, 'bottom'), 'right', 444)
+    const store = updateActive(defaultStore(), s)
+    const back = parseStore(JSON.parse(serializeStore(store))).layouts.find((l) => l.id === store.active)!.state
+    consistent(back)
+    expect(shape(zoneTree(back, 'right'))).toEqual(shape(zoneTree(s, 'right')))
+    expect(zoneTree(back, 'right').children.map((c) => c.ratio)).toEqual([0.4, 1.6])
+    expect(zoneState(back, 'bottom').collapsed).toBe(true)
+    expect(zoneState(back, 'right').size).toBe(444)
+    expect(back.groups).toEqual(s.groups)
+  })
+  it('a 3131-shape layout (one zone:<side> stack, no zone trees) loads with every zone panel', () => {
+    const legacy = {
+      tree: { kind: 'split', id: 'r', orientation: 'row', children: [{ ratio: 1, node: { kind: 'leaf', contentKind: 'group', id: 'g-main' } }] },
+      groups: {
+        'g-main': { tabs: ['main'], active: 'main' },
+        'zone:right': { tabs: ['agents', 'kb'], active: 'kb' },
+        'zone:bottom': { tabs: ['chat', 'board', 'terminal'], active: 'board' },
+      },
+      nav: [],
+      lastSpot: {},
+      zones: { bottom: { collapsed: true, size: 300 } },
+      folded: [],
+    }
+    const s = parseStore({ v: 3, active: 'x', layouts: [{ id: 'x', name: 'Mine', state: legacy }] }).layouts[0].state
+    consistent(s)
+    expect(zonePanels(s, 'right')).toEqual(['agents', 'kb'])
+    expect(zonePanels(s, 'bottom')).toEqual(['chat', 'board', 'terminal'])
+    expect(s.groups['zone:right'].active).toBe('kb')
+    expect(collectLeafIds(zoneTree(s, 'bottom'))).toEqual(['zone:bottom'])
+    expect(zoneState(s, 'bottom')).toEqual({ collapsed: true, size: 300 })
+    // And it splits like any zone.
+    const t = dropPanel(s, 'projects', 'zone:right', 'bottom')
+    consistent(t)
+    expect(zonePanels(t, 'right')).toEqual(['agents', 'kb', 'projects'])
+  })
+  it('a leaf in the wrong tree or in two trees is pruned or rejected', () => {
+    const s = dropPanel(dock(), 'kb', 'zone:right', 'bottom')
+    const raw = JSON.parse(JSON.stringify(s))
+    raw.zoneTrees.left = raw.zoneTrees.right
+    expect(parseState(raw)).toBeNull()
+    const raw2 = JSON.parse(JSON.stringify(s))
+    raw2.zoneTrees.left = { kind: 'split', id: 'q', orientation: 'row', children: [{ ratio: 1, node: { kind: 'leaf', id: 'ghost' } }] }
+    const back = parseState(raw2)!
+    consistent(back)
+    expect(zonePanels(back, 'left')).toEqual([])
   })
 })

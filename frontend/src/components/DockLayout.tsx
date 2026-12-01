@@ -28,22 +28,25 @@ import {
   guardLocked,
   RAIL_GLYPH,
   ZONE_ACTION,
-  zoneGroupId,
+  groupOf,
+  treeOf,
   zoneOfGroup,
   zoneIconClick,
   zoneOpen,
   zonePanels,
   zoneState,
+  zoneTree,
   toggleZone,
   type DockRoot,
   type DockState,
   type DropSpot,
   type PanelId,
+  type TreeKey,
   type ZoneId,
 } from '../dockLayout'
 import { chordLabel, shortestChord } from '../keymap'
 import { useKeymap } from '../keymapStore'
-import { axisPos, computeDropEdge, getNodeAtPath, MIN_PANE_PX } from '../lib/paneTree'
+import { axisPos, computeDropEdge, getNodeAtPath, MIN_PANE_PX, type PaneNode } from '../lib/paneTree'
 import { beginPanelDrag, endPanelDrag, usePanelDrag } from '../lib/panelDrag'
 import { DockSlot } from './DockSlot'
 import { dockPanelEntries } from '../plugins'
@@ -64,7 +67,7 @@ type Ctx = {
   zen: string | null
   toggleZen: (group: string) => void
   onDragEnd: () => void
-  onDividerDown: (path: number[], i: number, o: 'row' | 'column', pos: number, el: HTMLElement) => void
+  onDividerDown: (tree: TreeKey, path: number[], i: number, o: 'row' | 'column', pos: number, el: HTMLElement) => void
   keymap: ReturnType<typeof useKeymap>
 }
 
@@ -91,10 +94,14 @@ function usePluginPanels() {
   return useMemo(() => (list === null ? [] : dockPanelEntries(list)), [list])
 }
 
-function DockGroupView({ id, ratio, ctx, zone }: { id: string; ratio: number; ctx: Ctx; zone?: ZoneId }) {
+function DockGroupView({ id, ratio, ctx }: { id: string; ratio: number; ctx: Ctx }) {
   const group = ctx.state.groups[id]
   const ref = useRef<HTMLDivElement>(null)
   if (!group) return null
+  // A zone's fold button sits on its top-right group's tab strip, the end of
+  // the zone's header row however it is split.
+  const zone = zoneOfGroup(id)
+  const fold = zone !== null && topRightLeaf(zoneTree(ctx.state, zone)) === id ? zone : null
   // A group showing a locked panel (a board holding unsent ink) takes no
   // drops either: stacking over it would take it off screen mid-stroke.
   const frozen = ctx.locked.has(group.active)
@@ -102,8 +109,6 @@ function DockGroupView({ id, ratio, ctx, zone }: { id: string; ratio: number; ct
   const spot = ctx.over?.group === id ? ctx.over.spot : null
 
   function pointerSpot(e: DragEvent): DropSpot {
-    // A zone is one stack: a drop anywhere on it joins it.
-    if (zone !== undefined) return 'center'
     const rect = ref.current!.getBoundingClientRect()
     return computeDropEdge({ x: e.clientX, y: e.clientY }, rect) ?? 'center'
   }
@@ -158,7 +163,7 @@ function DockGroupView({ id, ratio, ctx, zone }: { id: string; ratio: number; ct
             </div>
           )
         })}
-        {zone !== undefined && <ZoneFold zone={zone} ctx={ctx} />}
+        {fold !== null && <ZoneFold zone={fold} ctx={ctx} />}
       </div>
       <div className="dock-body">
         {group.tabs.map((t) => (
@@ -195,13 +200,19 @@ function DockGroupView({ id, ratio, ctx, zone }: { id: string; ratio: number; ct
         >
           {spot !== null && (
             <div className={`dock-zone dock-zone-${spot}`}>
-              <span>{zone !== undefined ? 'Drop to dock' : SPOT_LABEL[spot]}</span>
+              <span>{SPOT_LABEL[spot]}</span>
             </div>
           )}
         </div>
       )}
     </div>
   )
+}
+
+function topRightLeaf(n: PaneNode<'group'>): string | null {
+  if (n.kind === 'leaf') return n.id
+  const c = n.orientation === 'row' ? n.children[n.children.length - 1] : n.children[0]
+  return c === undefined ? null : topRightLeaf(c.node)
 }
 
 /** The fold button at the end of an open zone's tab strip, with its chord. */
@@ -223,7 +234,8 @@ function ZoneFold({ zone, ctx }: { zone: ZoneId; ctx: Ctx }) {
 
 /**
  * One edge zone (naru task 3131, "Edge zones" in docs/dock.md). Open, it is
- * its tab stack at its saved size with a resize edge toward the centre;
+ * its split tree of tab groups (naru task 3132) at its saved size with a
+ * resize edge toward the centre;
  * folded or empty, it is an icon strip — one icon per panel, a click opening
  * the zone on it — and the strip is a drop target while a panel is dragged.
  */
@@ -231,8 +243,11 @@ function DockZone({ zone, ctx }: { zone: ZoneId; ctx: Ctx }) {
   const [hover, setHover] = useState(false)
   const panels = zonePanels(ctx.state, zone)
   const { size, collapsed } = zoneState(ctx.state, zone)
-  const gid = zoneGroupId(zone)
-  const active = ctx.state.groups[gid]?.active
+  // A panel is in front when it is its own group's front tab.
+  const front = (p: PanelId) => {
+    const g = groupOf(ctx.state, p)
+    return g !== null && ctx.state.groups[g].active === p
+  }
   const chord = chordLabel(shortestChord(ctx.keymap[ZONE_ACTION[zone]]) ?? '')
   const vertical = zone !== 'bottom'
 
@@ -268,7 +283,7 @@ function DockZone({ zone, ctx }: { zone: ZoneId; ctx: Ctx }) {
           aria-label={`Resize the ${zone} zone`}
           onMouseDown={onResizeDown}
         />
-        <DockGroupView id={gid} ratio={1} ctx={ctx} zone={zone} />
+        <DockSplitView node={zoneTree(ctx.state, zone)} path={[]} tree={zone} ctx={ctx} />
       </div>
     )
   }
@@ -304,7 +319,7 @@ function DockZone({ zone, ctx }: { zone: ZoneId; ctx: Ctx }) {
         <button
           key={p}
           type="button"
-          className={`dock-strip-icon${p === active ? ' front' : ''}`}
+          className={`dock-strip-icon${front(p) ? ' front' : ''}`}
           draggable={!ctx.locked.has(p) && ctx.zen === null}
           onDragStart={(e) => beginPanelDrag(e, p)}
           onDragEnd={ctx.onDragEnd}
@@ -327,7 +342,7 @@ function DockZone({ zone, ctx }: { zone: ZoneId; ctx: Ctx }) {
 // Module scope, like `ProjectSplitView`: a divider drag re-renders this tree
 // many times a second, and a component defined in the re-rendering parent
 // would get a new identity each time and remount every group.
-function DockSplitView({ node, path, ctx }: { node: DockRoot; path: number[]; ctx: Ctx }) {
+function DockSplitView({ node, path, tree, ctx }: { node: DockRoot; path: number[]; tree: TreeKey; ctx: Ctx }) {
   const ref = useRef<HTMLDivElement>(null)
   return (
     <div ref={ref} className={`dock-split dock-split-${node.orientation}`}>
@@ -340,7 +355,7 @@ function DockSplitView({ node, path, ctx }: { node: DockRoot; path: number[]; ct
             <DockGroupView id={child.node.id} ratio={child.ratio} ctx={ctx} />
           ) : (
             <div className="dock-split-wrap" style={{ flexGrow: child.ratio, flexBasis: 0 }}>
-              <DockSplitView node={child.node} path={[...path, i]} ctx={ctx} />
+              <DockSplitView node={child.node} path={[...path, i]} tree={tree} ctx={ctx} />
             </div>
           )}
           {i < node.children.length - 1 && (
@@ -350,7 +365,7 @@ function DockSplitView({ node, path, ctx }: { node: DockRoot; path: number[]; ct
               aria-orientation={node.orientation === 'row' ? 'vertical' : 'horizontal'}
               onMouseDown={(e) => {
                 e.preventDefault()
-                if (ref.current) ctx.onDividerDown(path, i, node.orientation, axisPos(e, node.orientation), ref.current)
+                if (ref.current) ctx.onDividerDown(tree, path, i, node.orientation, axisPos(e, node.orientation), ref.current)
               }}
             >
               <span className="dock-divider-knob" />
@@ -393,6 +408,7 @@ export function DockLayout({
   if (zenGroup !== null && zen === null) setZenGroup(null)
   const toggleZen = useCallback((g: string) => setZenGroup((z) => (z === g ? null : g)), [])
   const [divider, setDivider] = useState<null | {
+    tree: TreeKey
     path: number[]
     i: number
     orientation: 'row' | 'column'
@@ -420,12 +436,12 @@ export function DockLayout({
       const min = (MIN_PANE_PX / divider.size) * sum
       const a = Math.min(sum - min, Math.max(min, divider.startA + delta))
       update((s) => {
-        const node = getNodeAtPath(s.tree, divider.path)
+        const node = getNodeAtPath(treeOf(s, divider.tree), divider.path)
         if (node.kind !== 'split') return s
         const ratios = node.children.map((c) => c.ratio)
         ratios[divider.i] = a
         ratios[divider.i + 1] = sum - a
-        return setRatios(s, divider.path, ratios)
+        return setRatios(s, divider.path, ratios, divider.tree)
       })
     }
     const onUp = () => setDivider(null)
@@ -450,11 +466,12 @@ export function DockLayout({
     toggleZen,
     onDragEnd,
     keymap,
-    onDividerDown: (path, i, orientation, startPos, el) => {
-      const node = getNodeAtPath(state.tree, path)
+    onDividerDown: (tree, path, i, orientation, startPos, el) => {
+      const node = getNodeAtPath(treeOf(state, tree), path)
       if (node.kind !== 'split') return
       const rect = el.getBoundingClientRect()
       setDivider({
+        tree,
         path,
         i,
         orientation,
@@ -498,7 +515,7 @@ export function DockLayout({
         </div>
       </div>
     ) : (
-      <DockSplitView node={state.tree} path={[]} ctx={ctx} />
+      <DockSplitView node={state.tree} path={[]} tree="center" ctx={ctx} />
     )
   return (
     <div className="dock dock-zoned">

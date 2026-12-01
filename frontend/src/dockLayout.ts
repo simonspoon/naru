@@ -272,9 +272,10 @@ export type DropSpot = DropEdge | 'center'
 export type LastSpot = { anchor: PanelId; edge: DropSpot } | { nav: true } | { zone: ZoneId }
 
 /** The three edge zones (naru task 3131, "Edge zones" in docs/dock.md): VS
- *  Code's side bars and panel. Each zone is one tab stack outside the split
- *  tree, kept in `groups` under the reserved id `zone:<side>` (`zoneGroupId`)
- *  so every helper that walks groups — close, reopen, the panels menu,
+ *  Code's side bars and panel. Each zone is its own split tree of tab groups
+ *  (naru task 3132, `zoneTrees`), outside the centre's tree, its groups kept in
+ *  `groups` under ids starting `zone:<side>` (`zoneGroupId`, `zoneOfGroup`) so
+ *  every helper that walks groups — close, reopen, the panels menu,
  *  instances, plugins — treats a zoned panel like any other. A zone with no
  *  panel has no group. */
 export type ZoneId = 'left' | 'right' | 'bottom'
@@ -294,6 +295,10 @@ export type DockState = {
   /** Each edge zone's fold and size (naru task 3131); a missing entry is an
    *  open zone at its default size. */
   zones?: Partial<Record<ZoneId, ZoneState>>
+  /** Each edge zone's split tree of groups (naru task 3132). A missing entry
+   *  is a row of the zone's groups (`zoneTree`): a 3131-shape layout's one
+   *  `zone:<side>` stack. */
+  zoneTrees?: Partial<Record<ZoneId, DockRoot>>
   /** The zones the fold-all shortcut folded, which its next press reopens. */
   folded?: ZoneId[]
   /** Each open agent tab's label, set when it was opened (naru task 2313). */
@@ -331,19 +336,44 @@ function normalize(root: DockRoot): DockRoot {
   return walk(root) as DockRoot
 }
 
+/** The id prefix of `zone`'s groups: its first group's whole id when the
+ *  zone was one stack (naru task 3131), a split adds `:<n>` (naru task 3132). */
 export function zoneGroupId(zone: ZoneId): string {
   return `zone:${zone}`
 }
 
-/** The zone a group id names, or null for a group of the split tree. */
-export function zoneOfGroup(gid: string): ZoneId | null {
-  const z = gid.startsWith('zone:') ? gid.slice('zone:'.length) : ''
-  return (ZONE_IDS as readonly string[]).includes(z) ? (z as ZoneId) : null
+function newZoneGroupId(zone: ZoneId): string {
+  return `${zoneGroupId(zone)}:${newSplitId()}`
 }
 
-/** The panels docked in `zone`, in tab order. */
+/** The zone a group id names, or null for a group of the centre's tree. */
+export function zoneOfGroup(gid: string): ZoneId | null {
+  const m = /^zone:(left|right|bottom)(?::|$)/.exec(gid)
+  return m === null ? null : (m[1] as ZoneId)
+}
+
+/** Which split tree a group lives in: the centre's or a zone's. */
+export type TreeKey = 'center' | ZoneId
+
+/** `zone`'s split tree; without a saved one, a row of the zone's groups. */
+export function zoneTree(state: DockState, zone: ZoneId): DockRoot {
+  const saved = state.zoneTrees?.[zone]
+  if (saved !== undefined) return saved
+  const ids = Object.keys(state.groups).filter((g) => zoneOfGroup(g) === zone)
+  return { kind: 'split', id: `zone-${zone}`, orientation: 'row', children: ids.map((g) => ({ ratio: DEFAULT_RATIO, node: leaf(g) })) }
+}
+
+export function treeOf(state: DockState, key: TreeKey): DockRoot {
+  return key === 'center' ? state.tree : zoneTree(state, key)
+}
+
+function withTree(state: DockState, key: TreeKey, tree: DockRoot): DockState {
+  return key === 'center' ? { ...state, tree } : { ...state, zoneTrees: { ...state.zoneTrees, [key]: tree } }
+}
+
+/** The panels docked in `zone`: each group's tabs in order, groups in tree order. */
 export function zonePanels(state: DockState, zone: ZoneId): PanelId[] {
-  return state.groups[zoneGroupId(zone)]?.tabs ?? []
+  return collectLeafIds(zoneTree(state, zone)).flatMap((g) => state.groups[g]?.tabs ?? [])
 }
 
 export function zoneState(state: DockState, zone: ZoneId): ZoneState {
@@ -384,9 +414,9 @@ export function toggleZone(state: DockState, zone: ZoneId): DockState {
 /** A zone strip's icon: unfolds the zone with `panel` in front; clicking the
  *  front panel of an open zone folds it (VS Code's activity bar). */
 export function zoneIconClick(state: DockState, zone: ZoneId, panel: PanelId): DockState {
-  const gid = zoneGroupId(zone)
+  const gid = groupOf(state, panel)
+  if (gid === null || zoneOfGroup(gid) !== zone) return state
   const g = state.groups[gid]
-  if (!g || !g.tabs.includes(panel)) return state
   if (!zoneState(state, zone).collapsed && g.active === panel) return withZone(state, zone, { collapsed: true })
   return withZone(activateTab(state, gid, panel), zone, { collapsed: false })
 }
@@ -413,14 +443,17 @@ export function setZoneSize(state: DockState, zone: ZoneId, size: number): DockS
 }
 
 /**
- * `panel` dropped on `zone` (its strip or its open stack) at `index` (default:
- * the end), in front, the zone unfolded. The panel leaves wherever it was;
- * moving within the zone reorders.
+ * `panel` dropped on `zone` (its strip, or a reopen into it) at `index`
+ * (default: the end) of the zone's first group, in front, the zone unfolded;
+ * an empty zone gets a one-group tree. The panel leaves wherever it was;
+ * moving within that group reorders.
  */
 export function dockToZone(state: DockState, panel: PanelId, zone: ZoneId, index?: number): DockState {
-  const gid = zoneGroupId(zone)
   const spotLeft = spotOf(state, panel)
   const base = withoutPanel(state, panel)
+  const tree = zoneTree(base, zone)
+  const first = collectLeafIds(tree)[0]
+  const gid = first ?? newZoneGroupId(zone)
   const tabs = [...(base.groups[gid]?.tabs ?? [])]
   const was = state.groups[gid]?.tabs.indexOf(panel) ?? -1
   const want = index === undefined ? tabs.length : was !== -1 && was < index ? index - 1 : index
@@ -428,7 +461,7 @@ export function dockToZone(state: DockState, panel: PanelId, zone: ZoneId, index
   const sameZone = spotLeft !== undefined && 'zone' in spotLeft && spotLeft.zone === zone
   const lastSpot = spotLeft && !sameZone ? { ...base.lastSpot, [panel]: spotLeft } : base.lastSpot
   const next: DockState = { ...base, lastSpot, groups: { ...base.groups, [gid]: { tabs, active: panel } }, tree: normalize(base.tree) }
-  return withZone(next, zone, { collapsed: false })
+  return withZone(withTree(next, zone, first === undefined ? split('row', [DEFAULT_RATIO, leaf(gid)]) : tree), zone, { collapsed: false })
 }
 
 /** `panel` dropped on an empty centre (every split-tree group gone, the
@@ -539,8 +572,8 @@ function withoutPanel(state: DockState, panel: PanelId): DockState {
   const groups = { ...state.groups }
   if (tabs.length === 0) {
     delete groups[gid]
-    // A zone's group is no leaf of the tree.
-    return { ...state, groups, tree: zoneOfGroup(gid) === null ? removeLeaf(state.tree, gid) : state.tree }
+    const key = zoneOfGroup(gid) ?? 'center'
+    return withTree({ ...state, groups }, key, normalize(removeLeaf(treeOf(state, key), gid)))
   }
   groups[gid] = { tabs, active: g.active === panel ? tabs[Math.min(g.tabs.indexOf(panel), tabs.length - 1)] : g.active }
   return { ...state, groups }
@@ -591,12 +624,8 @@ function appendAtRight(state: DockState, panel: PanelId): DockState {
  * front tab, an edge splits `target` with a new group holding it. The panel
  * leaves wherever it was (open or not); a group it empties is pruned.
  */
-export function dropPanel(state: DockState, panel: PanelId, target: string, spot0: DropSpot): DockState {
+export function dropPanel(state: DockState, panel: PanelId, target: string, spot: DropSpot): DockState {
   if (state.groups[target] === undefined) return state
-  // A zone is one stack: anything dropped on it joins it (naru task 3131).
-  const zone = zoneOfGroup(target)
-  if (zone !== null) return groupOf(state, panel) === target ? unfoldFor(activateTab(state, target, panel), panel) : dockToZone(state, panel, zone)
-  const spot = spot0
   const from = groupOf(state, panel)
   // Onto its own group: stacking is a no-op, and splitting a lone tab off
   // itself has nothing to split.
@@ -610,20 +639,19 @@ export function dropPanel(state: DockState, panel: PanelId, target: string, spot
     const g = base.groups[target]
     return { ...base, lastSpot, groups: { ...base.groups, [target]: { tabs: [...g.tabs, panel], active: panel } } }
   }
-  const gid = newSplitId()
-  const withLeaf: DockState = {
-    ...base,
-    lastSpot,
-    groups: { ...base.groups, [gid]: { tabs: [panel], active: panel } },
-    tree: replaceAtPath(base.tree, [], (n) => ({
-      ...n,
-      children: [...n.children, { ratio: DEFAULT_RATIO, node: leaf(gid) }],
-    })),
-  }
-  const from2 = findPathToLeaf(withLeaf.tree, gid)
-  const to = findPathToLeaf(withLeaf.tree, target)
-  if (from2 === null || to === null) return withLeaf
-  return { ...withLeaf, tree: normalize(splitLeafAt(withLeaf.tree, from2, to, spot)) }
+  // The split happens in the target's own tree: the centre's or a zone's
+  // (naru task 3132), whose groups keep the zone's id prefix.
+  const key = zoneOfGroup(target) ?? 'center'
+  const gid = key === 'center' ? newSplitId() : newZoneGroupId(key)
+  const withLeaf = replaceAtPath(treeOf(base, key), [], (n) => ({
+    ...n,
+    children: [...n.children, { ratio: DEFAULT_RATIO, node: leaf(gid) }],
+  }))
+  const next: DockState = { ...base, lastSpot, groups: { ...base.groups, [gid]: { tabs: [panel], active: panel } } }
+  const from2 = findPathToLeaf(withLeaf, gid)
+  const to = findPathToLeaf(withLeaf, target)
+  if (from2 === null || to === null) return withTree(next, key, withLeaf)
+  return withTree(next, key, normalize(splitLeafAt(withLeaf, from2, to, spot)))
 }
 
 /** `panel` dropped into the nav zone at `index` (before the item now there;
@@ -908,15 +936,17 @@ export function navDropIndex(items: { top: number; height: number }[], y: number
   return items.length
 }
 
-/** Writes every child ratio of the split at `path` (a divider drag). */
-export function setRatios(state: DockState, path: number[], ratios: number[]): DockState {
-  return {
-    ...state,
-    tree: replaceAtPath(state.tree, path, (n) => ({
+/** Writes every child ratio of the split at `path` of tree `key` (a divider
+ *  drag; a zone's divider names its zone). */
+export function setRatios(state: DockState, path: number[], ratios: number[], key: TreeKey = 'center'): DockState {
+  return withTree(
+    state,
+    key,
+    replaceAtPath(treeOf(state, key), path, (n) => ({
       ...n,
       children: n.children.map((c, i) => ({ ...c, ratio: ratios[i] ?? c.ratio })),
     })),
-  }
+  )
 }
 
 // --- Presets -----------------------------------------------------------
@@ -977,6 +1007,11 @@ export const PRESETS: Record<string, { name: string; make: () => DockState }> = 
         'g-main': group('main'),
         [zoneGroupId('right')]: group('agents'),
         [zoneGroupId('bottom')]: group('chat', 'board', 'terminal'),
+      },
+      zoneTrees: {
+        left: split('row'),
+        right: split('row', [1, leaf(zoneGroupId('right'))]),
+        bottom: split('row', [1, leaf(zoneGroupId('bottom'))]),
       },
       nav: [],
       // Mic joins the conversation's zone.
@@ -1075,13 +1110,32 @@ export function parseState(raw0: unknown): DockState | null {
     groups[gid] = { tabs, active: isSavedPanelId(g.active) && tabs.includes(g.active) ? g.active : tabs[0] }
   }
   const leaves = collectLeafIds(tree0)
-  if (new Set(leaves).size !== leaves.length) return null
-  // Prune leaves with no group, then groups with no leaf.
+  // Each zone's split tree (naru task 3132); absent in a 3131-shape layout.
+  const rawZoneTrees: Partial<Record<ZoneId, DockRoot>> = {}
+  for (const z of ZONE_IDS) {
+    const t = isObj(raw.zoneTrees) ? parseNode(raw.zoneTrees[z]) : null
+    if (t !== null && t.kind === 'split') rawZoneTrees[z] = t
+  }
+  const allLeaves = [...leaves, ...ZONE_IDS.flatMap((z) => (rawZoneTrees[z] ? collectLeafIds(rawZoneTrees[z]) : []))]
+  if (new Set(allLeaves).size !== allLeaves.length) return null
+  // Prune leaves with no group (or another tree's group), then groups with no leaf.
   let tree = tree0 as DockRoot
-  for (const id of leaves) if (groups[id] === undefined) tree = removeLeaf(tree, id)
+  for (const id of leaves) if (groups[id] === undefined || zoneOfGroup(id) !== null) tree = removeLeaf(tree, id)
   const inTree = new Set(collectLeafIds(tree))
-  // A zone's group (naru task 3131) is no leaf: it stands on its own id.
   for (const gid of Object.keys(groups)) if (!inTree.has(gid) && zoneOfGroup(gid) === null) delete groups[gid]
+  const zoneTrees: Partial<Record<ZoneId, DockRoot>> = {}
+  for (const z of ZONE_IDS) {
+    let zt = rawZoneTrees[z] ?? split('row')
+    for (const id of collectLeafIds(zt)) if (groups[id] === undefined || zoneOfGroup(id) !== z) zt = removeLeaf(zt, id)
+    // A zone group its tree does not hold (a 3131-shape layout's one
+    // `zone:<side>` stack) joins the tree, so no zoned panel is lost.
+    const held = new Set(collectLeafIds(zt))
+    for (const gid of Object.keys(groups)) {
+      if (zoneOfGroup(gid) !== z || held.has(gid)) continue
+      zt = replaceAtPath(zt, [], (n) => ({ ...n, children: [...n.children, { ratio: DEFAULT_RATIO, node: leaf(gid) }] }))
+    }
+    zoneTrees[z] = normalize(zt)
+  }
   // The nav zone (mesa task 1574). A missing `nav` key is an empty zone. The
   // orb is no panel any more (naru task 1798): a saved `orb` is an unknown id
   // and dropped here, wherever it sat (a group tab, the nav list, a lastSpot).
@@ -1127,7 +1181,7 @@ export function parseState(raw0: unknown): DockState | null {
     }
   }
   const folded = Array.isArray(raw.folded) ? ZONE_IDS.filter((z) => (raw.folded as unknown[]).includes(z)) : []
-  return { tree: normalize(tree), groups, nav, lastSpot, zones, folded }
+  return { tree: normalize(tree), groups, nav, lastSpot, zones, zoneTrees, folded }
 }
 
 export function defaultStore(): DockStore {

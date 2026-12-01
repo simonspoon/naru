@@ -12648,10 +12648,6 @@ body.dock-resizing .dock-body {
   max-height: 70%;
 }
 
-.dock-edge-open > .dock-group {
-  flex: 1;
-}
-
 /* The resize edge sits on the zone's side toward the centre. */
 .dock-edge-resize {
   position: absolute;
