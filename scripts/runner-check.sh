@@ -150,6 +150,7 @@ job_field() { jq -r ".$2" "$RUNS/$1/job.json"; }
 status_is() { [ "$(job_field "$1" status)" = "$2" ]; }
 result_is() { [ "$(job_field "$1" last_result)" = "$2" ]; }
 pid_alive() { kill -0 "$1" 2>/dev/null; }
+pid_gone() { ! pid_alive "$1"; }
 delivered_is() { [ "$(grep -c message_delivered "$RUNS/$1/events.jsonl")" = "$2" ]; }
 # The stub has read (and logged) at least N lines; "delivered" only means written to its stdin.
 turns_at_least() { [ "$(wc -l < "$STUB/turns.log" | tr -d " ")" -ge "$1" ]; }
@@ -229,7 +230,8 @@ ok "(d) runner killed mid-turn: restarted serve resumed it with --resume $SESSIO
 # ---- stop ----
 api -X POST "$BASE/api/runs/$ID/stop" -d '{}' >/dev/null
 wait_for 10 "stopped" status_is "$ID" stopped
-pid_alive "$NEW_RUNNER" && fail "runner should exit after stop"
+# The runner writes `stopped` shortly before it exits and is reaped: wait for the pid to go.
+wait_for 10 "runner should exit after stop" pid_gone "$NEW_RUNNER"
 pid_alive "$(job_field "$ID" claude_pid)" && fail "claude should be gone after stop"
 code=$(curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -X POST "$BASE/api/runs/$ID/message" -d '{"text":"late"}')
 [ "$code" = 409 ] || fail "message to a stopped run should be 409, got $code"
