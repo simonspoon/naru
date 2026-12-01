@@ -799,6 +799,19 @@ enum AskCmd {
         #[arg(long)]
         quiet: bool,
     },
+    /// Re-send to the phone the open questions older than N days whose last
+    /// phone message is absent or over 7 days old (notices never)
+    Sweep {
+        /// Only questions created more than this many days ago
+        #[arg(long, default_value_t = 7)]
+        older_than: u32,
+        /// List what would be sent; send and write nothing
+        #[arg(long)]
+        dry_run: bool,
+        /// Print each question without its `body` and `answer`
+        #[arg(long)]
+        quiet: bool,
+    },
 }
 
 #[derive(clap::Args)]
@@ -6018,6 +6031,10 @@ const QUIET_DROP_TASK_NOTE: &[&str] = &["body"];
 /// An `AgentQuestion`'s unbounded fields are `body` and `answer` (naru task 2014).
 const QUIET_DROP_QUESTION: &[&str] = &["body", "answer"];
 
+/// Days a question's phone message stays fresh: `naru ask sweep` re-sends an
+/// open question at most once per this many days (naru task 3114).
+const ASK_RENOTIFY_DAYS: u32 = 7;
+
 /// Quiet projection of one record: the serialized record minus `drop`ped keys.
 ///
 /// `Task` does NOT go through here — its quiet shape is the existing
@@ -6847,6 +6864,44 @@ fn run_ask(args: AskArgs) -> Result<()> {
             }
             crate::core::phone::send_question(&mut store, &q)?;
             print_record(&q, quiet, QUIET_DROP_QUESTION);
+        }
+        Some(AskCmd::Sweep {
+            older_than,
+            dry_run,
+            quiet,
+        }) => {
+            let due = store.stale_open_questions(older_than, ASK_RENOTIFY_DAYS)?;
+            let sent = if dry_run {
+                due
+            } else {
+                if !due.is_empty() && crate::core::notify::reader_bin().is_none() {
+                    return Err(Error::Unavailable(
+                        "the phone is not reachable from this environment".into(),
+                    ));
+                }
+                let mut sent = Vec::new();
+                let mut last_err = None;
+                for q in due {
+                    match crate::core::phone::send_question(&mut store, &q) {
+                        Ok(_) => sent.push(q),
+                        Err(e) => {
+                            eprintln!("naru: question {} not sent to the phone: {e}", q.id);
+                            last_err = Some(e);
+                        }
+                    }
+                }
+                // Every send failed: say so, rather than an `[]` that reads
+                // as "nothing was due".
+                if let (true, Some(e)) = (sent.is_empty(), last_err) {
+                    return Err(e);
+                }
+                sent
+            };
+            if quiet {
+                print_json(&quiet_all(&sent, QUIET_DROP_QUESTION));
+            } else {
+                print_json(&sent);
+            }
         }
     }
     Ok(())

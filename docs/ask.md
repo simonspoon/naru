@@ -100,6 +100,22 @@ needed, never merely because it was asked:
   to the phone is `conflict`, and nothing is sent. Unlike the automatic send, a
   failure here is reported (`unavailable`, exit 1), including "the phone is not
   reachable from this environment". It prints the question.
+- `naru ask sweep [--older-than N] [--dry-run] [--quiet]` (naru task 3114)
+  re-sends questions that have waited too long: every `open` question (never a
+  notice) created more than N days ago (default 7) whose newest phone prompt
+  (`phone_prompts`, kind `question`) is absent or more than 7 days old
+  (`ASK_RENOTIFY_DAYS` in `src/cli.rs`; `Store::stale_open_questions`). Each
+  goes through the same `phone::send_question` as `escalate`, whose recorded
+  prompt is what stops a sweep right after another from sending it again, so a
+  question is re-sent at most once per 7 days. It prints a JSON array of the
+  questions sent, oldest first (`--quiet` drops `body` and `answer` from each).
+  `--dry-run` prints what would be sent and writes and sends nothing. With
+  questions due and the phone not reachable it is `unavailable` and sends
+  nothing; a failed send is logged to stderr and left out of the array, and
+  when every send fails the last error is returned (exit 1). Unlike `escalate`
+  it re-sends a question already sent once, if that was over 7 days ago.
+  It closes nothing and answers nothing; running it on a schedule is not wired
+  up yet.
 - `--notice` never sends, in every case.
 - Only where the phone may be reached (`notify::reader_bin`: not a sandboxed
   `NARU_HOME`, not a throwaway `NARU_DB`, unless `NARU_VOX_BIN` is set) and never

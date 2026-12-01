@@ -8352,6 +8352,34 @@ impl Store {
             .optional()?)
     }
 
+    /// Open questions (never notices) created more than `older_than_days`
+    /// ago whose newest phone prompt is absent or more than `renotify_days`
+    /// old, oldest first — what `naru ask sweep` re-sends (naru task 3114).
+    /// Each send records a `phone_prompts` row, so a sweep right after
+    /// another selects nothing.
+    pub fn stale_open_questions(
+        &self,
+        older_than_days: u32,
+        renotify_days: u32,
+    ) -> Result<Vec<AgentQuestion>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {} FROM agent_questions q WHERE q.kind = 'question' \
+             AND q.status = 'open' AND q.created_at < datetime('now', ?1) \
+             AND NOT EXISTS (SELECT 1 FROM phone_prompts p WHERE p.kind = 'question' \
+               AND p.ref_id = q.id AND p.created_at >= datetime('now', ?2)) \
+             ORDER BY q.id",
+            Self::QUESTION_COLUMNS
+        ))?;
+        let rows = stmt.query_map(
+            (
+                format!("-{older_than_days} days"),
+                format!("-{renotify_days} days"),
+            ),
+            row_to_agent_question,
+        )?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     /// Persists a still-running run's steps so far (the live run view). A run
     /// already finished is left alone; the final `finish_workflow_run` write
     /// stays authoritative.
@@ -18389,6 +18417,71 @@ mod tests {
             .answer_question(q, &"é".repeat(Store::QUESTION_MAX / 2))
             .unwrap();
         assert!(notes(&store, big)[0].len() <= Store::TASK_NOTE_MAX);
+    }
+
+    #[test]
+    fn stale_open_questions_picks_old_unprompted_questions_only() {
+        let (mut store, _dir) = temp_store();
+        let mut add = |body: &str, kind: &str, age_days: u32| {
+            let q = store.add_question(body, None, None, kind, &[]).unwrap();
+            store
+                .conn
+                .execute(
+                    "UPDATE agent_questions SET created_at = datetime('now', ?1) WHERE id = ?2",
+                    (format!("-{age_days} days"), q.id),
+                )
+                .unwrap();
+            q.id
+        };
+        let old = add("old question", "question", 10);
+        let _young = add("young question", "question", 2);
+        let _notice = add("old notice", "notice", 10);
+        let answered = add("answered question", "question", 10);
+        let expired = add("expired question", "question", 10);
+        let recent_prompt = add("prompted 3 days ago", "question", 20);
+        let old_prompt = add("prompted 8 days ago", "question", 20);
+        store.answer_question(answered, "yes").unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE agent_questions SET status = 'expired' WHERE id = ?1",
+                [expired],
+            )
+            .unwrap();
+        let mut prompt = |message_id: i64, ref_id: i64, age_days: u32| {
+            store
+                .record_phone_prompt(message_id, "question", ref_id, "t")
+                .unwrap();
+            store
+                .conn
+                .execute(
+                    "UPDATE phone_prompts SET created_at = datetime('now', ?1) WHERE message_id = ?2",
+                    (format!("-{age_days} days"), message_id),
+                )
+                .unwrap();
+        };
+        // The newest prompt decides: an old one followed by a recent one is recent.
+        prompt(1, recent_prompt, 12);
+        prompt(2, recent_prompt, 3);
+        prompt(3, old_prompt, 8);
+        // A `gate` prompt with the same ref_id is not a question's prompt.
+        store.record_phone_prompt(4, "gate", old, "t").unwrap();
+        let ids = |s: &Store| -> Vec<i64> {
+            s.stale_open_questions(7, 7)
+                .unwrap()
+                .iter()
+                .map(|q| q.id)
+                .collect()
+        };
+        assert_eq!(ids(&store), vec![old, old_prompt]);
+        // The age threshold is the caller's: at 30 days nothing qualifies.
+        assert!(store.stale_open_questions(30, 7).unwrap().is_empty());
+        // A send records a prompt now, so the next sweep selects nothing.
+        store.record_phone_prompt(5, "question", old, "t").unwrap();
+        store
+            .record_phone_prompt(6, "question", old_prompt, "t")
+            .unwrap();
+        assert!(ids(&store).is_empty());
     }
 
     #[test]

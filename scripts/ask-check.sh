@@ -8,13 +8,17 @@
 #     live session it writes exactly one `question` notice turn (deduped);
 #   * closing a task expires its open questions (naru task 2661);
 #   * a notice is closed (`expired`) once read or superseded by a newer notice
-#     on the same task (naru task 3113).
+#     on the same task (naru task 3113);
+#   * `ask sweep` re-sends only open questions older than N days whose last
+#     phone prompt is absent or over 7 days old; --dry-run writes and sends
+#     nothing; an immediate second sweep sends nothing (naru task 3114).
 set -euo pipefail
 unset $(env | sed -n 's/^\(NARU_[A-Za-z0-9_]*\)=.*/\1/p')
-unset CLAUDE_CODE_SESSION_ID
+unset CLAUDE_CODE_SESSION_ID MESA_VOX_BIN
 
 cd "$(dirname "$0")/.."
 command -v jq >/dev/null || { echo "jq is required" >&2; exit 1; }
+command -v sqlite3 >/dev/null || { echo "sqlite3 is required" >&2; exit 1; }
 cargo build --quiet
 NARU="$PWD/target/debug/naru"
 
@@ -153,4 +157,48 @@ echo "$OUT" | jq -r .answer | grep -q "task $T2 closed (done)" || fail "expiry r
 run 1 "$NARU" ask answer "$EQ" late
 echo "$ERR" | grep -q conflict || fail "answering an expired question must be conflict"
 ok "closing a task expires its open questions (naru task 2661)"
+# ---- ask sweep (naru task 3114) ----
+# Every question so far is answered/expired; a fresh set, backdated.
+age() { sqlite3 "$MESA_DB" "update agent_questions set created_at = datetime('now', '-$2 days') where id = $1"; }
+run 0 "$NARU" ask "old one?"; SA=$(echo "$OUT" | jq -r .id); age "$SA" 10
+run 0 "$NARU" ask "old two?"; SB=$(echo "$OUT" | jq -r .id); age "$SB" 9
+run 0 "$NARU" ask "young one?"; SC=$(echo "$OUT" | jq -r .id); age "$SC" 2
+run 0 "$NARU" ask --notice "old notice"; SN=$(echo "$OUT" | jq -r .id); age "$SN" 10
+run 0 "$NARU" ask list --status open
+OPEN_BEFORE=$(echo "$OUT" | jq -c '[.[].id]')
+DUMP_BEFORE=$(sqlite3 "$MESA_DB" .dump)
+run 0 "$NARU" ask sweep --dry-run
+echo "$OUT" | jq -e --argjson a "$SA" --argjson b "$SB" '[.[].id] == [$a, $b]' >/dev/null || fail "dry-run must list exactly the two old questions: $OUT"
+[ "$(sqlite3 "$MESA_DB" .dump)" = "$DUMP_BEFORE" ] || fail "--dry-run changed the database"
+run 0 "$NARU" ask sweep --dry-run --older-than 30
+[ "$OUT" = "[]" ] || fail "--older-than 30 must select nothing: $OUT"
+run 0 "$NARU" ask sweep --dry-run --quiet
+echo "$OUT" | jq -e 'all(.[]; has("body") | not)' >/dev/null || fail "--quiet keeps body"
+ok "ask sweep --dry-run lists exactly the two old questions and writes nothing"
+# A throwaway db cannot reach the phone: a real sweep with work is unavailable.
+run 1 "$NARU" ask sweep
+echo "$ERR" | grep -q unavailable || fail "sweep with no phone must be unavailable: $ERR"
+# A stub vox that counts sends.
+mkdir -p "$TMP/vox"
+cat > "$TMP/vox/vox" <<'STUB_EOF'
+#!/usr/bin/env bash
+[ "$1" = notify ] || exit 1
+d=$(dirname "$0"); n=$(( $(cat "$d/n" 2>/dev/null || echo 500) + 1 )); echo "$n" > "$d/n"
+printf '{"message_id":%s,"chat_id":7}\n' "$n"
+STUB_EOF
+chmod +x "$TMP/vox/vox"
+sends() { cat "$TMP/vox/n" 2>/dev/null || echo 500; }
+run 0 env MESA_VOX_BIN="$TMP/vox/vox" "$NARU" ask sweep
+echo "$OUT" | jq -e --argjson a "$SA" --argjson b "$SB" '[.[].id] == [$a, $b]' >/dev/null || fail "sweep must send the two old questions: $OUT"
+[ "$(sends)" = 502 ] || fail "sweep must call vox notify twice, got $(( $(sends) - 500 ))"
+[ "$(sqlite3 "$MESA_DB" "select count(*) from phone_prompts where kind='question' and ref_id in ($SA,$SB)")" = 2 ] || fail "sweep must record a phone prompt per send"
+run 0 env MESA_VOX_BIN="$TMP/vox/vox" "$NARU" ask sweep
+[ "$OUT" = "[]" ] && [ "$(sends)" = 502 ] || fail "an immediate second sweep must send nothing: $OUT"
+# A prompt over 7 days old is due again.
+sqlite3 "$MESA_DB" "update phone_prompts set created_at = datetime('now', '-8 days') where ref_id = $SA"
+run 0 env MESA_VOX_BIN="$TMP/vox/vox" "$NARU" ask sweep
+echo "$OUT" | jq -e --argjson a "$SA" '[.[].id] == [$a]' >/dev/null || fail "a question last sent 8 days ago must be re-sent: $OUT"
+run 0 "$NARU" ask list --status open
+[ "$(echo "$OUT" | jq -c '[.[].id]')" = "$OPEN_BEFORE" ] || fail "sweep changed which questions are open"
+ok "ask sweep sends each old question once per 7 days; notices and young ones never"
 echo "open_questions_after_answer=$OPEN live_notice_turns_with_session=$N question_notice_turns_from_notice_rows=$((N2-N))"
