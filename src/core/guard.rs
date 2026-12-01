@@ -367,7 +367,7 @@ pub fn alert_body(
     }
     body.push('\n');
     body.push_str(&outcome_sentence(outcome));
-    body.push_str(" Run `mesa cc guard` to see every live session currently over a threshold.\n");
+    body.push_str(" Run `naru cc guard` to see every live session currently over a threshold.\n");
     body
 }
 
@@ -1009,7 +1009,7 @@ mod tests {
 
         // Every outcome still points at the read-only inspector.
         for text in [stopped, failed, not_bg, reported] {
-            assert!(text.contains("mesa cc guard"), "{text}");
+            assert!(text.contains("naru cc guard"), "{text}");
         }
     }
 

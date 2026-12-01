@@ -98,7 +98,7 @@ pub fn shoot(window: &LiveWindow, path: &Path) -> Result<LiveShot> {
     // "binary not found" on a machine where the tool could never have worked.
     if !cfg!(target_os = "macos") {
         return Err(Error::Unavailable(
-            "`mesa live look` needs loki, which is a macOS tool; this machine is not a Mac".into(),
+            "`naru live look` needs loki, which is a macOS tool; this machine is not a Mac".into(),
         ));
     }
     let windows = list_windows()?;
@@ -157,7 +157,7 @@ fn run(args: &[&str]) -> Result<Vec<u8>> {
         .map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
                 Error::Unavailable(format!(
-                    "`{bin}` is not installed; `mesa live look` needs the loki \
+                    "`{bin}` is not installed; `naru live look` needs the loki \
                      desktop-automation tool to photograph a window"
                 ))
             } else {

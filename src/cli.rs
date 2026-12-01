@@ -56,7 +56,7 @@ OUTPUT
   existed. On a `delete` it waives the full echo, which is mesa's recovery
   transcript standing in for the absent confirmation prompt: allowed because
   you asked, never a default.
-  `mesa task update <id> --quiet` with no field flag is still a usage error
+  `naru task update <id> --quiet` with no field flag is still a usage error
   (exit 2) — `--quiet` sits outside the required field group.
 
   Errors are JSON on stderr:
@@ -281,7 +281,7 @@ EXAMPLES
         /// file an inbox alert for any that crosses a cost-guard threshold —
         /// dollars, tokens, or the cache-read share that marks a spin loop
         /// (thresholds in ~/.mesa/config.json's `guard` section;
-        /// `mesa cc guard` shows the same verdict on demand). A background
+        /// `naru cc guard` shows the same verdict on demand). A background
         /// session that crosses a threshold is stopped (`claude stop`, which
         /// ends the process but does not delete it — the conversation can be
         /// resumed) and an inbox alert is filed; a foreground/terminal
@@ -986,7 +986,7 @@ EXAMPLES
 
 By default the current directory's git repo (or the --path directory's, when
 given) is bound to the new project via its root (first) commit hash, so every
-clone/worktree of the same source later resolves here (see `mesa project
+clone/worktree of the same source later resolves here (see `naru project
 resolve`). Binding a commit already held by another project fails with
 `conflict`. Use --no-git to skip, or --root-commit to bind an explicit hash
 instead of detecting it.")]
@@ -1114,7 +1114,7 @@ EXAMPLES
     /// Cascades immediately over the whole subtree — every descendant project,
     /// its tasks and its workflows go too. The output echoes the deleted
     /// project, the destroyed `subprojects` and every cascaded task in full, so
-    /// the transcript is a recoverable record. Take `mesa backup <path>` first
+    /// the transcript is a recoverable record. Take `naru backup <path>` first
     /// if you want a safety net.
     Delete {
         /// Project id
@@ -3524,7 +3524,7 @@ EXAMPLES
   mesa migrate import move.tar.gz --home-map /Users/old=/Users/new
   mesa migrate import move.tar.gz --repo-root ~/code")]
     Import {
-        /// Archive written by `mesa migrate export`
+        /// Archive written by `naru migrate export`
         archive: PathBuf,
         /// OLD=NEW home prefix mapping (default: the archive's home onto $HOME)
         #[arg(long, value_name = "OLD=NEW")]
@@ -5275,7 +5275,7 @@ EXAMPLES
 EXAMPLES
   mesa cc session 72c9161c-16c9-47f4-8217-39fde068a39b")]
     Session {
-        /// The session id (as printed by `mesa cc sessions`)
+        /// The session id (as printed by `naru cc sessions`)
         session_id: String,
     },
     /// Print one session's call tree as a JSON graph (nodes + edges)
@@ -5292,7 +5292,7 @@ EXAMPLES
   mesa cc graph 72c9161c-16c9-47f4-8217-39fde068a39b
   mesa cc graph <ID> --limit 100   # smaller tree; subagents are never dropped")]
     Graph {
-        /// The session id (as printed by `mesa cc sessions`)
+        /// The session id (as printed by `naru cc sessions`)
         session_id: String,
         /// Cap on tool nodes, applied again — as its own independent budget —
         /// to `response` nodes and to `prompt` nodes: three populations, three
@@ -5320,9 +5320,9 @@ EXAMPLES
   mesa cc text <SESSION_ID> msg:6f0e...      # an assistant response
   mesa cc text <SESSION_ID> prompt:6f0e...   # the human turn")]
     Text {
-        /// The session id (as printed by `mesa cc sessions`)
+        /// The session id (as printed by `naru cc sessions`)
         session_id: String,
-        /// The node id (as printed by `mesa cc graph`): prompt:<uuid> |
+        /// The node id (as printed by `naru cc graph`): prompt:<uuid> |
         /// msg:<uuid> | tool:<tool_use_id> | agent:<agent_id>
         node_id: String,
     },
@@ -5340,7 +5340,7 @@ EXAMPLES
   mesa cc chat 72c9161c-16c9-47f4-8217-39fde068a39b
   mesa cc chat <SESSION_ID> --limit 20   # just the last few turns")]
     Chat {
-        /// The session id (as printed by `mesa cc sessions`, or the
+        /// The session id (as printed by `naru cc sessions`, or the
         /// `sessionId` of `claude agents --json`)
         session_id: String,
         /// Cap on turns, newest kept — `truncated` reports whether this (or
@@ -5360,7 +5360,7 @@ EXAMPLES
     /// nothing ran at all.
     ///
     /// Only failures whose result line has been ingested since mesa learned to
-    /// read one are counted — `mesa cc sync --rebuild` backfills the history.
+    /// read one are counted — `naru cc sync --rebuild` backfills the history.
     #[command(after_help = "\
 EXAMPLES
   mesa cc errors                  # last 30 days
@@ -8066,7 +8066,7 @@ fn run_cc(cmd: CcCmd) -> Result<()> {
                 Some(d) => print_json(&d),
                 None => {
                     return Err(Error::NotFound(format!(
-                        "no ingested session {session_id} (see `mesa cc sessions`)"
+                        "no ingested session {session_id} (see `naru cc sessions`)"
                     )));
                 }
             }
@@ -8078,7 +8078,7 @@ fn run_cc(cmd: CcCmd) -> Result<()> {
                 Some(g) => print_json(&g),
                 None => {
                     return Err(Error::NotFound(format!(
-                        "no ingested session {session_id} (see `mesa cc sessions`)"
+                        "no ingested session {session_id} (see `naru cc sessions`)"
                     )));
                 }
             }
@@ -8362,7 +8362,7 @@ fn unix_seconds() -> u64 {
 /// answers with when nobody is in a conversation.
 fn current_live_session(store: &Store) -> Result<LiveSession> {
     store.current_live_session()?.ok_or_else(|| {
-        Error::NotFound("no live session; start one with `mesa live start`".to_string())
+        Error::NotFound("no live session; start one with `naru live start`".to_string())
     })
 }
 
@@ -10175,7 +10175,7 @@ fn run_live_board(store: &mut Store, cmd: LiveBoardCmd) -> Result<()> {
                         return Err(Error::Validation(format!(
                             "live board {} carries the person's ink, a PNG, and an \
                              artifact may only be markdown, HTML or SVG; keep it on a \
-                             task instead (mesa live board keep --task <ID>)",
+                             task instead (naru live board keep --task <ID>)",
                             board.id
                         )));
                     }
@@ -10184,7 +10184,7 @@ fn run_live_board(store: &mut Store, cmd: LiveBoardCmd) -> Result<()> {
                         Error::Validation(format!(
                             "live board {} is an image, and an artifact may only be \
                              markdown, HTML or SVG; keep it on a task instead \
-                             (mesa live board keep --task <ID>)",
+                             (naru live board keep --task <ID>)",
                             board.id
                         ))
                     })?;
@@ -10300,7 +10300,7 @@ fn resolve_live_board(store: &Store, session: &LiveSession, id: Option<i64>) -> 
         }
         None => store.current_live_board(session.id)?.ok_or_else(|| {
             Error::NotFound(format!(
-                "live session {} has no board; push one with `mesa live board push`",
+                "live session {} has no board; push one with `naru live board push`",
                 session.id
             ))
         }),
@@ -10368,7 +10368,7 @@ fn resolve_library(store: &Store, arg: &str) -> Result<LibraryItem> {
     match matches.len() {
         0 => Err(Error::NotFound(format!(
             "no library item named {arg:?}; pass a library item id or an existing name \
-             (see `mesa library list`)"
+             (see `naru library list`)"
         ))),
         1 => Ok(matches[0].clone()),
         _ => Err(Error::Conflict(format!(
@@ -10397,8 +10397,8 @@ fn script_run_cwd(store: &Store, script: &Script) -> Result<Option<String>> {
     };
     let Some(path) = store.get_project(id)?.local_path else {
         return Err(Error::Validation(format!(
-            "project {id} has no local_path; run `mesa project resolve` in its repo \
-             or `mesa project update {id} --path <dir>`"
+            "project {id} has no local_path; run `naru project resolve` in its repo \
+             or `naru project update {id} --path <dir>`"
         )));
     };
     if !Path::new(&path).is_dir() {

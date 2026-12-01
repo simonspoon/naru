@@ -1099,7 +1099,7 @@ fn cost_watcher_tick(state: &AppState) {
                 Ok(None) => {
                     eprintln!(
                         "cost-guard: session {} tripped {} but names no mesa task \
-                         (no claim, no project at its cwd); {}; see `mesa cc guard`",
+                         (no claim, no project at its cwd); {}; see `naru cc guard`",
                         session.session_id,
                         fresh
                             .iter()
@@ -2111,7 +2111,7 @@ fn spawn_failed_body(task_id: i64, local_path: &str, error: &str, base: Duration
          The spawn failed with: {error}. The task is back in the queue, and the watcher will \
          try it again automatically in about {minutes} minutes, waiting longer after each \
          further failure. Once the cause is fixed you can also touch the task — for \
-         example `mesa task update {task_id} --status todo` — and the next tick \
+         example `naru task update {task_id} --status todo` — and the next tick \
          dispatches it."
     )
 }
@@ -2603,7 +2603,7 @@ fn reaper_abandoned_body(job_id: &str, task_id: i64) -> String {
     format!(
         "Agent session {job_id} ended without closing task {task_id}, which is still \
          in_progress. The project queue is stalled until the task is moved — \
-         for example `mesa task update {task_id} --status todo` to have it dispatched \
+         for example `naru task update {task_id} --status todo` to have it dispatched \
          again, or `--status done` if the work landed."
     )
 }
@@ -9387,8 +9387,8 @@ fn script_cwd(state: &AppState, script: &Script) -> Result<Option<String>, ApiEr
             status: StatusCode::UNPROCESSABLE_ENTITY,
             code: "validation",
             message: format!(
-                "project {project_id} has no local_path; run `mesa project resolve` in its repo \
-                 or `mesa project update {project_id} --path <dir>`"
+                "project {project_id} has no local_path; run `naru project resolve` in its repo \
+                 or `naru project update {project_id} --path <dir>`"
             ),
         });
     };
@@ -16897,8 +16897,8 @@ async fn terminal_attach(
                     status: StatusCode::UNPROCESSABLE_ENTITY,
                     code: "validation",
                     message: format!(
-                        "project {id} has no local_path; run `mesa project resolve` in its repo \
-                         or `mesa project update {id} --path <dir>`"
+                        "project {id} has no local_path; run `naru project resolve` in its repo \
+                         or `naru project update {id} --path <dir>`"
                     ),
                 });
             };
@@ -22666,7 +22666,7 @@ exit 2
                 .body
                 .clone();
             assert!(
-                body.contains(&format!("mesa task update {task} --status todo")),
+                body.contains(&format!("naru task update {task} --status todo")),
                 "the alert says how to unstall the loop: {body}"
             );
             assert_eq!(

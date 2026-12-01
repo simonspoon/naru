@@ -4298,7 +4298,7 @@ impl Store {
         match matches.len() {
             0 => Err(Error::NotFound(format!(
                 "no project named {name:?}; pass a project id or an existing name \
-                 (see `mesa project list`)"
+                 (see `naru project list`)"
             ))),
             1 => Ok(matches.into_iter().next().unwrap()),
             _ => Err(Error::Conflict(format!(
@@ -10526,7 +10526,7 @@ impl Store {
     /// text is trimmed, required and bounded by [`LIVE_RESULT_MAX`].
     pub fn add_live_result(&mut self, text: &str) -> Result<LiveResult> {
         let session = self.current_live_session()?.ok_or_else(|| {
-            Error::NotFound("no live session; start one with `mesa live start`".into())
+            Error::NotFound("no live session; start one with `naru live start`".into())
         })?;
         let text = text.trim();
         if text.is_empty() {
@@ -11864,7 +11864,7 @@ impl Store {
     /// vouch for an entry from inside a conversation.
     pub fn touch_notebook_entry(&mut self, id: i64) -> Result<LiveNotebookEntry> {
         let session = self.current_live_session()?.ok_or_else(|| {
-            Error::NotFound("no live session; start one with `mesa live start`".into())
+            Error::NotFound("no live session; start one with `naru live start`".into())
         })?;
         self.get_active_notebook_entry_in(None, id)?;
         self.conn.execute(
@@ -12969,7 +12969,7 @@ impl Store {
         match matches.len() {
             0 => Err(Error::NotFound(format!(
                 "no script named {name:?}; pass a script id or an existing name \
-                 (see `mesa script list`)"
+                 (see `naru script list`)"
             ))),
             1 => Ok(matches.into_iter().next().unwrap()),
             _ => Err(Error::Conflict(format!(
@@ -27683,7 +27683,15 @@ mod tests {
         assert_eq!(store.find_script_by_name("DEPLOY").unwrap().id, s.id);
         let err = store.find_script_by_name("nope").unwrap_err();
         assert!(matches!(err, Error::NotFound(_)));
-        assert!(err.to_string().contains("mesa script list"), "{err}");
+        assert!(err.to_string().contains("naru script list"), "{err}");
+    }
+
+    #[test]
+    fn find_project_by_name_miss_hints_the_naru_command() {
+        let (store, _dir) = temp_store();
+        let err = store.find_project_by_name("nope").unwrap_err().to_string();
+        assert!(err.contains("`naru project list`"), "{err}");
+        assert!(!err.contains("mesa"), "{err}");
     }
 
     #[test]

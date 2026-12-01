@@ -589,8 +589,8 @@ ok "live status/show/get with no session: null, exit 0 — an answer, not a fail
 for verb in stop turns listen look; do
   run 1 "$MESA" live "$verb"
   [ "$(jqe .error.code)" = "not_found" ] || fail "live $verb with no session: error.code"
-  grep -q 'mesa live start' <<<"$STDERR" ||
-    fail "live $verb with no session: the message must name \`mesa live start\`"
+  grep -q 'naru live start' <<<"$STDERR" ||
+    fail "live $verb with no session: the message must name \`naru live start\`"
 done
 run 1 "$MESA" live say "into the void"
 [ "$(jqe .error.code)" = "not_found" ] || fail "live say with no session: error.code"
@@ -2472,8 +2472,8 @@ LAN_PID=
 # Nothing is live after section 12; every board verb needs a conversation.
 run 1 "$MESA" live board push hello
 [ "$(jqe .error.code)" = "not_found" ] || fail "live board push with no session: error.code"
-grep -q 'mesa live start' <<<"$STDERR" ||
-  fail "live board push with no session: the message must name \`mesa live start\`"
+grep -q 'naru live start' <<<"$STDERR" ||
+  fail "live board push with no session: the message must name \`naru live start\`"
 run 1 "$MESA" live board list
 [ "$(jqe .error.code)" = "not_found" ] || fail "live board list with no session: error.code"
 ok "every live board verb with no session: exit 1 not_found, hinting at \`live start\`"
@@ -3239,7 +3239,7 @@ ok "live memory add/show/get: full record by default; --quiet drops \`body\` alo
 
 run 1 "$MESA" live memory touch "$A1"
 [ "$(jqe .error.code)" = "not_found" ] || fail "touch with no live session: not_found"
-grep -q 'mesa live start' <<<"$STDERR" || fail "touch with no live session must name mesa live start"
+grep -q 'naru live start' <<<"$STDERR" || fail "touch with no live session must name naru live start"
 run 0 "$MESA" live start --no-agent
 TOUCH_SESSION=$(jqs .id)
 run 0 "$MESA" live memory touch "$A1"
@@ -4044,7 +4044,7 @@ ok "live memory dream: a configured live-dream template runs with {prompt} byte-
 # ---- (a) nothing live ----
 run 1 "$MESA" live handoff "the note"
 [ "$(jqe .error.code)" = "not_found" ] || fail "live handoff with no session: not_found"
-grep -q 'mesa live start' <<<"$STDERR" || fail "live handoff with no session must name mesa live start"
+grep -q 'naru live start' <<<"$STDERR" || fail "live handoff with no session must name naru live start"
 run 1 "$MESA" live context
 [ "$(jqe .error.code)" = "not_found" ] || fail "live context with no session: not_found"
 run 2 "$MESA" live handoff
@@ -4270,7 +4270,7 @@ ok "live stop after handoffs stops the current agent; a handoff after the end is
 # `result`. Never a turn, never on the page.
 run 1 "$MESA" live result "nobody to hear it"
 [ "$(jqe .error.code)" = "not_found" ] || fail "live result with no session: not_found"
-grep -q 'mesa live start' <<<"$STDERR" || fail "live result with no session must name mesa live start"
+grep -q 'naru live start' <<<"$STDERR" || fail "live result with no session must name naru live start"
 run 0 "$MESA" live start "live gate project"
 RS=$(jqs .id)
 RA1=$(jqs .agent_id)
@@ -4458,7 +4458,7 @@ ok "live handoff names the outgoing agent's running delegates; the successor's l
 # ---- nothing live ----
 run 1 "$MESA" live notice permission
 [ "$(jqe .error.code)" = "not_found" ] || fail "live notice with nothing live: not_found"
-grep -q 'mesa live start' <<<"$STDERR" || fail "live notice with nothing live: the hint must name live start"
+grep -q 'naru live start' <<<"$STDERR" || fail "live notice with nothing live: the hint must name live start"
 api 404 POST "/api/live/notice" '{"kind":"permission"}'
 [ "$(jqb .error.code)" = "not_found" ] || fail "POST /api/live/notice with nothing live: not_found"
 api 404 POST "/api/live/boards"

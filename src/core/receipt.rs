@@ -377,7 +377,7 @@ pub fn regenerate(store: &mut Store, id: i64) -> Result<TaskReceipt> {
         return Err(Error::Validation(format!(
             "project {} has no local_path bound; \
              a receipt needs a repo to read commits from \
-             (see `mesa project update --path <dir>`)",
+             (see `naru project update --path <dir>`)",
             task.project_id
         )));
     }
