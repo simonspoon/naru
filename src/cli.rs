@@ -1539,7 +1539,8 @@ EXAMPLES
     /// a note is appended beside it and can never overwrite anything. Notes
     /// cannot be edited or deleted. `task show` lists them, oldest first.
     /// The session is taken from CLAUDE_CODE_SESSION_ID when set. Put flags
-    /// before the text. `--quiet` drops `body`.
+    /// before the text. `--quiet` drops `body`; one trailing the text is
+    /// still read as the flag (put `--` before the text to keep it as words).
     #[command(after_help = "\
 EXAMPLES
   mesa task note 3 the failing test is flaky, see run 12
@@ -6780,6 +6781,20 @@ fn stray_ask_flag(text: &[String]) -> Option<&str> {
         })
 }
 
+/// `task note`'s text swallows every flag written after it; agents put
+/// `--quiet` there, so take it back off the end unless a `--` before the text made it literal.
+fn note_trailing_quiet(
+    mut text: Vec<String>,
+    mut quiet: bool,
+    escaped: bool,
+) -> (Vec<String>, bool) {
+    while !escaped && text.last().is_some_and(|w| w == "--quiet") {
+        text.pop();
+        quiet = true;
+    }
+    (text, quiet)
+}
+
 fn run_ask(args: AskArgs) -> Result<()> {
     let mut store = Store::open_default()?;
     match args.cmd {
@@ -7731,6 +7746,9 @@ fn run_task(cmd: TaskCmd) -> Result<()> {
             session,
             quiet,
         } => {
+            let in_text = text.iter().filter(|w| *w == "--").count();
+            let escaped = std::env::args_os().filter(|a| a == "--").count() > in_text;
+            let (text, quiet) = note_trailing_quiet(text, quiet, escaped);
             let body = if let Some(path) = file {
                 resolve_field(None, Some(path), &mut false)?.unwrap_or_default()
             } else {
@@ -13229,6 +13247,38 @@ mod tests {
         assert_eq!((id, text.join(" ")), (3, "a b --c".to_string()));
         assert!(Cli::try_parse_from(["naru", "task", "note", "3", "--file", "-"]).is_ok());
         assert!(Cli::try_parse_from(["naru", "task", "note", "3", "--file", "-", "x"]).is_err());
+    }
+
+    #[test]
+    fn task_note_takes_a_trailing_quiet_as_the_flag() {
+        let note = |argv: &[&str], escaped: bool| {
+            let cli = Cli::try_parse_from(argv).unwrap();
+            let Command::Task(TaskCmd::Note { text, quiet, .. }) = cli.command else {
+                panic!("not note")
+            };
+            let (text, quiet) = note_trailing_quiet(text, quiet, escaped);
+            (text.join(" "), quiet)
+        };
+        let argv = ["naru", "task", "note", "3", "a b", "--quiet"];
+        assert_eq!(note(&argv, false), ("a b".to_string(), true));
+        let argv = ["naru", "task", "note", "3", "a", "--quiet", "--quiet"];
+        assert_eq!(note(&argv, false), ("a".to_string(), true));
+        let argv = [
+            "naru",
+            "task",
+            "note",
+            "3",
+            "a",
+            "--quiet",
+            "b",
+            "--quiet=1",
+        ];
+        assert_eq!(
+            note(&argv, false),
+            ("a --quiet b --quiet=1".to_string(), false)
+        );
+        let argv = ["naru", "task", "note", "3", "--", "a", "--quiet"];
+        assert_eq!(note(&argv, true), ("a --quiet".to_string(), false));
     }
 
     #[test]
