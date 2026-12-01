@@ -25,8 +25,9 @@ The message body is sent as plain text. vox always sends `notify` with
 Telegram's legacy Markdown, so Naru backslash-escapes ``_ * ` [`` in the body
 (sends, choice prompts and replies; a stub vox sees the escaped argv). `--title`
 is not escaped (vox wraps it in `*…*`), so a title containing one of those can
-still be rejected. Message edits (`vox progress`, also Markdown) are not yet
-escaped, so an edit can be rejected too. (naru task 3140)
+still be rejected. Message edits (`vox progress`, also Markdown: a question's
+"Answered", a gate's "Approved|Cancelled") escape their text the same way.
+(naru tasks 3140, 3141)
 
 ## Dev and sandbox runs never notify
 

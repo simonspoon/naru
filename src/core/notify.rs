@@ -256,7 +256,7 @@ pub fn reader_bin() -> Option<String> {
 /// whole message on an unbalanced entity opener (naru task 3140). A message
 /// body is plain text, so each opener is escaped. Not for `--title` (vox wraps
 /// it in `*…*`, where escapes are not allowed). `vox progress` edits are Markdown
-/// too and are not yet escaped.
+/// too, so their text is escaped the same way (naru task 3141).
 pub(crate) fn escape_markdown(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
@@ -292,7 +292,12 @@ fn vox_quiet(args: &[&str]) -> Result<()> {
 /// Replaces the text of a message Naru sent, which also removes its buttons
 /// (`vox progress`).
 pub fn edit_message(message_id: i64, text: &str) -> Result<()> {
-    vox_quiet(&["progress", &message_id.to_string(), "--", text])
+    vox_quiet(&[
+        "progress",
+        &message_id.to_string(),
+        "--",
+        &escape_markdown(text),
+    ])
 }
 
 /// Sends `text` as a reply to Telegram message `reply_to`.
@@ -548,7 +553,7 @@ pub fn edit_bounded(
         "progress".to_string(),
         message_id.to_string(),
         "--".into(),
-        text.into(),
+        escape_markdown(text),
     ];
     let out = run_bounded(bin, &args, limit)?;
     if out.success {
@@ -729,6 +734,49 @@ mod tests {
         std::fs::remove_file(&log).unwrap();
         send_bounded(&bin, message, "t", &[], std::time::Duration::from_secs(5)).unwrap();
         assert_eq!(std::fs::read_to_string(&log).unwrap(), escaped);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn message_edits_reach_vox_with_markdown_escaped() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("naru-notify-3141-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("argv");
+        let stub = dir.join("vox");
+        // One argument per line.
+        std::fs::write(
+            &stub,
+            format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", log.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let bin = stub.display().to_string();
+        let argv = |text: &str| format!("progress\n42\n--\n{text}\n");
+
+        let answered = "Rename fix_retro_loop? (task 3136) - Answered: keep *it* `as` [is]";
+        edit_bounded(&bin, 42, answered, std::time::Duration::from_secs(5)).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            argv(r"Rename fix\_retro\_loop? (task 3136) - Answered: keep \*it\* \`as\` \[is]")
+        );
+
+        let approved = "Ship fix_retro_loop? - Approved (from Telegram)";
+        {
+            let _lock = crate::core::attachments::ENV_LOCK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            // SAFETY: ENV_LOCK gives this test exclusive access to the env vars.
+            unsafe { std::env::set_var("NARU_VOX_BIN", &bin) };
+            let done = edit_message(42, approved);
+            unsafe { std::env::remove_var("NARU_VOX_BIN") };
+            done.unwrap();
+        }
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            argv(r"Ship fix\_retro\_loop? - Approved (from Telegram)")
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
