@@ -12516,6 +12516,7 @@ select.library-model-badge {
 }
 
 .dock-divider:hover::before,
+.dock-divider:focus-visible::before,
 body.dock-resizing .dock-divider::before {
   background: var(--cyan-dim);
 }
@@ -12537,7 +12538,8 @@ body.dock-resizing .dock-divider::before {
   height: 4px;
 }
 
-.dock-divider:hover .dock-divider-knob {
+.dock-divider:hover .dock-divider-knob,
+.dock-divider:focus-visible .dock-divider-knob {
   display: block;
 }
 
@@ -12678,8 +12680,14 @@ body.dock-resizing .dock-body {
   cursor: row-resize;
 }
 
-.dock-edge-resize:hover {
+.dock-edge-resize:hover,
+.dock-edge-resize:focus-visible {
   background: rgba(var(--cyan-rgb), 0.35);
+}
+
+.dock-divider:focus-visible,
+.dock-edge-resize:focus-visible {
+  outline: none;
 }
 
 .dock-strip {

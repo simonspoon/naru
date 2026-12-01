@@ -442,6 +442,43 @@ export function setZoneSize(state: DockState, zone: ZoneId, size: number): DockS
   return withZone(state, zone, { size: Math.round(Math.min(ZONE_MAX_SIZE, Math.max(ZONE_MIN_SIZE, size))) })
 }
 
+/** The centre's guaranteed size (naru task 3133): open zones shrink on screen
+ *  before it does. */
+export const CENTER_MIN_WIDTH = 240
+export const CENTER_MIN_HEIGHT = 160
+/** One Arrow key press on a zone edge or a split divider, in px. */
+export const RESIZE_STEP_PX = 16
+
+/** The px the centre and the open zones share on each axis: the dock minus
+ *  its gaps and any folded or empty zone's strip. */
+export type ZoneRoom = { width: number; height: number }
+
+/**
+ * The open zones' sizes as displayed (`sizes` holds only the open ones): the
+ * side zones shrink in proportion, and the bottom zone alone, until the centre
+ * keeps `CENTER_MIN_WIDTH` x `CENTER_MIN_HEIGHT`. The saved sizes are not
+ * touched, so more room shows them again.
+ */
+export function fitZones(sizes: Partial<Record<ZoneId, number>>, room: ZoneRoom): Partial<Record<ZoneId, number>> {
+  const out = { ...sizes }
+  const sideRoom = Math.max(0, room.width - CENTER_MIN_WIDTH)
+  const side = (sizes.left ?? 0) + (sizes.right ?? 0)
+  if (side > sideRoom) {
+    const k = sideRoom / side
+    if (sizes.left !== undefined) out.left = Math.floor(sizes.left * k)
+    if (sizes.right !== undefined) out.right = Math.floor(sizes.right * k)
+  }
+  if (sizes.bottom !== undefined) out.bottom = Math.min(sizes.bottom, Math.max(0, Math.floor(room.height - CENTER_MIN_HEIGHT)))
+  return out
+}
+
+/** The largest size `zone` may be resized to with the other zones at their
+ *  displayed sizes (`fitZones`) and the centre at its minimum. */
+export function zoneMaxSize(zone: ZoneId, shown: Partial<Record<ZoneId, number>>, room: ZoneRoom): number {
+  if (zone === 'bottom') return Math.max(0, room.height - CENTER_MIN_HEIGHT)
+  return Math.max(0, room.width - CENTER_MIN_WIDTH - (shown[zone === 'left' ? 'right' : 'left'] ?? 0))
+}
+
 /**
  * `panel` dropped on `zone` (its strip, or a reopen into it) at `index`
  * (default: the end) of the zone's first group, in front, the zone unfolded;

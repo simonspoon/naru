@@ -76,7 +76,19 @@ a side, height for the bottom; clamped 160–1200; a missing entry is open at
   key a surface already handled (`defaultPrevented`, e.g. CodeMirror) or one
   xterm sent to the shell is left alone, and no fold — strip, button or key —
   hides a board holding unsent ink (`guardLocked`).
-- **Resizing.** The zone's edge toward the centre drags its size.
+- **Resizing.** The zone's edge toward the centre drags its size. The centre
+  always keeps at least 240px wide and 160px high (`CENTER_MIN_WIDTH`,
+  `CENTER_MIN_HEIGHT`, naru task 3133): when the open zones would leave it
+  less (a narrow window, or a layout saved on a wider monitor), they are
+  *shown* smaller — the side zones in proportion to their sizes, the bottom
+  zone alone — without changing their saved sizes, so a wider window shows
+  them at those sizes again (`fitZones`). A drag stops where the centre would
+  go under its minimum (`zoneMaxSize`). Every zone edge and every split
+  divider (centre and zones) is a focusable `separator`: Tab reaches it and
+  the Arrow keys along its axis move it 16px (`RESIZE_STEP_PX`; a split keeps
+  the drag's 80px pane floor). A zone edge reports its shown size in px as
+  `aria-valuenow`, between `ZONE_MIN_SIZE` and the most it may take; a
+  divider reports its first neighbour's percent share of the pair (0–100).
 - **Persistence.** Zones, their trees, sizes and folds are part of the
   layout's state in `naru-dock-layouts`; a layout saved before them loads with
   empty, open zones, and one saved in the 3131 one-stack shape (a `zone:<side>`

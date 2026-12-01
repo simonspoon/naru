@@ -1,5 +1,5 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { DragEvent, MouseEvent as ReactMouseEvent } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { DragEvent, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from 'react'
 import {
   activateTab,
   activeLayout,
@@ -25,6 +25,12 @@ import {
   dockToZone,
   isPanelId,
   setZoneSize,
+  fitZones,
+  zoneMaxSize,
+  RESIZE_STEP_PX,
+  ZONE_IDS,
+  ZONE_MAX_SIZE,
+  ZONE_MIN_SIZE,
   guardLocked,
   RAIL_GLYPH,
   ZONE_ACTION,
@@ -43,6 +49,7 @@ import {
   type PanelId,
   type TreeKey,
   type ZoneId,
+  type ZoneRoom,
 } from '../dockLayout'
 import { chordLabel, shortestChord } from '../keymap'
 import { useKeymap } from '../keymapStore'
@@ -68,7 +75,30 @@ type Ctx = {
   toggleZen: (group: string) => void
   onDragEnd: () => void
   onDividerDown: (tree: TreeKey, path: number[], i: number, o: 'row' | 'column', pos: number, el: HTMLElement) => void
+  onDividerKey: (tree: TreeKey, path: number[], i: number, o: 'row' | 'column', dir: number, el: HTMLElement) => void
   keymap: ReturnType<typeof useKeymap>
+  // The open zones' displayed sizes (`fitZones`) and the room they share with
+  // the centre, null until the dock is first measured.
+  shown: Partial<Record<ZoneId, number>>
+  room: ZoneRoom | null
+}
+
+// Which Arrow key grows a zone and which shrinks it: the key moves its edge.
+const ZONE_GROW_KEY: Record<ZoneId, string> = { left: 'ArrowRight', right: 'ArrowLeft', bottom: 'ArrowUp' }
+const ZONE_SHRINK_KEY: Record<ZoneId, string> = { left: 'ArrowLeft', right: 'ArrowRight', bottom: 'ArrowDown' }
+
+/** The room the centre and the open zones share (`ZoneRoom`): the dock less
+ *  its gaps and the folded or empty zones' strips. */
+function measureRoom(dock: HTMLElement): ZoneRoom {
+  const gap = (el: Element | null, axis: 'columnGap' | 'rowGap') => (el ? parseFloat(getComputedStyle(el)[axis]) || 0 : 0)
+  const strip = (z: ZoneId) => dock.querySelector<HTMLElement>(`.dock-strip[data-zone="${z}"]`)?.getBoundingClientRect()
+  const col = dock.querySelector(':scope > .dock-zcol')
+  const row = col?.querySelector(':scope > .dock-zrow') ?? null
+  const box = dock.getBoundingClientRect()
+  return {
+    width: box.width - gap(dock, 'columnGap') - gap(row, 'columnGap') - (strip('left')?.width ?? 0) - (strip('right')?.width ?? 0),
+    height: box.height - gap(col, 'rowGap') - (strip('bottom')?.height ?? 0),
+  }
 }
 
 const ZONE_NAME: Record<ZoneId, string> = { left: 'Left', right: 'Right', bottom: 'Bottom' }
@@ -242,7 +272,19 @@ function ZoneFold({ zone, ctx }: { zone: ZoneId; ctx: Ctx }) {
 function DockZone({ zone, ctx }: { zone: ZoneId; ctx: Ctx }) {
   const [hover, setHover] = useState(false)
   const panels = zonePanels(ctx.state, zone)
-  const { size, collapsed } = zoneState(ctx.state, zone)
+  const { size: saved, collapsed } = zoneState(ctx.state, zone)
+  // Shown size, which may be less than the saved one to keep the centre usable.
+  const size = ctx.shown[zone] ?? saved
+  const max = ctx.room === null ? ZONE_MAX_SIZE : Math.min(ZONE_MAX_SIZE, zoneMaxSize(zone, ctx.shown, ctx.room))
+  // A resize takes the zone from its shown size; a facing side zone shown
+  // shrunk is saved at its shown size too, or `fitZones` would rescale the
+  // pair and the edge would not follow the pointer.
+  const other: ZoneId | null = zone === 'left' ? 'right' : zone === 'right' ? 'left' : null
+  const otherShown = other === null ? undefined : ctx.shown[other]
+  const resize = (s: DockState, next: number) => {
+    const pinned = other !== null && otherShown !== undefined && otherShown !== zoneState(s, other).size ? setZoneSize(s, other, otherShown) : s
+    return setZoneSize(pinned, zone, Math.min(max, next))
+  }
   // A panel is in front when it is its own group's front tab.
   const front = (p: PanelId) => {
     const g = groupOf(ctx.state, p)
@@ -257,7 +299,7 @@ function DockZone({ zone, ctx }: { zone: ZoneId; ctx: Ctx }) {
     const sign = zone === 'left' ? 1 : -1
     const onMove = (m: MouseEvent) => {
       const pos = vertical ? m.clientX : m.clientY
-      ctx.update((s) => setZoneSize(s, zone, size + sign * (pos - start)))
+      ctx.update((s) => resize(s, size + sign * (pos - start)))
     }
     const onUp = () => {
       document.removeEventListener('mousemove', onMove)
@@ -267,6 +309,16 @@ function DockZone({ zone, ctx }: { zone: ZoneId; ctx: Ctx }) {
     document.addEventListener('mousemove', onMove)
     document.addEventListener('mouseup', onUp)
     document.body.classList.add('dock-resizing')
+  }
+
+  function onResizeKey(e: ReactKeyboardEvent) {
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
+    const step = e.key === ZONE_GROW_KEY[zone] ? RESIZE_STEP_PX : e.key === ZONE_SHRINK_KEY[zone] ? -RESIZE_STEP_PX : 0
+    if (step === 0) return
+    e.preventDefault()
+    e.stopPropagation()
+    if (Math.min(max, size + step) === size) return
+    ctx.update((s) => resize(s, size + step))
   }
 
   if (zoneOpen(ctx.state, zone)) {
@@ -281,7 +333,12 @@ function DockZone({ zone, ctx }: { zone: ZoneId; ctx: Ctx }) {
           role="separator"
           aria-orientation={vertical ? 'vertical' : 'horizontal'}
           aria-label={`Resize the ${zone} zone`}
+          tabIndex={0}
+          aria-valuenow={size}
+          aria-valuemin={Math.min(ZONE_MIN_SIZE, size)}
+          aria-valuemax={Math.max(size, max)}
           onMouseDown={onResizeDown}
+          onKeyDown={onResizeKey}
         />
         <DockSplitView node={zoneTree(ctx.state, zone)} path={[]} tree={zone} ctx={ctx} />
       </div>
@@ -363,6 +420,22 @@ function DockSplitView({ node, path, tree, ctx }: { node: DockRoot; path: number
               className={`dock-divider dock-divider-${node.orientation}`}
               role="separator"
               aria-orientation={node.orientation === 'row' ? 'vertical' : 'horizontal'}
+              aria-label="Resize the split"
+              tabIndex={0}
+              // The first neighbour's share of the pair, in percent.
+              aria-valuenow={Math.round((100 * child.ratio) / (child.ratio + node.children[i + 1].ratio))}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              onKeyDown={(e) => {
+                if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
+                const back = node.orientation === 'row' ? 'ArrowLeft' : 'ArrowUp'
+                const fwd = node.orientation === 'row' ? 'ArrowRight' : 'ArrowDown'
+                const dir = e.key === fwd ? 1 : e.key === back ? -1 : 0
+                if (dir === 0) return
+                e.preventDefault()
+                e.stopPropagation()
+                if (ref.current) ctx.onDividerKey(tree, path, i, node.orientation, dir, ref.current)
+              }}
               onMouseDown={(e) => {
                 e.preventDefault()
                 if (ref.current) ctx.onDividerDown(tree, path, i, node.orientation, axisPos(e, node.orientation), ref.current)
@@ -407,6 +480,26 @@ export function DockLayout({
   // stale id would lift a group again after a reset or a layout switch.
   if (zenGroup !== null && zen === null) setZenGroup(null)
   const toggleZen = useCallback((g: string) => setZenGroup((z) => (z === g ? null : g)), [])
+  // The room the open zones share with the centre, measured on every resize
+  // of the dock and whenever a zone opens or folds (a strip comes or goes).
+  const dockRef = useRef<HTMLDivElement>(null)
+  const [room, setRoom] = useState<ZoneRoom | null>(null)
+  const openKey = ZONE_IDS.map((z) => (zoneOpen(state, z) ? 1 : 0)).join('')
+  useLayoutEffect(() => {
+    const el = dockRef.current
+    if (!el) return
+    const measure = () => {
+      const next = measureRoom(el)
+      setRoom((r) => (r !== null && r.width === next.width && r.height === next.height ? r : next))
+    }
+    measure()
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [openKey])
+  const open: Partial<Record<ZoneId, number>> = {}
+  for (const z of ZONE_IDS) if (zoneOpen(state, z)) open[z] = zoneState(state, z).size
+  const shown = room === null ? open : fitZones(open, room)
   const [divider, setDivider] = useState<null | {
     tree: TreeKey
     path: number[]
@@ -466,6 +559,27 @@ export function DockLayout({
     toggleZen,
     onDragEnd,
     keymap,
+    shown,
+    room,
+    onDividerKey: (tree, path, i, orientation, dir, el) => {
+      const rect = el.getBoundingClientRect()
+      const size = orientation === 'row' ? rect.width : rect.height
+      if (size <= 0) return
+      update((s) => {
+        const node = getNodeAtPath(treeOf(s, tree), path)
+        if (node.kind !== 'split') return s
+        const ratios = node.children.map((c) => c.ratio)
+        // px against the split's size (all its children's ratios), each of
+        // the pair floored at MIN_PANE_PX.
+        const total = ratios.reduce((t, r) => t + r, 0)
+        const sum = ratios[i] + ratios[i + 1]
+        const min = Math.min(sum / 2, (MIN_PANE_PX / size) * total)
+        const a = Math.min(sum - min, Math.max(min, ratios[i] + ((dir * RESIZE_STEP_PX) / size) * total))
+        ratios[i] = a
+        ratios[i + 1] = sum - a
+        return setRatios(s, path, ratios, tree)
+      })
+    },
     onDividerDown: (tree, path, i, orientation, startPos, el) => {
       const node = getNodeAtPath(treeOf(state, tree), path)
       if (node.kind !== 'split') return
@@ -518,7 +632,7 @@ export function DockLayout({
       <DockSplitView node={state.tree} path={[]} tree="center" ctx={ctx} />
     )
   return (
-    <div className="dock dock-zoned">
+    <div ref={dockRef} className="dock dock-zoned">
       <DockZone zone="left" ctx={ctx} />
       <div className="dock-zcol">
         <div className="dock-zrow">

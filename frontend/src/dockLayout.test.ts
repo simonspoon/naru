@@ -65,6 +65,10 @@ import {
   dockToZone,
   foldAll,
   setZoneSize,
+  fitZones,
+  zoneMaxSize,
+  CENTER_MIN_WIDTH,
+  CENTER_MIN_HEIGHT,
   toggleZone,
   zoneIconClick,
   zoneOf,
@@ -1267,5 +1271,44 @@ describe('edge zones as split trees (naru task 3132)', () => {
     const back = parseState(raw2)!
     consistent(back)
     expect(zonePanels(back, 'left')).toEqual([])
+  })
+})
+
+describe('fitZones (naru task 3133)', () => {
+  it('leaves zones that fit at their saved sizes', () => {
+    expect(fitZones({ left: 320, right: 380, bottom: 260 }, { width: 1400, height: 800 })).toEqual({ left: 320, right: 380, bottom: 260 })
+  })
+  it('shrinks both side zones in proportion so the centre keeps its minimum', () => {
+    const room = { width: 700, height: 800 }
+    const out = fitZones({ left: 1200, right: 1200 }, room)
+    expect(out.left).toBe(230)
+    expect(out.right).toBe(230)
+    expect(room.width - out.left! - out.right!).toBeGreaterThanOrEqual(CENTER_MIN_WIDTH)
+    const uneven = fitZones({ left: 320, right: 380 }, { width: 500, height: 800 })
+    expect(uneven.left! / uneven.right!).toBeCloseTo(320 / 380, 1)
+    expect(500 - uneven.left! - uneven.right!).toBeGreaterThanOrEqual(CENTER_MIN_WIDTH)
+  })
+  it('shrinks one open side zone alone, and to nothing when there is no room', () => {
+    expect(fitZones({ right: 380 }, { width: 500, height: 800 })).toEqual({ right: 260 })
+    expect(fitZones({ left: 320, right: 380 }, { width: 200, height: 800 })).toEqual({ left: 0, right: 0 })
+  })
+  it('caps the bottom zone so the centre row keeps its minimum height', () => {
+    const out = fitZones({ bottom: 600 }, { width: 1400, height: 600 })
+    expect(out.bottom).toBe(600 - CENTER_MIN_HEIGHT)
+    expect(fitZones({ bottom: 260 }, { width: 1400, height: 600 }).bottom).toBe(260)
+  })
+  it('never touches the saved sizes', () => {
+    const s = setZoneSize(setZoneSize(PRESETS.dock.make(), 'left', 1200), 'right', 1200)
+    const before = JSON.stringify(s)
+    const sizes = { left: zoneState(s, 'left').size, right: zoneState(s, 'right').size }
+    fitZones(sizes, { width: 700, height: 800 })
+    expect(sizes).toEqual({ left: 1200, right: 1200 })
+    expect(JSON.stringify(s)).toBe(before)
+  })
+  it('zoneMaxSize stops a resize at the centre minimum', () => {
+    expect(zoneMaxSize('left', { left: 300, right: 200 }, { width: 900, height: 700 })).toBe(900 - CENTER_MIN_WIDTH - 200)
+    expect(zoneMaxSize('right', { left: 300, right: 200 }, { width: 900, height: 700 })).toBe(900 - CENTER_MIN_WIDTH - 300)
+    expect(zoneMaxSize('bottom', { bottom: 260 }, { width: 900, height: 700 })).toBe(700 - CENTER_MIN_HEIGHT)
+    expect(zoneMaxSize('left', { right: 900 }, { width: 900, height: 700 })).toBe(0)
   })
 })
