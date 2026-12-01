@@ -938,7 +938,7 @@ Three pieces close it:
   Put `--quiet` before the text, as with `say`.
 - **A report file goes with it (naru task 2650).** `naru live result --file
   <path> [--project <p>] "<text>"` (flags before the text; `--project`
-  requires `--file`) reads the file — UTF-8 text, the artifact body rules
+  with no `--file` is ignored with a stderr note) reads the file — UTF-8 text, the artifact body rules
   (non-empty, at most `ARTIFACT_BODY_MAX`, 2 MiB) — and
   `Store::add_live_result_with_report` keeps a copy at
   `live-reports/<session>/<result id>-<base name>` beside the db
@@ -949,7 +949,11 @@ Three pieces close it:
   is also that project's artifact (`artifact_id`, a plain id with no
   foreign key): named after the file, `<name> (result <id>)` on a clash,
   `text/html`/`image/svg+xml` by extension and `text/markdown` otherwise.
-  Row, artifact and file land together in one savepoint or not at all. The
+  Row, artifact and file land together in one savepoint or not at all. A
+  `--file` that is not UTF-8 text (a picture) never vetoes the result (task
+  3151): the text is posted with no `report_path`, and a stderr note names
+  the file as not kept and points to `naru live board push --image`; an
+  oversized or unreadable file is still refused. The
   copy is kept on purpose past its session (the row cascades away with the
   session; the file and the artifact do not — outliving things is the
   point), so nothing prunes `live-reports/`. The

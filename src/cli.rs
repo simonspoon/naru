@@ -4149,7 +4149,9 @@ EXAMPLES
     /// A delegate that wrote a report file attaches it with --file: the file
     /// is copied beside the db (the result's `report_path`, which outlives
     /// `/tmp`) and, with --project, also filed as that project's artifact
-    /// (`artifact_id`, listed in its Artifacts tab). Flags go before the text.
+    /// (`artifact_id`, listed in its Artifacts tab). A --file that is not text
+    /// (a picture) is not kept, and --project with no --file is ignored: the
+    /// result is still posted, with a stderr note. Flags go before the text.
     #[command(after_help = "\
 EXAMPLES
   naru live result \"The crash is a nil deref in parse_row; task 812 filed.\"
@@ -4162,8 +4164,9 @@ EXAMPLES
         /// A report file to keep with the result: UTF-8 text, at most 2 MiB
         #[arg(long)]
         file: Option<String>,
-        /// Also file the report as this project's artifact (id or name)
-        #[arg(long, requires = "file")]
+        /// Also file the report as this project's artifact (id or name);
+        /// ignored, with a note, when there is no text --file
+        #[arg(long)]
         project: Option<String>,
         /// Print the result without its `text` instead of in full
         ///
@@ -6392,18 +6395,56 @@ fn error_code(err: &Error) -> &'static str {
 }
 
 /// Reads a `live result --file` report. The report store keeps text only, so
-/// a non-UTF-8 file (a picture) is refused with the alternative named.
-fn read_live_report(path: &str) -> Result<String> {
-    std::fs::read_to_string(path).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::InvalidData {
-            Error::Validation(format!(
-                "{path} is not a text file; --file takes a text report. Nothing was posted. \
-                 Show a picture with `naru live board push --image <path>`, or attach it to a task"
-            ))
-        } else {
-            Error::Validation(format!("cannot read {path}: {e}"))
+/// a non-UTF-8 file (a picture) is `None` for the caller to post without it.
+fn read_live_report(path: &str) -> Result<Option<String>> {
+    match std::fs::read_to_string(path) {
+        Ok(body) => Ok(Some(body)),
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => Ok(None),
+        Err(e) => Err(Error::Validation(format!("cannot read {path}: {e}"))),
+    }
+}
+
+/// Posts a `live result`. The text is the payload, so an attachment that
+/// cannot be kept (`--project` with no `--file`, a `--file` that is not UTF-8
+/// text) never vetoes it: the plain result is posted and a note comes back
+/// for stderr. An oversized or unreadable file is still refused.
+fn post_live_result(
+    store: &mut Store,
+    text: &str,
+    file: Option<String>,
+    project: Option<String>,
+) -> Result<(crate::core::LiveResult, Vec<String>)> {
+    let mut notes = Vec::new();
+    let Some(path) = file else {
+        if project.is_some() {
+            notes.push("--project ignored: no --file".to_string());
         }
-    })
+        return Ok((store.add_live_result(text)?, notes));
+    };
+    // Refuse an oversized file before reading it all in; `Store` enforces the
+    // same bound on the body.
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > crate::core::ARTIFACT_BODY_MAX as u64) {
+        return Err(Error::Validation(format!(
+            "{path} is over the {} byte report limit",
+            crate::core::ARTIFACT_BODY_MAX
+        )));
+    }
+    match read_live_report(&path)? {
+        Some(body) => {
+            let project_id = project.map(|p| resolve_project(store, &p)).transpose()?;
+            Ok((
+                store.add_live_result_with_report(text, &path, &body, project_id)?,
+                notes,
+            ))
+        }
+        None => {
+            notes.push(format!(
+                "{path} is not a text file, so it was not kept; the result was posted without it. \
+                 Show a picture with `naru live board push --image <path>`, or attach it to a task"
+            ));
+            Ok((store.add_live_result(text)?, notes))
+        }
+    }
 }
 
 pub fn run() -> ExitCode {
@@ -8720,25 +8761,10 @@ fn run_live(cmd: LiveCmd) -> Result<()> {
             project,
             quiet,
         } => {
-            let text = text.join(" ");
-            let result = match file {
-                Some(path) => {
-                    // Refuse an oversized file before reading it all in;
-                    // `Store` enforces the same bound on the body.
-                    if std::fs::metadata(&path)
-                        .is_ok_and(|m| m.len() > crate::core::ARTIFACT_BODY_MAX as u64)
-                    {
-                        return Err(Error::Validation(format!(
-                            "{path} is over the {} byte report limit",
-                            crate::core::ARTIFACT_BODY_MAX
-                        )));
-                    }
-                    let body = read_live_report(&path)?;
-                    let project_id = project.map(|p| resolve_project(&store, &p)).transpose()?;
-                    store.add_live_result_with_report(&text, &path, &body, project_id)?
-                }
-                None => store.add_live_result(&text)?,
-            };
+            let (result, notes) = post_live_result(&mut store, &text.join(" "), file, project)?;
+            for note in notes {
+                eprintln!("{note}");
+            }
             print_live_result(&result, quiet);
         }
         LiveCmd::Say { text, lease, quiet } => {
@@ -12808,23 +12834,75 @@ mod tests {
     }
 
     #[test]
-    fn live_report_refuses_non_utf8_file_naming_the_alternative() {
-        let dir = std::env::temp_dir().join(format!("naru-lr-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let png = dir.join("shot.png");
+    fn live_report_reads_text_and_skips_non_utf8() {
+        let dir = tempfile::tempdir().unwrap();
+        let png = dir.path().join("shot.png");
         std::fs::write(&png, [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0xff]).unwrap();
-        let err = read_live_report(png.to_str().unwrap())
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("live board push --image"), "{err}");
-        assert!(err.contains("Nothing was posted"), "{err}");
-        let txt = dir.join("r.md");
+        assert_eq!(read_live_report(png.to_str().unwrap()).unwrap(), None);
+        let txt = dir.path().join("r.md");
         std::fs::write(&txt, "# findings").unwrap();
         assert_eq!(
-            read_live_report(txt.to_str().unwrap()).unwrap(),
-            "# findings"
+            read_live_report(txt.to_str().unwrap()).unwrap().as_deref(),
+            Some("# findings")
         );
-        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(read_live_report(dir.path().join("gone").to_str().unwrap()).is_err());
+    }
+
+    /// A result's text is the payload: an attachment that cannot be kept
+    /// never vetoes it (naru task 3151).
+    #[test]
+    fn live_result_posts_despite_unkept_attachments() {
+        let _lock = crate::core::attachments::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let reports = dir.path().join("live-reports");
+        // SAFETY: ENV_LOCK gives this test exclusive access to the env var.
+        unsafe { std::env::set_var("NARU_LIVE_REPORTS_DIR", &reports) };
+        let mut store = Store::open(&dir.path().join("test.db")).unwrap();
+        store.start_live_session(None).unwrap();
+        let p = store
+            .create_project("naru", None, None, None, None)
+            .unwrap();
+
+        // --project with no --file: plain result, one note.
+        let (r, notes) = post_live_result(&mut store, "x", None, Some("naru".into())).unwrap();
+        assert_eq!((r.report_path, r.artifact_id), (None, None));
+        assert_eq!(notes, ["--project ignored: no --file"]);
+
+        // A picture: text posted, nothing kept, the file named in the note.
+        let png = dir.path().join("shot.png");
+        std::fs::write(&png, [0x89, b'P', b'N', b'G', 0xff]).unwrap();
+        let path = png.to_str().unwrap().to_string();
+        let (r, notes) =
+            post_live_result(&mut store, "y", Some(path.clone()), Some("naru".into())).unwrap();
+        assert_eq!(r.text, "y");
+        assert_eq!((r.report_path, r.artifact_id), (None, None));
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].contains(&path));
+        assert!(notes[0].contains("was not kept"), "{}", notes[0]);
+        assert!(notes[0].contains("live board push --image"), "{}", notes[0]);
+
+        // A text file still keeps its copy and files the artifact.
+        let txt = dir.path().join("r.md");
+        std::fs::write(&txt, "# findings").unwrap();
+        let (r, notes) = post_live_result(
+            &mut store,
+            "z",
+            Some(txt.to_str().unwrap().into()),
+            Some("naru".into()),
+        )
+        .unwrap();
+        assert!(notes.is_empty());
+        assert!(r.report_path.is_some());
+        let a = store.get_artifact(r.artifact_id.unwrap()).unwrap();
+        assert_eq!((a.project_id, a.body.as_str()), (p.id, "# findings"));
+
+        // An unreadable file is still refused, and posts nothing.
+        let gone = dir.path().join("gone.md");
+        assert!(
+            post_live_result(&mut store, "w", Some(gone.to_str().unwrap().into()), None).is_err()
+        );
     }
 
     #[test]

@@ -4372,12 +4372,21 @@ api 200 GET "/api/projects/$RPROJ/artifacts"
 run 0 "$MESA" live listen --lease 1 --wait 0
 [ "$(jqs .report_path)" = "$RPATH" ] && [ "$(jqs .artifact_id)" = "$RART" ] ||
   fail "listen hands the driver the report_path and artifact_id (got $STDOUT)"
-run 2 "$MESA" live result --project "live report project" "no file"
+# An attachment that cannot be kept never vetoes the text (task 3151).
+run 0 "$MESA" live result --project "live report project" "no file"
+[ "$(jqs .report_path)" = "null" ] || fail "--project with no --file posts a plain result (got $STDOUT)"
+case "$STDERR" in *"--project ignored"*) ;; *) fail "--project with no --file: stderr note (got $STDERR)" ;; esac
+printf '\211PNG\377' >"$TMP/shot.png"
+run 0 "$MESA" live result --file "$TMP/shot.png" "a picture"
+[ "$(jqs .report_path)" = "null" ] || fail "a picture --file posts the text only (got $STDOUT)"
+case "$STDERR" in *"was not kept"*) ;; *) fail "a picture --file: stderr note (got $STDERR)" ;; esac
+run 0 "$MESA" live listen --lease 1 --wait 0
+run 0 "$MESA" live listen --lease 1 --wait 0
 run 1 "$MESA" live result --file "$TMP/nope.md" "missing"
 [ "$(jqe .error.code)" = "validation" ] || fail "an unreadable --file: validation"
 run 0 "$MESA" live listen --lease 1 --wait 0
 [ "$STDOUT" = "null" ] || fail "a refused report stores nothing (got $STDOUT)"
-ok "live result --file: copied beside the db, outlives the source, filed as the --project artifact, handed out by listen; --project needs --file"
+ok "live result --file: copied beside the db, outlives the source, filed as the --project artifact, handed out by listen; --project with no --file and a picture --file still post the text"
 
 # The handoff names the outgoing agent's running delegates, and the
 # successor's listen leaves it running until they are done. A subagent
