@@ -23666,10 +23666,16 @@ echo "backgrounded · deadbeef (idle — send a prompt to start)"
         (stub, log)
     }
 
+    /// How long a test waits for a detached stub job to write its log. Only a
+    /// backstop against hanging on a job that never runs, not a speed claim:
+    /// every wait returns as soon as the log is there, and a stalled machine
+    /// can hold a new process back for over 10s (naru task 3128).
+    const STUB_JOB_DEADLINE: std::time::Duration = std::time::Duration::from_secs(120);
+
     /// Waits for `log` to hold `n` lines (the jobs run on their own), then a
     /// beat longer so a stray extra spawn would show; answers the lines.
     fn job_lines(log: &std::path::Path, n: usize) -> Vec<String> {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + STUB_JOB_DEADLINE;
         loop {
             let lines: Vec<String> = std::fs::read_to_string(log)
                 .unwrap_or_default()
@@ -26212,7 +26218,7 @@ echo "backgrounded · deadbeef (idle — send a prompt to start)"
             assert_eq!(body["id"], id);
 
             // The child runs on its own; wait for its one log write.
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let deadline = std::time::Instant::now() + STUB_JOB_DEADLINE;
             let logged = loop {
                 match std::fs::read_to_string(&log_path) {
                     Ok(t) if t.contains("db=") => break t,
