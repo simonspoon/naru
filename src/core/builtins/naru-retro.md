@@ -40,7 +40,11 @@ else.
 3. Model per step. Delegate the per-session skim to **haiku** subagents via
    the Agent tool (`model: haiku`) — one session each, asked for the
    friction they saw and nothing else — since it is the cheapest read and the
-   reads are independent. Cluster and write in your own turn.
+   reads are independent. Every skim request also says: the command is the
+   tool_use `input.command`; text after `Exit code N` in a tool_result is
+   that command's OUTPUT, never part of the command; for a `;`/`&&`-chained
+   command, name the step that failed (the exit code is the last step's)
+   rather than blaming the whole line. Cluster and write in your own turn.
    Delegate to **opus** (one agent, `model: opus`) only when a finding
    amounts to a proposed change to an agent definition or a skill, so the
    proposal is worth reading. Never fable.
