@@ -2221,6 +2221,10 @@ const KB_CLEANUP_DEF: &str = include_str!("kb_cleanup_workflow.json");
 pub const BUILTIN_VERIFY_FIXES: &str = "verify-fixes";
 pub const VERIFY_FIXES_WORKFLOW: &str = "Verify fixes";
 
+/// The weekly open-question re-send built-in (naru task 3135, `docs/ask.md`).
+pub const BUILTIN_ASK_SWEEP: &str = "ask-sweep";
+pub const ASK_SWEEP_WORKFLOW: &str = "Sweep stale asks";
+
 /// The model router's review built-ins (naru task 2694; the graph is naru
 /// task 2689's, `docs/model-router.md` "Router review").
 pub const BUILTIN_ROUTER_REVIEW: &str = "router-review";
@@ -2416,6 +2420,7 @@ pub fn install_builtins(store: &mut Store) -> Result<(Vec<WorkflowView>, Vec<Str
     }
     install_router_review(store, &mut created, &mut skipped)?;
     install_verify_fixes(store, &mut created, &mut skipped)?;
+    install_ask_sweep(store, &mut created, &mut skipped)?;
     Ok((created, skipped))
 }
 
@@ -2484,6 +2489,64 @@ fn install_verify_fixes(
     )? {
         Some(v) => created.push(v),
         None => skipped.push(VERIFY_FIXES_WORKFLOW.to_string()),
+    }
+    Ok(())
+}
+
+/// Creates or reseeds "Sweep stale asks" (naru task 3135): every Monday it
+/// runs `naru ask sweep`, which re-sends old open questions to the phone.
+/// Global and created enabled: it makes no model call. A same-named workflow
+/// that is not yet the built-in is a person's own and is renamed `"<name>
+/// (custom)"`.
+fn install_ask_sweep(
+    store: &mut Store,
+    created: &mut Vec<WorkflowView>,
+    skipped: &mut Vec<String>,
+) -> Result<()> {
+    use WorkflowNodeKind as K;
+    if store.builtin_workflow_id(BUILTIN_ASK_SWEEP)?.is_none() {
+        match store.find_workflow_by_name(ASK_SWEEP_WORKFLOW) {
+            Ok(w) => {
+                store.rename_workflow_to_custom(w.id, BUILTIN_ASK_SWEEP)?;
+            }
+            Err(Error::NotFound(_)) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    let log = json!({"target": "log", "log": "ask-sweep"});
+    let nodes = vec![
+        (
+            K::Schedule,
+            "Mondays 08:00 UTC",
+            json!({"cron": "0 8 * * 1"}),
+            40.0,
+            40.0,
+        ),
+        (
+            K::Cli,
+            "Re-send stale questions",
+            json!({
+                "command": "set -o pipefail; naru ask sweep --quiet | jq -c '[.[] | {id, task_id, created_at}]'",
+                "timeout_secs": 120
+            }),
+            320.0,
+            40.0,
+        ),
+        (K::Output, "Log what was sent", log, 600.0, 40.0),
+    ];
+    match seed_loop_workflow(
+        store,
+        None,
+        BUILTIN_ASK_SWEEP,
+        ASK_SWEEP_WORKFLOW,
+        "Every Monday at 08:00 UTC: naru ask sweep sends each open question older than 7 days to the phone again, at most once per 7 days (no model call). Needs jq.",
+        Vec::new(),
+        nodes,
+        vec![(0, 1, None), (1, 2, None)],
+        true,
+    )? {
+        Some(v) => created.push(v),
+        None => skipped.push(ASK_SWEEP_WORKFLOW.to_string()),
     }
     Ok(())
 }
@@ -8663,7 +8726,7 @@ mod tests {
         let (st, _d) = store();
         let mut s = st.lock().unwrap();
         let (done, _) = install_builtins(&mut s).unwrap();
-        assert_eq!(done.len(), 6);
+        assert_eq!(done.len(), 7);
         for v in &done {
             assert!(v.workflow.builtin);
             assert_eq!(v.workflow.project_id, None);
@@ -8671,7 +8734,7 @@ mod tests {
         // Idempotent: nothing changed, nothing renamed.
         let (again, _) = install_builtins(&mut s).unwrap();
         assert!(again.is_empty());
-        assert_eq!(s.list_workflows(None).unwrap().len(), 6);
+        assert_eq!(s.list_workflows(None).unwrap().len(), 7);
         let parent = s.find_workflow_by_name(KB_MINE_WORKFLOW).unwrap();
         let node = s.get_workflow_view(parent.id).unwrap().nodes[0].clone();
         let refused = |e: Error| matches!(e, Error::Validation(m) if m.contains("duplicate it"));
@@ -8836,11 +8899,12 @@ mod tests {
                 KB_CAPTURE_WORKFLOW,
                 ROUTER_REVIEW_WORKFLOW,
                 ROUTER_REVIEW_WEEKLY_WORKFLOW,
+                ASK_SWEEP_WORKFLOW,
                 VERIFY_FIXES_WORKFLOW
             ]
         );
         install_builtins(&mut s2).unwrap();
-        assert_eq!(names(&s2).len(), 6);
+        assert_eq!(names(&s2).len(), 7);
         // A copy the person changed is never renamed, rewritten or doubled.
         let (st3, _d3) = store();
         let mut s3 = st3.lock().unwrap();
@@ -8851,7 +8915,7 @@ mod tests {
             assert_eq!(w.id, edited.id);
             assert!(!w.builtin);
             assert!(s3.get_workflow_view(w.id).unwrap().nodes.is_empty());
-            assert_eq!(names(&s3).len(), 6);
+            assert_eq!(names(&s3).len(), 7);
         }
     }
 
@@ -8884,6 +8948,47 @@ mod tests {
         assert_eq!(view.edges.len(), 3);
         let (again, _) = install_builtins(&mut s).unwrap();
         assert!(again.is_empty());
+    }
+
+    /// Naru task 3135: "Sweep stale asks" runs `ask sweep` weekly, ships on,
+    /// and a person's same-named workflow is kept as "(custom)".
+    #[test]
+    fn ask_sweep_builtin_runs_weekly() {
+        let (st, _d) = store();
+        let mut s = st.lock().unwrap();
+        let own = s.create_workflow(None, ASK_SWEEP_WORKFLOW, None).unwrap();
+        install_builtins(&mut s).unwrap();
+        assert_eq!(
+            s.get_workflow_view(own.id).unwrap().workflow.name,
+            format!("{ASK_SWEEP_WORKFLOW} (custom)")
+        );
+        let w = s.find_workflow_by_name(ASK_SWEEP_WORKFLOW).unwrap();
+        assert!(w.builtin && w.enabled && w.project_id.is_none());
+        assert_eq!(
+            s.builtin_workflow_id(BUILTIN_ASK_SWEEP).unwrap(),
+            Some(w.id)
+        );
+        let view = s.get_workflow_view(w.id).unwrap();
+        let kinds: Vec<_> = view.nodes.iter().map(|n| n.kind).collect();
+        use WorkflowNodeKind as K;
+        assert_eq!(kinds, [K::Schedule, K::Cli, K::Output]);
+        assert_eq!(view.nodes[0].config["cron"], "0 8 * * 1");
+        assert!(
+            view.nodes[1].config["command"]
+                .as_str()
+                .unwrap()
+                .contains("naru ask sweep")
+        );
+        assert_eq!(view.edges.len(), 2);
+        let (again, _) = install_builtins(&mut s).unwrap();
+        assert!(again.is_empty());
+        let copies = s
+            .list_workflows(None)
+            .unwrap()
+            .into_iter()
+            .filter(|w| w.name == ASK_SWEEP_WORKFLOW)
+            .count();
+        assert_eq!(copies, 1);
     }
 
     #[test]
@@ -9437,7 +9542,7 @@ esac
         let (st, _d) = store();
         let mut s = st.lock().unwrap();
         let (done, _) = install_builtins(&mut s).unwrap();
-        assert_eq!(done.len(), 6);
+        assert_eq!(done.len(), 7);
         for v in &done {
             for n in &v.nodes {
                 let mut found = Vec::new();

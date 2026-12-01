@@ -1141,10 +1141,11 @@ default is never overwritten.
 
 ## Built-in workflows (naru task 2103)
 
-Six workflows ship in the binary and are **managed**: the two KB mining
+Seven workflows ship in the binary and are **managed**: the two KB mining
 workflows and `KB: cleanup` (see "The KB built-ins" below), the two
-router-review workflows ("The router review built-ins") and `Verify fixes`
-("The Verify fixes built-in"). The Task loop workflows that shipped before
+router-review workflows ("The router review built-ins"), `Verify fixes`
+("The Verify fixes built-in") and `Sweep stale asks` ("The Sweep stale asks
+built-in"). The Task loop workflows that shipped before
 naru task 2264 are gone: migration index 101 deletes the managed rows (their
 nodes, edges, runs and revisions cascade), and a user's own `Task loop (custom)`
 copy is untouched. `serve` installs or updates the built-ins on **every start**,
@@ -1251,6 +1252,17 @@ telemetry; what the graph does is `docs/model-router.md` "Router review".
 
 - **Installed on.** `retro verify` makes no model call, and `retro act` makes
   one (sonnet, through the `retro` template) only for a failed first fix.
+- **Rename.** A same-named workflow that is not yet the built-in is a person's
+  own and is renamed `"<name> (custom)"`.
+
+### The Sweep stale asks built-in (naru task 3135)
+
+**`Sweep stale asks`** — a `schedule` (cron `0 8 * * 1`, Mondays 08:00 UTC), a
+`cli` node running `naru ask sweep --quiet` (piped through `jq -c` to one line
+naming the questions sent) and an `output` to the `ask-sweep` log. What the
+command does is `docs/ask.md`.
+
+- **Installed on.** It makes no model call.
 - **Rename.** A same-named workflow that is not yet the built-in is a person's
   own and is renamed `"<name> (custom)"`.
 

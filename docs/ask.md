@@ -114,8 +114,8 @@ needed, never merely because it was asked:
   nothing; a failed send is logged to stderr and left out of the array, and
   when every send fails the last error is returned (exit 1). Unlike `escalate`
   it re-sends a question already sent once, if that was over 7 days ago.
-  It closes nothing and answers nothing; running it on a schedule is not wired
-  up yet.
+  It closes nothing and answers nothing. The `Sweep stale asks` built-in
+  workflow runs it every week (`docs/workflows.md`).
 - `--notice` never sends, in every case.
 - Only where the phone may be reached (`notify::reader_bin`: not a sandboxed
   `NARU_HOME`, not a throwaway `NARU_DB`, unless `NARU_VOX_BIN` is set) and never
