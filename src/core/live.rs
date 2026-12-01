@@ -633,7 +633,8 @@ pub const PROJECT_DREAM_SCHEMA: &str = dream_schema!("");
 /// it prefers doing nothing to a doubtful edit. Since mesa task 1337 it also
 /// **owns the word budget**: nothing trims the notebook during a
 /// conversation, so when it is over [`LIVE_NOTEBOOK_BUDGET_WORDS`] this pass
-/// merges, deletes and shortens until it fits, never deleting a norm or a
+/// merges, deletes and shortens down to 900 words or fewer (naru task 3154:
+/// headroom, so the next few notes do not re-fire it), never deleting a norm or a
 /// kept entry to make room. Since mesa task 1337 it also
 /// decides the **retirement candidates** — entries unused for
 /// [`LIVE_NOTEBOOK_DECAY_SESSIONS`] conversations, marked `unused` in its
@@ -695,8 +696,9 @@ counts toward the third below.
 
 The notebook has a budget of 1000 words. Nothing trims it during a \
 conversation, so it may have run over; this pass owns the budget. When the \
-notebook holds more than 1000 words, bring it back within 1000 before you \
-finish, in this order, stopping as soon as it fits: merge entries that say \
+notebook holds more than 1000 words, bring it down to 900 words or fewer \
+before you finish, so the next notes do not tip it straight back over, in \
+this order, stopping as soon as it is there: merge entries that say \
 the same thing; delete an entry a newer entry supersedes; delete the unused \
 entries that are about one project, feature, device or task; shorten an entry \
 with `{\"op\":\"replace\",\"id\":<id>,\"body\":\"<shorter bullet>\"}`, keeping \
@@ -814,7 +816,7 @@ pub fn notice_text(kind: crate::core::LiveNotice) -> &'static str {
 /// **active** entry. The whole notebook rides in every live prompt, so this is
 /// the number that bounds what a conversation pays for memory. Never enforced
 /// at write time (mesa task 1337): the notebook may run over it between
-/// dreams, and the dream pass brings it back within it. A first value
+/// dreams, and the dream pass brings it down to 900 words (naru task 3154). A first value
 /// mesa task 1147's eval harness is meant to tune.
 pub const LIVE_NOTEBOOK_BUDGET_WORDS: usize = 1000;
 
@@ -887,8 +889,9 @@ const LIVE_DREAM_MIN_TOKENS: usize = 3;
 /// whether the notebook needs tidying. `None` with fewer than two entries,
 /// since there is nothing to merge; otherwise a reason when the notebook is
 /// **over** [`LIVE_NOTEBOOK_BUDGET_WORDS`] (naru task 2792: at exactly the
-/// budget it is within it — the dream pass only trims back to the budget, so
-/// any lower mark re-fired after every tidy and rested every handoff), holds
+/// budget it is within it — the dream pass then only trimmed back to the
+/// budget, so any lower mark re-fired after every tidy and rested every
+/// handoff; since naru task 3154 it trims to 900 words for headroom), holds
 /// a pair at [`LIVE_DREAM_SIMILARITY`]
 /// (the first such pair by id), or holds an entry of `crossed` (mesa task
 /// 1337). Pure: slices in, a sentence out.
@@ -2397,8 +2400,9 @@ mod tests {
             prompt.contains(
                 "\n\nThe notebook has a budget of 1000 words. Nothing trims it during a \
                  conversation, so it may have run over; this pass owns the budget. When the \
-                 notebook holds more than 1000 words, bring it back within 1000 before you \
-                 finish, in this order, stopping as soon as it fits: merge entries that say \
+                 notebook holds more than 1000 words, bring it down to 900 words or fewer \
+                 before you finish, so the next notes do not tip it straight back over, in \
+                 this order, stopping as soon as it is there: merge entries that say \
                  the same thing; delete an entry a newer entry supersedes; delete the unused \
                  entries that are about one project, feature, device or task; shorten an \
                  entry with `{\"op\":\"replace\",\"id\":<id>,\"body\":\"<shorter bullet>\"}`, \

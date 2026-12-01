@@ -37,7 +37,7 @@ live-notebook methods are the `None` scope):
 | --- | --- | --- |
 | Entry bound | 600 characters | same |
 | Word budget | 1000 words | 1000 words **of its own** |
-| Past the budget | never refused or trimmed at write time (mesa task 1337); the dream brings it back within 1000, and lists entries least recently used first by `COALESCE(last_used_session_id, source_session_id, 0), id` | same, by `COALESCE(last_used_at, created_at), id`; `naru memory dream` does it, run by hand or after a task closes (mesa task 1339) |
+| Past the budget | never refused or trimmed at write time (mesa task 1337); the dream brings it down to 900 or fewer (naru task 3154), and lists entries least recently used first by `COALESCE(last_used_session_id, source_session_id, 0), id` | same, by `COALESCE(last_used_at, created_at), id`; `naru memory dream` does it, run by hand or after a task closes (mesa task 1339) |
 | Removal guard | 30% once it holds 100 words | same, on its own words |
 | Provenance | `source_session_id`, `last_used_session_id` | none (both `NULL`) |
 | `touch` | needs a live session | stamps `last_used_at`, no session needed |

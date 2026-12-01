@@ -1313,7 +1313,7 @@ into a project's notebook and a restore all succeed however far past the
 budget they take the notebook, and nothing is retired to make room. The
 notebook may therefore run over between dreams; the **dream pass** owns the
 budget ("Dreaming" below) — over 1000 words it merges, deletes and shortens
-entries until the notebook fits, never deleting a standing norm or a kept
+entries until the notebook is down to 900 words or fewer, never deleting a standing norm or a kept
 entry to make room — and its automatic trigger already fires whenever the
 notebook is over (`dream_wanted`'s budget mark, "When it runs"). The
 history: until mesa task 1331 a write past the budget was `validation`;
@@ -1582,7 +1582,8 @@ a norm added mid-conversation is still there for the next one to keep.
 used first." — ordered by `COALESCE(last_used_session_id, source_session_id,
 0), id`, the recency candidacy counts from — and a paragraph after the keep
 paragraphs tells it: when the notebook holds more than 1000 words, bring it
-back within 1000 before finishing, stopping as soon as it fits, in this
+down to 900 or fewer before finishing (naru task 3154: headroom, so the next
+few notes do not re-fire a dream at once), stopping as soon as it is there, in this
 order — merge entries that say the same thing; delete one a newer entry
 supersedes; delete the unused entries about one project, feature, device or
 task; shorten an entry with `mesa live memory replace <id> "<shorter
@@ -1637,7 +1638,8 @@ answers a reason string when either
   or (naru task 2792: until then the mark was 300 words, but the dream only
   trims back *to* the budget and leaves a tidy notebook alone, so a notebook
   anywhere from 300 to 1000 words wanted a dream after every tidy and rested
-  every handoff, three times in one night of session 222)
+  every handoff, three times in one night of session 222; since naru task 3154
+  the dream trims to 900 words, leaving headroom under the trigger)
 - two entries look alike: the Jaccard similarity of their lowercase
   alphanumeric token **sets** is at least `LIVE_DREAM_SIMILARITY` (0.5),
   entries under three tokens never compared — "entries 12 and 18 look

@@ -378,8 +378,9 @@ regardless.
 
 The notebook has a budget of 1000 words. Nothing trims it during a session, \
 so it may have run over; this pass owns the budget. When the notebook holds \
-more than 1000 words, bring it back within 1000 before you finish, in this \
-order, stopping as soon as it fits: merge entries that say the same thing; \
+more than 1000 words, bring it down to 900 words or fewer before you finish, \
+so the next notes do not tip it straight back over, in this order, stopping \
+as soon as it is there: merge entries that say the same thing; \
 delete an entry a newer entry supersedes; shorten an entry with \
 `{\"op\":\"replace\",\"id\":<entry id>,\"body\":\"<shorter entry>\"}`, keeping \
 what it means and every specific it holds — an id, a name, a number, a \
@@ -1038,8 +1039,9 @@ mod tests {
             prompt.contains(
                 "\n\nThe notebook has a budget of 1000 words. Nothing trims it during a \
                  session, so it may have run over; this pass owns the budget. When the \
-                 notebook holds more than 1000 words, bring it back within 1000 before you \
-                 finish, in this order, stopping as soon as it fits: merge entries that say \
+                 notebook holds more than 1000 words, bring it down to 900 words or fewer \
+                 before you finish, so the next notes do not tip it straight back over, in \
+                 this order, stopping as soon as it is there: merge entries that say \
                  the same thing; delete an entry a newer entry supersedes; shorten an entry \
                  with `{\"op\":\"replace\",\"id\":<entry id>,\"body\":\"<shorter entry>\"}`, \
                  keeping what it means and every specific it holds — an id, a name, a \
