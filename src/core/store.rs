@@ -11412,6 +11412,31 @@ impl Store {
         )?)
     }
 
+    /// How many cc sessions started in `[from, to)` could have hit a
+    /// detector that looks at calls of `tools` (`None` = any tool) — the
+    /// denominator of `retro verify`'s rate (naru task 3119). A session
+    /// counts when it made such a call, or has a failure naming such a tool
+    /// (a denial whose call row was never ingested), so every session a
+    /// detector hits is counted.
+    pub fn cc_eligible_sessions_started_count(
+        &self,
+        from: i64,
+        to: i64,
+        tools: Option<&[String]>,
+    ) -> Result<i64> {
+        let tools = tools.map(|t| serde_json::to_string(t).expect("strings serialize"));
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM cc_sessions s \
+             WHERE s.start_ts >= ?1 AND s.start_ts < ?2 AND ( \
+               EXISTS (SELECT 1 FROM cc_tool_calls c WHERE c.session_id = s.session_id \
+                       AND (?3 IS NULL OR c.name IN (SELECT value FROM json_each(?3)))) \
+               OR EXISTS (SELECT 1 FROM cc_tool_errors e WHERE e.session_id = s.session_id \
+                       AND (?3 IS NULL OR e.denial_tool IN (SELECT value FROM json_each(?3)))))",
+            rusqlite::params![from, to, tools],
+            |r| r.get(0),
+        )?)
+    }
+
     /// Every failed tool call (denials included) of the cc sessions that
     /// started in `[from, to)`, joined to its call row as in
     /// [`Store::cc_read_tool_errors`] — what `retro verify` matches a
@@ -23356,6 +23381,8 @@ mod tests {
     /// `before`/`after` sessions of which the first `*_hits` failed a
     /// `python3 -i` call. After-sessions start one per hour from landing + 1
     /// day; each also carries a `python3 -i` *denial*, which must never count.
+    /// Every session makes a plain Bash call, so all of them are in a Bash
+    /// detector's denominator (naru task 3119).
     fn verify_fixture(
         detector: Option<&str>,
         before: (i64, i64),
@@ -23403,6 +23430,14 @@ mod tests {
                 .execute(
                     "INSERT INTO cc_sessions (session_id, start_ts) VALUES (?1, ?2)",
                     rusqlite::params![sid, start],
+                )
+                .unwrap();
+            store
+                .conn
+                .execute(
+                    "INSERT INTO cc_tool_calls (tool_use_id, message_uuid, session_id, name, ts, target) \
+                     VALUES (?1, 'm', ?2, 'Bash', ?3, 'ls')",
+                    rusqlite::params![format!("{sid}-ls"), sid, start],
                 )
                 .unwrap();
             let err = |kind: Option<&str>, sig: &str| {
@@ -23650,6 +23685,196 @@ mod tests {
             (Some(10), Some(1))
         );
         assert_eq!(out[0].status, "verified");
+    }
+
+    /// Naru task 3119: the rate's denominator is only the sessions that
+    /// could hit the detector. Each window has 10 sessions: s1-s4 make a Bash
+    /// call (s1, s2 fail `python3 -i`), s5-s7 make none, s8-s10 only Read
+    /// calls (s8's fails). Fails with the old all-sessions denominator.
+    #[test]
+    fn retro_verify_denominator_counts_only_eligible_sessions() {
+        use crate::core::retro_verify::verify;
+        let (mut store, _dir) = temp_store();
+        let landed = crate::core::cc::parse_ts("2026-10-11 00:00:00").unwrap();
+        let call = |store: &Store, id: &str, sid: &str, name: &str, target: &str, ts: i64| {
+            store
+                .conn
+                .execute(
+                    "INSERT INTO cc_tool_calls (tool_use_id, message_uuid, session_id, name, ts, target) \
+                     VALUES (?1, 'm', ?2, ?3, ?4, ?5)",
+                    rusqlite::params![id, sid, name, ts, target],
+                )
+                .unwrap();
+        };
+        let fail = |store: &Store, id: &str, sid: &str, ts: i64, sig: &str| {
+            store
+                .conn
+                .execute(
+                    "INSERT INTO cc_tool_errors (tool_use_id, session_id, ts, signature) \
+                     VALUES (?1, ?2, ?3, ?4)",
+                    rusqlite::params![id, sid, ts, sig],
+                )
+                .unwrap();
+        };
+        let mut eligible: std::collections::HashMap<&str, Vec<String>> = Default::default();
+        for (w, start) in [("b", landed - 13 * 86_400), ("a", landed + 2 * 86_400)] {
+            for i in 1..=10 {
+                let sid = format!("{w}{i}");
+                let ts = start + i * 600;
+                store
+                    .conn
+                    .execute(
+                        "INSERT INTO cc_sessions (session_id, start_ts) VALUES (?1, ?2)",
+                        rusqlite::params![sid, ts],
+                    )
+                    .unwrap();
+                if i <= 4 {
+                    call(&store, &format!("{sid}-ls"), &sid, "Bash", "ls", ts);
+                    eligible.entry("Bash").or_default().push(sid.clone());
+                }
+                if i <= 2 {
+                    let id = format!("{sid}-py");
+                    call(&store, &id, &sid, "Bash", "python3 -i x.py", ts);
+                    fail(&store, &id, &sid, ts, "Traceback");
+                }
+                if i >= 8 {
+                    let id = format!("{sid}-read");
+                    call(&store, &id, &sid, "Read", "/x", ts);
+                    eligible.entry("Read").or_default().push(sid.clone());
+                    if i == 8 {
+                        fail(&store, &id, &sid, ts, "File does not exist");
+                    }
+                }
+            }
+        }
+        let hook = store
+            .create_library_item(
+                LibraryKind::Hook,
+                LibraryScope::User,
+                None,
+                "guard.py",
+                "#!/bin/sh",
+                None,
+                false,
+            )
+            .unwrap()
+            .id
+            .unwrap();
+        let mut fixes = Vec::new();
+        for (fp, detector) in [
+            ("bash", Some(PY_DETECTOR)),
+            (
+                "read",
+                Some(r#"{"source":"errors.by_tool","match":{"tool":"Read"}}"#),
+            ),
+            ("log", None),
+        ] {
+            let (finding, _) = store
+                .record_retro_finding(fp, "s", "k", "sum", None, None)
+                .unwrap();
+            if detector.is_none() {
+                store.add_retro_finding_session(finding.id, "b1").unwrap();
+                store.add_retro_finding_session(finding.id, "a1").unwrap();
+            }
+            let fix = store
+                .add_retro_fix(
+                    &[finding.id],
+                    "library",
+                    hook,
+                    Some("2026-10-11"),
+                    Some(1),
+                    detector,
+                )
+                .unwrap();
+            fixes.push((fp, fix.id));
+        }
+        let out = verify(&mut store, landed + 10 * 86_400).unwrap();
+        for (fp, id) in fixes {
+            let ev = out
+                .iter()
+                .find(|f| f.id == id)
+                .unwrap()
+                .evidence
+                .clone()
+                .unwrap();
+            let want = match fp {
+                "bash" => 4,
+                "read" => 3,
+                _ => 10,
+            };
+            for w in ["before", "after"] {
+                assert_eq!(ev[w]["sessions"], want, "{fp} {w}");
+                assert_eq!(ev[w]["all_sessions"], 10, "{fp} {w}");
+                assert!(ev[w]["hits"].as_i64().unwrap() >= 1, "{fp} {w}");
+            }
+            // Every hit session is inside the denominator.
+            for sid in ev["after"]["hit_sessions"].as_array().unwrap() {
+                let sid = sid.as_str().unwrap();
+                let inside = match fp {
+                    "bash" => eligible["Bash"].iter().any(|s| s == sid),
+                    "read" => eligible["Read"].iter().any(|s| s == sid),
+                    _ => true,
+                };
+                assert!(inside, "{fp}: hit {sid} outside the denominator");
+            }
+        }
+    }
+
+    #[test]
+    fn cc_eligible_sessions_started_count_filters_by_tool() {
+        let (store, _dir) = temp_store();
+        for (sid, ts) in [
+            ("s1", 100),
+            ("s2", 200),
+            ("s3", 300),
+            ("s4", 400),
+            ("s5", 900),
+        ] {
+            store
+                .conn
+                .execute(
+                    "INSERT INTO cc_sessions (session_id, start_ts) VALUES (?1, ?2)",
+                    rusqlite::params![sid, ts],
+                )
+                .unwrap();
+        }
+        for (id, sid, name) in [
+            ("c1", "s1", "Bash"),
+            ("c2", "s1", "Bash"),
+            ("c3", "s2", "Read"),
+            ("c5", "s5", "Bash"),
+        ] {
+            store
+                .conn
+                .execute(
+                    "INSERT INTO cc_tool_calls (tool_use_id, message_uuid, session_id, name, ts) \
+                     VALUES (?1, 'm', ?2, ?3, 0)",
+                    rusqlite::params![id, sid, name],
+                )
+                .unwrap();
+        }
+        // s3: a denial whose call row was never ingested still counts.
+        store
+            .conn
+            .execute(
+                "INSERT INTO cc_tool_errors (tool_use_id, session_id, ts, denial_kind, denial_tool) \
+                 VALUES ('d3', 's3', 0, 'hook', 'Bash')",
+                [],
+            )
+            .unwrap();
+        let count = |tools: Option<&[String]>| {
+            store
+                .cc_eligible_sessions_started_count(0, 500, tools)
+                .unwrap()
+        };
+        let t = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        // s4 made no call; s5 started outside the window; s1 counted once.
+        assert_eq!(count(None), 3);
+        assert_eq!(count(Some(&t(&["Bash"]))), 2);
+        assert_eq!(count(Some(&t(&["Read"]))), 1);
+        assert_eq!(count(Some(&t(&["Bash", "Read"]))), 3);
+        assert_eq!(count(Some(&t(&["Edit"]))), 0);
+        assert_eq!(store.cc_sessions_started_count(0, 500).unwrap(), 4);
     }
 
     #[test]

@@ -290,8 +290,8 @@ After a best-effort `cc::sync`:
 - **Windows.** before = the 14 days ending at `landed_at`; after = from
   `landed_at` + 1 day until now. A session belongs to the window it
   **started** in, and its failed calls (top-level and sidechain) go with it.
-- **Rate** = distinct sessions with a detector hit / `cc_sessions` started in
-  the window.
+- **Rate** = distinct sessions with a detector hit / the `cc_sessions`
+  started in the window that could hit it (see Denominator below).
 - **Detector** (the finding's): `match.prefix` — the Bash command head
   (`cc::command_prefix`) starts with it; `match.tool` — the tool's name;
   `match.regex` — found in the command/target or what the failure said
@@ -304,7 +304,7 @@ After a best-effort `cc::sync`:
   several findings hits on any of their detectors; one that cannot run (a
   regex that does not compile) is dropped and named in `detector_error`, and
   the fix is judged on the rest.
-- **Rules**, in order: under 7 days or 30 sessions after landing → `pending`
+- **Rules**, in order: under 7 days or 30 (eligible) sessions after landing → `pending`
   (the days count from landing, so at day 7 the after window holds six);
   no detector that can run → `inconclusive` / `bad-detector`, final at once;
   no hit before landing → `inconclusive` / `bad-detector`, final only from
@@ -318,7 +318,7 @@ After a best-effort `cc::sync`:
   skipped; a `pending` one is re-judged every run.
 - **Evidence** (replaced, never appended): `verdict`, `reason`, `final`,
   `stage` (7/14/28), `days_after`, `low_confidence`, the `detectors` used,
-  `before`/`after` `{from, to, sessions, hits, rate}` (after also
+  `before`/`after` `{from, to, sessions, all_sessions, hits, rate}` (after also
   `hit_sessions`, at most 50), `expected` and `detector_error`. `checked_at`
   is stamped on every judgement.
 - **Findings.** `verified` marks every finding the fix answers
@@ -378,11 +378,16 @@ It prints a bare array of the fixes it acted on. The `Verify fixes` built-in
 workflow (`docs/workflows.md`) runs `retro verify` then `retro act` every day
 at 07:00 UTC.
 
-Caveat: the denominator counts every session, including headless `claude -p`
-ones (`sdk-cli`) that can never hit a Bash detector. Their share is not
-constant (on 2026-11-30, 20% of before-window sessions used Bash against 6%
-after, for the python-stdin-guard fix), so a shift in the mix moves the rate
-on its own.
+Denominator (naru task 3119): a window's `sessions` counts only the sessions
+started in it that could have hit the fix's detectors — those that made a
+call (or have a failure naming one) of the tool a matcher looks at: `Bash`
+for `errors.by_command`, `match.tool` for `errors.by_tool`/`denials` that set
+it, any tool for those that do not, and every session for `retro_sessions`;
+the union over the fix's findings. `all_sessions` keeps the old every-session
+count for reference. Why: headless `claude -p` sessions that can never hit a
+Bash detector swing in share between windows (20% of before-window sessions
+used Bash against 6% after, for the python-stdin-guard fix), and that mix
+shift alone could read as `verified`.
 
 ## CLI
 

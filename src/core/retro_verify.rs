@@ -4,8 +4,9 @@
 //! module — over every fix whose status is `pending` or `inconclusive`. The
 //! measurement is Claude Code telemetry (the `cc_*` tables), not the retro
 //! log: for each window, the rate is the distinct sessions with a detector
-//! hit over the sessions started in that window (top-level and sidechain
-//! calls both count). A session belongs to the window it **started** in.
+//! hit over the sessions started in that window that could have hit it
+//! ([`eligible_tools`]; top-level and sidechain calls both count). A session
+//! belongs to the window it **started** in.
 //!
 //! - before = the [`BEFORE_DAYS`] days ending at `landed_at`;
 //! - after = from `landed_at` + [`GAP_DAYS`] until now.
@@ -292,6 +293,38 @@ fn hit_sessions(
     Ok(hits)
 }
 
+/// Which sessions can hit `matchers` (naru task 3119): `None` = every
+/// session (a `retro_sessions` fallback, or no matcher at all), `Some(None)`
+/// = those with any tool call, `Some(Some(tools))` = those with a call of one
+/// of `tools`. The union over the matchers, so every hit session is in it.
+pub fn eligible_tools(matchers: &[(i64, Matcher)]) -> Option<Option<Vec<String>>> {
+    let mut tools = BTreeSet::new();
+    let mut any_tool = false;
+    for (_, m) in matchers {
+        match m {
+            Matcher::RetroSessions => return None,
+            Matcher::Errors {
+                bash_only: true, ..
+            } => {
+                tools.insert("Bash".to_string());
+            }
+            Matcher::Errors { tool, .. } | Matcher::Denials { tool, .. } => match tool {
+                Some(t) => {
+                    tools.insert(t.clone());
+                }
+                None => any_tool = true,
+            },
+        }
+    }
+    if matchers.is_empty() {
+        None
+    } else if any_tool {
+        Some(None)
+    } else {
+        Some(Some(tools.into_iter().collect()))
+    }
+}
+
 fn rate(hits: i64, sessions: i64) -> Value {
     if sessions == 0 {
         Value::Null
@@ -365,8 +398,15 @@ pub fn verify(store: &mut Store, now: i64) -> Result<Vec<RetroFix>> {
 
         let (b_from, b_to) = (landed - BEFORE_DAYS * DAY, landed);
         let (a_from, a_to) = (landed + GAP_DAYS * DAY, now.max(landed + GAP_DAYS * DAY));
-        let sessions_before = store.cc_sessions_started_count(b_from, b_to)?;
-        let sessions_after = store.cc_sessions_started_count(a_from, a_to)?;
+        let all_before = store.cc_sessions_started_count(b_from, b_to)?;
+        let all_after = store.cc_sessions_started_count(a_from, a_to)?;
+        let (sessions_before, sessions_after) = match eligible_tools(&matchers) {
+            None => (all_before, all_after),
+            Some(tools) => (
+                store.cc_eligible_sessions_started_count(b_from, b_to, tools.as_deref())?,
+                store.cc_eligible_sessions_started_count(a_from, a_to, tools.as_deref())?,
+            ),
+        };
         let (before, after) = if matchers.is_empty() {
             (BTreeSet::new(), BTreeSet::new())
         } else {
@@ -405,6 +445,7 @@ pub fn verify(store: &mut Store, now: i64) -> Result<Vec<RetroFix>> {
                 "from": cc::fmt_store_ts(b_from),
                 "to": cc::fmt_store_ts(b_to),
                 "sessions": counts.sessions_before,
+                "all_sessions": all_before,
                 "hits": counts.hits_before,
                 "rate": rate(counts.hits_before, counts.sessions_before),
             },
@@ -412,6 +453,7 @@ pub fn verify(store: &mut Store, now: i64) -> Result<Vec<RetroFix>> {
                 "from": cc::fmt_store_ts(a_from),
                 "to": cc::fmt_store_ts(a_to),
                 "sessions": counts.sessions_after,
+                "all_sessions": all_after,
                 "hits": counts.hits_after,
                 "rate": rate(counts.hits_after, counts.sessions_after),
                 "hit_sessions": after.iter().take(HIT_SESSIONS_MAX).collect::<Vec<_>>(),
