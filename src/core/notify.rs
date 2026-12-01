@@ -252,6 +252,22 @@ pub fn reader_bin() -> Option<String> {
     allowed_vox(throwaway, crate::core::env::var("VOX_BIN"))
 }
 
+/// `vox notify` always sends with Telegram's legacy Markdown, which rejects the
+/// whole message on an unbalanced entity opener (naru task 3140). A message
+/// body is plain text, so each opener is escaped. Not for `--title` (vox wraps
+/// it in `*…*`, where escapes are not allowed). `vox progress` edits are Markdown
+/// too and are not yet escaped.
+pub(crate) fn escape_markdown(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if matches!(c, '_' | '*' | '`' | '[') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// Runs vox for its side effect only; a failure is `unavailable`. A no-op
 /// where the phone must not be reached.
 fn vox_quiet(args: &[&str]) -> Result<()> {
@@ -281,7 +297,8 @@ pub fn edit_message(message_id: i64, text: &str) -> Result<()> {
 
 /// Sends `text` as a reply to Telegram message `reply_to`.
 pub fn reply_to(reply_to: i64, text: &str) -> Result<()> {
-    vox_quiet(&["notify", &format!("--reply-to={reply_to}"), "--", text])
+    let reply_to = format!("--reply-to={reply_to}");
+    vox_quiet(&["notify", &reply_to, "--", &escape_markdown(text)])
 }
 
 /// Send `message` through vox. Returns the JSON the CLI prints.
@@ -384,7 +401,7 @@ fn send_with(
         cmd.arg("--button").arg(format!("Open Naru={url}"));
     }
     // `--` so a message beginning with `-` is still the message.
-    cmd.arg("--").arg(message);
+    cmd.arg("--").arg(escape_markdown(message));
     let out = cmd.stdin(Stdio::null()).output().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             Error::Unavailable(format!(
@@ -507,7 +524,7 @@ pub fn send_bounded(
         args.push(format!("{label}={data}"));
     }
     args.push("--".into());
-    args.push(message.to_string());
+    args.push(escape_markdown(message));
     let out = run_bounded(bin, &args, limit)?;
     if !out.success {
         return Err(Error::Unavailable(format!("vox failed: {}", out.stderr)));
@@ -682,6 +699,36 @@ mod tests {
         assert!(!sandboxed_dir(Some(real.display().to_string()), account));
         assert!(!sandboxed_dir(Some(String::new()), account));
         assert!(!sandboxed_dir(None, account));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_message_body_reaches_vox_with_markdown_escaped() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("naru-notify-3140-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("argv");
+        let stub = dir.join("vox");
+        // The message is the last argument.
+        std::fs::write(
+            &stub,
+            format!(
+                "#!/bin/sh\nfor a; do last=$a; done\nprintf %s \"$last\" > '{}'\n\
+                 echo '{{\"message_id\":1,\"chat_id\":2}}'\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let bin = stub.display().to_string();
+        let message = "task 3136 is still in_progress [x] *y* `z`";
+        let escaped = r"task 3136 is still in\_progress \[x] \*y\* \`z\`";
+        send_with(message, None, None, None, &[], false, Some(bin.clone())).unwrap();
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), escaped);
+        std::fs::remove_file(&log).unwrap();
+        send_bounded(&bin, message, "t", &[], std::time::Duration::from_secs(5)).unwrap();
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), escaped);
         std::fs::remove_dir_all(&dir).ok();
     }
 

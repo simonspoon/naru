@@ -17218,6 +17218,19 @@ mod tests {
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
     #[test]
+    fn escaped_stall_message_has_no_bare_underscore() {
+        let text = stall_message(
+            3136,
+            "fix_retro_loop",
+            "0826ef5c",
+            Duration::from_secs(20 * 60),
+        );
+        let escaped = crate::core::notify::escape_markdown(&text);
+        assert!(escaped.contains(r"fix\_retro\_loop"));
+        assert_eq!(escaped.matches('_').count(), escaped.matches(r"\_").count());
+    }
+
+    #[test]
     fn only_an_html_board_gets_the_key_relay() {
         let html = board_render_body(LiveBoardKind::Html, "<p>hi</p>");
         assert_eq!(

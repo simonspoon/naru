@@ -2165,7 +2165,7 @@ rm -f "$STUB_DIR/vox.argv"
 run 0 "$NARU" workflow run Notifying --input 'a $(touch /tmp/NARU_PWN)'
 [ "$(jqs .status)" = "succeeded" ] || fail "notify run: $STDOUT"
 [ "$(jqs '.steps[1].output')" = 'a $(touch /tmp/NARU_PWN)' ] || fail "notify passes its input through: $STDOUT"
-grep -qxF 'saw a $(touch /tmp/NARU_PWN)' "$STUB_DIR/vox.argv" && grep -qxF -- '--title=Naru test' "$STUB_DIR/vox.argv" || fail "vox argv: $(cat "$STUB_DIR/vox.argv")"
+grep -qxF 'saw a $(touch /tmp/NARU\_PWN)' "$STUB_DIR/vox.argv" && grep -qxF -- '--title=Naru test' "$STUB_DIR/vox.argv" || fail "vox argv: $(cat "$STUB_DIR/vox.argv")"
 [ ! -e /tmp/NARU_PWN ] || { rm -f /tmp/NARU_PWN; fail "a hostile input was executed"; }
 ok "notify node: phone mode sends message and title through vox, input passes through, hostile text inert"
 

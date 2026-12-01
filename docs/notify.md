@@ -21,6 +21,13 @@ for an approval gate, see "Answering from Telegram"). The `--` means a message s
 still the message. `MESA_VOX_BIN` / `NARU_VOX_BIN` name a different binary
 (the test seam, as `MESA_LOKI_BIN` is for `live look`).
 
+The message body is sent as plain text. vox always sends `notify` with
+Telegram's legacy Markdown, so Naru backslash-escapes ``_ * ` [`` in the body
+(sends, choice prompts and replies; a stub vox sees the escaped argv). `--title`
+is not escaped (vox wraps it in `*…*`), so a title containing one of those can
+still be rejected. Message edits (`vox progress`, also Markdown) are not yet
+escaped, so an edit can be rejected too. (naru task 3140)
+
 ## Dev and sandbox runs never notify
 
 When `NARU_HOME` (or `MESA_HOME`) is set to anything but the account's real

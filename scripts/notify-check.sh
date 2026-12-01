@@ -6,7 +6,7 @@
 # Covers, in order:
 #   1. argv exactly `notify --json --title=T --button "Open Naru=<base>/open/live"
 #      -- <message>`, argv only (a message full of `$()`, backticks and quotes
-#      arrives byte-identical), the printed JSON, no --title/--button when not
+#      arrives with only `_ * ` [` escaped), the printed JSON, no --title/--button when not
 #      asked for;
 #   2. base-URL precedence: --base-url, then `notify.base-url` in the config,
 #      then the auto-detected Tailscale or LAN address (or `unavailable` naming --base-url);
@@ -80,10 +80,11 @@ argv() { cat "$STUB_DIR/last-argv"; }
 # =====================================================================
 HOSTILE='hi $(touch '"$TMP"'/pwned) `id` "q" '"'"'s'"'"' \n {}'
 run_ok --title "Naru" --open live --base-url http://10.0.0.5:7770 "$HOSTILE"
-EXPECT=$(printf '%s\n' notify --json --title=Naru --button "Open Naru=http://10.0.0.5:7770/open/live" -- "$HOSTILE")
+ESCAPED=$(printf '%s' "$HOSTILE" | sed 's/[_*`[]/\\&/g')
+EXPECT=$(printf '%s\n' notify --json --title=Naru --button "Open Naru=http://10.0.0.5:7770/open/live" -- "$ESCAPED")
 [ "$(argv)" = "$EXPECT" ] || fail "argv mismatch: $(argv)"
 [ ! -e "$TMP/pwned" ] || fail "the message was executed"
-ok "argv is exactly notify --json --title= --button -- <message>, and a hostile message arrives byte-identical"
+ok "argv is exactly notify --json --title= --button -- <message>, and a hostile message arrives with only its Markdown openers escaped"
 
 [ "$(jq -cS . <<<"$OUT")" = '{"chat_id":7,"message_id":42,"open_url":"http://10.0.0.5:7770/open/live","sent":true}' ] ||
   fail "unexpected output: $OUT"
