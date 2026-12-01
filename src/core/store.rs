@@ -1752,6 +1752,24 @@ const MIGRATIONS: &[&str] = &[
      WHERE kind = 'task-summary'; \
      ALTER TABLE inbox ADD COLUMN question_id INTEGER \
        REFERENCES agent_questions(id) ON DELETE SET NULL;",
+    // Naru task 3136: backfill the fix records conversions made before
+    // `assign_inbox_item` linked them. Per converted task (not cancelled, no
+    // `task` fix naming it yet) one attempt-1 `task` fix for every finding
+    // filed as the item it came from, landed when the task last moved to
+    // `done` (its `updated_at` when no such event exists), unlanded if it is
+    // not done. Re-running it adds nothing.
+    "INSERT INTO retro_fixes (finding_ids, kind, ref, landed_at, attempt) \
+     SELECT json_group_array(f.id ORDER BY f.id), 'task', t.id, \
+       CASE WHEN t.status = 'done' THEN COALESCE( \
+         (SELECT MAX(e.at) FROM task_events e \
+          WHERE e.task_id = t.id AND e.to_status = 'done'), t.updated_at) END, \
+       1 \
+     FROM retro_findings f \
+     JOIN inbox i ON i.id = f.inbox_item_id \
+     JOIN tasks t ON t.id = i.converted_task_id \
+     WHERE t.status <> 'cancelled' \
+       AND NOT EXISTS (SELECT 1 FROM retro_fixes x WHERE x.kind = 'task' AND x.ref = t.id) \
+     GROUP BY t.id ORDER BY t.id;",
 ];
 
 /// Selects full task rows including the derived `blocked` flag.
@@ -2515,6 +2533,24 @@ fn validate_retro_detector(raw: &str) -> Result<serde_json::Value> {
             RETRO_DETECTOR_SOURCES.join(" | ")
         ))),
     }
+}
+
+/// The attempt a new fix for `ids` is: one more than the findings' newest
+/// fix when that one `failed` (naru task 3117 — how a reopened or re-filed fix
+/// counts up), else a first try; never past 3.
+fn next_retro_fix_attempt(conn: &Connection, ids: &[i64]) -> Result<i64> {
+    Ok(conn
+        .query_row(
+            "SELECT attempt, status FROM retro_fixes f WHERE EXISTS \
+             (SELECT 1 FROM json_each(f.finding_ids) j \
+              WHERE j.value IN (SELECT value FROM json_each(?1))) \
+             ORDER BY id DESC LIMIT 1",
+            [serde_json::to_string(ids).expect("json serialize")],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+        )
+        .optional()?
+        .filter(|(_, status)| status == "failed")
+        .map_or(1, |(a, _)| (a + 1).min(3)))
 }
 
 /// What a fix can be (`RetroFix::kind`).
@@ -8899,6 +8935,36 @@ impl Store {
             "UPDATE inbox SET converted_task_id = ?2 WHERE id = ?1",
             (id, task_id),
         )?;
+        // Naru task 3136: every retro finding filed as this item is answered
+        // by the new task, whichever surface converted it (watcher, CLI, web):
+        // one `task` fix for them all, and a `fixes:finding-<id>` tag each.
+        let findings: Vec<i64> = tx
+            .prepare("SELECT id FROM retro_findings WHERE inbox_item_id = ?1 ORDER BY id")?
+            .query_map([id], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        if !findings.is_empty() {
+            let tags: Vec<String> = findings
+                .iter()
+                .map(|f| format!("fixes:finding-{f}"))
+                .collect();
+            tx.execute(
+                "UPDATE tasks SET tags = ?2 WHERE id = ?1",
+                (
+                    task_id,
+                    serde_json::to_string(&tags).expect("tags serialize"),
+                ),
+            )?;
+            let attempt = next_retro_fix_attempt(&tx, &findings)?;
+            tx.execute(
+                "INSERT INTO retro_fixes (finding_ids, kind, ref, attempt) \
+                 VALUES (?1, 'task', ?2, ?3)",
+                (
+                    serde_json::to_string(&findings).expect("json serialize"),
+                    task_id,
+                    attempt,
+                ),
+            )?;
+        }
         tx.commit()?;
         self.get_task(task_id)
     }
@@ -11226,19 +11292,7 @@ impl Store {
         // counts up), else a first try; never past 3.
         let attempt = match attempt {
             Some(a) => a,
-            None => self
-                .conn
-                .query_row(
-                    "SELECT attempt, status FROM retro_fixes f WHERE EXISTS \
-                     (SELECT 1 FROM json_each(f.finding_ids) j \
-                      WHERE j.value IN (SELECT value FROM json_each(?1))) \
-                     ORDER BY id DESC LIMIT 1",
-                    [serde_json::to_string(&ids).expect("json serialize")],
-                    |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
-                )
-                .optional()?
-                .filter(|(_, status)| status == "failed")
-                .map_or(1, |(a, _)| (a + 1).min(3)),
+            None => next_retro_fix_attempt(&self.conn, &ids)?,
         };
         if !(1..=3).contains(&attempt) {
             return Err(Error::Validation(
@@ -11256,6 +11310,22 @@ impl Store {
                 }
             }
         }
+        // Naru task 3136: the same `task` fix again (an agent's `fix add`
+        // after the conversion already linked it) is the one still pending,
+        // not a second record; a new attempt follows a judged one.
+        let ids_json = serde_json::to_string(&ids).expect("json serialize");
+        let existing: Option<i64> = if kind == "task" {
+            self.conn
+                .query_row(
+                    "SELECT id FROM retro_fixes WHERE kind = 'task' AND ref = ?1 \
+                     AND finding_ids = ?2 AND status = 'pending' ORDER BY id DESC LIMIT 1",
+                    (ref_id, &ids_json),
+                    |r| r.get(0),
+                )
+                .optional()?
+        } else {
+            None
+        };
         let tx = self.conn.transaction()?;
         if let Some(detector) = &detector {
             let text = detector.to_string();
@@ -11266,16 +11336,14 @@ impl Store {
                 )?;
             }
         }
+        if let Some(id) = existing {
+            tx.commit()?;
+            return self.get_retro_fix(id);
+        }
         tx.execute(
             "INSERT INTO retro_fixes (finding_ids, kind, ref, landed_at, attempt) \
              VALUES (?1, ?2, ?3, ?4, ?5)",
-            (
-                serde_json::to_string(&ids).expect("json serialize"),
-                kind,
-                ref_id,
-                landed_at,
-                attempt,
-            ),
+            (ids_json, kind, ref_id, landed_at, attempt),
         )?;
         let id = tx.last_insert_rowid();
         tx.commit()?;
@@ -22497,15 +22565,15 @@ mod tests {
         );
         assert_eq!(
             MIGRATIONS.len(),
-            119,
-            "a fresh db should report user_version 119"
+            120,
+            "a fresh db should report user_version 120"
         );
         let (store, _dir) = temp_store();
         let version: i64 = store
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 119);
+        assert_eq!(version, 120);
     }
 
     /// Naru task 2651: legacy loop reports stored as questions become
@@ -23150,6 +23218,177 @@ mod tests {
         let field =
             append_retro_evidence(Some(&"z".repeat(RETRO_EVIDENCE_LINE_MAX)), Some(&max)).unwrap();
         assert_eq!(field, max);
+    }
+
+    /// Naru task 3136: converting an item links one `task` fix for every
+    /// finding filed as it and tags the task, on every surface (they all
+    /// call `assign_inbox_item`); the same `fix add` afterwards returns that
+    /// fix, not a second one. An item no finding names links nothing.
+    #[test]
+    fn assign_inbox_item_links_a_fix_for_its_findings() {
+        let (mut store, _dir) = temp_store();
+        let project = store
+            .create_project("p", None, None, None, None)
+            .unwrap()
+            .id;
+        let (f1, _) = store
+            .record_retro_finding("a/x", "a", "x", "s", None, None)
+            .unwrap();
+        let (f2, _) = store
+            .record_retro_finding("b/x", "b", "x", "s", None, None)
+            .unwrap();
+        let item = store
+            .create_inbox_item(
+                Some("retro"),
+                "fix it",
+                InboxKind::ChangeRequest,
+                None,
+                None,
+            )
+            .unwrap();
+        store.link_retro_finding(f2.id, item.id).unwrap();
+        store.link_retro_finding(f1.id, item.id).unwrap();
+        let task = store.assign_inbox_item(item.id, project).unwrap();
+        assert_eq!(
+            task.tags,
+            vec![
+                format!("fixes:finding-{}", f1.id),
+                format!("fixes:finding-{}", f2.id)
+            ]
+        );
+        let fixes = store.list_retro_fixes(None, 50).unwrap();
+        assert_eq!(fixes.len(), 1);
+        let fix = &fixes[0];
+        assert_eq!(
+            (
+                fix.kind.as_str(),
+                fix.ref_id,
+                fix.attempt,
+                fix.landed_at.as_deref()
+            ),
+            ("task", task.id, 1, None)
+        );
+        assert_eq!(fix.finding_ids, vec![f1.id, f2.id]);
+        // An agent's `retro fix add` for the same pair: the same record.
+        let again = store
+            .add_retro_fix(&[f2.id, f1.id], "task", task.id, None, None, None)
+            .unwrap();
+        assert_eq!(again.id, fix.id);
+        assert_eq!(store.list_retro_fixes(None, 50).unwrap().len(), 1);
+        // Another subset is a different fix.
+        store
+            .add_retro_fix(&[f1.id], "task", task.id, None, None, None)
+            .unwrap();
+        assert_eq!(store.list_retro_fixes(None, 50).unwrap().len(), 2);
+
+        let plain = store
+            .create_inbox_item(None, "no finding", InboxKind::ChangeRequest, None, None)
+            .unwrap();
+        let t = store.assign_inbox_item(plain.id, project).unwrap();
+        assert!(t.tags.is_empty());
+        assert_eq!(store.list_retro_fixes(None, 50).unwrap().len(), 2);
+    }
+
+    /// Naru task 3136: the backfill links conversions made before assign did.
+    /// One fix per converted task (findings sharing it grouped), none for a
+    /// cancelled task or one that already has a `task` fix; `landed_at` from
+    /// the last `done` event, `updated_at` when there is none, NULL when not
+    /// done. Re-running it adds nothing. Found by content, not by index.
+    #[test]
+    fn retro_fix_backfill_migration() {
+        let backfill = MIGRATIONS
+            .iter()
+            .find(|m| m.starts_with("INSERT INTO retro_fixes"))
+            .expect("the naru task 3136 backfill");
+        let (mut store, _dir) = temp_store();
+        let project = store
+            .create_project("p", None, None, None, None)
+            .unwrap()
+            .id;
+        let finding = |store: &mut Store, fp: &str| {
+            store
+                .record_retro_finding(fp, "s", "k", "x", None, None)
+                .unwrap()
+                .0
+                .id
+        };
+        // Converted by hand, the way rows looked before assign linked fixes.
+        let converted = |store: &mut Store, findings: &[i64], status: Option<Status>| {
+            let item = store
+                .create_inbox_item(Some("retro"), "r", InboxKind::ChangeRequest, None, None)
+                .unwrap();
+            let task = store
+                .create_task(project, "t", Priority::Medium, &[], None, None, None, None)
+                .unwrap()
+                .id;
+            for f in findings {
+                store.link_retro_finding(*f, item.id).unwrap();
+            }
+            store
+                .conn
+                .execute(
+                    "UPDATE inbox SET converted_task_id = ?2 WHERE id = ?1",
+                    (item.id, task),
+                )
+                .unwrap();
+            if let Some(status) = status {
+                let patch = TaskPatch {
+                    status: Some(status),
+                    ..Default::default()
+                };
+                store.update_task(task, &patch).unwrap();
+            }
+            task
+        };
+        let (a, b, c, d, e, g) = (
+            finding(&mut store, "a/1"),
+            finding(&mut store, "b/1"),
+            finding(&mut store, "c/1"),
+            finding(&mut store, "d/1"),
+            finding(&mut store, "e/1"),
+            finding(&mut store, "g/1"),
+        );
+        let shared = converted(&mut store, &[b, a], Some(Status::Done));
+        let open = converted(&mut store, &[c], None);
+        let cancelled = converted(&mut store, &[d], Some(Status::Cancelled));
+        let no_event = converted(&mut store, &[e], Some(Status::Done));
+        let linked = converted(&mut store, &[g], None);
+        store
+            .add_retro_fix(&[g], "task", linked, None, None, None)
+            .unwrap();
+        // The update above stamped every fix-less done task's events; give
+        // them known times, and leave `no_event` with no done event at all.
+        store
+            .conn
+            .execute_batch(&format!(
+                "UPDATE task_events SET at = '2026-11-01 10:00:00' \
+                   WHERE task_id = {shared} AND to_status = 'done'; \
+                 INSERT INTO task_events (task_id, from_status, to_status, at) \
+                   VALUES ({shared}, 'todo', 'done', '2026-10-01 09:00:00'); \
+                 DELETE FROM task_events WHERE task_id = {no_event} AND to_status = 'done'; \
+                 UPDATE tasks SET updated_at = '2026-11-02 08:00:00' WHERE id = {no_event};"
+            ))
+            .unwrap();
+        store.conn.execute_batch(backfill).unwrap();
+        let fixes = store.list_retro_fixes(None, 50).unwrap();
+        let of = |t: i64| fixes.iter().find(|f| f.ref_id == t);
+        assert_eq!(fixes.len(), 4, "{fixes:?}");
+        let s = of(shared).unwrap();
+        assert_eq!(s.finding_ids, vec![a, b]);
+        assert_eq!(
+            (s.kind.as_str(), s.attempt, s.landed_at.as_deref()),
+            ("task", 1, Some("2026-11-01 10:00:00"))
+        );
+        assert_eq!(of(open).unwrap().landed_at, None);
+        assert_eq!(of(open).unwrap().finding_ids, vec![c]);
+        assert!(of(cancelled).is_none());
+        assert_eq!(
+            of(no_event).unwrap().landed_at.as_deref(),
+            Some("2026-11-02 08:00:00")
+        );
+        assert_eq!(fixes.iter().filter(|f| f.ref_id == linked).count(), 1);
+        store.conn.execute_batch(backfill).unwrap();
+        assert_eq!(store.list_retro_fixes(None, 50).unwrap(), fixes);
     }
 
     #[test]

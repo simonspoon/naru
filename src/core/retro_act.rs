@@ -541,6 +541,9 @@ mod tests {
         )
         .unwrap();
         let t3 = report["task_id"].as_i64().unwrap();
+        // One fix on t3 (the conversion's), not a second from sharpen.
+        let on_t3 = fx.store.list_retro_fixes(None, 50).unwrap();
+        assert_eq!(on_t3.iter().filter(|f| f.ref_id == t3).count(), 1);
         assert!(
             fx.store
                 .get_task(t3)

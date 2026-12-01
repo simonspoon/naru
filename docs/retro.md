@@ -264,11 +264,16 @@ one is `conflict`.
 
 Fix records are created at two points (naru task 3117):
 
-- **Triage.** When the inbox watcher's triage turns a change-request into a
-  task (`sharpen`), every finding filed as that item (`inbox_item_id`) gets a
-  `task` fix on the new task, which is tagged `fixes:finding-<id>` per
-  finding. The manual `inbox-triage` agent's prompt does the same with `retro
-  fix add` (no `--attempt`, no `--landed-at`).
+- **Conversion.** When an inbox item becomes a task — the watcher's triage
+  (`sharpen`), `naru inbox assign`, or the web Inbox's Assign — the findings
+  filed as that item (`inbox_item_id`) get one `task` fix on the new task,
+  which is tagged `fixes:finding-<id>` per finding. `Store::assign_inbox_item`
+  writes both in the conversion's transaction (naru task 3136), so nobody adds
+  them by hand. A `fix add` of a `task` fix whose task and findings match a
+  still-`pending` one returns that one instead of adding a second. A migration
+  backfilled the conversions made before then: one attempt-1 fix per
+  converted, not-cancelled task without a `task` fix, landed when the task
+  last moved to `done`.
 - **Task close.** A task moving to `done` stamps `landed_at` = now on every
   `task`/`proposal` fix naming it that has not landed yet.
 

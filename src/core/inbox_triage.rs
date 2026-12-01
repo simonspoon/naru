@@ -42,6 +42,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::core::git;
+use crate::core::store::RETRO_FIXES_LIST_MAX;
 use crate::core::{
     ArchiveOutcome, Error, GitCommit, INBOX_ARCHIVE_REASON_MAX, InboxItem, InboxKind, Priority,
     Project, Result, Status, Store, TaskPatch, llm,
@@ -779,7 +780,7 @@ pub fn apply_sharpen(
     s: &Sharpened,
 ) -> Result<Value> {
     // A retro finding filed as this item is answered by the new task (naru
-    // task 3117).
+    // task 3117); the conversion links the fix.
     let findings = store.retro_findings_of_inbox_item(item.id)?;
     let task = store.assign_inbox_item(item.id, project_id)?;
     let origin = item
@@ -797,23 +798,17 @@ pub fn apply_sharpen(
     if let Err(e) = store.update_task(task.id, &patch) {
         report["update_error"] = json!(e.to_string());
     }
-    if !findings.is_empty() {
-        let mut tags = task.tags.clone();
-        tags.extend(findings.iter().map(|f| format!("fixes:finding-{f}")));
-        let linked = store
-            .add_retro_fix(&findings, "task", task.id, None, None, None)
-            .and_then(|fix| {
-                store.update_task(
-                    task.id,
-                    &TaskPatch {
-                        tags: Some(tags),
-                        ..Default::default()
-                    },
-                )?;
-                Ok(fix)
-            });
-        match linked {
-            Ok(fix) => report["fix_id"] = json!(fix.id),
+    // `assign_inbox_item` linked them (naru task 3136); report that fix.
+    if let Some(&first) = findings.first() {
+        match store.list_retro_fixes(Some(first), RETRO_FIXES_LIST_MAX) {
+            Ok(fixes) => {
+                if let Some(fix) = fixes
+                    .into_iter()
+                    .find(|f| f.kind == "task" && f.ref_id == task.id)
+                {
+                    report["fix_id"] = json!(fix.id);
+                }
+            }
             Err(e) => report["fix_error"] = json!(e.to_string()),
         }
     }
