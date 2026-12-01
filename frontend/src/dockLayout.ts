@@ -34,6 +34,7 @@ import { libraryPanelRoute } from './libraryTab'
 import { isSettingsPath } from './settingsTab'
 import { PLUGIN_ID } from './pluginRoute'
 import { projectTabLabel } from './projectTabs'
+import type { KeymapAction } from './keymap'
 
 export type BasePanelId = 'main' | 'chat' | 'board' | 'agents' | 'terminal' | 'workflows' | 'watcher' | 'audio' | 'projects' | 'inbox' | 'ambient' | 'kb' | 'workflows-all' | 'library' | 'settings' | 'mic'
 
@@ -268,7 +269,21 @@ export type DockGroup = { tabs: PanelId[]; active: PanelId }
 export type DropSpot = DropEdge | 'center'
 /** Where a closed panel last sat: beside `anchor`, on `edge` of it (`center` =
  *  stacked in its group), or in the nav zone. */
-export type LastSpot = { anchor: PanelId; edge: DropSpot } | { nav: true }
+export type LastSpot = { anchor: PanelId; edge: DropSpot } | { nav: true } | { zone: ZoneId }
+
+/** The three edge zones (naru task 3131, "Edge zones" in docs/dock.md): VS
+ *  Code's side bars and panel. Each zone is one tab stack outside the split
+ *  tree, kept in `groups` under the reserved id `zone:<side>` (`zoneGroupId`)
+ *  so every helper that walks groups — close, reopen, the panels menu,
+ *  instances, plugins — treats a zoned panel like any other. A zone with no
+ *  panel has no group. */
+export type ZoneId = 'left' | 'right' | 'bottom'
+export const ZONE_IDS: readonly ZoneId[] = ['left', 'right', 'bottom']
+/** A zone's fold and its size in px (width for a side, height for the bottom). */
+export type ZoneState = { collapsed: boolean; size: number }
+export const ZONE_DEFAULT_SIZE: Record<ZoneId, number> = { left: 320, right: 380, bottom: 260 }
+export const ZONE_MIN_SIZE = 160
+export const ZONE_MAX_SIZE = 1200
 
 export type DockState = {
   tree: DockRoot
@@ -276,6 +291,11 @@ export type DockState = {
   /** Panels docked into the left navigation, top to bottom (mesa task 1574). */
   nav: PanelId[]
   lastSpot: Partial<Record<PanelId, LastSpot>>
+  /** Each edge zone's fold and size (naru task 3131); a missing entry is an
+   *  open zone at its default size. */
+  zones?: Partial<Record<ZoneId, ZoneState>>
+  /** The zones the fold-all shortcut folded, which its next press reopens. */
+  folded?: ZoneId[]
   /** Each open agent tab's label, set when it was opened (naru task 2313). */
   labels?: Partial<Record<AgentPanelId | CustomPanelId | PluginPanelId | ProjectPanelId | WorkflowPanelId, string>>
 }
@@ -311,6 +331,115 @@ function normalize(root: DockRoot): DockRoot {
   return walk(root) as DockRoot
 }
 
+export function zoneGroupId(zone: ZoneId): string {
+  return `zone:${zone}`
+}
+
+/** The zone a group id names, or null for a group of the split tree. */
+export function zoneOfGroup(gid: string): ZoneId | null {
+  const z = gid.startsWith('zone:') ? gid.slice('zone:'.length) : ''
+  return (ZONE_IDS as readonly string[]).includes(z) ? (z as ZoneId) : null
+}
+
+/** The panels docked in `zone`, in tab order. */
+export function zonePanels(state: DockState, zone: ZoneId): PanelId[] {
+  return state.groups[zoneGroupId(zone)]?.tabs ?? []
+}
+
+export function zoneState(state: DockState, zone: ZoneId): ZoneState {
+  return state.zones?.[zone] ?? { collapsed: false, size: ZONE_DEFAULT_SIZE[zone] }
+}
+
+/** The zone `panel` is docked in, or null. */
+export function zoneOf(state: DockState, panel: PanelId): ZoneId | null {
+  const g = groupOf(state, panel)
+  return g === null ? null : zoneOfGroup(g)
+}
+
+/** A zone is open when it holds a panel and is not folded to its strip. */
+export function zoneOpen(state: DockState, zone: ZoneId): boolean {
+  return zonePanels(state, zone).length > 0 && !zoneState(state, zone).collapsed
+}
+
+function withZone(state: DockState, zone: ZoneId, patch: Partial<ZoneState>): DockState {
+  const cur = zoneState(state, zone)
+  const next = { ...cur, ...patch }
+  if (next.collapsed === cur.collapsed && next.size === cur.size) return state
+  return { ...state, zones: { ...state.zones, [zone]: next } }
+}
+
+/** Unfolds the zone `panel` sits in, if it is folded: what a reveal does. */
+function unfoldFor(state: DockState, panel: PanelId): DockState {
+  const z = zoneOf(state, panel)
+  return z === null ? state : withZone(state, z, { collapsed: false })
+}
+
+/** Folds or unfolds one zone (its shortcut or its strip's toggle). An empty
+ *  zone has nothing to show and stays as it is. */
+export function toggleZone(state: DockState, zone: ZoneId): DockState {
+  if (zonePanels(state, zone).length === 0) return state
+  return withZone(state, zone, { collapsed: !zoneState(state, zone).collapsed })
+}
+
+/** A zone strip's icon: unfolds the zone with `panel` in front; clicking the
+ *  front panel of an open zone folds it (VS Code's activity bar). */
+export function zoneIconClick(state: DockState, zone: ZoneId, panel: PanelId): DockState {
+  const gid = zoneGroupId(zone)
+  const g = state.groups[gid]
+  if (!g || !g.tabs.includes(panel)) return state
+  if (!zoneState(state, zone).collapsed && g.active === panel) return withZone(state, zone, { collapsed: true })
+  return withZone(activateTab(state, gid, panel), zone, { collapsed: false })
+}
+
+/** The fold-all shortcut: folds every open zone, remembering which, so the
+ *  next press puts exactly those back (full-screen content and back). */
+export function foldAll(state: DockState): DockState {
+  const open = ZONE_IDS.filter((z) => zoneOpen(state, z))
+  if (open.length > 0) {
+    let next = state
+    for (const z of open) next = withZone(next, z, { collapsed: true })
+    return { ...next, folded: open }
+  }
+  const back = (state.folded ?? []).filter((z) => zonePanels(state, z).length > 0)
+  if (back.length === 0) return state.folded?.length ? { ...state, folded: [] } : state
+  let next = state
+  for (const z of back) next = withZone(next, z, { collapsed: false })
+  return { ...next, folded: [] }
+}
+
+/** A zone divider drag: the size clamped to [ZONE_MIN_SIZE, ZONE_MAX_SIZE]. */
+export function setZoneSize(state: DockState, zone: ZoneId, size: number): DockState {
+  return withZone(state, zone, { size: Math.round(Math.min(ZONE_MAX_SIZE, Math.max(ZONE_MIN_SIZE, size))) })
+}
+
+/**
+ * `panel` dropped on `zone` (its strip or its open stack) at `index` (default:
+ * the end), in front, the zone unfolded. The panel leaves wherever it was;
+ * moving within the zone reorders.
+ */
+export function dockToZone(state: DockState, panel: PanelId, zone: ZoneId, index?: number): DockState {
+  const gid = zoneGroupId(zone)
+  const spotLeft = spotOf(state, panel)
+  const base = withoutPanel(state, panel)
+  const tabs = [...(base.groups[gid]?.tabs ?? [])]
+  const was = state.groups[gid]?.tabs.indexOf(panel) ?? -1
+  const want = index === undefined ? tabs.length : was !== -1 && was < index ? index - 1 : index
+  tabs.splice(Math.max(0, Math.min(want, tabs.length)), 0, panel)
+  const sameZone = spotLeft !== undefined && 'zone' in spotLeft && spotLeft.zone === zone
+  const lastSpot = spotLeft && !sameZone ? { ...base.lastSpot, [panel]: spotLeft } : base.lastSpot
+  const next: DockState = { ...base, lastSpot, groups: { ...base.groups, [gid]: { tabs, active: panel } }, tree: normalize(base.tree) }
+  return withZone(next, zone, { collapsed: false })
+}
+
+/** `panel` dropped on an empty centre (every split-tree group gone, the
+ *  zones holding the rest): it becomes the centre's one group. */
+export function dockToCenter(state: DockState, panel: PanelId): DockState {
+  const spotLeft = spotOf(state, panel)
+  const base = withoutPanel(state, panel)
+  const lastSpot = spotLeft ? { ...base.lastSpot, [panel]: spotLeft } : base.lastSpot
+  return appendAtRight({ ...base, lastSpot, tree: normalize(base.tree) }, panel)
+}
+
 export function groupOf(state: DockState, panel: PanelId): string | null {
   for (const [id, g] of Object.entries(state.groups)) if (g.tabs.includes(panel)) return id
   return null
@@ -327,7 +456,10 @@ export function inNav(state: DockState, panel: PanelId): boolean {
 export function isVisible(state: DockState, panel: PanelId, navCollapsed = false): boolean {
   if (inNav(state, panel)) return !navCollapsed
   const g = groupOf(state, panel)
-  return g !== null && state.groups[g].active === panel
+  if (g === null || state.groups[g].active !== panel) return false
+  // A folded zone shows only its strip (naru task 3131).
+  const z = zoneOfGroup(g)
+  return z === null || !zoneState(state, z).collapsed
 }
 
 /** Panels docked nowhere: what the reopen menu lists. The built-ins, then the
@@ -358,6 +490,44 @@ export function panelEntries(state: DockState, navCollapsed = false): PanelEntry
   }))
 }
 
+/** Each built-in panel's icon: the nav rail's, and a zone strip's. */
+export const RAIL_GLYPH: Record<BasePanelId, string> = {
+  main: '▦',
+  chat: '✎',
+  board: '◧',
+  agents: '◎',
+  terminal: '›_',
+  workflows: '◇',
+  watcher: '◔',
+  audio: '♪',
+  projects: '☰',
+  // Never drawn: the rail's ✉ Inbox link stands for this panel (naru task 3035).
+  inbox: '✉',
+  ambient: '≋',
+  kb: '❖',
+  'workflows-all': '◈',
+  library: '▤',
+  settings: '⚙',
+  mic: '◉',
+}
+
+/** The keymap action that folds each zone (naru task 3131). */
+export const ZONE_ACTION: Record<ZoneId, KeymapAction> = {
+  left: 'dock-left',
+  right: 'dock-right',
+  bottom: 'dock-bottom',
+}
+
+/** `fn` applied unless it would take a locked panel (a board holding unsent
+ *  ink) off screen: a fold must not hide the board mid-stroke. */
+export function guardLocked(locked: ReadonlySet<PanelId>, fn: (s: DockState) => DockState) {
+  return (s: DockState) => {
+    const next = fn(s)
+    for (const p of locked) if (isVisible(s, p) && !isVisible(next, p)) return s
+    return next
+  }
+}
+
 // --- Gestures ----------------------------------------------------------
 
 function withoutPanel(state: DockState, panel: PanelId): DockState {
@@ -369,7 +539,8 @@ function withoutPanel(state: DockState, panel: PanelId): DockState {
   const groups = { ...state.groups }
   if (tabs.length === 0) {
     delete groups[gid]
-    return { ...state, groups, tree: removeLeaf(state.tree, gid) }
+    // A zone's group is no leaf of the tree.
+    return { ...state, groups, tree: zoneOfGroup(gid) === null ? removeLeaf(state.tree, gid) : state.tree }
   }
   groups[gid] = { tabs, active: g.active === panel ? tabs[Math.min(g.tabs.indexOf(panel), tabs.length - 1)] : g.active }
   return { ...state, groups }
@@ -380,6 +551,8 @@ function spotOf(state: DockState, panel: PanelId): LastSpot | undefined {
   if (inNav(state, panel)) return { nav: true }
   const gid = groupOf(state, panel)
   if (gid === null) return undefined
+  const zone = zoneOfGroup(gid)
+  if (zone !== null) return { zone }
   // An anchor is a fixed panel: an agent tab is transient (naru task 2313), so
   // a spot beside one would be lost with it.
   const active = state.groups[gid].active
@@ -418,8 +591,12 @@ function appendAtRight(state: DockState, panel: PanelId): DockState {
  * front tab, an edge splits `target` with a new group holding it. The panel
  * leaves wherever it was (open or not); a group it empties is pruned.
  */
-export function dropPanel(state: DockState, panel: PanelId, target: string, spot: DropSpot): DockState {
+export function dropPanel(state: DockState, panel: PanelId, target: string, spot0: DropSpot): DockState {
   if (state.groups[target] === undefined) return state
+  // A zone is one stack: anything dropped on it joins it (naru task 3131).
+  const zone = zoneOfGroup(target)
+  if (zone !== null) return groupOf(state, panel) === target ? unfoldFor(activateTab(state, target, panel), panel) : dockToZone(state, panel, zone)
+  const spot = spot0
   const from = groupOf(state, panel)
   // Onto its own group: stacking is a no-op, and splitting a lone tab off
   // itself has nothing to split.
@@ -510,9 +687,10 @@ export function activateTab(state: DockState, group: string, panel: PanelId): Do
 export function revealPanel(state: DockState, panel: PanelId): DockState {
   if (inNav(state, panel)) return state
   const gid = groupOf(state, panel)
-  if (gid !== null) return activateTab(state, gid, panel)
+  if (gid !== null) return unfoldFor(activateTab(state, gid, panel), panel)
   const spot = state.lastSpot[panel]
   if (spot && 'nav' in spot) return dockToNav(state, panel)
+  if (spot && 'zone' in spot) return dockToZone(state, panel, spot.zone)
   const anchorGroup = spot && 'anchor' in spot ? groupOf(state, spot.anchor) : null
   if (spot && 'anchor' in spot && anchorGroup !== null) return dropPanel(state, panel, anchorGroup, spot.edge)
   return appendAtRight(state, panel)
@@ -534,7 +712,7 @@ export function openAgentPanel(state: DockState, panel: AgentPanelId, label: str
   let at = g.tabs.indexOf(anchor) + 1
   while (at < g.tabs.length && isAgentPanelId(g.tabs[at])) at += 1
   const tabs = [...g.tabs.slice(0, at), panel, ...g.tabs.slice(at)]
-  return { ...state, labels, groups: { ...state.groups, [gid]: { tabs, active: panel } } }
+  return unfoldFor({ ...state, labels, groups: { ...state.groups, [gid]: { tabs, active: panel } } }, panel)
 }
 
 /**
@@ -563,7 +741,7 @@ export function openProjectPanel(state: DockState, panel: ProjectPanelId, name: 
   let at = g.tabs.indexOf(anchor) + 1
   while (at < g.tabs.length && isProjectPanelId(g.tabs[at])) at += 1
   const tabs = [...g.tabs.slice(0, at), panel, ...g.tabs.slice(at)]
-  return { ...state, labels, groups: { ...state.groups, [gid]: { tabs, active: panel } } }
+  return unfoldFor({ ...state, labels, groups: { ...state.groups, [gid]: { tabs, active: panel } } }, panel)
 }
 
 /**
@@ -582,7 +760,7 @@ export function openWorkflowPanel(state: DockState, panel: WorkflowPanelId, name
   let at = g.tabs.indexOf(anchor) + 1
   while (at < g.tabs.length && isWorkflowPanelId(g.tabs[at])) at += 1
   const tabs = [...g.tabs.slice(0, at), panel, ...g.tabs.slice(at)]
-  return { ...state, labels, groups: { ...state.groups, [gid]: { tabs, active: panel } } }
+  return unfoldFor({ ...state, labels, groups: { ...state.groups, [gid]: { tabs, active: panel } } }, panel)
 }
 
 /** The workflow tabs docked anywhere, in no particular order. */
@@ -788,14 +966,31 @@ export const PRESETS: Record<string, { name: string; make: () => DockState }> = 
         { 'g-main': group('main'), 'g-agents': group('agents'), 'g-terminal': group('terminal'), 'g-chat': group('chat') },
       ),
   },
+  // The edge-zone layout (naru task 3131, the dock-panels mockup): the page
+  // alone in the centre, Agents in the right zone, the conversation, the
+  // whiteboard and the terminal stacked in the bottom zone, the left zone empty.
+  dock: {
+    name: 'Dock',
+    make: () => ({
+      tree: split('row', [1, leaf('g-main')]),
+      groups: {
+        'g-main': group('main'),
+        [zoneGroupId('right')]: group('agents'),
+        [zoneGroupId('bottom')]: group('chat', 'board', 'terminal'),
+      },
+      nav: [],
+      // Mic joins the conversation's zone.
+      lastSpot: { mic: { zone: 'bottom' } },
+    }),
+  },
 }
 
-export const DEFAULT_LAYOUT_ID = 'talk'
+export const DEFAULT_LAYOUT_ID = 'dock'
 
 // --- Persistence -------------------------------------------------------
 
 export type SavedLayout = { id: string; name: string; builtin: boolean; state: DockState }
-export type DockStore = { v: 2; active: string; layouts: SavedLayout[] }
+export type DockStore = { v: 3; active: string; layouts: SavedLayout[] }
 
 export const DOCK_STORAGE_KEY = 'naru-dock-layouts'
 
@@ -885,7 +1080,8 @@ export function parseState(raw0: unknown): DockState | null {
   let tree = tree0 as DockRoot
   for (const id of leaves) if (groups[id] === undefined) tree = removeLeaf(tree, id)
   const inTree = new Set(collectLeafIds(tree))
-  for (const gid of Object.keys(groups)) if (!inTree.has(gid)) delete groups[gid]
+  // A zone's group (naru task 3131) is no leaf: it stands on its own id.
+  for (const gid of Object.keys(groups)) if (!inTree.has(gid) && zoneOfGroup(gid) === null) delete groups[gid]
   // The nav zone (mesa task 1574). A missing `nav` key is an empty zone. The
   // orb is no panel any more (naru task 1798): a saved `orb` is an unknown id
   // and dropped here, wherever it sat (a group tab, the nav list, a lastSpot).
@@ -909,6 +1105,10 @@ export function parseState(raw0: unknown): DockState | null {
         lastSpot[p] = { nav: true }
         continue
       }
+      if (typeof s.zone === 'string' && (ZONE_IDS as readonly string[]).includes(s.zone)) {
+        lastSpot[p] = { zone: s.zone as ZoneId }
+        continue
+      }
       if (!isPanelId(s.anchor)) continue
       const edge = s.edge
       if (edge === 'center' || edge === 'left' || edge === 'right' || edge === 'top' || edge === 'bottom') {
@@ -916,12 +1116,23 @@ export function parseState(raw0: unknown): DockState | null {
       }
     }
   }
-  return { tree: normalize(tree), groups, nav, lastSpot }
+  // The zones' folds and sizes (naru task 3131); absent in older layouts.
+  const zones: Partial<Record<ZoneId, ZoneState>> = {}
+  if (isObj(raw.zones)) {
+    for (const z of ZONE_IDS) {
+      const v = raw.zones[z]
+      if (!isObj(v)) continue
+      const size = typeof v.size === 'number' && Number.isFinite(v.size) ? v.size : ZONE_DEFAULT_SIZE[z]
+      zones[z] = { collapsed: v.collapsed === true, size: Math.round(Math.min(ZONE_MAX_SIZE, Math.max(ZONE_MIN_SIZE, size))) }
+    }
+  }
+  const folded = Array.isArray(raw.folded) ? ZONE_IDS.filter((z) => (raw.folded as unknown[]).includes(z)) : []
+  return { tree: normalize(tree), groups, nav, lastSpot, zones, folded }
 }
 
 export function defaultStore(): DockStore {
   return {
-    v: 2,
+    v: 3,
     active: DEFAULT_LAYOUT_ID,
     layouts: Object.entries(PRESETS).map(([id, p]) => ({ id, name: p.name, builtin: true, state: p.make() })),
   }
@@ -936,7 +1147,7 @@ export function defaultStore(): DockStore {
  * is the default store (a store always holds a layout).
  */
 export function parseStore(raw: unknown): DockStore {
-  if (!isObj(raw) || (raw.v !== 1 && raw.v !== 2) || !Array.isArray(raw.layouts)) return defaultStore()
+  if (!isObj(raw) || (raw.v !== 1 && raw.v !== 2 && raw.v !== 3) || !Array.isArray(raw.layouts)) return defaultStore()
   const layouts: SavedLayout[] = []
   const ids = new Set<string>()
   for (const l of raw.layouts) {
@@ -950,12 +1161,19 @@ export function parseStore(raw: unknown): DockStore {
   }
   if (raw.v === 1) {
     for (const [id, p] of Object.entries(PRESETS)) {
-      if (!ids.has(id)) layouts.splice(Object.keys(PRESETS).indexOf(id), 0, { id, name: p.name, builtin: true, state: p.make() })
+      if (!ids.has(id) && id !== 'dock') layouts.splice(Object.keys(PRESETS).indexOf(id), 0, { id, name: p.name, builtin: true, state: p.make() })
     }
   }
   if (layouts.length === 0) return defaultStore()
   const active = typeof raw.active === 'string' && layouts.some((l) => l.id === raw.active) ? raw.active : layouts[0].id
-  return { v: 2, active, layouts }
+  // A store from before the edge zones (v1, v2) gains the Dock layout once,
+  // last in the switcher and not active; from v3 a deleted Dock stays deleted.
+  if (raw.v !== 3 && !ids.has('dock')) {
+    let name = PRESETS.dock.name
+    for (let n = 2; layouts.some((l) => l.name === name); n++) name = `${PRESETS.dock.name} ${n}`
+    layouts.push({ id: 'dock', name, builtin: true, state: PRESETS.dock.make() })
+  }
+  return { v: 3, active, layouts }
 }
 
 export function serializeStore(store: DockStore): string {

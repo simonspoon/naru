@@ -59,6 +59,10 @@ describe('the shipped keymap', () => {
       'create-task': ['a'],
       'live-listen': ['Mod+Shift+L'],
       'live-cancel': ['Escape'],
+      'dock-left': ['Mod+b'],
+      'dock-right': ['Mod+Shift+b'],
+      'dock-bottom': ['Mod+`'],
+      'dock-fold-all': ['Mod+j'],
     })
   })
 

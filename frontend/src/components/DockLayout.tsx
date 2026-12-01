@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { DragEvent } from 'react'
+import type { DragEvent, MouseEvent as ReactMouseEvent } from 'react'
 import {
   activateTab,
   activeLayout,
@@ -12,7 +12,6 @@ import {
   dropPanel,
   isDockPanelId,
   PANEL_DRAG_MIME,
-  PANEL_IDS,
   panelFullLabel,
   panelLabel,
   renameLayout,
@@ -22,11 +21,28 @@ import {
   saveAs,
   selectLayout,
   setRatios,
+  dockToCenter,
+  dockToZone,
+  isPanelId,
+  setZoneSize,
+  guardLocked,
+  RAIL_GLYPH,
+  ZONE_ACTION,
+  zoneGroupId,
+  zoneOfGroup,
+  zoneIconClick,
+  zoneOpen,
+  zonePanels,
+  zoneState,
+  toggleZone,
   type DockRoot,
   type DockState,
   type DropSpot,
   type PanelId,
+  type ZoneId,
 } from '../dockLayout'
+import { chordLabel, shortestChord } from '../keymap'
+import { useKeymap } from '../keymapStore'
 import { axisPos, computeDropEdge, getNodeAtPath, MIN_PANE_PX } from '../lib/paneTree'
 import { beginPanelDrag, endPanelDrag, usePanelDrag } from '../lib/panelDrag'
 import { DockSlot } from './DockSlot'
@@ -49,6 +65,15 @@ type Ctx = {
   toggleZen: (group: string) => void
   onDragEnd: () => void
   onDividerDown: (path: number[], i: number, o: 'row' | 'column', pos: number, el: HTMLElement) => void
+  keymap: ReturnType<typeof useKeymap>
+}
+
+const ZONE_NAME: Record<ZoneId, string> = { left: 'Left', right: 'Right', bottom: 'Bottom' }
+
+/** A zone strip's glyph for a panel: the rail's for a built-in, else the
+ *  label's first letter. */
+function panelGlyph(p: PanelId, state: DockState): string {
+  return isPanelId(p) ? RAIL_GLYPH[p] : (Array.from(panelLabel(p, state))[0]?.toUpperCase() ?? '?')
 }
 
 const SPOT_LABEL: Record<DropSpot, string> = {
@@ -66,7 +91,7 @@ function usePluginPanels() {
   return useMemo(() => (list === null ? [] : dockPanelEntries(list)), [list])
 }
 
-function DockGroupView({ id, ratio, ctx }: { id: string; ratio: number; ctx: Ctx }) {
+function DockGroupView({ id, ratio, ctx, zone }: { id: string; ratio: number; ctx: Ctx; zone?: ZoneId }) {
   const group = ctx.state.groups[id]
   const ref = useRef<HTMLDivElement>(null)
   if (!group) return null
@@ -77,6 +102,8 @@ function DockGroupView({ id, ratio, ctx }: { id: string; ratio: number; ctx: Ctx
   const spot = ctx.over?.group === id ? ctx.over.spot : null
 
   function pointerSpot(e: DragEvent): DropSpot {
+    // A zone is one stack: a drop anywhere on it joins it.
+    if (zone !== undefined) return 'center'
     const rect = ref.current!.getBoundingClientRect()
     return computeDropEdge({ x: e.clientX, y: e.clientY }, rect) ?? 'center'
   }
@@ -131,6 +158,7 @@ function DockGroupView({ id, ratio, ctx }: { id: string; ratio: number; ctx: Ctx
             </div>
           )
         })}
+        {zone !== undefined && <ZoneFold zone={zone} ctx={ctx} />}
       </div>
       <div className="dock-body">
         {group.tabs.map((t) => (
@@ -167,11 +195,131 @@ function DockGroupView({ id, ratio, ctx }: { id: string; ratio: number; ctx: Ctx
         >
           {spot !== null && (
             <div className={`dock-zone dock-zone-${spot}`}>
-              <span>{SPOT_LABEL[spot]}</span>
+              <span>{zone !== undefined ? 'Drop to dock' : SPOT_LABEL[spot]}</span>
             </div>
           )}
         </div>
       )}
+    </div>
+  )
+}
+
+/** The fold button at the end of an open zone's tab strip, with its chord. */
+function ZoneFold({ zone, ctx }: { zone: ZoneId; ctx: Ctx }) {
+  const chord = chordLabel(shortestChord(ctx.keymap[ZONE_ACTION[zone]]) ?? '')
+  return (
+    <button
+      type="button"
+      className="dock-zone-fold"
+      aria-label={`Fold the ${zone} zone`}
+      title={`Fold the ${zone} zone${chord ? ` (${chord})` : ''}`}
+      onClick={() => ctx.update(guardLocked(ctx.locked, (s) => toggleZone(s, zone)))}
+    >
+      {chord && <kbd>{chord}</kbd>}
+      <span aria-hidden="true">{zone === 'bottom' ? '⌄' : zone === 'left' ? '‹' : '›'}</span>
+    </button>
+  )
+}
+
+/**
+ * One edge zone (naru task 3131, "Edge zones" in docs/dock.md). Open, it is
+ * its tab stack at its saved size with a resize edge toward the centre;
+ * folded or empty, it is an icon strip — one icon per panel, a click opening
+ * the zone on it — and the strip is a drop target while a panel is dragged.
+ */
+function DockZone({ zone, ctx }: { zone: ZoneId; ctx: Ctx }) {
+  const [hover, setHover] = useState(false)
+  const panels = zonePanels(ctx.state, zone)
+  const { size, collapsed } = zoneState(ctx.state, zone)
+  const gid = zoneGroupId(zone)
+  const active = ctx.state.groups[gid]?.active
+  const chord = chordLabel(shortestChord(ctx.keymap[ZONE_ACTION[zone]]) ?? '')
+  const vertical = zone !== 'bottom'
+
+  function onResizeDown(e: ReactMouseEvent) {
+    e.preventDefault()
+    const start = vertical ? e.clientX : e.clientY
+    const sign = zone === 'left' ? 1 : -1
+    const onMove = (m: MouseEvent) => {
+      const pos = vertical ? m.clientX : m.clientY
+      ctx.update((s) => setZoneSize(s, zone, size + sign * (pos - start)))
+    }
+    const onUp = () => {
+      document.removeEventListener('mousemove', onMove)
+      document.removeEventListener('mouseup', onUp)
+      document.body.classList.remove('dock-resizing')
+    }
+    document.addEventListener('mousemove', onMove)
+    document.addEventListener('mouseup', onUp)
+    document.body.classList.add('dock-resizing')
+  }
+
+  if (zoneOpen(ctx.state, zone)) {
+    return (
+      <div
+        className={`dock-edge dock-edge-${zone} dock-edge-open`}
+        data-zone={zone}
+        style={vertical ? { width: size } : { height: size }}
+      >
+        <div
+          className={`dock-edge-resize dock-edge-resize-${zone}`}
+          role="separator"
+          aria-orientation={vertical ? 'vertical' : 'horizontal'}
+          aria-label={`Resize the ${zone} zone`}
+          onMouseDown={onResizeDown}
+        />
+        <DockGroupView id={gid} ratio={1} ctx={ctx} zone={zone} />
+      </div>
+    )
+  }
+
+  return (
+    <div
+      className={`dock-edge dock-edge-${zone} dock-strip${hover && ctx.dragging !== null ? ' dock-strip-over' : ''}${ctx.dragging !== null ? ' dock-strip-target' : ''}`}
+      data-zone={zone}
+      role="toolbar"
+      aria-label={`${ZONE_NAME[zone]} dock zone`}
+      onDragEnter={(e) => {
+        if (e.dataTransfer.types.includes(PANEL_DRAG_MIME)) e.preventDefault()
+      }}
+      onDragOver={(e) => {
+        if (!e.dataTransfer.types.includes(PANEL_DRAG_MIME)) return
+        e.preventDefault()
+        e.dataTransfer.dropEffect = 'move'
+        if (!hover) setHover(true)
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setHover(false)
+      }}
+      onDrop={(e) => {
+        const p = e.dataTransfer.getData(PANEL_DRAG_MIME)
+        setHover(false)
+        if (!isDockPanelId(p)) return
+        e.preventDefault()
+        ctx.onDragEnd()
+        ctx.update((st) => dockToZone(st, p, zone))
+      }}
+    >
+      {panels.map((p) => (
+        <button
+          key={p}
+          type="button"
+          className={`dock-strip-icon${p === active ? ' front' : ''}`}
+          draggable={!ctx.locked.has(p) && ctx.zen === null}
+          onDragStart={(e) => beginPanelDrag(e, p)}
+          onDragEnd={ctx.onDragEnd}
+          aria-label={`Open ${panelFullLabel(p, ctx.state)} in the ${zone} zone`}
+          title={panelFullLabel(p, ctx.state)}
+          onClick={() => ctx.update(guardLocked(ctx.locked, (s) => zoneIconClick(s, zone, p)))}
+        >
+          {panelGlyph(p, ctx.state)}
+        </button>
+      ))}
+      {panels.length === 0 && ctx.dragging !== null && <span className="dock-strip-drop">Drop to dock</span>}
+      <span className="dock-strip-hint" title={collapsed && panels.length > 0 ? `${ZONE_NAME[zone]} zone folded` : `${ZONE_NAME[zone]} zone`}>
+        <span>{ZONE_NAME[zone]}</span>
+        {chord && <kbd>{chord}</kbd>}
+      </span>
     </div>
   )
 }
@@ -230,12 +378,16 @@ export function DockLayout({
 }) {
   const dragging = usePanelDrag()
   const plugins = usePluginPanels()
+  const keymap = useKeymap()
   const [over, setOver] = useState<Over>(null)
   // View-only, never dock state: the arrangement underneath is untouched, so
   // leaving zen restores it exactly. A group that has since gone (closed, a
   // layout switch) simply ends it.
   const [zenGroup, setZenGroup] = useState<string | null>(null)
-  const zen = zenGroup !== null && state.groups[zenGroup] ? zenGroup : null
+  // A zone's group stays in `groups` while folded, but nothing of it renders:
+  // zen on it ends with the fold, or the covered groups would stay inert.
+  const zenZone = zenGroup !== null ? zoneOfGroup(zenGroup) : null
+  const zen = zenGroup !== null && state.groups[zenGroup] && (zenZone === null || zoneOpen(state, zenZone)) ? zenGroup : null
   // Cleared, not just ignored: preset layouts share group ids (`g-main`), so a
   // stale id would lift a group again after a reset or a layout switch.
   if (zenGroup !== null && zen === null) setZenGroup(null)
@@ -297,6 +449,7 @@ export function DockLayout({
     zen,
     toggleZen,
     onDragEnd,
+    keymap,
     onDividerDown: (path, i, orientation, startPos, el) => {
       const node = getNodeAtPath(state.tree, path)
       if (node.kind !== 'split') return
@@ -313,23 +466,50 @@ export function DockLayout({
     },
   }
 
-  if (state.tree.children.length === 0) {
-    return (
-      <div className="dock dock-empty">
-        <p className="muted">Every panel is closed.</p>
+  // The centre: the split tree, or — every group of it gone — a list of the
+  // closed panels that also takes a dragged one (`dockToCenter`).
+  const center =
+    state.tree.children.length === 0 ? (
+      <div
+        className={`dock-empty${dragging !== null ? ' dock-empty-target' : ''}`}
+        onDragEnter={(e) => {
+          if (e.dataTransfer.types.includes(PANEL_DRAG_MIME)) e.preventDefault()
+        }}
+        onDragOver={(e) => {
+          if (!e.dataTransfer.types.includes(PANEL_DRAG_MIME)) return
+          e.preventDefault()
+          e.dataTransfer.dropEffect = 'move'
+        }}
+        onDrop={(e) => {
+          const p = e.dataTransfer.getData(PANEL_DRAG_MIME)
+          if (!isDockPanelId(p)) return
+          e.preventDefault()
+          onDragEnd()
+          update((s) => dockToCenter(s, p))
+        }}
+      >
+        <p className="muted">{dragging !== null ? 'Drop here' : 'No panel in the centre.'}</p>
         <div className="dock-empty-list">
-          {[...PANEL_IDS, ...plugins.map((p) => p.id)].map((p) => (
+          {closedPanels(state, plugins).map((p) => (
             <button key={p} type="button" onClick={() => update((s) => revealPanel(s, p))}>
               Open {panelLabel(p, state)}
             </button>
           ))}
         </div>
       </div>
-    )
-  }
-  return (
-    <div className="dock">
+    ) : (
       <DockSplitView node={state.tree} path={[]} ctx={ctx} />
+    )
+  return (
+    <div className="dock dock-zoned">
+      <DockZone zone="left" ctx={ctx} />
+      <div className="dock-zcol">
+        <div className="dock-zrow">
+          <div className="dock-center">{center}</div>
+          <DockZone zone="right" ctx={ctx} />
+        </div>
+        <DockZone zone="bottom" ctx={ctx} />
+      </div>
     </div>
   )
 }

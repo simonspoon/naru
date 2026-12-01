@@ -14,7 +14,7 @@ import { ProjectSwitcher } from './components/ProjectSwitcher'
 import { WorkflowsPanel } from './components/WorkflowsPanel'
 import { DockBar, DockLayout } from './components/DockLayout'
 import { DockSlot } from './components/DockSlot'
-import { useDockStore } from './useDockStore'
+import { useDockStore, type Update } from './useDockStore'
 import {
   agentPanels,
   applyProjectNames,
@@ -35,6 +35,11 @@ import {
   revealNeedsNav,
   workflowPanelId,
   workflowPanels,
+  foldAll,
+  guardLocked,
+  toggleZone,
+  ZONE_ACTION,
+  ZONE_IDS,
   type AgentPanelId,
   type PanelId,
 } from './dockLayout'
@@ -223,6 +228,27 @@ function HeaderUsage() {
 // which is what makes it rebindable from Settings (mesa task 1079) and folds
 // the two platforms' modifiers into one `Mod`. Always preventDefault so the
 // browser's own binding for whatever chord this is never fires underneath it.
+// The dock's edge-zone shortcuts (naru task 3131, docs/dock.md "Edge zones"):
+// one per zone folds or unfolds it, one folds every open zone and back. Docked
+// tiers only. A surface that already used the key keeps it (CodeMirror's
+// Ctrl-B on a Mac; xterm stops the keys it sends to the shell), and a fold
+// that would hide a board holding unsent ink does nothing.
+function useDockZoneShortcuts(enabled: boolean, update: Update, locked: ReadonlySet<PanelId>, keymap: Keymap) {
+  useEffect(() => {
+    if (!enabled) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return
+      const zone = ZONE_IDS.find((z) => matchesShortcut(ZONE_ACTION[z], e, keymap))
+      const all = zone === undefined && matchesShortcut('dock-fold-all', e, keymap)
+      if (zone === undefined && !all) return
+      e.preventDefault()
+      update(guardLocked(locked, (s) => (zone !== undefined ? toggleZone(s, zone) : foldAll(s))))
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [enabled, update, locked, keymap])
+}
+
 function useCommandPaletteShortcut(onOpen: () => void, keymap: Keymap) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -294,6 +320,7 @@ function App() {
   // one `GET /api/config/keymap` this page makes resolves (mesa task 1079).
   const keymap = useKeymap()
   useCommandPaletteShortcut(() => setPaletteOpen(true), keymap)
+  useDockZoneShortcuts(docked, dockUpdate, locked, keymap)
   // h/j/k/l + arrow-key spatial focus nav (mesa spec 449 story 454): a
   // second global window keydown listener, disjoint key set from the
   // shortcut above, mounted alongside it per arch-449-keyboard.md §3.
@@ -589,7 +616,8 @@ function App() {
   const projectTabsSeen = useRef<{ open: Set<PanelId>; front: Set<PanelId> } | null>(null)
   useEffect(() => {
     const open = new Set<PanelId>(projectPanels(dock.state))
-    const front = new Set<PanelId>(Object.values(dock.state.groups).map((g) => g.active))
+    // On screen only: a folded zone's front tab (naru task 3131) is not.
+    const front = new Set<PanelId>(Object.values(dock.state.groups).map((g) => g.active).filter((p) => isVisible(dock.state, p)))
     const seen = projectTabsSeen.current
     projectTabsSeen.current = { open, front }
     if (!docked || seen === null) return

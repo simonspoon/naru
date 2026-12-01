@@ -30,6 +30,10 @@ export type KeymapAction =
   | 'create-task'
   | 'live-listen'
   | 'live-cancel'
+  | 'dock-left'
+  | 'dock-right'
+  | 'dock-bottom'
+  | 'dock-fold-all'
 
 export interface KeymapActionSpec {
   id: KeymapAction
@@ -103,6 +107,32 @@ export const ACTIONS: KeymapActionSpec[] = [
     blurb:
       'Drops what the microphone has heard but not yet sent and mutes it; again to listen',
     defaults: ['Escape'],
+  },
+  // The dock's edge zones (naru task 3131, docs/dock.md "Edge zones"). No Alt
+  // chord: macOS Option rewrites `KeyboardEvent.key` (Option+B is "∫").
+  {
+    id: 'dock-left',
+    label: 'Dock: left zone',
+    blurb: 'Folds the left dock zone to its icon strip, or opens it again',
+    defaults: ['Mod+b'],
+  },
+  {
+    id: 'dock-right',
+    label: 'Dock: right zone',
+    blurb: 'Folds the right dock zone to its icon strip, or opens it again',
+    defaults: ['Mod+Shift+b'],
+  },
+  {
+    id: 'dock-bottom',
+    label: 'Dock: bottom zone',
+    blurb: 'Folds the bottom dock zone to its icon strip, or opens it again',
+    defaults: ['Mod+`'],
+  },
+  {
+    id: 'dock-fold-all',
+    label: 'Dock: fold all zones',
+    blurb: 'Folds every open zone for full-screen content; again to bring them back',
+    defaults: ['Mod+j'],
   },
 ]
 

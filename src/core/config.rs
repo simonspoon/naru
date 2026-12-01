@@ -4739,6 +4739,11 @@ pub const KEYMAP_ACTIONS: &[(&str, &[&str])] = &[
     ("create-task", &["a"]),
     ("live-listen", &["Mod+Shift+L"]),
     ("live-cancel", &["Escape"]),
+    // The dock's edge zones (naru task 3131, docs/dock.md "Edge zones").
+    ("dock-left", &["Mod+b"]),
+    ("dock-right", &["Mod+Shift+b"]),
+    ("dock-bottom", &["Mod+`"]),
+    ("dock-fold-all", &["Mod+j"]),
 ];
 
 /// The most chords one action may be bound to. A **sanity bound, not a
@@ -9209,6 +9214,11 @@ mod tests {
         assert_eq!(keymap_default("live-listen"), Some(&["Mod+Shift+L"][..]));
         // The live conversation's discard-and-mute key (mesa task 1354).
         assert_eq!(keymap_default("live-cancel"), Some(&["Escape"][..]));
+        // The dock's edge zones (naru task 3131).
+        assert_eq!(keymap_default("dock-left"), Some(&["Mod+b"][..]));
+        assert_eq!(keymap_default("dock-right"), Some(&["Mod+Shift+b"][..]));
+        assert_eq!(keymap_default("dock-bottom"), Some(&["Mod+`"][..]));
+        assert_eq!(keymap_default("dock-fold-all"), Some(&["Mod+j"][..]));
         assert_eq!(keymap_default("nope"), None);
         // What mesa ships must itself pass the rule it enforces on a save.
         let shipped: HashMap<String, Vec<String>> = KEYMAP_ACTIONS

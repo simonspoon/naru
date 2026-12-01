@@ -30,6 +30,55 @@ The live orb is **not** a panel (naru task 1798; it was one, `orb`, from mesa
 task 1574): see "The nav's orb" below. Each panel appears at most once, except a multi-instance kind (Terminal, below). The phone tier (`usePhoneTier()`) is **not**
 docked and keeps its drawers, tab bar and the old live aside unchanged.
 
+## Edge zones (naru task 3131)
+
+VS Code's side bars and panel: around the split tree (the **centre**) sit
+three zones, **left**, **right** and **bottom** — left spans the full height,
+bottom spans under the centre and the right zone. Each zone is one tab stack
+kept in `groups` under the reserved id `zone:<side>` (`zoneGroupId`), outside
+the tree, so close/reopen, the `⋯` menu, instances, plugins and the
+`open*Panel` helpers treat a zoned panel like any other; a zone with no panel
+has no group. `DockState.zones` holds each zone's fold and size (px; width for
+a side, height for the bottom; clamped 160–1200; a missing entry is open at
+320 / 380 / 260), `DockState.folded` the zones fold-all folded.
+
+- **Docking.** Any panel's tab (or a strip icon, a nav item, a `⋯` row) dropped
+  on a zone joins its stack in front (`dockToZone`); on an open zone's body the
+  drop shield shows one "Drop to dock" target whatever the spot (`dropPanel`
+  onto a zone group always stacks). A zoned panel's tab drags back into the
+  centre like any tab. With every centre group gone the centre lists the
+  closed panels and takes a dropped one (`dockToCenter`).
+- **Folding.** An open zone ends its tab strip with a fold button showing its
+  chord. A folded or empty zone is an **icon strip** (44px wide at the sides,
+  40px high at the bottom): one icon per panel (`RAIL_GLYPH`, else the label's
+  initial), the front one lit, and the zone's name and chord. An icon click
+  opens the zone with that panel in front; clicking the front icon of an open
+  zone's strip folds it (`zoneIconClick`). A panel in a folded zone is not
+  visible (`isVisible`), so it is parked like a background tab; any reveal of
+  it (a board push, a route verb, an agent card, the menu) unfolds its zone.
+- **Shortcuts** are keymap actions (rebindable in Settings, `docs/keyboard.md`):
+  `dock-left` ⌘/Ctrl+B, `dock-right` ⌘/Ctrl+Shift+B, `dock-bottom` ⌘/Ctrl+`
+  (Ctrl on a Mac: Cmd+` is the system's), each folding or unfolding its zone
+  (an empty zone does nothing), and `dock-fold-all` ⌘/Ctrl+J, which folds every
+  open zone for full-screen content and on the next press reopens exactly
+  those (`foldAll`). No Alt chord: macOS Option rewrites `KeyboardEvent.key`. A
+  key a surface already handled (`defaultPrevented`, e.g. CodeMirror) or one
+  xterm sent to the shell is left alone, and no fold — strip, button or key —
+  hides a board holding unsent ink (`guardLocked`).
+- **Resizing.** The zone's edge toward the centre drags its size.
+- **Persistence.** Zones, sizes and folds are part of the layout's state in
+  `naru-dock-layouts`; a layout saved before them loads with empty, open
+  zones. A closed zoned panel's `lastSpot` is `{zone}` and it reopens there.
+- **The Dock layout.** A fourth built-in, `dock`, follows the mockup
+  (`~/.naru/mockups/dock-panels/`): Main alone in the centre, Agents in the
+  right zone, Chat, Whiteboard and Terminal stacked in the bottom zone, the left
+  zone empty; Mic first opens in the bottom zone. It is the default for a fresh
+  store. A store saved before it (v1/v2) gains it once, last in the switcher
+  and not active, and is rewritten as v3; from v3 a deleted Dock stays deleted.
+
+The left **nav** (the Sidebar, its orb and its own nav zone) is unchanged and
+is not itself a panel; the Projects panel is the dockable project tree.
+
 ## Multi-instance panels (naru task 3071)
 
 A kind in `MULTI_INSTANCE_PANELS` (`dockLayout.ts`; only `terminal` so far)
@@ -417,7 +466,7 @@ agent-grade and fails; the panel shows that error.
 | Nav | `frontend/src/components/NavDock.tsx` | the nav zone, the collapsed rail |
 | Store hook | `frontend/src/useDockStore.ts` | the store in React, persisted on every change; stable `reveal`/`hide` |
 | Hosts | `frontend/src/lib/dockHosts.ts`, `components/DockSlot.tsx` | one container per panel, moved between groups |
-| Chrome | `frontend/src/components/DockLayout.tsx` | the split tree, tab strips, shield/zones, dividers, the header bar |
+| Chrome | `frontend/src/components/DockLayout.tsx` | the split tree, tab strips, shield/zones, dividers, the edge zones and their strips, the header bar |
 
 The tree is `lib/paneTree.ts`, reused unchanged. Each **leaf is a group** (an
 opaque id) and the group's tab stack lives in a side map, so an edge drop is
@@ -445,7 +494,7 @@ agents' pane tree and the page's local state reset).
 
 ## Persistence
 
-One `localStorage` key, `naru-dock-layouts` = `{v: 2, active, layouts: [{id,
+One `localStorage` key, `naru-dock-layouts` = `{v: 3, active, layouts: [{id,
 name, builtin, state}]}`; machine-local. A v1 store (before a built-in could be
 deleted) loads with any missing built-in put back and is rewritten as v2; in v2
 a deleted built-in stays deleted, and an empty store is the default one. A state carries `nav` (the zone's

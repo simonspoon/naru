@@ -61,6 +61,16 @@ import {
   openWorkflowPanel,
   workflowPanelId,
   workflowPanels,
+  dockToZone,
+  foldAll,
+  setZoneSize,
+  toggleZone,
+  zoneIconClick,
+  zoneOf,
+  zoneOfGroup,
+  zoneOpen,
+  zonePanels,
+  zoneState,
   type DockState,
 } from './dockLayout'
 
@@ -71,9 +81,11 @@ function docked(s: DockState): string[] {
 }
 
 function consistent(s: DockState) {
-  // Every leaf has a group and every group a leaf; each panel at most once.
+  // Every leaf has a group and every group but a zone's (naru task 3131) a
+  // leaf; each panel at most once; a zone's group is never empty.
   const leaves = collectLeafIds(s.tree).sort()
-  expect(Object.keys(s.groups).sort()).toEqual(leaves)
+  expect(Object.keys(s.groups).filter((g) => zoneOfGroup(g) === null).sort()).toEqual(leaves)
+  for (const g of Object.keys(s.groups)) if (zoneOfGroup(g) !== null) expect(leaves).not.toContain(g)
   const tabs = Object.values(s.groups).flatMap((g) => g.tabs)
   expect(new Set(tabs).size).toBe(tabs.length)
   for (const g of Object.values(s.groups)) expect(g.tabs).toContain(g.active)
@@ -135,8 +147,9 @@ describe('mic panel (naru task 3078)', () => {
     expect(panelLabel('mic')).toBe('Mic')
     expect(panelEntries(PRESETS.talk.make()).find((e) => e.id === 'mic')).toMatchObject({ label: 'Mic', where: 'closed' })
   })
-  it('first opens directly above Chat in every preset', () => {
-    for (const p of Object.values(PRESETS)) {
+  it('first opens directly above Chat in every split preset', () => {
+    // Dock keeps Chat in the bottom zone, where Mic joins it (edge zones below).
+    for (const p of Object.values(PRESETS).filter((x) => x !== PRESETS.dock)) {
       const s = revealPanel(p.make(), 'mic')
       consistent(s)
       const mic = groupOf(s, 'mic')
@@ -505,8 +518,8 @@ describe('store', () => {
   it('garbage reads as the default store', () => {
     for (const raw of ['x', { v: 2, layouts: [] }]) {
       const s = parseStore(raw)
-      expect(s.active).toBe('talk')
-      expect(s.layouts.map((l) => l.id)).toEqual(['talk', 'review', 'build'])
+      expect(s.active).toBe('dock')
+      expect(s.layouts.map((l) => l.id)).toEqual(['talk', 'review', 'build', 'dock'])
     }
   })
   it('a broken built-in falls back to its preset, a broken user layout is dropped', () => {
@@ -515,23 +528,23 @@ describe('store', () => {
     raw.layouts[0].state = { tree: 1 }
     raw.layouts.push({ id: 'u-1', name: 'Mine', state: { nope: true } })
     const back = parseStore(raw)
-    expect(back.layouts.map((l) => l.id)).toEqual(['talk', 'review', 'build'])
+    expect(back.layouts.map((l) => l.id)).toEqual(['talk', 'review', 'build', 'dock'])
     consistent(back.layouts[0].state)
   })
   it('a v1 store restores a missing built-in; a bad active id falls to the first', () => {
     const back = parseStore({ v: 1, active: 'zzz', layouts: [] })
-    expect(back.layouts.map((l) => l.id)).toEqual(['talk', 'review', 'build'])
+    expect(back.layouts.map((l) => l.id)).toEqual(['talk', 'review', 'build', 'dock'])
     expect(back.active).toBe('talk')
   })
   it('edits land in the active layout; + saves a copy under a unique name', () => {
-    let s = defaultStore()
+    let s = selectLayout(defaultStore(), 'talk')
     s = updateActive(s, closePanel(s.layouts[0].state, 'chat'))
     expect(closedPanels(s.layouts[0].state)).toContain('chat')
     s = saveAs(s, 'Mine')
     s = saveAs(s, 'Mine')
-    expect(s.layouts.map((l) => l.name).slice(3)).toEqual(['Mine', 'Mine 2'])
-    expect(s.layouts[3].builtin).toBe(false)
-    expect(closedPanels(s.layouts[3].state)).toContain('chat')
+    expect(s.layouts.map((l) => l.name).slice(4)).toEqual(['Mine', 'Mine 2'])
+    expect(s.layouts[4].builtin).toBe(false)
+    expect(closedPanels(s.layouts[4].state)).toContain('chat')
     expect(saveAs(s, '  ')).toBe(s)
   })
   it('selects, resets built-ins and deletes layouts', () => {
@@ -541,7 +554,7 @@ describe('store', () => {
     s = resetLayout(s, 'talk')
     expect(groupOf(s.layouts[0].state, 'chat')).not.toBeNull()
     s = deleteLayout(selectLayout(s, mine), mine)
-    expect(s.layouts).toHaveLength(3)
+    expect(s.layouts).toHaveLength(4)
     expect(s.active).toBe('talk')
   })
 })
@@ -557,30 +570,30 @@ describe('layout management', () => {
     expect(renameLayout(s, 'nope', 'X')).toBe(s)
   })
   it('deletes a built-in but never the last layout', () => {
-    let s = deleteLayout(defaultStore(), 'talk')
-    expect(s.layouts.map((l) => l.id)).toEqual(['review', 'build'])
+    let s = deleteLayout(selectLayout(defaultStore(), 'talk'), 'talk')
+    expect(s.layouts.map((l) => l.id)).toEqual(['review', 'build', 'dock'])
     expect(s.active).toBe('review')
-    s = deleteLayout(deleteLayout(s, 'review'), 'build')
+    s = deleteLayout(deleteLayout(deleteLayout(s, 'review'), 'dock'), 'build')
     expect(s.layouts.map((l) => l.id)).toEqual(['build'])
     expect(deleteLayout(s, 'build')).toBe(s)
   })
   it('moves one step and stops at the ends', () => {
     const s = defaultStore()
     expect(moveLayout(s, 'talk', -1)).toBe(s)
-    expect(moveLayout(s, 'build', 1)).toBe(s)
-    expect(moveLayout(s, 'talk', 1).layouts.map((l) => l.id)).toEqual(['review', 'talk', 'build'])
-    expect(moveLayout(s, 'build', -1).layouts.map((l) => l.id)).toEqual(['talk', 'build', 'review'])
+    expect(moveLayout(s, 'dock', 1)).toBe(s)
+    expect(moveLayout(s, 'talk', 1).layouts.map((l) => l.id)).toEqual(['review', 'talk', 'build', 'dock'])
+    expect(moveLayout(s, 'build', -1).layouts.map((l) => l.id)).toEqual(['talk', 'build', 'review', 'dock'])
   })
   it('restores only the missing built-ins, appended, leaving the rest alone', () => {
     let s = saveAs(defaultStore(), 'Mine')
     s = renameLayout(s, 'review', 'Look')
     s = updateActive(selectLayout(s, 'build'), closePanel(s.layouts[2].state, 'chat'))
     const edited = s.layouts[2]
-    s = deleteLayout(deleteLayout(s, 'talk'), 'build')
-    expect(missingBuiltins(s)).toEqual(['talk', 'build'])
+    s = deleteLayout(deleteLayout(deleteLayout(s, 'talk'), 'build'), 'dock')
+    expect(missingBuiltins(s)).toEqual(['talk', 'build', 'dock'])
     const r = restoreDefaultLayouts(s)
     expect(r.layouts.map((l) => l.id).slice(0, 2)).toEqual(['review', s.layouts[1].id])
-    expect(r.layouts.map((l) => l.id).slice(2)).toEqual(['talk', 'build'])
+    expect(r.layouts.map((l) => l.id).slice(2)).toEqual(['talk', 'build', 'dock'])
     expect(r.layouts[0].name).toBe('Look')
     expect(r.layouts.map((l) => l.name)).not.toContain('Review')
     expect(closedPanels(r.layouts[3].state)).toEqual(closedPanels(PRESETS.build.make()))
@@ -590,25 +603,35 @@ describe('layout management', () => {
   it('a restored name that is taken gets a number', () => {
     let s = deleteLayout(defaultStore(), 'talk')
     s = renameLayout(s, 'review', 'Talk')
-    expect(restoreDefaultLayouts(s).layouts.map((l) => l.name)).toEqual(['Talk', 'Build', 'Talk 2'])
+    expect(restoreDefaultLayouts(s).layouts.map((l) => l.name)).toEqual(['Talk', 'Build', 'Dock', 'Talk 2'])
   })
   it('a deleted built-in stays deleted across a reload; a rename survives', () => {
     let s = renameLayout(defaultStore(), 'review', 'Look')
     s = deleteLayout(s, 'talk')
     const back = parseStore(JSON.parse(serializeStore(s)))
     expect(back.active).toBe(s.active)
-    expect(back.layouts.map((l) => l.id)).toEqual(['review', 'build'])
+    expect(back.layouts.map((l) => l.id)).toEqual(['review', 'build', 'dock'])
     expect(back.layouts[0]).toMatchObject({ name: 'Look', builtin: true })
   })
   it('a legacy v1 store loads with every built-in present', () => {
     const v1 = { ...JSON.parse(serializeStore(defaultStore())), v: 1 }
     v1.layouts = v1.layouts.slice(1)
     const back = parseStore(v1)
-    expect(back.v).toBe(2)
-    expect(back.layouts.map((l) => l.id)).toEqual(['talk', 'review', 'build'])
+    expect(back.v).toBe(3)
+    expect(back.layouts.map((l) => l.id)).toEqual(['talk', 'review', 'build', 'dock'])
   })
   it('a v2 store with nothing left is the default store', () => {
-    expect(parseStore({ v: 2, active: 'x', layouts: [] }).layouts).toHaveLength(3)
+    expect(parseStore({ v: 2, active: 'x', layouts: [] }).layouts).toHaveLength(4)
+  })
+  it('a v2 store gains the Dock layout once, last and not active; v3 keeps it deleted', () => {
+    const v2 = { v: 2, active: 'review', layouts: [{ id: 'talk', name: 'Dock', state: PRESETS.talk.make() }, { id: 'review', name: 'Review', state: PRESETS.review.make() }] }
+    const back = parseStore(JSON.parse(JSON.stringify(v2)))
+    expect(back.v).toBe(3)
+    expect(back.active).toBe('review')
+    expect(back.layouts.map((l) => l.id)).toEqual(['talk', 'review', 'dock'])
+    expect(back.layouts[2].name).toBe('Dock 2')
+    const gone = parseStore(JSON.parse(serializeStore(deleteLayout(back, 'dock'))))
+    expect(gone.layouts.map((l) => l.id)).toEqual(['talk', 'review'])
   })
 })
 
@@ -997,5 +1020,120 @@ describe('workflow tabs (naru task 3091)', () => {
     expect(isWorkflowPanelId('workflow:7')).toBe(true)
     expect(isDockPanelId('workflow:7')).toBe(true)
     for (const v of ['workflow:', 'workflow:0', 'workflow:x', 'workflow:07', 7]) expect(isWorkflowPanelId(v)).toBe(false)
+  })
+})
+
+describe('edge zones (naru task 3131)', () => {
+  const dock = () => PRESETS.dock.make()
+  it('the Dock preset puts Agents right and the conversation at the bottom', () => {
+    const s = dock()
+    consistent(s)
+    expect(zonePanels(s, 'right')).toEqual(['agents'])
+    expect(zonePanels(s, 'bottom')).toEqual(['chat', 'board', 'terminal'])
+    expect(zonePanels(s, 'left')).toEqual([])
+    expect(isVisible(s, 'agents')).toBe(true)
+    expect(isVisible(s, 'chat')).toBe(true)
+    expect(isVisible(s, 'board')).toBe(false)
+  })
+  it('any panel docks into any zone, leaving where it was and remembering it', () => {
+    for (const z of ['left', 'right', 'bottom'] as const) {
+      const s = dockToZone(talk(), 'chat', z)
+      consistent(s)
+      expect(zoneOf(s, 'chat')).toBe(z)
+      expect(isVisible(s, 'chat')).toBe(true)
+      expect(groupOf(s, 'chat')).toBe(`zone:${z}`)
+      // g-chat emptied and was pruned from the tree.
+      expect(collectLeafIds(s.tree)).not.toContain('g-chat')
+      expect(s.lastSpot.chat).toEqual({ anchor: 'board', edge: 'right' })
+    }
+  })
+  it('a drop on a zone group stacks whatever the spot', () => {
+    const s = dropPanel(dock(), 'main', 'zone:right', 'left')
+    consistent(s)
+    expect(zonePanels(s, 'right')).toEqual(['agents', 'main'])
+    expect(isVisible(s, 'main')).toBe(true)
+  })
+  it('a panel leaves a zone for the tree, and the emptied zone has no group', () => {
+    const s = dropPanel(dock(), 'agents', 'g-main', 'right')
+    consistent(s)
+    expect(zonePanels(s, 'right')).toEqual([])
+    expect(s.groups['zone:right']).toBeUndefined()
+    expect(zoneOpen(s, 'right')).toBe(false)
+  })
+  it('reorders within a zone', () => {
+    const s = dockToZone(dock(), 'terminal', 'bottom', 0)
+    expect(zonePanels(s, 'bottom')).toEqual(['terminal', 'chat', 'board'])
+    expect(dockToZone(dock(), 'chat', 'bottom', 2).groups['zone:bottom'].tabs).toEqual(['board', 'chat', 'terminal'])
+  })
+  it('folds to a strip: nothing in it is visible, its shortcut unfolds it', () => {
+    let s = toggleZone(dock(), 'bottom')
+    expect(zoneState(s, 'bottom').collapsed).toBe(true)
+    expect(isVisible(s, 'chat')).toBe(false)
+    expect(zoneOpen(s, 'bottom')).toBe(false)
+    s = toggleZone(s, 'bottom')
+    expect(isVisible(s, 'chat')).toBe(true)
+    // An empty zone has nothing to fold.
+    const d = dock()
+    expect(toggleZone(d, 'left')).toBe(d)
+  })
+  it('a strip icon unfolds with that panel in front; its front icon folds again', () => {
+    let s = toggleZone(dock(), 'bottom')
+    s = zoneIconClick(s, 'bottom', 'board')
+    expect(isVisible(s, 'board')).toBe(true)
+    s = zoneIconClick(s, 'bottom', 'board')
+    expect(zoneState(s, 'bottom').collapsed).toBe(true)
+  })
+  it('fold all folds every open zone, and the next press reopens only those', () => {
+    let s = toggleZone(dockToZone(dock(), 'projects', 'left'), 'left')
+    s = foldAll(s)
+    expect(zoneOpen(s, 'right') || zoneOpen(s, 'bottom') || zoneOpen(s, 'left')).toBe(false)
+    expect(s.folded).toEqual(['right', 'bottom'])
+    s = foldAll(s)
+    expect(zoneOpen(s, 'right')).toBe(true)
+    expect(zoneOpen(s, 'bottom')).toBe(true)
+    expect(zoneOpen(s, 'left')).toBe(false)
+    expect(s.folded).toEqual([])
+  })
+  it('a reveal unfolds the zone; a closed zoned panel reopens in its zone', () => {
+    let s = toggleZone(dock(), 'bottom')
+    s = revealPanel(s, 'board')
+    expect(isVisible(s, 'board')).toBe(true)
+    s = closePanel(s, 'board')
+    expect(s.lastSpot.board).toEqual({ zone: 'bottom' })
+    s = revealPanel(toggleZone(s, 'bottom'), 'board')
+    expect(zoneOf(s, 'board')).toBe('bottom')
+    expect(isVisible(s, 'board')).toBe(true)
+    consistent(s)
+  })
+  it('an agent tab opens beside Agents in its zone, unfolding it', () => {
+    const a = agentPanelId('job1')
+    const s = openAgentPanel(toggleZone(dock(), 'right'), a, 'A')
+    expect(zonePanels(s, 'right')).toEqual(['agents', a])
+    expect(isVisible(s, a)).toBe(true)
+  })
+  it('sizes clamp and everything survives a reload', () => {
+    let s = setZoneSize(dock(), 'right', 5)
+    expect(zoneState(s, 'right').size).toBe(160)
+    s = setZoneSize(s, 'bottom', 333.4)
+    s = foldAll(dockToZone(s, 'projects', 'left'))
+    const back = parseState(JSON.parse(JSON.stringify(s)))!
+    consistent(back)
+    expect(zonePanels(back, 'left')).toEqual(['projects'])
+    expect(zoneState(back, 'right')).toEqual({ collapsed: true, size: 160 })
+    expect(zoneState(back, 'bottom')).toEqual({ collapsed: true, size: 333 })
+    expect(back.folded).toEqual(['left', 'right', 'bottom'])
+    expect(foldAll(back).folded).toEqual([])
+  })
+  it('a layout whose only panels are zoned is kept, and an old layout has open default zones', () => {
+    let s = dockToZone(dock(), 'main', 'left')
+    expect(s.tree.children).toHaveLength(0)
+    s = parseState(JSON.parse(JSON.stringify(s)))!
+    expect(zonePanels(s, 'left')).toEqual(['main'])
+    const old = parseState(JSON.parse(JSON.stringify(talk())))!
+    expect(zoneState(old, 'bottom')).toEqual({ collapsed: false, size: 260 })
+  })
+  it('the menu lists a zoned panel as open', () => {
+    expect(closedPanels(dock())).not.toContain('agents')
+    expect(closedPanels(dock())).toContain('projects')
   })
 })

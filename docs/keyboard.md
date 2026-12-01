@@ -18,6 +18,10 @@ page's.
 | `Enter` | — | global | Activates the focused element (native browser behavior) |
 | `Cmd/Ctrl+K`, `Cmd/Ctrl+Shift+P` | `command-palette` | global | Command palette (naru task 2805: two shipped chords; a rebind replaces both, so a keymap that stored only the old chord keeps just that one; a chord whose keydown a surface already `preventDefault`ed — CodeMirror's Ctrl-K on a Mac — is left to it) |
 | `Cmd/Ctrl+Shift+L` | `live-listen` | global | Opens and shuts the microphone during a live conversation (task 887) |
+| `Cmd/Ctrl+B` | `dock-left` | docked tiers | Folds the left dock zone to its icon strip, or opens it (naru task 3131, `docs/dock.md` "Edge zones") |
+| `Cmd/Ctrl+Shift+B` | `dock-right` | docked tiers | Same for the right zone |
+| `Cmd/Ctrl+`` ` `` | `dock-bottom` | docked tiers | Same for the bottom zone (Ctrl on a Mac; Cmd+` is the system's) |
+| `Cmd/Ctrl+J` | `dock-fold-all` | docked tiers | Folds every open zone for full-screen content; again to reopen exactly those |
 | `Escape` | `live-cancel` | live conversation, joined | Drops what the microphone heard and has not sent, and mutes it; again to resume its own mute (task 1354, `docs/live.md`) — any other Escape owner wins |
 | `Cmd/Ctrl+F` | — | Files tab, focused pane, findable file | Opens find-in-file, selecting the remembered query (task 809) |
 | `Cmd/Ctrl+Shift+F` | — | Files tab | Opens the project-wide search panel in place of the tree, selecting the remembered query (task 813) |
@@ -76,9 +80,10 @@ inline — the palette in `App.tsx`, the spatial nav's `KEY_DIRECTION`, the `a`
 shortcut in `ProjectTasksPage`, the listen chord's `isListenChord` — so there
 was nowhere to *state* what Naru binds and nothing to rebind.
 
-- **Eight actions**, exactly the five global `window` keydown listeners:
+- **Twelve actions**, exactly the six global `window` keydown listeners:
   `command-palette`, the four `focus-*` directions, `create-task`,
-  `live-listen` and `live-cancel` (task 1354). Component-local bindings stay hard-coded — the Files tab's
+  `live-listen`, `live-cancel` (task 1354) and the dock's four zone actions
+  `dock-left`, `dock-right`, `dock-bottom`, `dock-fold-all` (naru task 3131). Component-local bindings stay hard-coded — the Files tab's
   chords, the code editor's Cmd/Ctrl+S and a modal's Escape belong to one panel
   while it is on screen, which is a different thing from a binding the whole
   app answers to. Rebinding those would be rebinding a form.

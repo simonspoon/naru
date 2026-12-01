@@ -10767,7 +10767,7 @@ select.library-model-badge {
   align-items: center;
   border: 1px solid var(--border);
   border-radius: var(--r-md);
-  font-family: var(--mono, monospace);
+  font-family: var(--font-mono);
   font-size: 0.8rem;
 }
 
@@ -12589,6 +12589,227 @@ body.dock-resizing .dock-body {
   inset: 15%;
 }
 
+/* Edge zones (naru task 3131, docs/dock.md "Edge zones"): left | (centre |
+   right) over bottom. An open zone is a group at its saved size; a folded or
+   empty one is an icon strip that takes a dragged panel. */
+.dock.dock-zoned {
+  gap: 0.5rem;
+}
+
+.dock-zcol {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.dock-zrow {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  gap: 0.5rem;
+}
+
+.dock-center {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+}
+
+.dock-center > .dock-empty {
+  flex: 1;
+  display: flex;
+  border-radius: var(--r-md);
+}
+
+.dock-empty.dock-empty-target {
+  box-shadow: var(--ring-focus);
+  background: rgba(var(--cyan-rgb), 0.06);
+}
+
+.dock-edge {
+  position: relative;
+  flex: none;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+}
+
+.dock-edge-open {
+  max-width: 70%;
+}
+
+.dock-edge-bottom.dock-edge-open {
+  max-width: none;
+  max-height: 70%;
+}
+
+.dock-edge-open > .dock-group {
+  flex: 1;
+}
+
+/* The resize edge sits on the zone's side toward the centre. */
+.dock-edge-resize {
+  position: absolute;
+  z-index: 31;
+}
+
+.dock-edge-resize-left,
+.dock-edge-resize-right {
+  top: 0;
+  bottom: 0;
+  width: 8px;
+  cursor: col-resize;
+}
+
+.dock-edge-resize-left {
+  right: -6px;
+}
+
+.dock-edge-resize-right {
+  left: -6px;
+}
+
+.dock-edge-resize-bottom {
+  left: 0;
+  right: 0;
+  height: 8px;
+  top: -6px;
+  cursor: row-resize;
+}
+
+.dock-edge-resize:hover {
+  background: rgba(var(--cyan-rgb), 0.35);
+}
+
+.dock-strip {
+  align-items: center;
+  gap: 6px;
+  padding: 6px;
+  background: var(--panel);
+  border-radius: var(--r-md);
+  box-shadow: var(--ring);
+}
+
+.dock-edge-left.dock-strip,
+.dock-edge-right.dock-strip {
+  width: 44px;
+  flex-direction: column;
+}
+
+.dock-edge-bottom.dock-strip {
+  height: 40px;
+  flex-direction: row;
+}
+
+.dock-strip.dock-strip-target {
+  box-shadow: 0 0 0 1px rgba(var(--cyan-rgb), 0.45);
+}
+
+.dock-strip.dock-strip-over {
+  background: rgba(var(--cyan-rgb), 0.14);
+  box-shadow: var(--ring-focus);
+}
+
+.dock-strip-icon {
+  width: 30px;
+  height: 30px;
+  min-width: 0;
+  padding: 0;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: none;
+  border-radius: 8px;
+  box-shadow: var(--ring);
+  color: var(--muted);
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.dock-strip-icon:hover {
+  color: var(--text-h);
+}
+
+.dock-strip-icon.front {
+  color: var(--cyan);
+  background: rgba(var(--cyan-rgb), 0.12);
+}
+
+.dock-strip-drop {
+  color: var(--cyan);
+  font-size: 0.7rem;
+  font-weight: 600;
+  text-align: center;
+}
+
+.dock-edge-left .dock-strip-drop,
+.dock-edge-right .dock-strip-drop {
+  writing-mode: vertical-rl;
+}
+
+.dock-strip-hint {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 0.65rem;
+  font-weight: 600;
+}
+
+.dock-edge-left .dock-strip-hint,
+.dock-edge-right .dock-strip-hint {
+  margin-top: auto;
+  flex-direction: column;
+}
+
+.dock-edge-bottom .dock-strip-hint {
+  margin-left: auto;
+}
+
+.dock-strip-hint kbd,
+.dock-zone-fold kbd {
+  font-family: var(--font-mono);
+  font-size: 0.6rem;
+  padding: 0 4px;
+  border-radius: 4px;
+  color: var(--cyan);
+  box-shadow: 0 0 0 1px rgba(var(--cyan-rgb), 0.5);
+  white-space: nowrap;
+}
+
+.dock-edge-left .dock-strip-hint kbd,
+.dock-edge-right .dock-strip-hint kbd {
+  writing-mode: vertical-rl;
+  padding: 4px 0;
+}
+
+/* The fold button at the end of an open zone's tab strip. */
+.dock-zone-fold {
+  margin-left: auto;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 0.6rem;
+  min-width: 0;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.dock-zone-fold:hover {
+  color: var(--text-h);
+}
+
 /* The header's layout strip. */
 .dock-bar {
   display: flex;
@@ -14009,7 +14230,7 @@ span.orbit-spark {
 .gest-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 1rem; }
 .gest-dim { opacity: 0.5; }
 .gest-camera { aspect-ratio: 16 / 9; border-radius: var(--r-md); background: var(--surface); display: grid; place-items: center; }
-.gest-seen { font-family: var(--mono, monospace); color: var(--muted); font-size: 0.85rem; }
+.gest-seen { font-family: var(--font-mono); color: var(--muted); font-size: 0.85rem; }
 .gest-warn { color: var(--amber); font-size: 0.85rem; }
 .gest-link { background: none; border: 0; padding: 0; color: inherit; text-decoration: underline; cursor: pointer; }
 .gest-switch { position: relative; width: 2.2rem; height: 1.2rem; min-height: 0; padding: 0; border-radius: 999px; border: 0; background: var(--surface-raised); cursor: pointer; }
@@ -14045,7 +14266,7 @@ span.orbit-spark {
   .gest-dialog { width: 100vw; max-width: 100vw; }
 }
 .gest-tabs { margin: 0.75rem 0; }
-.gest-num { text-align: right; font-variant-numeric: tabular-nums; font-family: var(--mono, monospace); }
+.gest-num { text-align: right; font-variant-numeric: tabular-nums; font-family: var(--font-mono); }
 .gest-chip { display: inline-block; border-radius: 999px; background: var(--surface-raised); padding: 0.1rem 0.6rem; font-size: 0.8rem; }
 .gest-chip.captured { color: var(--green); }
 .gest-chip.holding, .gest-chip.recording { color: var(--amber); }
@@ -14079,7 +14300,7 @@ span.orbit-spark {
 .gest-takes li span:first-child { min-width: 4rem; }
 .gest-try { font-size: 1.05rem; }
 .gest-slider input[type='range'] { accent-color: var(--cyan); flex: 1; }
-.gest-slider output { font-family: var(--mono, monospace); }
+.gest-slider output { font-family: var(--font-mono); }
 .gest-wiz input:focus-visible, .gest-wiz button:focus-visible, .gest-side select:focus-visible, .gest-side input:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
 @media (max-width: 600px) {
   .gest-lib-foot button, .gest-takes button, .gest-tabs button, .gest-lib-record, .gest-slider input[type='range'], .gest-wiz button { min-height: 44px; }

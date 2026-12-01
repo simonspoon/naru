@@ -9,8 +9,8 @@ import {
   panelEntries,
   panelLabel,
   pluginPanelId,
+  RAIL_GLYPH,
   type DockState,
-  type BasePanelId,
   type PanelId,
 } from '../dockLayout'
 import { pluginHref } from '../lastView'
@@ -106,26 +106,6 @@ export function NavZone({ state, update, locked }: { state: DockState; update: U
       {state.nav.length === 0 && <div className="nav-dock-empty">Dock a panel here</div>}
     </div>
   )
-}
-
-const RAIL_GLYPH: Record<BasePanelId, string> = {
-  main: '▦',
-  chat: '✎',
-  board: '◧',
-  agents: '◎',
-  terminal: '›_',
-  workflows: '◇',
-  watcher: '◔',
-  audio: '♪',
-  projects: '☰',
-  // Never drawn: the rail's ✉ Inbox link stands for this panel (naru task 3035).
-  inbox: '✉',
-  ambient: '≋',
-  kb: '❖',
-  'workflows-all': '◈',
-  library: '▤',
-  settings: '⚙',
-  mic: '◉',
 }
 
 /** The permanent orb at the top of the expanded nav (naru task 1798): no panel

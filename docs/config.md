@@ -1796,11 +1796,13 @@ Settings that Naru's own Rust reads nothing from.
 ```
 
 - One entry per **action**, holding a **list** of chords — because the spatial
-  nav has always answered to a letter *and* an arrow. The eight actions are
+  nav has always answered to a letter *and* an arrow. The twelve actions are
   `command-palette`, `focus-left`, `focus-down`, `focus-up`, `focus-right`,
-  `create-task`, `live-listen` and `live-cancel` (Escape — discard what the
-  live microphone heard and mute it, mesa task 1354): exactly the five global
-  `window` keydown listeners the app mounts. The Files tab's chords, the code editor's
+  `create-task`, `live-listen`, `live-cancel` (Escape — discard what the
+  live microphone heard and mute it, mesa task 1354) and the dock's
+  `dock-left`, `dock-right`, `dock-bottom`, `dock-fold-all` (naru task 3131,
+  `docs/dock.md` "Edge zones"): exactly the six global `window` keydown
+  listeners the app mounts. The Files tab's chords, the code editor's
   Cmd/Ctrl+S and a modal's Escape are deliberately **not** here — each belongs
   to one panel that is on screen and owns the keyboard while it is, which is a
   different thing from a binding the whole app answers to.
@@ -1916,7 +1918,7 @@ built-in, every out-of-range and wrong-typed value 422 writing nothing, an
 unknown body key ignored, and **all six** other sections surviving the guard
 section's save.
 
-For keymap it covers the round trip (`GET` reporting all eight actions with a
+For keymap it covers the round trip (`GET` reporting all twelve actions with a
 `null` override beside the chords Naru ships, the spatial nav's letter-and-arrow
 pair included), a chord stored **canonicalized** and only the override stored,
 `PUT null` removing an entry, `commands`/`watchers`/`live`/an unknown section
