@@ -103,7 +103,6 @@ import { parseBoardKey } from '../liveBoardKeys'
 import { elapsedLabel, endsInHead } from '../liveHead'
 import { headMeta, quietHint, taskHash, taskSegments, turnSegments } from '../liveChat'
 import { headerIndicator } from '../liveIndicator'
-import { setLiveMarkFeed } from '../liveMarkFeed'
 import { setLiveAmbient } from '../liveAmbient'
 import { COMPOSER_HIDE_DELAY_MS, composerShown, inRevealZone } from '../liveComposerReveal'
 import { offerGlows, offerTitle } from '../liveOffer'
@@ -4851,17 +4850,6 @@ export function LiveHub({
     // agent may have left on the row.
     resting: session?.resting_since != null,
   })
-
-  // The agent watcher's centre orb wears what the floating orb does (naru
-  // task 2632, `liveMarkFeed.ts`); null when this browser is not in it, so the
-  // watcher falls back to the server's poll.
-  const feedOn = (live && unlocked) || glowing
-  const feedState = live && unlocked ? indicator : null
-  const feedOffer = glowing && offer !== null
-  useEffect(() => {
-    setLiveMarkFeed(feedOn ? { state: feedState, level, speechRms, offer: feedOffer } : null)
-  }, [feedOn, feedState, level, feedOffer])
-  useEffect(() => () => setLiveMarkFeed(null), [])
 
   // The thinking cue (mesa task 1620): `nextThinking` decides when it is
   // over (speech, pause, end, leaving, or work finished with nothing to say),

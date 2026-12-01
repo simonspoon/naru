@@ -13444,9 +13444,9 @@ body.dock-resizing .dock-body {
   outline: 1px solid rgba(var(--cyan-rgb), 0.6);
 }
 
-/* Agent watcher orbit (naru task 2541, docs/agent-watcher.md). Geometry is
-   agentOrbit.ts's; --proj is a project's colour from the feed (the agent
-   palette, theme-independent on purpose), text stays on theme colours. */
+/* Agent watcher (naru tasks 2541, 3129, docs/agent-watcher.md). --proj is a
+   project's colour from the feed (the agent palette, theme-independent on
+   purpose), text stays on theme colours. */
 .agent-watch {
   display: flex;
   flex-direction: column;
@@ -13454,262 +13454,16 @@ body.dock-resizing .dock-body {
   padding: 0.5rem;
   height: 100%;
   min-height: 0;
-  /* Only when the host is shorter than the canvas floor plus the stats. */
+  /* Only when the host is shorter than the list's head plus the stats. */
   overflow-y: auto;
 }
 
-/* The map (naru task 2564): fills what the stats strip leaves; the SVG is
-   the pan/zoom surface, the queue and zoom buttons float over its corners. */
-.agent-watch-canvas {
-  position: relative;
-  flex: 1 0 14rem;
-  overflow: hidden;
-}
-
-.orbit {
-  position: absolute;
-  inset: 0;
-  display: block;
-  width: 100%;
-  height: 100%;
-  touch-action: none;
-  cursor: grab;
-  user-select: none;
-}
-
-.orbit:active {
-  cursor: grabbing;
-}
-
-.orbit-zoom {
-  position: absolute;
-  top: 0;
-  left: 0;
-  display: flex;
-  gap: 0.25rem;
-}
-
-.orbit-zoom button {
-  min-width: 2rem;
-  padding: 0.2rem 0.5rem;
-  border: 1px solid var(--border);
-  border-radius: var(--r-md);
-  background: linear-gradient(var(--surface), var(--surface)), var(--bg);
-  color: var(--text);
-  font: inherit;
-  font-size: 0.9rem;
-  cursor: pointer;
-}
-
-.orbit text {
-  fill: var(--text);
-  paint-order: stroke;
-  stroke: var(--bg);
-  stroke-width: 6px;
-  stroke-linejoin: round;
-}
-
-.orbit-spoke {
-  stroke-width: 4;
-  stroke-opacity: 0.4;
-}
-
-.orbit-twig {
-  stroke-width: 3;
-  stroke-opacity: 0.35;
-}
-
-.orbit-twig.waiting {
-  stroke-dasharray: 6 8;
-}
-
-.orbit-naru-disc {
-  fill: var(--panel);
-}
-
-/* The centre orb is a NaruMark (naru task 2632) in an HTML box laid over the
-   map (`screenBox`; WebKit does not paint it inside a foreignObject). It takes
-   no pointer, so hover reaches the disc under it, whose opaque fill hides the
-   spokes and twigs that start at the centre. */
-.orbit-naru-mark {
-  position: absolute;
-  pointer-events: none;
-}
-
-.orbit .orbit-naru-name {
-  font-weight: 800;
-}
-
-/* Tool-call bursts (naru task 2568): each new call leaves its node as a chip
-   that flies out (--dx/--dy, set per chip) and fades. Kind is the colour,
-   red is an error or a denial; the fill is opaque so both themes read. */
-.orbit-bursts { pointer-events: none; }
-.orbit-chip {
-  --chip: var(--muted);
-  color: var(--chip);
-  opacity: 0;
-  transform: translate(var(--dx), var(--dy));
-  animation: orbit-chip-fly 2.4s ease-out both;
-}
-.orbit-chip rect {
-  fill: var(--panel-raised);
-  stroke: currentColor;
-  stroke-width: 2;
-}
-.orbit .orbit-chip text {
-  fill: var(--text-h);
-  stroke: none;
-  font-family: var(--font-mono);
-  font-weight: 700;
-}
-.orbit-chip.shell { --chip: var(--amber); }
-.orbit-chip.read { --chip: var(--cyan); }
-.orbit-chip.write { --chip: var(--green); }
-.orbit-chip.search { --chip: var(--magenta); }
-.orbit-chip.web { --chip: var(--text); }
-.orbit-chip.naru,
-.orbit-chip.agent { --chip: var(--violet); }
-.orbit-chip.error { --chip: var(--red); }
-.orbit .orbit-chip.error text { fill: var(--red); }
-@keyframes orbit-chip-fly {
-  0% { opacity: 0; transform: translate(0, 0) scale(0.5); }
-  15% { opacity: 1; }
-  45% { transform: translate(var(--dx), var(--dy)) scale(1); }
-  75% { opacity: 1; }
-  100% { opacity: 0; transform: translate(var(--dx), var(--dy)) scale(1); }
-}
-@keyframes orbit-chip-fade {
-  0% { opacity: 0; }
-  15%, 70% { opacity: 1; }
-  100% { opacity: 0; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .orbit-chip { animation-name: orbit-chip-fade; }
-}
-
-.orbit-node {
-  fill: var(--panel);
-  stroke: var(--border);
-  stroke-width: 8;
-}
-
-.orbit .orbit-title {
-  font-weight: 800;
-}
-
-.orbit .orbit-sub {
-  fill: var(--muted);
-}
-
-.orbit-job.idle {
-  opacity: 0.6;
-}
-
-.orbit .orbit-job.waiting .orbit-sub {
-  fill: var(--amber);
-}
-
-.orbit .orbit-job.stalled .orbit-sub {
-  fill: var(--red);
-}
-
-.orbit-dot-disc {
-  fill: var(--panel);
-  stroke: currentColor;
-  stroke-width: 4;
-}
-
-.orbit .orbit-dot text {
-  fill: color-mix(in srgb, currentColor 60%, var(--text));
-  font-weight: 700;
-}
-
-.orbit-dot.done .orbit-dot-disc,
-.orbit-dot.waiting .orbit-dot-disc {
-  stroke: var(--muted);
-}
-
-.orbit-dot.waiting .orbit-dot-disc {
-  stroke-dasharray: 5 5;
-}
-
-.orbit .orbit-dot.done text,
-.orbit .orbit-dot.waiting text {
-  fill: var(--muted);
-}
-
-.orbit-hover {
-  position: fixed;
-  left: 0;
-  top: 0;
-  visibility: hidden;
-  z-index: 1000;
-  width: min(26rem, calc(100vw - 16px));
-  max-height: calc(100vh - 16px);
-  overflow: hidden;
-  padding: 0.7rem 0.85rem;
-  border: 1px solid var(--border);
-  border-radius: var(--r-md);
-  background: var(--panel);
-  color: var(--text);
-  box-shadow: 0 8px 24px rgba(var(--shadow-rgb), 0.25);
-  font-size: 0.9rem;
-  line-height: 1.4;
-  pointer-events: none;
-}
-
-.orbit-hover-head {
-  display: flex;
-  flex-direction: column;
-  gap: 0.1rem;
-  margin-bottom: 0.4rem;
-}
-
-.orbit-hover-head span {
-  color: var(--muted);
-  font-size: 0.8rem;
-}
-
-.orbit-hover p {
-  margin: 0.35rem 0 0;
-  overflow-wrap: anywhere;
-}
-
-.orbit-hover-who {
-  margin-right: 0.4rem;
-  font-size: 0.75rem;
-  font-weight: 800;
-  text-transform: uppercase;
-  color: var(--muted);
-}
-
-.orbit-hover-turn.naru .orbit-hover-who {
-  color: var(--violet);
-}
-
-/* Queue over the canvas's top-right corner, stats in their own strip below
-   the canvas (naru task 2564), so the stats never cover a node. */
-.orbit-queue {
-  position: absolute;
-  top: 0;
-  right: 0;
-  display: flex;
-  flex-direction: column;
-  max-height: 100%;
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.18);
-}
-
+/* Stats in their own strip below the running list. */
 .orbit-stats {
   flex: none;
   align-self: flex-start;
-}
-
-.orbit-queue,
-.orbit-stats {
   padding: 0.7rem 0.8rem;
   border-radius: var(--r-md);
-  /* --surface is translucent; laid over the page colour so the orbit under
-     the floating queue does not show through. */
   background: linear-gradient(var(--surface), var(--surface)), var(--bg);
 }
 
@@ -13717,12 +13471,11 @@ body.dock-resizing .dock-body {
   width: min(22rem, 100%);
 }
 
-/* Check cards (naru task 3122): each task's acceptance lines as its stages,
-   in flow between the canvas and the stats. The grid drops to one column
-   when the panel is narrower than two cards. */
+/* The running list (naru tasks 3122, 3129): a card per running job, a
+   task's acceptance lines as its stages, above the stats. The grid drops to
+   one column when the panel is narrower than two cards. */
 .orbit-checks {
   flex: 0 1 auto;
-  max-height: 45%;
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -13731,10 +13484,9 @@ body.dock-resizing .dock-body {
   background: var(--surface);
 }
 
-.orbit-checks.collapsed {
+/* The title's `flex: 1` is for a toggle button's row; here it is a column item. */
+.orbit-checks > .orbit-panel-title {
   flex: none;
-  align-self: flex-start;
-  padding: 0.35rem 0.6rem;
 }
 
 .orbit-check-grid {
@@ -13798,6 +13550,21 @@ body.dock-resizing .dock-body {
   flex: none;
   font: 0.75rem var(--font-mono);
   color: var(--muted);
+}
+
+/* A job with no acceptance lines: its stage words instead of a count. */
+.orbit-check-stage {
+  flex: none;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.orbit-check-stage.waiting {
+  color: var(--amber);
+}
+
+.orbit-check-stage.stalled {
+  color: var(--red);
 }
 
 .orbit-check-bar {
@@ -13886,16 +13653,6 @@ body.dock-resizing .dock-body {
   color: var(--red);
 }
 
-.orbit-queue:not(.collapsed) {
-  width: min(18rem, 100%);
-}
-
-.orbit-queue-list {
-  min-height: 0;
-  overflow-y: auto;
-}
-
-.orbit-queue.collapsed,
 .orbit-stats.collapsed {
   padding: 0.35rem 0.6rem;
 }
@@ -13924,13 +13681,10 @@ body.dock-resizing .dock-body {
 }
 
 .orbit-panel-title {
+  margin: 0;
   font-weight: 700;
   font-size: 1.1rem;
   flex: 1;
-}
-
-.orbit-queue:not(.collapsed) .orbit-panel-toggle {
-  margin-bottom: 0.35rem;
 }
 
 .orbit-panel-chevron {
@@ -13946,51 +13700,6 @@ body.dock-resizing .dock-body {
 .orbit-stat-mini.orbit-stat {
   display: inline-flex;
   gap: 0.3rem;
-}
-
-.orbit-group + .orbit-group {
-  margin-top: 0.6rem;
-}
-
-.orbit-group h3 {
-  margin: 0 0 0.25rem;
-  font-size: 0.85rem;
-  font-weight: 800;
-  color: color-mix(in srgb, var(--proj) 65%, var(--text));
-}
-
-.orbit-group.workflow h3 {
-  color: var(--muted);
-}
-
-.orbit-item {
-  display: block;
-  margin-top: 0.25rem;
-  padding: 0.3rem 0.55rem 0.3rem 0.9rem;
-  border-radius: var(--r-sm);
-  background: var(--surface-raised);
-  box-shadow: inset 6px 0 0 var(--proj), inset 0 0 0 2px color-mix(in srgb, var(--proj) 45%, transparent);
-  color: var(--text);
-  font-size: 0.875rem;
-  font-weight: 600;
-  text-decoration: none;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.orbit-item:hover {
-  background: var(--surface-hover);
-}
-
-.orbit-item.workflow {
-  box-shadow: inset 6px 0 0 var(--muted);
-  outline: 2px dashed rgba(var(--muted-rgb), 0.6);
-  outline-offset: -2px;
-}
-
-.orbit-item.blocked {
-  opacity: 0.55;
 }
 
 .orbit-stats {

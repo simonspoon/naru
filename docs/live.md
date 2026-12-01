@@ -2689,9 +2689,9 @@ The thin row of bars along the page header's bottom border (`LiveEq.tsx`,
 `liveEq.ts`) was removed by naru task 2632 in favour of the agent watcher's
 centre orb (`docs/agent-watcher.md`), which now wears the same ranked
 indicator state in the strip's colours: hearing `--cyan`, speaking `--violet`,
-working and resting `--amber`. `LiveHub` publishes the mark inputs it gives
-the floating orb (state, mic level, playback tap, offer) to
-`liveMarkFeed.ts` while this browser is in the conversation; null otherwise.
+working and resting `--amber`. That centre orb (and `liveMarkFeed.ts`, the
+feed `LiveHub` published it from) was removed with the orbit map in naru task
+3129; the strip has no successor.
 
 ## The thinking cue (mesa task 1620)
 

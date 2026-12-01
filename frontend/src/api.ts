@@ -1108,7 +1108,7 @@ export function listAllAgents(): Promise<AgentSession[]> {
   return request('/api/agents')
 }
 
-/** The Agent watcher's orbit: Naru, running jobs and their sub-agents, the queue (naru task 2541). */
+/** The Agent watcher's feed (naru task 2541): running jobs with their checks; the page ignores the rest (naru task 3129). */
 export function getAgentOrbit(): Promise<AgentOrbit> {
   return request('/api/agents/orbit')
 }
