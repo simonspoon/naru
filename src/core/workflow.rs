@@ -7642,6 +7642,11 @@ mod tests {
                 json!({"target": "board"}),
             );
             fan(s, wf, t, &[mk, ib, bd]);
+            // Board fails here. Unhandled, that would skip any sibling branch
+            // not yet started, so its own failure exit handles it.
+            let h = node(s, wf, WorkflowNodeKind::Cli, "Handler", cli("true"));
+            s.create_workflow_edge(wf, bd, h, Some(FAILURE_EXIT.into()))
+                .unwrap();
             (wf, task.id)
         });
         let run = run_workflow(&st, wf, WorkflowTrigger::Manual, "do the thing").unwrap();
