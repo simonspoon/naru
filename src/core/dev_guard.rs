@@ -19,7 +19,9 @@ pub const DEV_GUARD_HOOK: &str = r##"#!/usr/bin/env bash
 #   naru library hook enable dev-env-guard.sh --event PreToolUse --matcher 'Bash|Write|Edit'
 #
 # Denies, for agents: install.sh, cargo install, launchctl on a
-# com.naru.* label, and any write to /Applications/Naru.app. The naru-live main
+# com.naru.* label, any write to /Applications/Naru.app (a pure reader naming
+# it as a plain path passes), and a write onto ~/.local/bin/naru or mesa
+# (naru task 2825). The naru-live main
 # agent and scripts/self-deploy.sh / scripts/dev-env.sh command lines pass.
 # It also denies `naru serve` / `mesa serve` (naru task 2255) unless NARU_DB /
 # MESA_DB / NARU_HOME / MESA_HOME (from an assignment in the command, else the
@@ -219,9 +221,45 @@ print("data")
 ' 2>/dev/null) || data=""
       [ "$data" = data ] && why=""
     fi
+    # A pure reader may name the app as a plain path (naru task 2825): one
+    # command, no assignment, no pipe, redirect, substitution, $, glob, quote
+    # or backslash, and no option that runs or writes; else the app is denied.
     case "$cmd" in
-      *"$app"*) [ -n "$why" ] || why="$app is the real app" ;;
+      *"$app"*) [ -n "$why" ] || [ "$(printf '%s' "$cmd" | python3 -c '
+import re, sys
+cmd, app = sys.stdin.read(), "/Applications/Naru.app"
+if not re.fullmatch(r"[A-Za-z0-9_./:,=+@% -]+", cmd): sys.exit(0)
+w = cmd.split()
+r0 = w[0]
+if r0 not in set("cat less more head tail grep egrep fgrep rg ls wc diff find".split()): sys.exit(0)
+for v in w[1:]:
+    if app in v and v[:1] in ("-", "+"): sys.exit(0)
+    if r0 == "find" and v in set("-exec -execdir -ok -okdir -delete -rm -fprint -fprint0 -fprintf -fls".split()): sys.exit(0)
+    if r0 == "rg" and v.startswith(("--pre", "--hostname-bin")): sys.exit(0)
+    if r0 in ("grep", "egrep", "fgrep") and re.match(r"--(?:filter|pager|view)|-[A-Za-z]*Q", v): sys.exit(0)
+    if r0 in ("less", "more") and re.match(r"\+|-[A-Za-z]*[oOk]|--(?:log|LOG|lesskey)", v): sys.exit(0)
+print("read")
+' 2>/dev/null)" = read ] || why="$app is the real app" ;;
     esac
+    # A write onto the real binary (naru task 2825): cp, mv, install, ln,
+    # rsync, tee or dd anywhere in a command naming ~/.local/bin/naru or mesa
+    # (or ~/.local/bin beside a naru/mesa word), or a redirect onto it. Matched
+    # case-insensitively, with quotes and backslashes dropped and // and /./
+    # collapsed, so any home spelling (~, $HOME, ${HOME}, absolute) counts.
+    if [ -z "$why" ]; then
+      b=$(printf '%s' "$cmd" | tr -d '"\\'"'" | tr '[:upper:]' '[:lower:]')
+      s=/
+      while [[ "$b" == *"/./"* ]]; do b="${b//\/.\//$s}"; done
+      while [[ "$b" == *"//"* ]]; do b="${b//\/\//$s}"; done
+      bp='\.local/bin/((naru|mesa)([^a-z0-9_.-]|$)|[^[:space:]]*[*?[$])'
+      bd='\.local/bin/?([[:space:];&|)]|$)'
+      bn='(^|[[:space:]/])(naru|mesa)([^a-z0-9_.-]|$)'
+      bv='(^|[^a-z0-9_.-])(cp|mv|install|ln|rsync|tee|dd)([[:space:]]|$)'
+      br='>[>|]?[[:space:]]*[^[:space:]]*\.local/bin/((naru|mesa)([^a-z0-9_.-]|$)|[^[:space:]]*[*?[$])'
+      if [[ "$b" =~ $br ]] || { [[ "$b" =~ $bv ]] && { [[ "$b" =~ $bp ]] || { [[ "$b" =~ $bd ]] && [[ "$b" =~ $bn ]]; }; }; }; then
+        why="that writes onto the real naru binary"
+      fi
+    fi
     if [ -z "$why" ]; then
       sp=$(serve_problem "$cmd")
       [ -z "$sp" ] || why="$sp (a throwaway serve must set NARU_HOME and NARU_DB to a temp dir, or use scripts/dev-env.sh)"
@@ -231,6 +269,12 @@ print("data")
     path=$(printf '%s' "$input" | jq -r '.tool_input.file_path | strings' 2>/dev/null) || exit 0
     case "$path" in
       "$app"|"$app"/*) why="$app is the real app" ;;
+    esac
+    b=$(printf '%s' "$path" | tr '[:upper:]' '[:lower:]') s=/
+    while [[ "$b" == *"/./"* ]]; do b="${b//\/.\//$s}"; done
+    while [[ "$b" == *"//"* ]]; do b="${b//\/\//$s}"; done
+    case "$b" in
+      */.local/bin/naru|*/.local/bin/mesa) why="that writes onto the real naru binary" ;;
     esac
     ;;
 esac
@@ -605,6 +649,157 @@ mod tests {
                 true,
             ),
             ("cat scripts/install.sh && git commit -m \"cost $5\"", true),
+        ];
+        for (cmd, want) in cases {
+            match denies(cmd, &[]) {
+                Some(got) => assert_eq!(got, *want, "{cmd}"),
+                None => return,
+            }
+        }
+    }
+
+    /// Run the hook on a Write/Edit of `path`; true when it printed a deny.
+    fn denies_file(tool: &str, path: &str) -> Option<bool> {
+        if Command::new("jq").arg("--version").output().is_err() {
+            return None;
+        }
+        let payload = serde_json::json!({"tool_name": tool, "tool_input": {"file_path": path, "content": "x"}});
+        let mut child = Command::new("bash")
+            .args(["-c", DEV_GUARD_HOOK])
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap())
+            .env("HOME", "/h")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(payload.to_string().as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        Some(String::from_utf8_lossy(&out.stdout).contains("\"deny\""))
+    }
+
+    /// Writes onto the real binary are denied in every home spelling
+    /// (naru task 2825); reads of it and writes elsewhere pass.
+    #[test]
+    fn real_binary_writes() {
+        let cases: &[(&str, bool)] = &[
+            ("cp target/release/naru ~/.local/bin/naru", true),
+            ("cp target/release/naru $HOME/.local/bin/naru", true),
+            ("cp target/release/naru ${HOME}/.local/bin/naru", true),
+            ("cp target/release/naru /h/.local/bin/naru", true),
+            ("cp target/release/naru \"$HOME/.local/bin/naru\"", true),
+            ("cp target/release/naru ~/.local/bin/\"naru\"", true),
+            ("cp target/release/naru ~/.local/bin/na\\ru", true),
+            ("cp target/release/naru ~/.Local/Bin/Naru", true),
+            ("cp target/release/naru ~//.local/./bin/naru", true),
+            ("cp target/release/naru ~/.local/bin/nar*", true),
+            ("cp target/release/naru ~/.local/bin/$N", true),
+            ("cp target/release/mesa ~/.local/bin/mesa", true),
+            ("cp -f target/release/naru ~/.local/bin/", true),
+            ("cp target/release/naru ~/.local/bin", true),
+            ("cp target/release/naru $HOME/.local/bin && echo ok", true),
+            ("/bin/cp target/release/naru ~/.local/bin/naru", true),
+            ("mv /tmp/naru ~/.local/bin/naru", true),
+            ("install -m 755 target/release/naru ~/.local/bin/naru", true),
+            ("ln -sf /tmp/x ~/.local/bin/mesa", true),
+            ("rsync target/release/naru ~/.local/bin/naru", true),
+            ("cat /tmp/x | tee ~/.local/bin/naru", true),
+            ("dd if=/tmp/x of=$HOME/.local/bin/naru", true),
+            ("cat /tmp/x > ~/.local/bin/naru", true),
+            ("cat /tmp/x >> ${HOME}/.local/bin/mesa", true),
+            ("cat /tmp/x >| /h/.local/bin/naru", true),
+            ("echo x>~/.local/bin/naru", true),
+            (
+                "cargo build && cp target/release/naru ~/.local/bin/naru",
+                true,
+            ),
+            // reads, and writes elsewhere
+            ("ls -l ~/.local/bin/naru", false),
+            ("~/.local/bin/naru task list", false),
+            ("cat ~/.local/bin/naru > /dev/null", false),
+            ("cp target/release/naru /tmp/naru", false),
+            ("cp target/release/naru ~/.local/bin/naru.bak", false),
+            ("cp target/release/naru ~/.local/bin/naru-dev", false),
+            ("cp x ~/.local/bin/other", false),
+            ("cp x ~/.local/bin", false),
+            ("which naru", false),
+        ];
+        for (cmd, want) in cases {
+            match denies(cmd, &[]) {
+                Some(got) => assert_eq!(got, *want, "{cmd}"),
+                None => return,
+            }
+        }
+        let files: &[(&str, &str, bool)] = &[
+            ("Write", "/h/.local/bin/naru", true),
+            ("Edit", "/h/.local/bin/mesa", true),
+            ("Write", "/h/.Local/bin/NARU", true),
+            ("Write", "/h//.local/./bin/naru", true),
+            ("Write", "/h/.local/bin/naru.bak", false),
+            ("Write", "/h/.local/bin/other", false),
+        ];
+        for (tool, path, want) in files {
+            match denies_file(tool, path) {
+                Some(got) => assert_eq!(got, *want, "{tool} {path}"),
+                None => return,
+            }
+        }
+    }
+
+    /// A pure reader may name the real app as a plain path (naru task
+    /// 2825); anything else naming it is still denied.
+    #[test]
+    fn app_readers() {
+        let cases: &[(&str, bool)] = &[
+            ("ls /Applications/Naru.app", false),
+            ("ls -la /Applications/Naru.app/Contents", false),
+            ("cat /Applications/Naru.app/Contents/Info.plist", false),
+            (
+                "head -n 5 /Applications/Naru.app/Contents/Info.plist",
+                false,
+            ),
+            ("grep -r naru /Applications/Naru.app", false),
+            ("find /Applications/Naru.app -name naru", false),
+            ("wc -c /Applications/Naru.app/Contents/MacOS/naru", false),
+            (
+                "diff /tmp/x /Applications/Naru.app/Contents/Info.plist",
+                false,
+            ),
+            // still denied
+            ("touch /Applications/Naru.app/x", true),
+            ("cp naru /Applications/Naru.app/Contents/MacOS/naru", true),
+            ("rm -rf /Applications/Naru.app", true),
+            ("open /Applications/Naru.app", true),
+            ("/Applications/Naru.app/Contents/MacOS/naru", true),
+            ("ls /Applications/Naru.app | xargs rm", true),
+            ("ls /Applications/Naru.app > /tmp/x", true),
+            ("ls /Applications/Naru.app; rm x", true),
+            ("ls /Applications/Naru.app && rm x", true),
+            ("ls /Applications/Naru.app\nrm x", true),
+            ("ls $(rm /Applications/Naru.app)", true),
+            ("ls `rm x` /Applications/Naru.app", true),
+            ("ls $HOME /Applications/Naru.app", true),
+            ("ls /Applications/Naru.app/*", true),
+            ("ls \"/Applications/Naru.app\"", true),
+            ("ls /Applications/Naru.app\\ x", true),
+            ("X=1 ls /Applications/Naru.app", true),
+            ("find /Applications/Naru.app -delete", true),
+            ("find /Applications/Naru.app -exec rm {} +", true),
+            ("rg --pre=bash x /Applications/Naru.app", true),
+            ("grep --filter=bash x /Applications/Naru.app", true),
+            ("less +!bash /Applications/Naru.app/x", true),
+            ("less -o /tmp/x /Applications/Naru.app/x", true),
+            ("ls --x=/Applications/Naru.app", true),
+            (
+                "cat scripts/install.sh && cp x /Applications/Naru.app/x",
+                true,
+            ),
         ];
         for (cmd, want) in cases {
             match denies(cmd, &[]) {

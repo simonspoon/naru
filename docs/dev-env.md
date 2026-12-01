@@ -45,7 +45,12 @@ never notify the phone: `notify::send` skips `vox` and logs instead, unless
 `dev-env-guard` is a library built-in `PreToolUse` hook (`core::dev_guard`)
 that denies, with a reason naming this page: a Bash command containing
 `install.sh`, `cargo install`, or `launchctl` together with `com.naru.`, and a
-Bash/Write/Edit touching `/Applications/Naru.app`. `scripts/self-deploy.sh` and
+Bash/Write/Edit touching `/Applications/Naru.app` (since naru task 2825 a pure
+reader — `cat`, `ls`, `grep`, `find` without `-exec`/`-delete`… — naming it as a
+plain path, with no pipe, redirect, substitution, `$`, glob or quote, passes),
+and a Bash `cp`/`mv`/`install`/`ln`/`rsync`/`tee`/`dd` or `>`/`>>` redirect onto
+`~/.local/bin/naru` or `mesa` (any home spelling, case-insensitive; also a
+Write/Edit of that path). `scripts/self-deploy.sh` and
 `scripts/dev-env.sh` command lines pass, and so does the `naru-live` main
 agent (`agent_type` `naru-live`, no `agent_id`). It fails open (no `jq`,
 garbage stdin) and is a guardrail, not a security boundary: an obfuscated
