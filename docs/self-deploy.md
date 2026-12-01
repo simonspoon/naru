@@ -14,7 +14,8 @@ unset with no agent = cannot restart = unhealthy) → health
 the new binary's `--version` and the server report one (naru task 2655), or `NARU_DEPLOY_HEALTH_CMD`
 with `NARU_DEPLOY_EXPECT`; and, if a live conversation was open before, it is
 still `live` (same or new `agent_id` — the agent process survives a restart) and a
-`live say` round trip reads back from `live turns`; `NARU_DEPLOY_LIVE_CHECK=0` skips) within
+new binary reads its turns back with `live turns` — read-only, so nothing is spoken or added
+to the conversation (naru task 3147); `NARU_DEPLOY_LIVE_CHECK=0` skips) within
 `NARU_DEPLOY_HEALTH_TIMEOUT` (60 s) → `queue resume`.
 
 Unhealthy: `naru.prev` is restored (re-signed), the db backup replaces the db (stale

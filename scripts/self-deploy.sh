@@ -9,8 +9,8 @@
 #   4 restart the server (NARU_DEPLOY_RESTART_CMD, default scripts/launchd.sh restart),
 #     then check health: /api/version reports the new version (and its commit, when
 #     both the binary and the server report one, naru task 2655) and a live
-#     conversation open before the swap is still live (same or new agent_id) and a
-#     `live say` round trip works
+#     conversation open before the swap is still live (same or new agent_id) and the
+#     new binary reads its turns back (read-only: nothing is spoken, naru task 3147)
 #   5 healthy: resume the queue. Unhealthy: restore naru.prev and the db backup,
 #     restart, resume (rolled_back); if that restart fails or is unhealthy, one
 #     fallback restart (NARU_DEPLOY_FALLBACK_CMD, default for the launchd agent a plain
@@ -226,14 +226,14 @@ restart() {
   restarted=true
 }
 # The live agent survives a server restart and reconnects under the same agent_id, so
-# the check is: the session is still `live`, and a say round trip works (the new turn
-# reads back from `live turns`). `listen` is not used: it would consume a pending utterance.
+# the check is: the session is still `live`, and the new binary reads that session's
+# turns back (`live turns` with no --session fails unless a session is live). Read-only
+# on purpose (naru task 3147): a `live say` here was spoken aloud and left in the
+# conversation. `listen` is not used: it would consume a pending utterance.
 live_ok() {
-  local bin="$1" tid
+  local bin="$1"
   "$bin" live status 2>/dev/null | jq -e '.status=="live"' >/dev/null 2>&1 || return 1
-  tid="$("$bin" live say --quiet "Deploy health check." 2>>"$LOG" | jq -r '.id // empty')"
-  [ -n "$tid" ] || return 1
-  "$bin" live turns --after "$((tid - 1))" 2>>"$LOG" | jq -e --argjson id "$tid" 'any(.[]; .id==$id)' >/dev/null 2>&1
+  "$bin" live turns --limit 1 2>>"$LOG" | jq -e 'type=="array"' >/dev/null 2>&1
 }
 # healthy <bin> <check live session 0|1>
 healthy() {

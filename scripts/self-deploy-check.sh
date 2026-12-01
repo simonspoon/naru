@@ -37,8 +37,8 @@ case "\$1 \$2" in
   "workflow list"|"workflow update") exec "$SRC" "\$@" ;;
   "project resolve") echo '{"id":1}' ;;
   "live status") if [ -e "$TMP/live" ]; then echo '{"status":"live","agent_id":"run:same"}'; else echo '{"status":"none"}'; fi ;;
-  "live say") [ ! -e "$TMP/say_fail" ] && echo '{"id":7}' ;;
-  "live turns") echo '[{"id":6},{"id":7}]' ;;
+  "live say") echo "\$*" >>"$TMP/say.log"; echo '{"id":7}' ;;
+  "live turns") [ ! -e "$TMP/turns_fail" ] && echo '[{"id":6}]' ;;
   "run list") [ -e "$TMP/runs.json" ] && cat "$TMP/runs.json" || echo '[]' ;;
   "run stop") echo "\$*" >>"$TMP/runstop.log" ;;
   "live handoff") echo "\$*" >>"$TMP/handoff.log"; [ ! -e "$TMP/handoff_fail" ] ;;
@@ -115,8 +115,8 @@ rm -f "$TMP/busy"
 [ "$(shasum "$NARU" | cut -d' ' -f1)" = "$cur" ] && [ ! -e "$TMP/paused" ] || fail "drain abort changed install or left queue paused"
 ok "drain timeout aborts with the install untouched and the queue resumed"
 
-# live session check: still live (same agent_id) + say round trip; not live / say failing
-# roll back; no live session before the deploy, or NARU_DEPLOY_LIVE_CHECK=0, skips it
+# live session check: still live (same agent_id) + a read-only `live turns` (never a
+# `live say`, naru task 3147); not live / turns failing roll back; no live session before the deploy, or NARU_DEPLOY_LIVE_CHECK=0, skips it
 live_deploy() { # live_deploy <restart hook> [extra env...]
   local h="$1"; shift
   sleep 1  # backup names are per-second
@@ -128,22 +128,23 @@ live_deploy() { # live_deploy <restart hook> [extra env...]
 touch "$TMP/live"
 live_deploy "true"
 [ "$rc" = 0 ] && [ "$(echo "$out" | jq -r .status)" = swapped ] && [ "$(echo "$out" | jq -r .healthy)" = true ] || fail "same agent_id should be healthy ($rc): $out"
-ok "live session still live under the same agent_id -> swapped"
+[ ! -e "$TMP/say.log" ] || fail "the health check spoke: $(cat "$TMP/say.log")"
+ok "live session still live under the same agent_id -> swapped, nothing said"
 live_deploy "rm -f '$TMP/live'"
 [ "$rc" = 1 ] && [ "$(echo "$out" | jq -r .status)" = rolled_back ] || fail "session gone should roll back ($rc): $out"
 ok "live session gone after the restart -> rolled_back"
-touch "$TMP/live" "$TMP/say_fail"
+touch "$TMP/live" "$TMP/turns_fail"
 live_deploy "true"
-rm -f "$TMP/say_fail"
-[ "$rc" = 1 ] && [ "$(echo "$out" | jq -r .status)" = rolled_back ] || fail "failing say should roll back ($rc): $out"
-ok "live say failing -> rolled_back"
+rm -f "$TMP/turns_fail"
+[ "$rc" = 1 ] && [ "$(echo "$out" | jq -r .status)" = rolled_back ] || fail "failing turns read should roll back ($rc): $out"
+ok "live turns failing -> rolled_back"
 rm -f "$TMP/live"
 live_deploy "true"
 [ "$rc" = 0 ] && [ "$(echo "$out" | jq -r .status)" = swapped ] || fail "no live session before should skip ($rc): $out"
 ok "no live session before the deploy -> check skipped, swapped"
-touch "$TMP/live" "$TMP/say_fail"
+touch "$TMP/live" "$TMP/turns_fail"
 live_deploy "true" NARU_DEPLOY_LIVE_CHECK=0
-rm -f "$TMP/live" "$TMP/say_fail"
+rm -f "$TMP/live" "$TMP/turns_fail"
 [ "$rc" = 0 ] && [ "$(echo "$out" | jq -r .status)" = swapped ] || fail "NARU_DEPLOY_LIVE_CHECK=0 should skip ($rc): $out"
 ok "NARU_DEPLOY_LIVE_CHECK=0 skips the live check"
 
