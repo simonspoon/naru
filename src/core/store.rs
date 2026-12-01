@@ -5678,12 +5678,17 @@ impl Store {
             if choices.iter().any(|c| c.is_empty()) {
                 return Err(Error::Validation("a choice must not be empty".into()));
             }
-            if choices
+            if let Some((i, c)) = choices
                 .iter()
-                .any(|c| c.chars().count() > Self::CHOICE_LABEL_MAX)
+                .enumerate()
+                .find(|(_, c)| c.chars().count() > Self::CHOICE_LABEL_MAX)
             {
+                let len = c.chars().count();
+                let head: String = c.chars().take(40).collect();
+                let more = if len > 40 { "…" } else { "" };
                 return Err(Error::Validation(format!(
-                    "a choice must be at most {} characters",
+                    "choice {} is {len} characters; a choice must be at most {} (\"{head}{more}\")",
+                    i + 1,
                     Self::CHOICE_LABEL_MAX
                 )));
             }
@@ -18381,6 +18386,11 @@ mod tests {
         assert!(plain.choices.is_empty());
 
         let long = "x".repeat(101);
+        let err = store
+            .add_question("q", None, None, "question", &c(&["ok", &long]))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("choice 2 is 101 characters"), "{err}");
         let nine: Vec<String> = (0..9).map(|i| format!("c{i}")).collect();
         for (kind, bad) in [
             ("question", c(&["only"])),

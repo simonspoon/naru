@@ -749,7 +749,8 @@ struct AskArgs {
     /// raises no "question waiting" notice in the live conversation
     #[arg(long)]
     notice: bool,
-    /// One option the answer may pick (repeat for 2 to 8; before the text)
+    /// One option the answer may pick (repeat for 2 to 8, each at most 100
+    /// characters; before the text)
     #[arg(long = "choice")]
     choices: Vec<String>,
     /// Print the question without its `body`
