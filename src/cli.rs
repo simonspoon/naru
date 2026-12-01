@@ -75,11 +75,11 @@ DATABASE
   Override with NARU_DB=<path> (MESA_DB=<path> is still honoured).
 
 EXAMPLES
-  mesa project create \"Website redesign\" --description \"Q3 marketing site\"
-  mesa task create --project 1 --description \"Draft homepage copy\" --tags writing,web
-  mesa task list --project 1 --status todo --unblocked
-  mesa task block 3 --by 1        # task 3 is blocked by task 1
-  mesa backup /tmp/mesa-snap.db
+  naru project create \"Website redesign\" --description \"Q3 marketing site\"
+  naru task create --project 1 --description \"Draft homepage copy\" --tags writing,web
+  naru task list --project 1 --status todo --unblocked
+  naru task block 3 --by 1        # task 3 is blocked by task 1
+  naru backup /tmp/mesa-snap.db
 
 SECURITY
   Task descriptions and project names may originate from untrusted sources.
@@ -324,8 +324,8 @@ EXAMPLES
     /// Restore by pointing MESA_DB at the snapshot.
     #[command(after_help = "\
 EXAMPLES
-  mesa backup /tmp/mesa-snap.db
-  MESA_DB=/tmp/mesa-snap.db mesa task list   # read the snapshot")]
+  naru backup /tmp/mesa-snap.db
+  MESA_DB=/tmp/mesa-snap.db naru task list   # read the snapshot")]
     Backup {
         /// Destination file for the snapshot; must not already exist
         path: PathBuf,
@@ -338,8 +338,8 @@ EXAMPLES
     /// between two samples. Byte-identical to `GET /api/system`.
     #[command(after_help = "\
 EXAMPLES
-  mesa system
-  mesa system | jq .ram_used_bytes")]
+  naru system
+  naru system | jq .ram_used_bytes")]
     System,
     /// A self-disarming alarm for a supervisor's handoffs (mesa task 1512)
     #[command(subcommand)]
@@ -419,9 +419,9 @@ EXAMPLES
     /// See docs/notify.md.
     #[command(after_help = "\
 EXAMPLES
-  mesa notify \"Deploy finished\"
-  mesa notify \"Result is ready\" --title Naru --open live
-  mesa notify \"Look\" --open live --base-url http://192.168.1.5:7770")]
+  naru notify \"Deploy finished\"
+  naru notify \"Result is ready\" --title Naru --open live
+  naru notify \"Look\" --open live --base-url http://192.168.1.5:7770")]
     Notify {
         /// The message to send
         message: String,
@@ -449,9 +449,9 @@ EXAMPLES
     /// `--quiet`. See docs/decide.md.
     #[command(after_help = "\
 EXAMPLES
-  mesa decide \"Which agent?\" --option implementer --option general-purpose --input-file prompt.txt
-  mesa decide --question \"Ship it?\" --option yes --option no --input \"tests are green\"
-  mesa decide --print-default-rules > ~/.mesa/decide-rules.json")]
+  naru decide \"Which agent?\" --option implementer --option general-purpose --input-file prompt.txt
+  naru decide --question \"Ship it?\" --option yes --option no --input \"tests are green\"
+  naru decide --print-default-rules > ~/.mesa/decide-rules.json")]
     Decide {
         /// The question being decided
         #[arg(
@@ -981,9 +981,9 @@ enum ProjectCmd {
     /// its `description`)
     #[command(after_help = "\
 EXAMPLES
-  mesa project create \"Website redesign\"
-  mesa project create \"API v2\" --description \"second public API\"
-  mesa project create --name \"API v2\" --description \"second public API\"  # flag form
+  naru project create \"Website redesign\"
+  naru project create \"API v2\" --description \"second public API\"
+  naru project create --name \"API v2\" --description \"second public API\"  # flag form
 
 By default the current directory's git repo (or the --path directory's, when
 given) is bound to the new project via its root (first) commit hash, so every
@@ -1038,8 +1038,8 @@ instead of detecting it.")]
     /// creating a project so the same source never spawns a duplicate.
     #[command(after_help = "\
 EXAMPLES
-  mesa project resolve            # which project owns the current directory?
-  mesa project resolve ../other   # ...owns ../other")]
+  naru project resolve            # which project owns the current directory?
+  naru project resolve ../other   # ...owns ../other")]
     Resolve {
         /// Directory inside the repo to resolve (default: current directory)
         path: Option<PathBuf>,
@@ -1180,8 +1180,8 @@ enum ProjectPathCmd {
     /// succeeds and changes nothing.
     #[command(after_help = "\
 EXAMPLES
-  mesa project path add mesa /Users/me/old/mesa
-  mesa project path add 3 /Users/me/old/mesa --quiet")]
+  naru project path add mesa /Users/me/old/mesa
+  naru project path add 3 /Users/me/old/mesa --quiet")]
     Add {
         /// Project id or name
         #[arg(value_name = "ID|NAME")]
@@ -1228,12 +1228,12 @@ enum TaskCmd {
     /// acceptance still succeeds but warns on stderr.
     #[command(after_help = "\
 EXAMPLES
-  mesa task create 1 \"Draft homepage copy\" --acceptance \"- copy reviewed\"
-  mesa task create mesa \"Review copy\" --priority high --tags writing,review
-  mesa task create 1 \"In flight\" --status in_progress  # straight into a column
-  mesa task create --project 1 --description \"Outline\" --parent 7  # flag form; subtask of task 7
-  mesa task create 1 --description-file - < spec.md   # multi-line body from stdin
-  mesa task create 1 \"Draft copy\" --description \"Three sections.\"  # name + body")]
+  naru task create 1 \"Draft homepage copy\" --acceptance \"- copy reviewed\"
+  naru task create mesa \"Review copy\" --priority high --tags writing,review
+  naru task create 1 \"In flight\" --status in_progress  # straight into a column
+  naru task create --project 1 --description \"Outline\" --parent 7  # flag form; subtask of task 7
+  naru task create 1 --description-file - < spec.md   # multi-line body from stdin
+  naru task create 1 \"Draft copy\" --description \"Three sections.\"  # name + body")]
     Create {
         /// Project the task belongs to, by id or name (change it later with `task move`)
         #[arg(value_name = "PROJECT", required_unless_present = "project")]
@@ -1292,12 +1292,12 @@ EXAMPLES
     /// tasks in project X" is one command (see examples).
     #[command(after_help = "\
 EXAMPLES
-  mesa task list                                   # everything
-  mesa task list 1 --status todo --unblocked       # scoped to a project (id or name)
-  mesa task list --project 1 --status todo --unblocked
-  mesa task list --tag writing
-  mesa task list --parent 42                       # child stories of task 42
-  mesa task list --status in_progress --stale-claim-minutes 60   # abandoned holds")]
+  naru task list                                   # everything
+  naru task list 1 --status todo --unblocked       # scoped to a project (id or name)
+  naru task list --project 1 --status todo --unblocked
+  naru task list --tag writing
+  naru task list --parent 42                       # child stories of task 42
+  naru task list --status in_progress --stale-claim-minutes 60   # abandoned holds")]
     List {
         /// Only tasks in this project (id or name)
         #[arg(value_name = "PROJECT")]
@@ -1332,8 +1332,8 @@ EXAMPLES
     /// tasks are hidden, `--project` still sees them.
     #[command(after_help = "\
 EXAMPLES
-  mesa task search login redirect
-  mesa task search login --status todo --status in_progress --project mesa")]
+  naru task search login redirect
+  naru task search login --status todo --status in_progress --project mesa")]
     Search {
         /// Words that must all appear in the description
         #[arg(value_name = "WORDS", required = true, num_args = 1..)]
@@ -1359,9 +1359,9 @@ EXAMPLES
     /// Exit code is 0 whether or not a task is returned.
     #[command(after_help = "\
 EXAMPLES
-  mesa task next                 # next actionable task across all projects
-  mesa task next 1               # next actionable task in project 1 (id or name)
-  mesa task next --project 1     # flag form")]
+  naru task next                 # next actionable task across all projects
+  naru task next 1               # next actionable task in project 1 (id or name)
+  naru task next --project 1     # flag form")]
     Next {
         /// Only consider tasks in this project (id or name)
         #[arg(value_name = "PROJECT")]
@@ -1384,7 +1384,7 @@ EXAMPLES
     #[command(after_help = "\
 EXAMPLES
   echo '{\"project\":1,\"tasks\":[{\"ref\":\"a\",\"description\":\"design\"},\
-{\"ref\":\"b\",\"description\":\"build\",\"blocked_by\":[\"a\"]}]}' | mesa task import")]
+{\"ref\":\"b\",\"description\":\"build\",\"blocked_by\":[\"a\"]}]}' | naru task import")]
     Import {
         /// Print the created tasks as compact objects instead of full ones
         #[arg(long)]
@@ -1420,13 +1420,13 @@ EXAMPLES
     /// forms, including `-` for stdin.
     #[command(after_help = "\
 EXAMPLES
-  mesa task update 3 --status in_progress
-  mesa task update 3 --tags writing,urgent    # replaces all tags
-  mesa task update 3 --description \"Rewrite the landing copy\"   # replaces the body
-  mesa task update 3 --no-parent              # detach from its parent
-  mesa task update 3 --status done --result \"shipped in a3985c1\"
-  mesa task update 3 --append --description \"DESIGN CONTRACT: see task 605\"
-  mesa task update 3 --append --result-file - < note.md")]
+  naru task update 3 --status in_progress
+  naru task update 3 --tags writing,urgent    # replaces all tags
+  naru task update 3 --description \"Rewrite the landing copy\"   # replaces the body
+  naru task update 3 --no-parent              # detach from its parent
+  naru task update 3 --status done --result \"shipped in a3985c1\"
+  naru task update 3 --append --description \"DESIGN CONTRACT: see task 605\"
+  naru task update 3 --append --result-file - < note.md")]
     #[command(group(ArgGroup::new("fields").required(true).multiple(true)))]
     Update {
         /// Task id
@@ -1544,9 +1544,9 @@ EXAMPLES
     /// still read as the flag (put `--` before the text to keep it as words).
     #[command(after_help = "\
 EXAMPLES
-  mesa task note 3 the failing test is flaky, see run 12
-  mesa task note 3 --file notes.md      # `-` reads stdin
-  mesa task note 3 --quiet \"short ack\"")]
+  naru task note 3 the failing test is flaky, see run 12
+  naru task note 3 --file notes.md      # `-` reads stdin
+  naru task note 3 --quiet \"short ack\"")]
     Note {
         /// Task id
         id: i64,
@@ -1581,12 +1581,12 @@ EXAMPLES
     /// to sit outside of on this subcommand.
     #[command(after_help = "\
 EXAMPLES
-  mesa task receipt 3                            # show it (not_found if none exists)
-  mesa task receipt 3 --regenerate               # recompute from the claim window
-  mesa task receipt 3 --note \"re-ran once, flaky test\"
-  mesa task receipt 3 --note \"\"                   # clear the note
-  mesa task receipt 3 --delete                   # echo the destroyed record
-  mesa task receipt 3 --quiet                    # drop commits/note")]
+  naru task receipt 3                            # show it (not_found if none exists)
+  naru task receipt 3 --regenerate               # recompute from the claim window
+  naru task receipt 3 --note \"re-ran once, flaky test\"
+  naru task receipt 3 --note \"\"                   # clear the note
+  naru task receipt 3 --delete                   # echo the destroyed record
+  naru task receipt 3 --quiet                    # drop commits/note")]
     Receipt {
         /// Task id
         id: i64,
@@ -1640,9 +1640,9 @@ EXAMPLES
     /// The claim is dropped automatically when the task leaves in_progress.
     #[command(after_help = "\
 EXAMPLES
-  mesa task claim 3 --owner 5b043350          # take the task
-  mesa task claim 3 --owner 5b043350          # ...and again: renew the lease
-  mesa task claim 3 --owner other --force     # break an abandoned claim")]
+  naru task claim 3 --owner 5b043350          # take the task
+  naru task claim 3 --owner 5b043350          # ...and again: renew the lease
+  naru task claim 3 --owner other --force     # break an abandoned claim")]
     Claim {
         /// Task id
         id: i64,
@@ -1663,7 +1663,7 @@ EXAMPLES
     /// is not claimed succeeds and is a no-op.
     #[command(after_help = "\
 EXAMPLES
-  mesa task release 3          # clear owner/claimed_at; task stays in_progress")]
+  naru task release 3          # clear owner/claimed_at; task stays in_progress")]
     Release {
         /// Task id
         id: i64,
@@ -1702,7 +1702,7 @@ EXAMPLES
     /// (exit 1, code "cycle"). Re-adding an existing edge succeeds.
     #[command(after_help = "\
 EXAMPLES
-  mesa task block 3 --by 1     # task 3 is blocked by task 1")]
+  naru task block 3 --by 1     # task 3 is blocked by task 1")]
     Block {
         /// Task that becomes blocked (`<id>` is blocked by `<other>`)
         id: i64,
@@ -1718,7 +1718,7 @@ EXAMPLES
     /// Removing an edge that does not exist is an error (code "not_found").
     #[command(after_help = "\
 EXAMPLES
-  mesa task unblock 3 --on 1   # task 3 no longer waits on task 1")]
+  naru task unblock 3 --on 1   # task 3 no longer waits on task 1")]
     Unblock {
         /// Task to unblock
         id: i64,
@@ -1738,7 +1738,7 @@ EXAMPLES
     /// culprits are exactly the ones whose status is neither.
     #[command(after_help = "\
 EXAMPLES
-  mesa task deps 3     # {\"id\":3,\"blocked\":true,\"blocked_by\":[...],\"blocks\":[...]}")]
+  naru task deps 3     # {\"id\":3,\"blocked\":true,\"blocked_by\":[...],\"blocks\":[...]}")]
     Deps {
         /// Task id
         id: i64,
@@ -1750,8 +1750,8 @@ EXAMPLES
     /// a null `from_status`.
     #[command(after_help = "\
 EXAMPLES
-  mesa task events       # every task's events
-  mesa task events 3     # task 3's events")]
+  naru task events       # every task's events
+  naru task events 3     # task 3's events")]
     Events {
         /// Task id; omit for every task's events
         id: Option<i64>,
@@ -1767,9 +1767,9 @@ EXAMPLES
     /// web-hash links under the base URL, so a phone needs `serve --lan`.
     #[command(after_help = "\
 EXAMPLES
-  mesa task digest --since auto
-  mesa task digest --since 2026-10-08T21:00:00Z
-  mesa task digest --since auto --notify --base-url http://192.168.1.5:7770")]
+  naru task digest --since auto
+  naru task digest --since 2026-10-08T21:00:00Z
+  naru task digest --since auto --notify --base-url http://192.168.1.5:7770")]
     Digest {
         /// UTC timestamp (`YYYY-MM-DD HH:MM:SS` or ISO 8601) or `auto`
         #[arg(long)]
@@ -1796,7 +1796,7 @@ EXAMPLES
 EXAMPLES
   # hooks.json sits beside the db: .../naru/, or .../mesa/ on a pre-rename install
   echo '{\"task-execute\": \"say \\\"executing task $MESA_TASK_ID\\\"\"}' > ~/'Library/Application Support/naru/hooks.json'
-  mesa task execute 3")]
+  naru task execute 3")]
     Execute {
         /// Task id
         id: i64,
@@ -1894,7 +1894,7 @@ EXAMPLES
     /// still be assigned.
     #[command(after_help = "\
 EXAMPLES
-  mesa inbox assign 3 1        # convert item 3 into a backlog task in project 1
+  naru inbox assign 3 1        # convert item 3 into a backlog task in project 1
                                # (the item is archived as converted-to-task)")]
     Assign {
         /// Inbox item id
@@ -1992,10 +1992,10 @@ ARGUMENTS
     Conflicts with --arg.
 
 EXAMPLES
-  mesa script create deploy 'set -eu; echo \"deploying $NARU_ARG_ENV\"' \\
+  naru script create deploy 'set -eu; echo \"deploying $NARU_ARG_ENV\"' \\
     --arg env:text:required=staging
-  mesa script create --name tidy --body-file - < tidy.sh --project mesa
-  mesa script create fmt 'cargo fmt' --arg-json '[{\"name\":\"mode\",\
+  naru script create --name tidy --body-file - < tidy.sh --project mesa
+  naru script create fmt 'cargo fmt' --arg-json '[{\"name\":\"mode\",\
 \"kind\":\"choice\",\"required\":true,\"choices\":[\"check\",\"write\"]}]'")]
     Create {
         /// Unique script name (case-insensitive); how `run`/`show` resolve it
@@ -2135,8 +2135,8 @@ EXAMPLES
     /// fires rather than the body reading an empty string.
     #[command(after_help = "\
 EXAMPLES
-  mesa script run deploy --set env=production
-  mesa script run 4 --set target=./src --set dry-run=true")]
+  naru script run deploy --set env=production
+  naru script run 4 --set target=./src --set dry-run=true")]
     Run {
         /// Script id or name
         script: String,
@@ -2968,9 +2968,9 @@ enum ArtifactCmd {
     /// (`-` = stdin), so a multi-line document can arrive from a heredoc.
     #[command(after_help = "\
 EXAMPLES
-  mesa artifact create 1 mockup --body '<h1>hi</h1>'
-  mesa artifact create mesa dashboard --body-file - < dashboard.html
-  mesa artifact create 1 notes --content-type text/markdown --body '# Notes'")]
+  naru artifact create 1 mockup --body '<h1>hi</h1>'
+  naru artifact create mesa dashboard --body-file - < dashboard.html
+  naru artifact create 1 notes --content-type text/markdown --body '# Notes'")]
     Create {
         /// Project the artifact belongs to, by id or name (immutable after creation)
         #[arg(value_name = "PROJECT", required_unless_present = "project")]
@@ -3083,8 +3083,8 @@ enum LibraryCmd {
     /// without `body`/`synced_body`)
     #[command(after_help = "\
 EXAMPLES
-  mesa library create prompt my-note --body 'remember this'
-  mesa library create agent reviewer --body-file reviewer.md --scope project --project mesa")]
+  naru library create prompt my-note --body 'remember this'
+  naru library create agent reviewer --body-file reviewer.md --scope project --project mesa")]
     Create {
         /// agent|skill|hook|prompt|claude-md|tool|panel
         #[arg(value_name = "KIND", required_unless_present = "kind")]
@@ -3219,8 +3219,8 @@ EXAMPLES
     /// carrying its `builtin_id` so it lands as a fork on the far side too.
     #[command(after_help = "\
 EXAMPLES
-  mesa library export > my-library.json
-  mesa library export mesa --output mesa-library.json")]
+  naru library export > my-library.json
+  naru library export mesa --output mesa-library.json")]
     Export {
         /// Only this project's project-scope rows; user-scope rows are always
         /// included
@@ -3241,8 +3241,8 @@ EXAMPLES
     /// is written.
     #[command(after_help = "\
 EXAMPLES
-  mesa library import my-library.json
-  mesa library import - --on-conflict replace < my-library.json")]
+  naru library import my-library.json
+  naru library import - --on-conflict replace < my-library.json")]
     Import {
         /// Bundle file to read (`-` = stdin)
         path: String,
@@ -3343,9 +3343,9 @@ enum LibraryHookCmd {
     /// matcher); a hook declaring none needs `--event`.
     #[command(after_help = "\
 EXAMPLES
-  mesa library hook enable agent-route.sh
-  mesa library hook enable stop-notify.sh --event Stop
-  mesa library hook enable poll-guard.py --event PreToolUse --matcher Bash")]
+  naru library hook enable agent-route.sh
+  naru library hook enable stop-notify.sh --event Stop
+  naru library hook enable poll-guard.py --event PreToolUse --matcher Bash")]
     Enable {
         /// Library item id or name; must be a `hook`
         item: String,
@@ -3390,8 +3390,8 @@ EXAMPLES
     /// naming it, creating the library row; prints its hook status
     #[command(after_help = "\
 EXAMPLES
-  mesa library hook adopt /Users/me/.claude/warm.sh
-  mesa library hook adopt /repo/tools/guard.py --scope project --project mesa")]
+  naru library hook adopt /Users/me/.claude/warm.sh
+  naru library hook adopt /repo/tools/guard.py --scope project --project mesa")]
     Adopt {
         /// The script's path exactly as `orphans` lists it
         path: String,
@@ -3422,8 +3422,8 @@ enum LibrarySyncCmd {
     /// results as a JSON array
     #[command(after_help = "\
 EXAMPLES
-  mesa library sync apply --resolve .claude/agents/reviewer.md=mesa
-  mesa library sync apply mesa --all-disk")]
+  naru library sync apply --resolve .claude/agents/reviewer.md=mesa
+  naru library sync apply mesa --all-disk")]
     Apply {
         /// Only this project's project-scope items; user-scope items are
         /// always included
@@ -3481,8 +3481,8 @@ enum MigrateCmd {
     /// rewrites (`file`, `line`, `match`).
     #[command(after_help = "\
 EXAMPLES
-  mesa migrate check
-  mesa migrate check | jq '.hardcoded[] | .file' | sort -u")]
+  naru migrate check
+  naru migrate check | jq '.hardcoded[] | .file' | sort -u")]
     Check,
     /// Bundle the db, ~/.mesa/config.json and ~/.claude into a tar.gz
     ///
@@ -3496,8 +3496,8 @@ EXAMPLES
     /// not already exist.
     #[command(after_help = "\
 EXAMPLES
-  mesa migrate export ~/mesa-move.tar.gz
-  mesa migrate export /Volumes/usb/move.tar.gz --with-sessions")]
+  naru migrate export ~/mesa-move.tar.gz
+  naru migrate export /Volumes/usb/move.tar.gz --with-sessions")]
     Export {
         /// Archive to write (.tar.gz); must not already exist
         archive: PathBuf,
@@ -3521,9 +3521,9 @@ EXAMPLES
     /// file it would restore exists with different content, unless --force.
     #[command(after_help = "\
 EXAMPLES
-  mesa migrate import ~/mesa-move.tar.gz
-  mesa migrate import move.tar.gz --home-map /Users/old=/Users/new
-  mesa migrate import move.tar.gz --repo-root ~/code")]
+  naru migrate import ~/mesa-move.tar.gz
+  naru migrate import move.tar.gz --home-map /Users/old=/Users/new
+  naru migrate import move.tar.gz --repo-root ~/code")]
     Import {
         /// Archive written by `naru migrate export`
         archive: PathBuf,
@@ -3571,9 +3571,9 @@ enum KbCmd {
     /// `--quiet` BEFORE the words.
     #[command(after_help = "\
 EXAMPLES
-  mesa kb add --source standup the deploy key rotates on the first of the month
-  mesa kb add --file notes.md
-  pbpaste | mesa kb add --stdin")]
+  naru kb add --source standup the deploy key rotates on the first of the month
+  naru kb add --file notes.md
+  pbpaste | naru kb add --stdin")]
     Add {
         /// The text (everything after `add`); quoting is optional
         #[arg(num_args = 0.., trailing_var_arg = true)]
@@ -3605,7 +3605,7 @@ EXAMPLES
     /// BEFORE the words (like `kb add`): after them it is part of the question.
     #[command(after_help = "\
 EXAMPLES
-  mesa kb ask when does the deploy key rotate")]
+  naru kb ask when does the deploy key rotate")]
     Ask {
         /// The question (everything after `ask`); quoting is optional
         #[arg(required = true, num_args = 1.., trailing_var_arg = true)]
@@ -3818,8 +3818,8 @@ enum RetroCmd {
     /// ~/.mesa here is Naru's config dir: ~/.naru if that exists, else ~/.mesa if that exists, else ~/.naru.
     #[command(after_help = "\
 EXAMPLES
-  mesa retro run             # conflict if one ran inside the interval
-  mesa retro run --force     # run it regardless")]
+  naru retro run             # conflict if one ran inside the interval
+  naru retro run --force     # run it regardless")]
     Run {
         /// Run even if the last retrospective is newer than the interval
         #[arg(long)]
@@ -3966,7 +3966,7 @@ enum RetroFindingCmd {
     /// to the inbox.
     #[command(after_help = "\
 EXAMPLES
-  mesa retro finding record --fingerprint swe/denial --subject swe --kind denial \\
+  naru retro finding record --fingerprint swe/denial --subject swe --kind denial \\
     --summary \"swe keeps asking to run git push\" --evidence \"session abc: 3 denials\"")]
     Record {
         /// The dedup key (≤ 200 characters)
@@ -4044,10 +4044,10 @@ enum LiveCmd {
     /// ~/.mesa here is Naru's config dir: ~/.naru if that exists, else ~/.mesa if that exists, else ~/.naru.
     #[command(after_help = "\
 EXAMPLES
-  mesa live start                 # global conversation, runs in ~/.mesa/workspace
-  mesa live start mesa            # scoped to a project (id or name)
-  mesa live start --project 1
-  mesa live start --no-agent      # session only; drive `listen` yourself")]
+  naru live start                 # global conversation, runs in ~/.mesa/workspace
+  naru live start mesa            # scoped to a project (id or name)
+  naru live start --project 1
+  naru live start --no-agent      # session only; drive `listen` yourself")]
     Start {
         /// Project the conversation is about, by id or name (optional)
         #[arg(value_name = "PROJECT")]
@@ -4107,9 +4107,9 @@ EXAMPLES
     /// than by being killed.
     #[command(after_help = "\
 EXAMPLES
-  mesa live listen                # wait up to 3000s (the quiet-is-free default)
-  mesa live listen --wait 5
-  mesa live listen --wait 0       # poll once and return")]
+  naru live listen                # wait up to 3000s (the quiet-is-free default)
+  naru live listen --wait 5
+  naru live listen --wait 0       # poll once and return")]
     Listen {
         /// Seconds to wait for an utterance; 0 polls once and returns
         #[arg(long, value_name = "SECONDS", default_value_t = 3000)]
@@ -4152,9 +4152,9 @@ EXAMPLES
     /// (`artifact_id`, listed in its Artifacts tab). Flags go before the text.
     #[command(after_help = "\
 EXAMPLES
-  mesa live result \"The crash is a nil deref in parse_row; task 812 filed.\"
-  mesa live result --quiet Nothing found in the last week of logs.
-  mesa live result --file /tmp/acestep-research.md --project naru \"ACE-Step: runs locally; report attached.\"")]
+  naru live result \"The crash is a nil deref in parse_row; task 812 filed.\"
+  naru live result --quiet Nothing found in the last week of logs.
+  naru live result --file /tmp/acestep-research.md --project naru \"ACE-Step: runs locally; report attached.\"")]
     Result {
         /// What the delegate found (everything after `result`); quoting is optional
         #[arg(required = true, num_args = 1.., trailing_var_arg = true)]
@@ -4184,9 +4184,9 @@ EXAMPLES
     /// Put every flag BEFORE the message text.
     #[command(after_help = "\
 EXAMPLES
-  mesa live say I have opened the board for you.
-  mesa live say \"Three tasks are in progress right now.\"
-  mesa live say --quiet \"Working on it.\"")]
+  naru live say I have opened the board for you.
+  naru live say \"Three tasks are in progress right now.\"
+  naru live say --quiet \"Working on it.\"")]
     Say {
         /// The spoken message (everything after `say`); quoting is optional
         #[arg(required = true, num_args = 1.., trailing_var_arg = true)]
@@ -4220,8 +4220,8 @@ EXAMPLES
     /// `#/projects/<id>/dashboard`, `#/projects/<id>/settings`.
     #[command(after_help = "\
 EXAMPLES
-  mesa live navigate '#/inbox' --say \"Opening your inbox.\"
-  mesa live navigate '#/projects/3/tasks/42'")]
+  naru live navigate '#/inbox' --say \"Opening your inbox.\"
+  naru live navigate '#/projects/3/tasks/42'")]
     Navigate {
         /// Hash route to send the browser to (must start with `#/`)
         #[arg(value_name = "ROUTE")]
@@ -4246,8 +4246,8 @@ EXAMPLES
     /// is a pure action and says nothing. Takes no route — that is `navigate`.
     #[command(after_help = "\
 EXAMPLES
-  mesa live sidebars collapse --say \"Making some room.\"
-  mesa live sidebars expand")]
+  naru live sidebars collapse --say \"Making some room.\"
+  naru live sidebars expand")]
     Sidebars {
         /// `collapse` to fold both sidebars away, `expand` to bring them back
         #[arg(value_name = "STATE", value_parser = parse_sidebars_action)]
@@ -4312,8 +4312,8 @@ EXAMPLES
     /// it could not staff. Put --quiet BEFORE the note.
     #[command(after_help = "\
 EXAMPLES
-  mesa live handoff \"We are triaging the inbox; item 12 is next, and I promised to open task 40.\"
-  mesa live handoff --quiet Fresh start requested.")]
+  naru live handoff \"We are triaging the inbox; item 12 is next, and I promised to open task 40.\"
+  naru live handoff --quiet Fresh start requested.")]
     Handoff {
         /// The note for the successor (everything after `handoff`); quoting is optional
         #[arg(required_unless_present = "recover", num_args = 0.., trailing_var_arg = true)]
@@ -4372,9 +4372,9 @@ EXAMPLES
     /// cap) and prints `null`, exit 0, when no live session is active.
     #[command(after_help = "\
 EXAMPLES
-  mesa live notice permission
-  mesa live notice permission --quiet
-  mesa live notice agent-ended
+  naru live notice permission
+  naru live notice permission --quiet
+  naru live notice agent-ended
   naru live notice idle-nudge")]
     Notice {
         /// `permission` | `agent-ended` | `question` | `idle-nudge` | `fix-failed` | `inbox`
@@ -4395,9 +4395,9 @@ EXAMPLES
     /// has just finished (mesa task 921); ID must name a session that exists.
     #[command(after_help = "\
 EXAMPLES
-  mesa live turns
-  mesa live turns --after 12 --limit 20    # only what came after turn 12
-  mesa live turns --session 9              # a specific (possibly ended) session")]
+  naru live turns
+  naru live turns --after 12 --limit 20    # only what came after turn 12
+  naru live turns --session 9              # a specific (possibly ended) session")]
     Turns {
         /// Which session to read; defaults to the current live one
         #[arg(long, value_name = "ID")]
@@ -4429,8 +4429,8 @@ EXAMPLES
     /// screen must not be reachable over the network.
     #[command(after_help = "\
 EXAMPLES
-  mesa live look
-  mesa live look --output /tmp/screen.png")]
+  naru live look
+  naru live look --output /tmp/screen.png")]
     Look {
         /// Where to write the PNG (default: a temp file named for the session)
         #[arg(long, value_name = "PATH")]
@@ -4500,20 +4500,20 @@ enum LiveBoardCmd {
     /// not a leading flag is swallowed as the body (the `live say` trap).
     #[command(after_help = "\
 EXAMPLES
-  mesa live board push --title Plan '## Plan' 'Three steps, in order.'
-  mesa live board push --kind html --file /tmp/mockup.html --say \"Here is the mockup.\"
-  mesa live board push --image /tmp/screenshot.png --title \"The overlap\"
-  mesa live board push --title \"Band names\" --audio /tmp/a.wav --label \"Take A\" --audio /tmp/b.mp3 --label \"Take B\"
-  mesa live board push --workflow ambient --say \"This is the flow we discussed.\"
-  mesa live board push --template table '{\"columns\":[\"Option\",\"Cost\"],\"rows\":[[\"A\",1],[\"B\",2]]}'
-  mesa live board push --template cards '{\"cards\":[{\"title\":\"Fast\",\"body\":\"Ships today\",\"tag\":\"safe\"}]}'
-  mesa live board push --template flow --file /tmp/steps.json --title Rollout
-  mesa live board push --template checklist '{\"items\":[{\"text\":\"Write tests\",\"done\":true},{\"text\":\"Ship\"}]}'
-  mesa live board push --template compare '{\"columns\":[{\"title\":\"A\",\"points\":[\"fast\",\"cheap\"]},{\"title\":\"B\",\"points\":[\"slow\"]}]}'
-  mesa live board push --template timeline '{\"events\":[{\"when\":\"Mon\",\"title\":\"Kickoff\",\"detail\":\"...\"}]}'
-  mesa live board push --template tree '{\"root\":{\"title\":\"Plan\",\"children\":[{\"title\":\"Step 1\"}]}}'
-  mesa live board push --template stats '{\"stats\":[{\"label\":\"Tests\",\"value\":412,\"note\":\"all green\"}]}'
-  mesa live board push --template callout '{\"text\":\"Ship it\",\"by\":\"Ada\",\"tone\":\"good\"}'")]
+  naru live board push --title Plan '## Plan' 'Three steps, in order.'
+  naru live board push --kind html --file /tmp/mockup.html --say \"Here is the mockup.\"
+  naru live board push --image /tmp/screenshot.png --title \"The overlap\"
+  naru live board push --title \"Band names\" --audio /tmp/a.wav --label \"Take A\" --audio /tmp/b.mp3 --label \"Take B\"
+  naru live board push --workflow ambient --say \"This is the flow we discussed.\"
+  naru live board push --template table '{\"columns\":[\"Option\",\"Cost\"],\"rows\":[[\"A\",1],[\"B\",2]]}'
+  naru live board push --template cards '{\"cards\":[{\"title\":\"Fast\",\"body\":\"Ships today\",\"tag\":\"safe\"}]}'
+  naru live board push --template flow --file /tmp/steps.json --title Rollout
+  naru live board push --template checklist '{\"items\":[{\"text\":\"Write tests\",\"done\":true},{\"text\":\"Ship\"}]}'
+  naru live board push --template compare '{\"columns\":[{\"title\":\"A\",\"points\":[\"fast\",\"cheap\"]},{\"title\":\"B\",\"points\":[\"slow\"]}]}'
+  naru live board push --template timeline '{\"events\":[{\"when\":\"Mon\",\"title\":\"Kickoff\",\"detail\":\"...\"}]}'
+  naru live board push --template tree '{\"root\":{\"title\":\"Plan\",\"children\":[{\"title\":\"Step 1\"}]}}'
+  naru live board push --template stats '{\"stats\":[{\"label\":\"Tests\",\"value\":412,\"note\":\"all green\"}]}'
+  naru live board push --template callout '{\"text\":\"Ship it\",\"by\":\"Ada\",\"tone\":\"good\"}'")]
     #[command(group(ArgGroup::new("source").required(true).args(["body", "file", "image", "audio", "workflow"])))]
     Push {
         /// The board body as text (everything after `push`); quoting optional
@@ -4599,9 +4599,9 @@ EXAMPLES
     /// it as `<stem>-ink.png` and reports it under an added `ink` key.
     #[command(after_help = "\
 EXAMPLES
-  mesa live board keep --project mesa
-  mesa live board keep --task 42 --name overlap.png
-  mesa live board keep --id 7 --project 1 --name plan.md")]
+  naru live board keep --project mesa
+  naru live board keep --task 42 --name overlap.png
+  naru live board keep --id 7 --project 1 --name plan.md")]
     #[command(group(ArgGroup::new("destination").required(true).args(["project", "task"])))]
     Keep {
         /// Project to write an artifact to, by id or name
@@ -4689,8 +4689,8 @@ enum LiveSummaryCmd {
     /// id that is not a leading flag is swallowed as the text.
     #[command(after_help = "\
 EXAMPLES
-  mesa live summary set 9 Discussed the roadmap and opened task 42.
-  mesa live summary set --quiet 9 \"Short session, nothing decided.\"")]
+  naru live summary set 9 Discussed the roadmap and opened task 42.
+  naru live summary set --quiet 9 \"Short session, nothing decided.\"")]
     Set {
         /// The session this summary is for
         #[arg(value_name = "ID")]
@@ -4718,8 +4718,8 @@ EXAMPLES
     /// List recent summaries as a bare JSON array, newest first
     #[command(after_help = "\
 EXAMPLES
-  mesa live summary list
-  mesa live summary list --limit 5")]
+  naru live summary list
+  naru live summary list --limit 5")]
     List {
         /// Maximum number of summaries to print (clamped to 1..=20)
         #[arg(long, value_name = "N", default_value_t = 20)]
@@ -4741,8 +4741,8 @@ enum LiveMemoryCmd {
     /// List the notebook as a bare JSON array, oldest first (active entries only)
     #[command(after_help = "\
 EXAMPLES
-  mesa live memory list
-  mesa live memory list --all")]
+  naru live memory list
+  naru live memory list --all")]
     List {
         /// Include retired entries (deleted, merged, and old evicted or decayed rows) — the archive's view
         #[arg(long)]
@@ -4768,9 +4768,9 @@ EXAMPLES
     /// keeps it.
     #[command(after_help = "\
 EXAMPLES
-  mesa live memory add Prefers short spoken replies; no lists read aloud.
-  mesa live memory add --quiet \"Task 42 holds the roadmap decisions.\"
-  mesa live memory add --category working-rules Never force-push main.")]
+  naru live memory add Prefers short spoken replies; no lists read aloud.
+  naru live memory add --quiet \"Task 42 holds the roadmap decisions.\"
+  naru live memory add --category working-rules Never force-push main.")]
     Add {
         /// The entry text (everything after `add`); quoting is optional
         #[arg(required = true, num_args = 1.., trailing_var_arg = true)]
@@ -4797,8 +4797,8 @@ EXAMPLES
     /// words (once it holds 100). Never refused for the budget, as `add` is not.
     #[command(after_help = "\
 EXAMPLES
-  mesa live memory replace 3 Prefers short spoken replies.
-  mesa live memory replace --quiet 3 \"Prefers short spoken replies.\"")]
+  naru live memory replace 3 Prefers short spoken replies.
+  naru live memory replace --quiet 3 \"Prefers short spoken replies.\"")]
     Replace {
         #[arg(value_name = "ID")]
         id: i64,
@@ -4875,8 +4875,8 @@ EXAMPLES
     /// flag is a search word.
     #[command(after_help = "\
 EXAMPLES
-  mesa live memory search hooks single mode
-  mesa live memory search --limit 5 pelican")]
+  naru live memory search hooks single mode
+  naru live memory search --limit 5 pelican")]
     Search {
         /// The words to search for (everything after `search`)
         #[arg(required = true, num_args = 1.., trailing_var_arg = true)]
@@ -4896,8 +4896,8 @@ EXAMPLES
     /// and --quiet BEFORE the text, exactly as `add` requires.
     #[command(after_help = "\
 EXAMPLES
-  mesa live memory merge --ids 3,7 Prefers short spoken replies, no lists read aloud.
-  mesa live memory merge --quiet --ids 3,7 \"Prefers short spoken replies.\"")]
+  naru live memory merge --ids 3,7 Prefers short spoken replies, no lists read aloud.
+  naru live memory merge --quiet --ids 3,7 \"Prefers short spoken replies.\"")]
     Merge {
         /// The entry ids to fold together, comma-separated (at least two)
         /// One value, split on commas — `num_args` stays 1 so the flag never
@@ -4930,7 +4930,7 @@ EXAMPLES
     /// add is not.
     #[command(after_help = "\
 EXAMPLES
-  mesa live memory move 12 --project naru")]
+  naru live memory move 12 --project naru")]
     Move {
         #[arg(value_name = "ID")]
         id: i64,
@@ -5152,8 +5152,8 @@ enum AttachmentCmd {
     /// cap are all errors.
     #[command(after_help = "\
 EXAMPLES
-  mesa attachment add 3 ./screenshot.png
-  mesa attachment add --task 3 --path ./notes.pdf --author agent-7")]
+  naru attachment add 3 ./screenshot.png
+  naru attachment add --task 3 --path ./notes.pdf --author agent-7")]
     Add {
         /// Task to attach the file to
         #[arg(value_name = "TASK", required_unless_present = "task")]
@@ -5190,7 +5190,7 @@ EXAMPLES
     /// attachment's metadata JSON does.
     #[command(after_help = "\
 EXAMPLES
-  mesa attachment fetch 7 ./screenshot.png")]
+  naru attachment fetch 7 ./screenshot.png")]
     Fetch {
         /// Attachment id
         id: i64,
@@ -5219,7 +5219,7 @@ enum LedgerCmd {
     /// is `<naru home>/usage/headless.jsonl` (`NARU_CC_LEDGER` overrides).
     #[command(after_help = "\
 EXAMPLES
-  claude -p --no-session-persistence --output-format json \"hi\" | mesa cc ledger add --source my-script")]
+  claude -p --no-session-persistence --output-format json \"hi\" | naru cc ledger add --source my-script")]
     Add {
         /// What made the call (a script or tool name), shown on the session
         #[arg(long)]
@@ -5244,10 +5244,10 @@ enum CcCmd {
     /// or task is touched. Costs are estimates from a static price table.
     #[command(after_help = "\
 EXAMPLES
-  mesa cc summary                 # last 30 days
-  mesa cc summary --window all    # everything
-  mesa cc summary --window 7d
-  mesa cc summary --window cc-5h  # the open 5-hour subscription window")]
+  naru cc summary                 # last 30 days
+  naru cc summary --window all    # everything
+  naru cc summary --window 7d
+  naru cc summary --window cc-5h  # the open 5-hour subscription window")]
     Summary {
         /// Time window: 7d | 30d | 90d | all | <n>d (n >= 1; anything else
         /// falls back to 30d), or cc-5h | cc-7d for the currently-open Claude
@@ -5274,7 +5274,7 @@ EXAMPLES
     /// nodes and whose tool nodes repeat their issuing message's usage.
     #[command(after_help = "\
 EXAMPLES
-  mesa cc session 72c9161c-16c9-47f4-8217-39fde068a39b")]
+  naru cc session 72c9161c-16c9-47f4-8217-39fde068a39b")]
     Session {
         /// The session id (as printed by `naru cc sessions`)
         session_id: String,
@@ -5290,8 +5290,8 @@ EXAMPLES
     /// those tokens must never be summed.
     #[command(after_help = "\
 EXAMPLES
-  mesa cc graph 72c9161c-16c9-47f4-8217-39fde068a39b
-  mesa cc graph <ID> --limit 100   # smaller tree; subagents are never dropped")]
+  naru cc graph 72c9161c-16c9-47f4-8217-39fde068a39b
+  naru cc graph <ID> --limit 100   # smaller tree; subagents are never dropped")]
     Graph {
         /// The session id (as printed by `naru cc sessions`)
         session_id: String,
@@ -5317,9 +5317,9 @@ EXAMPLES
     /// `text` for prose.
     #[command(after_help = "\
 EXAMPLES
-  mesa cc text <SESSION_ID> tool:toolu_01abc
-  mesa cc text <SESSION_ID> msg:6f0e...      # an assistant response
-  mesa cc text <SESSION_ID> prompt:6f0e...   # the human turn")]
+  naru cc text <SESSION_ID> tool:toolu_01abc
+  naru cc text <SESSION_ID> msg:6f0e...      # an assistant response
+  naru cc text <SESSION_ID> prompt:6f0e...   # the human turn")]
     Text {
         /// The session id (as printed by `naru cc sessions`)
         session_id: String,
@@ -5338,8 +5338,8 @@ EXAMPLES
     /// (exit 1). Backs the Agent sidebar's chat view.
     #[command(after_help = "\
 EXAMPLES
-  mesa cc chat 72c9161c-16c9-47f4-8217-39fde068a39b
-  mesa cc chat <SESSION_ID> --limit 20   # just the last few turns")]
+  naru cc chat 72c9161c-16c9-47f4-8217-39fde068a39b
+  naru cc chat <SESSION_ID> --limit 20   # just the last few turns")]
     Chat {
         /// The session id (as printed by `naru cc sessions`, or the
         /// `sessionId` of `claude agents --json`)
@@ -5364,11 +5364,11 @@ EXAMPLES
     /// read one are counted — `naru cc sync --rebuild` backfills the history.
     #[command(after_help = "\
 EXAMPLES
-  mesa cc errors                  # last 30 days
-  mesa cc errors --window 7d
-  mesa cc errors --window all
-  mesa cc errors <session-id>     # one session (same as --session)
-  mesa cc errors --cli            # only failed naru/mesa commands")]
+  naru cc errors                  # last 30 days
+  naru cc errors --window 7d
+  naru cc errors --window all
+  naru cc errors <session-id>     # one session (same as --session)
+  naru cc errors --cli            # only failed naru/mesa commands")]
     Errors {
         /// Time window: 7d | 30d | 90d | all | <n>d (n >= 1; anything else
         /// falls back to 30d), or cc-5h | cc-7d for the currently-open Claude
@@ -5405,8 +5405,8 @@ EXAMPLES
     /// on those markers, never a column.
     #[command(after_help = "\
 EXAMPLES
-  mesa cc scorecard --since 2026-09-22
-  mesa cc scorecard --agent implementer --until 2026-10-01")]
+  naru cc scorecard --since 2026-09-22
+  naru cc scorecard --agent implementer --until 2026-10-01")]
     Scorecard {
         /// Only runs that started on/after this (YYYY-MM-DD or a full timestamp, UTC)
         #[arg(long, value_name = "DATE")]
@@ -5508,9 +5508,9 @@ EXAMPLES
     /// second run with no new activity reports zero adds.
     #[command(after_help = "\
 EXAMPLES
-  mesa cc sync             # incremental: only new/changed transcript bytes
-  mesa cc sync --rebuild   # clear cursors, re-walk everything from scratch
-  mesa cc reset            # purge the stored telemetry, then re-ingest")]
+  naru cc sync             # incremental: only new/changed transcript bytes
+  naru cc sync --rebuild   # clear cursors, re-walk everything from scratch
+  naru cc reset            # purge the stored telemetry, then re-ingest")]
     Sync {
         /// Clear all cc_files cursors first, forcing every transcript to be
         /// re-parsed from byte 0. Never truncates: every row inserts on a
@@ -5561,8 +5561,8 @@ EXAMPLES
     /// it stays visible. Reads transcripts and the mesa db; writes nothing.
     #[command(after_help = "\
 EXAMPLES
-  mesa cc guard                 # the last 60 minutes
-  mesa cc guard --minutes 240   # a wider look back")]
+  naru cc guard                 # the last 60 minutes
+  naru cc guard --minutes 240   # a wider look back")]
     Guard {
         /// Recency window in minutes. A value outside 1..=1440 is CLAMPED into
         /// that range, not rejected — the `cc live` rule, so `--minutes 0`
@@ -11609,6 +11609,23 @@ mod tests {
     };
     use crate::core::{DiffStat, GitCommit, LiveContext, LiveContextKind, LiveWindow};
     use crate::core::{RetroFinding, RetroFix, RetroRun, RetroStatus};
+
+    /// `--help` examples name the binary `naru`, not its old name.
+    #[test]
+    fn help_examples_say_naru() {
+        for path in [["live", "result"], ["cc", "errors"]] {
+            let mut cmd = <Cli as clap::CommandFactory>::command();
+            let sub = path.iter().fold(&mut cmd, |c, name| {
+                c.find_subcommand_mut(name).expect("subcommand")
+            });
+            let help = sub.render_long_help().to_string();
+            assert!(help.contains(&format!("naru {}", path.join(" "))), "{help}");
+            assert!(
+                !help.lines().any(|l| l.trim_start().starts_with("mesa ")),
+                "{help}"
+            );
+        }
+    }
 
     /// `did_you_mean` offers a near miss and drops a far or opposite guess.
     #[test]
