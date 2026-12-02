@@ -496,9 +496,17 @@ pub struct OrbitJob {
     pub project_name: Option<String>,
     /// The project's colour, or `orbit::GLOBAL_COLOR` for a global workflow.
     pub color: String,
-    /// A task: `plan` `recon` `build` `review` `verify` `working`. A
-    /// workflow: the running node's title (`working` between nodes).
+    /// A task: `plan` `recon` `build` `review` `verify`, a free word a stage
+    /// driver or a `stage <word>` note declared (e.g. `deploy`, naru task
+    /// 3157), or `working` when no stage was ever seen; the last stage stays
+    /// between sub-agents. A workflow: the running node's title (`working`
+    /// between nodes).
     pub stage: String,
+    /// A task's distinct stages in first-seen order (its sub-agents' roles,
+    /// stage drivers' stages and `stage <word>` notes): what it actually went
+    /// through. Empty for a workflow job.
+    #[serde(default)]
+    pub stages: Vec<String>,
     /// 0..=1.
     pub progress: f64,
     /// True when `progress` is a guess from the stages seen so far rather
@@ -518,8 +526,8 @@ pub struct OrbitJob {
     #[serde(default)]
     pub tools: Vec<OrbitTool>,
     /// A task's acceptance bullet lines with their latest tick (naru task
-    /// 3122, `receipt::acceptance_ticks`): the watcher draws them as the
-    /// task's stages. Empty for a task with no bullet line and for a
+    /// 3122, `receipt::acceptance_ticks`): the watcher shows them behind
+    /// an `n/m checks` toggle (naru task 3157). Empty for a task with no bullet line and for a
     /// workflow job.
     #[serde(default)]
     pub checks: Vec<AcceptanceTick>,

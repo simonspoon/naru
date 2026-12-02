@@ -1,4 +1,4 @@
-# Agent watcher (naru tasks 1909, 2541, 2551, 2564, 2568, 3122, 3129)
+# Agent watcher (naru tasks 1909, 2541, 2551, 2564, 2568, 3122, 3129, 3157)
 
 A live list of everything running on the machine, a dock panel (`watcher`,
 starts closed; reopen from the header `⋯` menu) and, on the phone tier, a full
@@ -107,7 +107,7 @@ said): `now`, `naru`, `agentsAvailable`, `jobs[]`, `queue[]`, `projects[]`.
   `orbit::TURN_CHARS` = 400 characters.
 - **`jobs`** (`OrbitJob`): `kind` `task` or `workflow`, `id` (task id or run
   id), `workflowId`, `title`, `projectId`/`projectName`, `color`, `stage`,
-  `progress` (0..1), `progressEstimated`, `state`, `sessionId`, `startedAt`,
+  `stages`, `progress` (0..1), `progressEstimated`, `state`, `sessionId`, `startedAt`,
   `agents[]`.
   - A **task job** is every `in_progress` task of a visible project, except an
     umbrella (a parent with subtasks) that no session works — it shows through
@@ -125,19 +125,39 @@ said): `now`, `naru`, `agentsAvailable`, `jobs[]`, `queue[]`, `projects[]`.
     `label` (the agentType), `detail` (its description), `state` `done`
     (finished), `working` (an event within `orbit::QUIET_SECS` = 60 s) or
     `waiting` (unfinished and quiet longer).
-  - **Stage**: a stage driver's declared stage, else the newest unfinished
-    agent's role, as `recon` `plan` `build` `review` `verify` (test and
-    check) or `working`.
+  - **Stage notes** (naru task 3157): a task note `stage <word>` (one or two
+    words, at most 20 characters; e.g. `naru task note <id> "stage deploy"`)
+    declares a stage the watcher cannot infer from a sub-agent — the task
+    agent's own work, a merge, a deploy. The `execute-naru-task` skill tells
+    task agents to write one. A longer `stage …` note is not a stage.
+  - **Stage**: the newer of the newest stage note and what runs now — the
+    newest stage driver's declared stage, else the newest unfinished
+    sub-agent's role, else the newest finished sub-agent's (so the card keeps
+    its last stage between sub-agents); a note wins a tie. `working` only
+    when no stage was ever seen. Roles map to `recon` `plan` `build`
+    `review` `verify` (test and check); a sub-agent with no known role
+    (`agent`) carries no stage. A declared word (stage note, first line
+    only, or stage driver) normalises exact known synonyms (`testing` →
+    `verify`, `implement` → `build`) and is otherwise kept as given,
+    lowercased (`deploy`, `merge`, `latest`); `working` and `agent` declare
+    nothing. A stage note from an earlier attempt still counts until
+    something newer is seen.
+  - **Stages** (naru task 3157): the task's distinct stages in first-seen
+    order — its sub-agents' roles (by start), stage drivers' stages and
+    stage notes — what it actually went through, not a fixed pipeline: a
+    `deploy` appears only on a task that deployed. `[]` when none was seen
+    and for every workflow job.
   - **Checks** (naru task 3122): the task's acceptance bullet lines with
     their latest tick, `receipt::acceptance_ticks` over its notes (the same
     `{line, text, status, proof}` a receipt lists, `docs/receipts.md`;
     `status` `pass`, `fail` or `unticked`). `from_store` reads the notes of
-    `in_progress` tasks with an acceptance text only. Empty (`[]`) for a task
+    every `in_progress` task (for stage notes too). Empty (`[]`) for a task
     with no bullet line and for every workflow job.
   - **Progress**: with checks, passed lines ÷ lines (a `fail` is not done;
     `progressEstimated: false`). Else with subtasks, done ÷ non-cancelled
     subtasks (`progressEstimated: false`). Otherwise an estimate from the furthest
-    stage seen (recon .15, plan .25, build .5, review .7, verify .85; .05
+    stage seen (recon .15, plan .25, build .5, review .7, verify .85, deploy
+    .95; .05
     before any) — a guess, flagged `progressEstimated: true`.
   - **State**: `waiting` while the task has an open `naru ask` question;
     else the most urgent over its sessions: `waiting` (blocked on the
@@ -172,7 +192,7 @@ never recomputes it.
 
 System sparklines come from `GET /api/system/stats` (`docs/system.md`).
 
-## Watcher page (naru tasks 2541, 3122, 3129)
+## Watcher page (naru tasks 2541, 3122, 3129, 3157)
 
 `frontend/src/pages/AgentWatcherView.tsx` draws; `frontend/src/agentOrbit.ts`
 holds the cards, stage words, sparkline points, links and collapse state
@@ -181,10 +201,18 @@ holds the cards, stage words, sparkline points, links and collapse state
 - **Running** (`checkCards`): a section headed `Running (n)` with one card
   per running job — every task job, with or without acceptance lines, and
   every workflow job — in feed order. A card: the job's title (a link to its
-  task panel or workflow, `jobHref`), project name in the project colour,
-  then either `passed/lines` (a task with checks) or its stage words
-  (`stageText`: the stage, or `needs you` in amber, `stalled` in red, `idle`).
-  A task with checks then shows them as its stages: a segmented bar (one
+  task panel or workflow, `jobHref`), project name in the project colour;
+  then the headline: the current stage word for every job, checks or not
+  (`stageText`: recon → Recon, plan → Planning, build → Building, review →
+  Review, verify → Testing, deploy → Deploy, working → Working, any other
+  word capitalised as given; a workflow's running node title), with a state
+  badge beside it when the job is not simply working (`stateText`: `needs
+  you` in amber, `stalled` in red, `idle`). Under it, a task's stage trail
+  (`stageTrail`, from `stages`: e.g. Planning › Building › Review, the
+  current one bold, earlier ones dimmed; it wraps, never scrolls sideways).
+  A task with checks has a small `passed/lines checks` toggle at the end of
+  the headline row (a button, `aria-expanded`, closed by default, per card
+  and not remembered) that reveals them: a segmented bar (one
   segment per line: green pass, red fail, grey pending) and each line with a
   ✓ (pass), ✕ (fail) or empty (pending) mark, its text and its proof pointer
   (red on a fail, cut with an ellipsis, full text on hover). The card's top
@@ -209,7 +237,9 @@ holds the cards, stage words, sparkline points, links and collapse state
 `cc.rs` (`coalesce_runs`, `watch_from_text`, tool pairing), `agents.rs` (`watch_includes`,
 `parse_lsof`), `orbit.rs` (colours, stage names, roles, and one store-backed
 scenario through `from_store`, tool calls per node included; checks from
-acceptance lines and ticks, and the no-lines fallback), `api.rs` (`/api/agents/orbit` pairing and
-Host refusal), `frontend/src/agentOrbit.test.ts` (stage words, sparklines,
+acceptance lines and ticks, and the no-lines fallback; stage notes against
+sub-agents, the sticky last stage, a free `deploy`, the `stages` order), `api.rs` (`/api/agents/orbit` pairing and
+Host refusal), `frontend/src/agentOrbit.test.ts` (stage words and vocabulary for jobs with
+and without checks, state badges, the trail, sparklines,
 links, collapse state, a card for every running job and its tone), and a section of
 `scripts/agents-check.sh` (route, parent links, window clamp, foreign Host).

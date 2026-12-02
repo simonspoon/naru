@@ -23,6 +23,8 @@ Before any other work, check for questions an earlier attempt left on this task:
 
 Throughout the loop, tick each acceptance line the moment its proof exists (see Acceptance ticks).
 
+When you enter a stage the agent watcher cannot infer from a sub-agent — work you do yourself, a merge, a deploy — note it: `naru task note $ARGUMENTS "stage <word>"`, one or two words from `recon`, `plan`, `build`, `review`, `verify`, `deploy` (another short word if none fits, e.g. `merge`). A sub-agent's own stage (recon, planner, implementer, reviewer, verifier) is inferred, so no note is needed for it; the newest of the two is what the watcher shows.
+
 Note decisions and progress as you go: `naru task note $ARGUMENTS "<text>"`. Blocked on the person? `naru ask --task $ARGUMENTS "<question>"` returns at once (pass `--choice "<option>"` once per option, before the text, when the answer is one of a few options); read the answer later with `naru ask show <id>`, and keep going on what you can.
 
 ## Acceptance ticks

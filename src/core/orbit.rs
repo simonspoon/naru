@@ -87,8 +87,8 @@ pub struct Inputs {
     pub gated_runs: HashSet<i64>,
     /// Task ids with an open `naru ask` question.
     pub asked_tasks: HashSet<i64>,
-    /// The notes of every `in_progress` task with an acceptance text, oldest
-    /// first: its line ticks (naru task 3122).
+    /// The notes of every `in_progress` task, oldest first: its line ticks
+    /// (naru task 3122) and its `stage <word>` notes (naru task 3157).
     pub notes: HashMap<i64, Vec<TaskNote>>,
     /// The live session and its newest few turns.
     pub live: Option<(LiveSession, Vec<LiveTurn>)>,
@@ -125,8 +125,7 @@ pub fn from_store(
     let tasks = store.list_tasks(None)?;
     let mut notes = HashMap::new();
     for t in &tasks {
-        if t.status == Status::InProgress && t.acceptance.as_deref().is_some_and(|a| !a.is_empty())
-        {
+        if t.status == Status::InProgress {
             notes.insert(t.id, store.list_task_notes(t.id)?);
         }
     }
@@ -183,10 +182,7 @@ pub fn build(i: Inputs) -> AgentOrbit {
             &matched,
             &i.watch_rows,
             i.asked_tasks.contains(&t.id),
-            receipt::acceptance_ticks(
-                t.acceptance.as_deref().unwrap_or(""),
-                i.notes.get(&t.id).map_or(&[], Vec::as_slice),
-            ),
+            i.notes.get(&t.id).map_or(&[], Vec::as_slice),
             i.now,
         ));
     }
@@ -390,8 +386,40 @@ fn stage_of(role: &str) -> &'static str {
     }
 }
 
-/// How far through the usual plan → build → review → verify loop a stage
-/// is, for the estimated progress ring. `working` says nothing.
+/// A declared stage (a stage driver's name or a `stage <word>` note, naru
+/// task 3157): an exact known synonym normalised (`testing` → `verify`,
+/// `implement` → `build`), else the free word itself, lowercased; `None`
+/// past two words or 20 chars, and for `working`/`agent`, which say nothing.
+fn declared_stage(word: &str) -> Option<String> {
+    let word = word.trim().to_lowercase();
+    let words: Vec<&str> = word.split_whitespace().collect();
+    if words.is_empty() || words.len() > 2 || word.chars().count() > 20 {
+        return None;
+    }
+    let known = match word.as_str() {
+        "working" | "agent" => return None,
+        "recon" | "explore" | "looking" => "recon",
+        "plan" | "planner" | "planning" | "design" => "plan",
+        "build" | "building" | "implement" | "implementer" | "implementing" => "build",
+        "review" | "reviewer" | "reviewing" => "review",
+        "verify" | "verifier" | "verifying" | "test" | "testing" | "check" | "checking" => "verify",
+        _ => return Some(words.join(" ")),
+    };
+    Some(known.to_string())
+}
+
+/// A `stage <word>` task note's stage (naru task 3157), from its first line.
+fn note_stage(body: &str) -> Option<String> {
+    let line = body.trim().lines().next()?;
+    let head = line.get(..6)?;
+    if !head.eq_ignore_ascii_case("stage ") {
+        return None;
+    }
+    declared_stage(&line[6..])
+}
+
+/// How far through the usual plan → build → review → verify → deploy loop
+/// a stage is, for the estimated progress ring. `working` says nothing.
 fn stage_weight(stage: &str) -> f64 {
     match stage {
         "recon" => 0.15,
@@ -399,6 +427,7 @@ fn stage_weight(stage: &str) -> f64 {
         "build" => 0.5,
         "review" => 0.7,
         "verify" => 0.85,
+        "deploy" => 0.95,
         _ => 0.0,
     }
 }
@@ -414,9 +443,11 @@ fn task_job(
     matched: &[(&AgentSession, Option<String>)],
     rows: &[AgentWatchRow],
     asked: bool,
-    checks: Vec<AcceptanceTick>,
+    notes: &[TaskNote],
     now: i64,
 ) -> OrbitJob {
+    let checks: Vec<AcceptanceTick> =
+        receipt::acceptance_ticks(t.acceptance.as_deref().unwrap_or(""), notes);
     let mut agents: Vec<OrbitAgent> = Vec::new();
     for (s, _) in matched {
         agents.extend(session_agents(rows, &s.session_id, now));
@@ -429,22 +460,58 @@ fn task_job(
         now,
     );
 
-    // The newest stage-driver session's stage: an earlier stage's session
-    // can still be listed after the next one starts.
-    let declared = matched
+    // Every stage seen, `(at, stage, running)`, `at` in Unix seconds
+    // (naru task 3157): stage-driver sessions (running while listed),
+    // sub-agents with a known role, and `stage <word>` notes.
+    let drivers: Vec<(i64, String, bool)> = matched
         .iter()
-        .filter(|(_, stage)| stage.is_some())
-        .max_by_key(|(s, _)| s.started_at)
-        .and_then(|(_, stage)| stage.clone());
-    let stage = match &declared {
-        Some(s) => stage_of(s).to_string(),
-        None => agents
-            .iter()
-            .rev()
-            .find(|a| a.state != "done")
-            .map_or("working", |a| stage_of(&a.role))
-            .to_string(),
+        .filter_map(|(s, stage)| {
+            declared_stage(stage.as_deref()?).map(|st| (s.started_at / 1000, st, true))
+        })
+        .collect();
+    let subs: Vec<(i64, String, bool)> = agents
+        .iter()
+        .map(|a| {
+            (
+                a.started_at.unwrap_or(0),
+                stage_of(&a.role),
+                a.state != "done",
+            )
+        })
+        .filter(|(_, st, _)| *st != "working")
+        .map(|(at, st, running)| (at, st.to_string(), running))
+        .collect();
+    let noted: Vec<(i64, String, bool)> = notes
+        .iter()
+        .filter_map(|n| {
+            let st = note_stage(&n.body)?;
+            Some((cc::parse_ts(&n.created_at).unwrap_or(0), st, false))
+        })
+        .collect();
+    let newest =
+        |it: &mut dyn Iterator<Item = &(i64, String, bool)>| it.max_by_key(|(at, ..)| *at).cloned();
+    // What runs now: the newest stage driver's declared stage (an earlier
+    // stage's session can still be listed after the next one starts), else
+    // the newest unfinished sub-agent's role. Else the newest finished
+    // sub-agent's, so the card keeps its last stage between sub-agents.
+    let running = newest(&mut drivers.iter())
+        .or_else(|| newest(&mut subs.iter().filter(|(.., r)| *r)))
+        .or_else(|| newest(&mut subs.iter()));
+    // A `stage` note at least as new as that wins.
+    let stage = match (newest(&mut noted.iter()), running) {
+        (Some(n), Some(r)) if r.0 > n.0 => r.1,
+        (Some(n), _) => n.1,
+        (None, Some(r)) => r.1,
+        (None, None) => "working".to_string(),
     };
+    let mut seen: Vec<(i64, String, bool)> = drivers.into_iter().chain(subs).chain(noted).collect();
+    seen.sort_by_key(|(at, ..)| *at);
+    let mut stages: Vec<String> = Vec::new();
+    for (_, st, _) in seen {
+        if !stages.contains(&st) {
+            stages.push(st);
+        }
+    }
 
     // Acceptance lines are the task's own stages (naru task 3122): progress is
     // the PASS count, a FAIL is not done. Else subtasks, else the estimate.
@@ -502,6 +569,7 @@ fn task_job(
         project_name: Some(project.to_string()),
         color: project_color(t.project_id).into(),
         stage,
+        stages,
         progress,
         progress_estimated: estimated,
         state: state.into(),
@@ -544,6 +612,7 @@ fn workflow_job(
             .map(|n| n.to_string()),
         color: wf.project_id.map_or(GLOBAL_COLOR, project_color).into(),
         stage: running.map_or_else(|| "working".to_string(), |s| s.title.clone()),
+        stages: Vec::new(),
         progress: (finished as f64 / total as f64).min(1.0),
         progress_estimated: false,
         state: if gated { "waiting" } else { "working" }.into(),
@@ -1008,6 +1077,113 @@ mod tests {
         assert_eq!(state(&st, vec![working.clone()]), "waiting");
         st.answer_question(q.id, "that one").unwrap();
         assert_eq!(state(&st, vec![working]), "working");
+    }
+
+    /// naru task 3157: the stage is the newer of the newest `stage <word>`
+    /// note and what runs (a stage driver, else the newest unfinished
+    /// sub-agent); the last stage sticks after its sub-agent finishes; a
+    /// free word such as `deploy` is kept; `stages` lists each distinct
+    /// stage once, in first-seen order.
+    #[test]
+    fn stage_notes_subagents_and_the_trail() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut st = Store::open(&dir.path().join("t.db")).unwrap();
+        let p = st.create_project("pm", None, None, None, None).unwrap();
+        let t = st
+            .create_task(
+                p.id,
+                "Staged",
+                Priority::Medium,
+                &[],
+                None,
+                Some("- one"),
+                None,
+                Some(Status::InProgress),
+            )
+            .unwrap();
+        let t0 = cc::parse_ts("2026-12-01 10:00:00").unwrap();
+        let note = |dt: i64, body: &str| TaskNote {
+            id: dt,
+            task_id: t.id,
+            body: body.into(),
+            session: None,
+            created_at: format!("2026-12-01 10:{:02}:{:02}", dt / 60, dt % 60),
+        };
+        let s = session(serde_json::json!({"taskId": t.id}));
+        let matched = vec![(&s, None)];
+        // `sub_row` starts a row 10 s before `last`.
+        let sub = |id: &str, label: &str, started: i64, finished: bool| {
+            sub_row("s1", id, label, finished, t0 + started + 10)
+        };
+        let job =
+            |rows: &[AgentWatchRow], notes: &[TaskNote], m: &[(&AgentSession, Option<String>)]| {
+                let j = task_job(&t, "pm", &[], m, rows, false, notes, t0 + 600);
+                (j.stage, j.stages)
+            };
+
+        // A newer `stage` note beats an older running sub-agent.
+        let rows = vec![sub("a", "implementer", 10, false)];
+        let notes = vec![note(20, "stage deploy")];
+        assert_eq!(job(&rows, &notes, &matched).0, "deploy");
+        // A newer sub-agent beats an older note.
+        let rows = vec![sub("a", "implementer", 30, false)];
+        assert_eq!(job(&rows, &notes, &matched).0, "build");
+        // The last stage sticks after its sub-agent finished, newer than the note.
+        let rows = vec![sub("a", "diff-reviewer", 30, true)];
+        assert_eq!(job(&rows, &notes, &matched).0, "review");
+        assert_eq!(job(&rows, &[], &matched).0, "review");
+        // A declared free word stays as given; synonyms normalise; prose is no stage.
+        assert_eq!(job(&[], &[note(5, "Stage Deploy")], &matched).0, "deploy");
+        assert_eq!(job(&[], &[note(5, "stage testing")], &matched).0, "verify");
+        assert_eq!(
+            job(
+                &[],
+                &[note(5, "stage driver ran three more steps")],
+                &matched
+            )
+            .0,
+            "working"
+        );
+        // Exact synonyms only: a free word that merely contains one is kept.
+        for (body, want) in [
+            ("stage latest", "latest"),
+            ("stage research", "research"),
+            ("stage merge main", "merge main"),
+            ("stage deploy\nthen merged", "deploy"),
+            ("stage working", "working"),
+        ] {
+            assert_eq!(job(&[], &[note(5, body)], &matched).0, want, "{body}");
+        }
+        assert_eq!(
+            job(&[], &[note(5, "stage working")], &matched).1,
+            Vec::<String>::new()
+        );
+        assert_eq!(job(&[], &[], &matched), ("working".into(), vec![]));
+        // A stage driver declaring `deploy` keeps it too.
+        let d = session(serde_json::json!({"sessionId": "d", "startedAt": (t0 + 50) * 1000}));
+        assert_eq!(job(&[], &[], &[(&d, Some("deploy".into()))]).0, "deploy");
+
+        // The trail: distinct stages in first-seen order.
+        let rows = vec![
+            sub("a", "planner", 0, true),
+            sub("b", "implementer", 60, true),
+            sub("c", "diff-reviewer", 120, true),
+            sub("d", "implementer", 180, true),
+            sub("e", "verifier", 240, false),
+        ];
+        let notes = vec![note(300, "line 1 PASS x"), note(360, "stage deploy")];
+        assert_eq!(
+            job(&rows, &notes, &matched),
+            (
+                "deploy".into(),
+                vec!["plan", "build", "review", "verify", "deploy"]
+                    .into_iter()
+                    .map(String::from)
+                    .collect()
+            )
+        );
+        let j = task_job(&t, "pm", &[], &matched, &rows, false, &notes, t0 + 600);
+        assert_eq!(j.checks.len(), 1);
     }
 
     #[test]

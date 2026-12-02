@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import { checkCards, jobHref, loadCollapsed, panelKey, pct, saveCollapsed, sparkPoints, stageText } from './agentOrbit'
+import { checkCards, jobHref, loadCollapsed, panelKey, pct, saveCollapsed, sparkPoints, stageText, stageTrail, stateText } from './agentOrbit'
 import type { AcceptanceTick } from './types/AcceptanceTick'
 import type { OrbitJob } from './types/OrbitJob'
 
@@ -13,6 +13,7 @@ function job(id: number, over: Partial<OrbitJob> = {}): OrbitJob {
     projectName: 'naru-audio',
     color: '#3fb950',
     stage: 'build',
+    stages: [],
     progress: 0.5,
     progressEstimated: true,
     state: 'working',
@@ -31,15 +32,33 @@ const THREE_CHECKS: AcceptanceTick[] = [
   { line: 3, text: 'docs updated', status: 'unticked', proof: null },
 ]
 
-describe('stageText', () => {
-  it('names the stage, or the state when the job is not simply working', () => {
-    expect(stageText(job(1))).toBe('building')
-    expect(stageText(job(1, { stage: 'verify' }))).toBe('testing')
-    expect(stageText(job(1, { state: 'waiting' }))).toBe('needs you')
-    expect(stageText(job(1, { kind: 'workflow', stage: 'Send Brief' }))).toBe('send brief')
-    // Acceptance lines replace the inferred stage, but not a state that needs attention.
-    expect(stageText(job(1, { checks: THREE_CHECKS }))).toBe('1/3 checks')
-    expect(stageText(job(1, { checks: THREE_CHECKS, state: 'waiting' }))).toBe('needs you')
+describe('stageText / stateText / stageTrail (naru task 3157)', () => {
+  it('heads every job with its stage word, a task with checks too', () => {
+    expect(stageText(job(1, { checks: THREE_CHECKS }))).toBe('Building')
+    expect(stageText(job(1, { checks: THREE_CHECKS, stage: 'deploy' }))).toBe('Deploy')
+    expect(stageText(job(1, { kind: 'workflow', stage: 'send brief' }))).toBe('Send brief')
+  })
+
+  it('uses the display vocabulary, any other word capitalised', () => {
+    const words = ['recon', 'plan', 'build', 'review', 'verify', 'deploy', 'working', 'merge'].map((stage) => stageText(job(1, { stage })))
+    expect(words).toEqual(['Recon', 'Planning', 'Building', 'Review', 'Testing', 'Deploy', 'Working', 'Merge'])
+  })
+
+  it('keeps a state that needs attention as a separate badge', () => {
+    expect(stateText(job(1))).toBeNull()
+    expect(stateText(job(1, { state: 'waiting' }))).toBe('needs you')
+    expect(stateText(job(1, { state: 'stalled' }))).toBe('stalled')
+    expect(stateText(job(1, { state: 'idle' }))).toBe('idle')
+    expect(stageText(job(1, { state: 'waiting', checks: THREE_CHECKS }))).toBe('Building')
+  })
+
+  it('lists the trail in order with the current stage marked', () => {
+    expect(stageTrail(job(1, { stage: 'review', stages: ['plan', 'build', 'review'] }))).toEqual([
+      { word: 'Planning', current: false },
+      { word: 'Building', current: false },
+      { word: 'Review', current: true },
+    ])
+    expect(stageTrail(job(1))).toEqual([])
   })
 })
 

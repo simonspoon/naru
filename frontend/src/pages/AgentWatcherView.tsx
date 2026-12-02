@@ -1,13 +1,13 @@
 import { useState } from 'react'
 import { getAgentOrbit, getSystemStats } from '../api'
-import { checkCards, jobHref, loadCollapsed, pct, saveCollapsed, sparkPoints, stageText, type CheckCard, type WatchPanel } from '../agentOrbit'
+import { checkCards, jobHref, loadCollapsed, pct, saveCollapsed, sparkPoints, stageText, stageTrail, stateText, type CheckCard, type WatchPanel } from '../agentOrbit'
 import type { SystemStats } from '../types/SystemStats'
 import type { TickStatus } from '../types/TickStatus'
 import { useFetch } from '../useFetch'
 
-// Agent watcher (naru tasks 2541, 3129, docs/agent-watcher.md): every running
-// job as a card, a task's acceptance lines as its stages underneath, and the
-// host sparklines. Drawing only — the cards come from agentOrbit.ts.
+// Agent watcher (naru tasks 2541, 3129, 3157, docs/agent-watcher.md): every
+// running job as a card headed by its stage word and stage trail, a task's
+// acceptance checks behind a toggle, and the host sparklines. Drawing only — the cards come from agentOrbit.ts.
 
 export function AgentWatcherView({ active = true }: { active?: boolean } = {}) {
   const poll = active ? 5000 : undefined
@@ -50,9 +50,9 @@ function PanelToggle({ collapsed, onToggle, children }: { collapsed: boolean; on
 const CHECK_MARK: Record<TickStatus, string> = { pass: '✓', fail: '✕', unticked: '' }
 const CHECK_WORD: Record<TickStatus, string> = { pass: 'passed', fail: 'failed', unticked: 'pending' }
 
-/** Every running job as a card (naru tasks 3122, 3129): a task's acceptance
- *  lines as its stages, a segment per line, PASS/FAIL/pending from its tick
- *  notes; a job with no lines shows its stage words instead. */
+/** Every running job as a card (naru tasks 3122, 3129, 3157): headed by its
+ *  current stage word and the trail of stages it went through; a task's
+ *  acceptance lines behind an `n/m checks` toggle, closed by default. */
 function CheckCards({ cards }: { cards: CheckCard[] }) {
   return (
     <section className="orbit-checks">
@@ -61,50 +61,78 @@ function CheckCards({ cards }: { cards: CheckCard[] }) {
         <p className="muted">Nothing running</p>
       ) : (
         <div className="orbit-check-grid">
-          {cards.map(({ job, passed, tone }) => (
-            <article key={`${job.kind}-${job.id}`} className={`orbit-check-card ${tone}`} style={{ '--proj': job.color } as React.CSSProperties}>
-              <div className="orbit-check-head">
-                <a href={jobHref(job)} className="orbit-check-title" title={job.title}>
-                  {job.title}
-                </a>
-                {job.projectName && <span className="orbit-check-proj">{job.projectName}</span>}
-                {job.checks.length > 0 ? (
-                  <span className="orbit-check-count" aria-label={`${passed} of ${job.checks.length} checks passed`}>
-                    {passed}/{job.checks.length}
-                  </span>
-                ) : (
-                  <span className={`orbit-check-stage ${job.state}`}>{stageText(job)}</span>
-                )}
-              </div>
-              {job.checks.length > 0 && (
-                <>
-                  <div className="orbit-check-bar" aria-hidden="true">
-                    {job.checks.map((c) => (
-                      <i key={c.line} className={c.status} />
-                    ))}
-                  </div>
-                  <ol className="orbit-check-lines">
-                    {job.checks.map((c) => (
-                      <li key={c.line} className={c.status}>
-                        <span className="orbit-check-icon" role="img" aria-label={CHECK_WORD[c.status]}>
-                          {CHECK_MARK[c.status]}
-                        </span>
-                        <span className="orbit-check-text">{c.text}</span>
-                        {c.proof && (
-                          <code className="orbit-check-proof" title={c.proof}>
-                            {c.proof}
-                          </code>
-                        )}
-                      </li>
-                    ))}
-                  </ol>
-                </>
-              )}
-            </article>
+          {cards.map((card) => (
+            <JobCard key={`${card.job.kind}-${card.job.id}`} card={card} />
           ))}
         </div>
       )}
     </section>
+  )
+}
+
+function JobCard({ card: { job, passed, tone } }: { card: CheckCard }) {
+  const [open, setOpen] = useState(false)
+  const state = stateText(job)
+  const trail = stageTrail(job)
+  const checksId = `orbit-checks-${job.kind}-${job.id}`
+  return (
+    <article className={`orbit-check-card ${tone}`} style={{ '--proj': job.color } as React.CSSProperties}>
+      <div className="orbit-check-head">
+        <a href={jobHref(job)} className="orbit-check-title" title={job.title}>
+          {job.title}
+        </a>
+        {job.projectName && <span className="orbit-check-proj">{job.projectName}</span>}
+      </div>
+      <div className="orbit-check-status">
+        <span className="orbit-check-stage">{stageText(job)}</span>
+        {state && <span className={`orbit-check-state ${job.state}`}>{state}</span>}
+        {job.checks.length > 0 && (
+          <button
+            type="button"
+            className="orbit-check-toggle"
+            aria-expanded={open}
+            aria-controls={checksId}
+            onClick={() => setOpen(!open)}
+          >
+            {passed}/{job.checks.length} checks
+            <span className="orbit-panel-chevron" aria-hidden="true">{open ? '▾' : '▸'}</span>
+          </button>
+        )}
+      </div>
+      {trail.length > 0 && (
+        <ol className="orbit-stage-trail" aria-label="Stages">
+          {trail.map((s) => (
+            <li key={s.word} className={s.current ? 'current' : undefined} aria-current={s.current ? 'step' : undefined}>
+              {s.word}
+            </li>
+          ))}
+        </ol>
+      )}
+      {open && job.checks.length > 0 && (
+        <div id={checksId}>
+          <div className="orbit-check-bar" aria-hidden="true">
+            {job.checks.map((c) => (
+              <i key={c.line} className={c.status} />
+            ))}
+          </div>
+          <ol className="orbit-check-lines">
+            {job.checks.map((c) => (
+              <li key={c.line} className={c.status}>
+                <span className="orbit-check-icon" role="img" aria-label={CHECK_WORD[c.status]}>
+                  {CHECK_MARK[c.status]}
+                </span>
+                <span className="orbit-check-text">{c.text}</span>
+                {c.proof && (
+                  <code className="orbit-check-proof" title={c.proof}>
+                    {c.proof}
+                  </code>
+                )}
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
+    </article>
   )
 }
 

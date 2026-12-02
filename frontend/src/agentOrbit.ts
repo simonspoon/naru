@@ -6,28 +6,43 @@
 import type { OrbitJob } from './types/OrbitJob'
 
 const STAGE_WORDS: Record<string, string> = {
-  recon: 'looking',
-  plan: 'planning',
-  build: 'building',
-  review: 'reviewing',
-  verify: 'testing',
-  working: 'working',
+  recon: 'Recon',
+  plan: 'Planning',
+  build: 'Building',
+  review: 'Review',
+  verify: 'Testing',
+  deploy: 'Deploy',
+  working: 'Working',
 }
 
-/** A job's second line: what it is doing, in one or two words; a task with
- *  acceptance lines says how many of them have passed (naru task 3122). */
+/** A stage's display word (naru task 3157); any other word capitalised as given. */
+export function stageWord(stage: string): string {
+  return STAGE_WORDS[stage] ?? stage.charAt(0).toUpperCase() + stage.slice(1)
+}
+
+/** A job's headline: its current stage in one or two words, for every job,
+ *  acceptance lines or not (naru task 3157). */
 export function stageText(job: OrbitJob): string {
+  return stageWord(job.stage)
+}
+
+/** The state badge beside the stage, or null while the job simply works. */
+export function stateText(job: OrbitJob): string | null {
   if (job.state === 'waiting') return 'needs you'
   if (job.state === 'stalled') return 'stalled'
   if (job.state === 'idle') return 'idle'
-  if (job.checks.length > 0) return `${passedCount(job)}/${job.checks.length} checks`
-  return STAGE_WORDS[job.stage] ?? job.stage.toLowerCase()
+  return null
+}
+
+/** The stages a task went through, in first-seen order, the current one marked. */
+export function stageTrail(job: OrbitJob): { word: string; current: boolean }[] {
+  return job.stages.map((s) => ({ word: stageWord(s), current: s === job.stage }))
 }
 
 const passedCount = (job: OrbitJob) => job.checks.filter((c) => c.status === 'pass').length
 
-/** One running job's card (naru tasks 3122, 3129): a task's acceptance lines
- *  are its stages; a job with none shows only its stage words. */
+/** One running job's card (naru tasks 3122, 3129, 3157): headed by its stage
+ *  word; a task's acceptance lines sit behind its checks toggle. */
 export interface CheckCard {
   job: OrbitJob
   passed: number

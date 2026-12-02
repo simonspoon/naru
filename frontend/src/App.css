@@ -13771,25 +13771,78 @@ body.dock-resizing .dock-body {
   color: var(--proj);
 }
 
-.orbit-check-count {
-  flex: none;
-  font: 0.75rem var(--font-mono);
-  color: var(--muted);
+/* The card's status row (naru task 3157): the stage word, a state badge
+   when the job needs attention, and the checks toggle at the end. */
+.orbit-check-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+  margin-top: 0.25rem;
+  min-width: 0;
 }
 
-/* A job with no acceptance lines: its stage words instead of a count. */
 .orbit-check-stage {
-  flex: none;
-  font-size: 0.75rem;
+  font-weight: 600;
+  font-size: 0.9rem;
+  color: var(--text-h);
+}
+
+.orbit-check-state {
+  padding: 0 0.4rem;
+  border-radius: var(--r-sm);
+  border: 1px solid currentColor;
+  font-size: 0.72rem;
   color: var(--muted);
 }
 
-.orbit-check-stage.waiting {
+.orbit-check-state.waiting {
   color: var(--amber);
 }
 
-.orbit-check-stage.stalled {
+.orbit-check-state.stalled {
   color: var(--red);
+}
+
+.orbit-check-toggle {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.1rem 0.3rem;
+  border: none;
+  border-radius: var(--r-sm);
+  background: none;
+  font: 0.75rem var(--font-mono);
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.orbit-check-toggle:hover {
+  color: var(--text);
+}
+
+/* The stages a task went through, earlier ones dimmed; wraps, never scrolls. */
+.orbit-stage-trail {
+  display: flex;
+  flex-wrap: wrap;
+  margin: 0.2rem 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.75rem;
+  color: var(--muted);
+  min-width: 0;
+}
+
+.orbit-stage-trail li + li::before {
+  content: '›';
+  margin: 0 0.35rem;
+  color: var(--muted);
+}
+
+.orbit-stage-trail li.current {
+  color: var(--text-h);
+  font-weight: 600;
 }
 
 .orbit-check-bar {
