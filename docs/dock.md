@@ -12,13 +12,12 @@ corner cluster (below). Frontend-only: no CLI, API or Rust surface.
 | `board` | the live whiteboard (`LiveBoardPanel`), or "No whiteboard yet" |
 | `agents` | `AgentSidebar` with its `docked` prop: the card list alone (naru task 2313, "Agent tabs" below) |
 | `terminal` | the global `TerminalPage` |
-| `workflows` | `WorkflowsPanel`: every workflow across all projects (naru task 3074); a row, or creating one, opens that workflow in its own tab (naru task 3091, "Workflow tabs" below); the list is mounted only while visible (a saved layout naming the old `diagrams` id is renamed on load) |
+| `workflows` | `WorkflowsPanel`: every workflow across all projects (naru task 3074); a row, or creating one, opens that workflow in its own tab (naru task 3091, "Workflow tabs" below); the list is mounted only while visible; `#/workflows` reveals it ("Workflows panel" below). A saved layout naming the old `diagrams` id, or the retired `workflows-all` (All workflows, merged in by naru task 3190), is renamed on load |
 | `watcher` | `AgentWatcherView`, titled "Running Tasks" (formerly "Agent watcher"; the id stays `watcher`, so a saved layout holding it loads unchanged, naru task 3181): the running jobs; polls only while the panel is visible; starts closed in every preset |
 | `system` | `SystemView`, titled "System": the host's CPU/memory/GPU sparklines and disk bar, split out of Running Tasks (naru task 3181, [`agent-watcher.md`](agent-watcher.md) "System panel"); polls only while the panel is visible; starts closed in every preset; `#/system` reveals it (the phone tier's page) |
 | `projects` | `ProjectsPanel`: the project tree with task counts (naru task 2808, [`projects-panel.md`](projects-panel.md)); starts closed in every preset |
 | `ambient` | `AmbientView`: what the ambient listener heard (naru task 3036, "Ambient panel" below); mounted only while visible; starts closed in every preset |
 | `kb` | `KbView`, titled "Knowledge base": the open note is the panel's own state (naru task 3037, "Knowledge base panel" below); mounted only while visible; starts closed in every preset |
-| `workflows-all` | `WorkflowsOverview`, titled "All workflows": every workflow across all projects (naru task 3038, "All workflows panel" below); mounted only while visible; starts closed in every preset |
 | `library` | `LibraryView`, titled "Library": its tab and open script run are the panel's own state (naru task 3039, "Library panel" below); mounted only while visible; starts closed in every preset |
 | `settings` | `SettingsView`, titled "Settings": its tab is the panel's own state (naru task 3040, "Settings panel" below); mounted only while visible; starts closed in every preset |
 | `project:<id>` | `ProjectTasksPage` for one project, opened by any project route (naru task 3073, "Project tabs" below); transient |
@@ -197,7 +196,7 @@ Groups, in order, with an empty group's heading omitted:
 | Group | Rows |
 |---|---|
 | Work | Projects, Dashboard |
-| Agents | Agents, Terminal, Running Tasks (`watcher`), Workflows, All workflows, Chat |
+| Agents | Agents, Terminal, Running Tasks (`watcher`), Workflows, Chat |
 | Knowledge | Knowledge base, Library, Whiteboard (`board`), Ambient |
 | System | System, Mark, Mic, Audio, Settings |
 | Plugins | every plugin panel but the dashboard |
@@ -327,7 +326,7 @@ phone tier, with no dock, keeps the project page in main.
 
 ## Workflow tabs (naru task 3091)
 
-A workflow opened from the `workflows` or `workflows-all` panel (a row link, its
+A workflow opened from the `workflows` panel (a row link, its
 update badge, or creating one there) opens in its own tab, `workflow:<id>`,
 titled with the workflow's name as it was opened — never in Main, never in its
 project's tab (`WorkflowsOverview`'s `onOpen`; a modified click keeps the
@@ -377,13 +376,15 @@ base (a session) navigate main as before. The Ask box and the duplicates and
 merge views work in the panel. Mounted only
 while visible. The phone tier, with no dock, keeps the page.
 
-## All workflows panel (naru task 3038)
+## Workflows panel (naru task 3038, 3190)
 
 The global Workflows overview (`WorkflowsOverview`, `#/workflows`) is the
-built-in `workflows-all` panel on the dock tiers, titled "All workflows". It is
-a separate panel from `workflows`, which lists the same workflows (naru task
-3074; it used to show only the current project's) but opens them in place; the
-two were not merged. `#/workflows` is a
+built-in `workflows` panel on the dock tiers, titled "Workflows". It used to
+have a twin, the `workflows-all` panel titled "All workflows" (naru task 3038),
+listing the same workflows; naru task 3190 merged the two into `workflows`.
+A saved layout naming `workflows-all` loads it as `workflows` in the same
+place, or drops it when the layout already docks `workflows`, so the panel is
+never docked twice (`renameLegacyPanels`). `#/workflows` is a
 panel verb, so the nav row, the Go to palette's Workflows entry and the `⋯`
 menu reveal the panel and the hash goes back. Opening a workflow from it (a
 row, or creating one) opens it in its own tab beside the panel ("Workflow tabs"
@@ -609,7 +610,7 @@ a group's front tab, and every opener goes through the dock.
   reveals the chat panel.
 - `#/terminal`, `#/agent-watcher`, `#/projects`,
   `#/ambient`, `#/kb[/<note path>]`, `#/workflows`, `#/library[/…]` (with `#/scripts[/runs/<id>]`) and `#/settings[/<tab>]` are verbs like `#/live`: each reveals its panel (terminal / watcher /
-  projects / ambient / workflows-all, kb on the named note, library on the named tab or run, or settings on the named tab) and the hash goes back to where the
+  projects / ambient / workflows, kb on the named note, library on the named tab or run, or settings on the named tab) and the hash goes back to where the
   person was.
 - `collapse-sidebars` folds the left zone and closes the agents panel (remembering
   its spot); `expand-sidebars` unfolds the zone and reveals agents.

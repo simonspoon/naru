@@ -1469,7 +1469,7 @@ this graph's shape over stub recording and transcription commands and a stub mod
 
 ## Web UI
 
-`#/workflows` (the All workflows row of the Panels list; mesa task 1632) is the global overview, also shown as the Library's Workflows tab at `#/library/workflows` (mesa task 1676):
+`#/workflows` (the Workflows row of the Panels list; mesa task 1632, naru task 3190) is the global overview, also shown as the Library's Workflows tab at `#/library/workflows` (mesa task 1676):
 one table of every workflow across all projects with project, on/off, last run,
 last failure and next run, polled every 5s (the On column is the workflow's `enabled` switch). A row opens the workflow in its
 owning project's view; a global (project-less) workflow's row links to
@@ -1484,8 +1484,10 @@ frontend only; the routes are the ones above). `#/projects/<id>/workflows` is th
 list, `#/projects/<id>/workflows/<wid>` the builder. The **Workflows** dock
 panel (`WorkflowsPanel`, panel id `workflows`, which a saved dock layout's old
 `diagrams` id is renamed to on load) lists every workflow across all projects
-(the overview above, mounted only while the panel is shown; naru task 3074).
-On the dock tiers a row in it or in the All workflows panel opens the builder
+(the overview above, mounted only while the panel is shown; naru task 3074);
+`#/workflows` reveals it there, and a saved layout's retired `workflows-all`
+(All workflows, merged in by naru task 3190) is renamed to it on load.
+On the dock tiers a row in it opens the builder
 in its own dock tab, `workflow:<id>` (naru task 3091, `docs/dock.md` "Workflow
 tabs"), never in Main or the project's tab. The page reports the live
 context kind `workflows`, with the workflow's id and name once one is open.

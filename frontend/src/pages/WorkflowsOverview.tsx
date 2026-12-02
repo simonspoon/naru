@@ -34,9 +34,9 @@ import {
 /** `#/workflows`: every workflow across all projects in one table — project,
  * on/off, last run, last failure, next run. Global, above projects; a row opens
  * the workflow in its owning project's view. Mounted standalone at
- * `#/workflows` (an h1; on the dock tiers the `workflows-all` dock panel,
- * naru task 3038) and as the Library's Workflows tab (`embedded`, an h2
- * under the page's own h1). `onOpen` (the dock's Workflows panels, naru task
+ * `#/workflows` (an h1; on the dock tiers it is the `workflows` dock panel,
+ * naru task 3038, 3190) and as the Library's Workflows tab (`embedded`, an h2
+ * under the page's own h1). `onOpen` (the dock's Workflows panel, naru task
  * 3091) opens a row's workflow, and a just-created one, in its own dock panel
  * instead of navigating to its route. */
 export function WorkflowsOverview({

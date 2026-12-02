@@ -348,7 +348,6 @@ function App() {
   const markVisible = isVisible(dock.state, 'mark')
   const panelsVisible = isVisible(dock.state, 'panels')
   const kbVisible = isVisible(dock.state, 'kb')
-  const workflowsAllVisible = isVisible(dock.state, 'workflows-all')
   const workflowsVisible = isVisible(dock.state, 'workflows')
   const libraryVisible = isVisible(dock.state, 'library')
   const settingsVisible = isVisible(dock.state, 'settings')
@@ -773,7 +772,7 @@ function App() {
     // The phone tier only: on the dock tiers `#/scripts…` is a Library panel verb (naru task 3039).
     page = <HashRedirect to={scriptsRedirect} />
   } else if (workflowsOverviewMatch && !docked) {
-    // The phone tier's page; the dock tiers show the All workflows panel (naru task 3038).
+    // The phone tier's page; the dock tiers show the Workflows panel (naru task 3038, 3190).
     page = <WorkflowsOverview />
   } else if (globalWorkflowMatch) {
     page = <WorkflowBuilderView projectId={null} workflowId={Number(globalWorkflowMatch[1])} />
@@ -1063,7 +1062,7 @@ function App() {
                   onDeleted={() => hide(id)}
                   onBack={() => {
                     hide(id)
-                    reveal(tab?.from ?? 'workflows-all')
+                    reveal(tab?.from ?? 'workflows')
                   }}
                 />
               </div>,
@@ -1102,14 +1101,6 @@ function App() {
           createPortal(
             kbVisible ? <KbView notePath={kbPanelNote} onOpen={setKbPanelNote} /> : null,
             hostFor('kb'),
-          )}
-        {/* Mounted only while shown (naru task 3038): a hidden All workflows
-            panel does not poll the workflow list. Opening a workflow opens its
-            own tab (naru task 3091). */}
-        {docked &&
-          createPortal(
-            workflowsAllVisible ? <WorkflowsOverview onOpen={(w) => openWorkflowTab(w, 'workflows-all')} /> : null,
-            hostFor('workflows-all'),
           )}
         {/* Mounted only while shown (naru task 3039); the tab and the open run
             are the panel's own state, so the app's address never moves. */}

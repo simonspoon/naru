@@ -40,7 +40,7 @@ export type PanelGroup = { name: string; rows: PanelRow[] }
  *  `Plugins`, so a panel added to `PANEL_IDS` is never dropped. */
 const GROUPS: Record<string, BasePanelId[]> = {
   Work: ['projects'],
-  Agents: ['agents', 'terminal', 'watcher', 'workflows', 'workflows-all', 'chat'],
+  Agents: ['agents', 'terminal', 'watcher', 'workflows', 'chat'],
   Knowledge: ['kb', 'library', 'board', 'ambient'],
   System: ['system', 'mark', 'mic', 'audio', 'settings'],
 }
@@ -104,14 +104,14 @@ export function filterPanels(groups: readonly PanelGroup[], query: string): Pane
 
 /** Where each built-in panel's row goes on the phone tier (naru task 3173),
  *  which has no dock to reveal into: the panel's page. A panel with no page
- *  there (Chat, Whiteboard, Mark, Mic, Audio, per-project Workflows) is left
+ *  there (Chat, Whiteboard, Mark, Mic, Audio) is left
  *  out, and the Agents panel is the tab bar's own slot. */
 const PHONE_ROUTES: Partial<Record<BasePanelId, string>> = {
   projects: '#/projects',
   terminal: '#/terminal',
   watcher: '#/agent-watcher',
   system: '#/system',
-  'workflows-all': '#/workflows',
+  workflows: '#/workflows',
   kb: '#/kb',
   library: '#/library',
   ambient: '#/ambient',

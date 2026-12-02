@@ -107,7 +107,6 @@ describe('presets', () => {
       expect(groupOf(s, 'audio')).toBeNull()
       expect(groupOf(s, 'ambient')).toBeNull()
       expect(groupOf(s, 'kb')).toBeNull()
-      expect(groupOf(s, 'workflows-all')).toBeNull()
       expect(groupOf(s, 'library')).toBeNull()
       expect(groupOf(s, 'settings')).toBeNull()
       expect(groupOf(s, 'mic')).toBeNull()
@@ -265,15 +264,33 @@ describe('knowledge base panel (naru task 3037)', () => {
   })
 })
 
-describe('all workflows panel (naru task 3038)', () => {
-  it('is a built-in panel titled All workflows, apart from the project Workflows panel', () => {
-    expect(PANEL_IDS).toContain('workflows-all')
-    expect(panelLabel('workflows-all')).toBe('All workflows')
+describe('workflows panel (naru task 3038, 3190)', () => {
+  it('is one built-in panel titled Workflows; All workflows is gone', () => {
+    expect(PANEL_IDS).not.toContain('workflows-all')
     expect(panelLabel('workflows')).toBe('Workflows')
-    expect(panelEntries(talk()).find((e) => e.id === 'workflows-all')).toMatchObject({ label: 'All workflows', where: 'closed' })
+    expect(panelEntries(talk()).filter((e) => /workflows/i.test(e.label))).toEqual([
+      expect.objectContaining({ id: 'workflows', label: 'Workflows', where: 'closed' }),
+    ])
+  })
+  it('a saved layout naming workflows-all loads it as workflows, never twice', () => {
+    const json = (s: unknown) => JSON.parse(JSON.stringify(s).replaceAll('"workflows"', '"workflows-all"'))
+    const alone = dropPanel(talk(), 'workflows', 'g-board', 'center')
+    const back = parseState(json(alone))
+    expect(back).not.toBeNull()
+    consistent(back!)
+    expect(groupOf(back!, 'workflows')).toBe(groupOf(alone, 'workflows'))
+    // Both ids docked in different groups: the old one is dropped, not a duplicate.
+    const both = json(alone)
+    const gid = groupOf(alone, 'main')!
+    both.groups[gid].tabs.push('workflows')
+    const merged = parseState(both)
+    expect(merged).not.toBeNull()
+    consistent(merged!)
+    expect(groupOf(merged!, 'workflows')).toBe(gid)
+    expect(Object.values(merged!.groups).flatMap((g) => g.tabs).filter((t) => t === 'workflows')).toHaveLength(1)
   })
   it('is revealed by #/workflows, the nav row and palette address; a builder stays a page', () => {
-    expect(panelVerb('/workflows')).toBe('workflows-all')
+    expect(panelVerb('/workflows')).toBe('workflows')
     expect(panelVerb('/workflows/12')).toBeNull()
     expect(panelVerb('/projects/2/workflows/12')).toBeNull()
   })
@@ -1040,16 +1057,16 @@ describe('project tabs (naru task 3073)', () => {
 describe('workflow tabs (naru task 3091)', () => {
   const a = workflowPanelId(156)
   const b = workflowPanelId(14)
-  const withAll = () => dropPanel(talk(), 'workflows-all', 'g-board', 'center')
+  const withAll = () => dropPanel(talk(), 'workflows', 'g-board', 'center')
   it('opens beside the panel it came from, in front; two can be open at once', () => {
-    let s = openWorkflowPanel(withAll(), a, 'UI Test 2421', 'workflows-all')
+    let s = openWorkflowPanel(withAll(), a, 'UI Test 2421', 'workflows')
     consistent(s)
-    const gid = groupOf(s, 'workflows-all')!
+    const gid = groupOf(s, 'workflows')!
     expect(s.groups[gid].active).toBe(a)
-    s = openWorkflowPanel(s, b, 'KB: cleanup', 'workflows-all')
+    s = openWorkflowPanel(s, b, 'KB: cleanup', 'workflows')
     consistent(s)
-    const at = s.groups[gid].tabs.indexOf('workflows-all')
-    expect(s.groups[gid].tabs.slice(at, at + 3)).toEqual(['workflows-all', a, b])
+    const at = s.groups[gid].tabs.indexOf('workflows')
+    expect(s.groups[gid].tabs.slice(at, at + 3)).toEqual(['workflows', a, b])
     expect(workflowPanels(s).sort()).toEqual([a, b].sort())
     // Never Main's tab, never a project tab.
     expect(s.groups[groupOf(s, 'main')!].active).toBe('main')
@@ -1058,19 +1075,19 @@ describe('workflow tabs (naru task 3091)', () => {
     expect(panelLabel(workflowPanelId(9))).toBe('Workflow 9')
   })
   it('opening an open workflow only focuses it', () => {
-    let s = openWorkflowPanel(openWorkflowPanel(withAll(), a, 'x', 'workflows-all'), b, 'y', 'workflows-all')
-    s = openWorkflowPanel(s, a, 'x', 'workflows-all')
+    let s = openWorkflowPanel(openWorkflowPanel(withAll(), a, 'x', 'workflows'), b, 'y', 'workflows')
+    s = openWorkflowPanel(s, a, 'x', 'workflows')
     consistent(s)
     expect(s.groups[groupOf(s, a)!].active).toBe(a)
     expect(workflowPanels(s).filter((p) => p === a)).toHaveLength(1)
   })
   it('with the opener closed it opens on the right', () => {
-    const s = openWorkflowPanel(talk(), a, 'x', 'workflows-all')
+    const s = openWorkflowPanel(talk(), a, 'x', 'workflows')
     consistent(s)
     expect(groupOf(s, a)).not.toBeNull()
   })
   it('closing forgets it; a reload drops it', () => {
-    const s = openWorkflowPanel(withAll(), a, 'x', 'workflows-all')
+    const s = openWorkflowPanel(withAll(), a, 'x', 'workflows')
     const back = parseState(JSON.parse(JSON.stringify(s)))
     expect(back && workflowPanels(back)).toEqual([])
     const closed = closePanel(s, a)

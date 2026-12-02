@@ -36,7 +36,7 @@ import { PLUGIN_ID } from './pluginRoute'
 import { projectTabLabel } from './projectTabs'
 import type { KeymapAction } from './keymap'
 
-export type BasePanelId = 'main' | 'chat' | 'board' | 'agents' | 'terminal' | 'workflows' | 'watcher' | 'audio' | 'projects' | 'ambient' | 'kb' | 'workflows-all' | 'library' | 'settings' | 'mic' | 'mark' | 'panels' | 'system'
+export type BasePanelId = 'main' | 'chat' | 'board' | 'agents' | 'terminal' | 'workflows' | 'watcher' | 'audio' | 'projects' | 'ambient' | 'kb' | 'library' | 'settings' | 'mic' | 'mark' | 'panels' | 'system'
 
 /** One agent's detail opened from the Agents panel's card list (naru task
  *  2313): `agent:<pane id>`, the pane id being the one `AgentSidebar` mints
@@ -91,7 +91,7 @@ export type InstancePanelId = `${MultiInstancePanel}:${number}`
 
 export type PanelId = BasePanelId | AgentPanelId | CustomPanelId | PluginPanelId | InstancePanelId | ProjectPanelId | WorkflowPanelId
 
-export const PANEL_IDS: readonly BasePanelId[] = ['main', 'chat', 'board', 'agents', 'terminal', 'workflows', 'watcher', 'audio', 'projects', 'ambient', 'kb', 'workflows-all', 'library', 'settings', 'mic', 'mark', 'panels', 'system']
+export const PANEL_IDS: readonly BasePanelId[] = ['main', 'chat', 'board', 'agents', 'terminal', 'workflows', 'watcher', 'audio', 'projects', 'ambient', 'kb', 'library', 'settings', 'mic', 'mark', 'panels', 'system']
 
 const LABELS: Record<BasePanelId, string> = {
   main: 'Main',
@@ -105,7 +105,6 @@ const LABELS: Record<BasePanelId, string> = {
   projects: 'Projects',
   ambient: 'Ambient',
   kb: 'Knowledge base',
-  'workflows-all': 'All workflows',
   library: 'Library',
   settings: 'Settings',
   mic: 'Mic',
@@ -120,8 +119,8 @@ const LABELS: Record<BasePanelId, string> = {
  *  the inbox is an agent-only pipe.) `#/ambient` reveals
  *  the Ambient panel (naru task 3036). `#/kb` and every `#/kb/<note path>`
  *  reveal the Knowledge base panel (naru task 3037), on the note the hash
- *  names (`kbPathFromRoute`). `#/workflows` reveals the All workflows panel
- *  (naru task 3038); a builder (`#/workflows/<id>`) stays a page. Every
+ *  names (`kbPathFromRoute`). `#/workflows` reveals the Workflows panel
+ *  (naru task 3038, 3190); a builder (`#/workflows/<id>`) stays a page. Every
  *  `#/library…` route and the retired `#/scripts[/runs/<id>]` reveal the
  *  Library panel (naru task 3039), on the tab or run the hash names
  *  (`libraryPanelRoute`). `#/settings` and every `#/settings/<tab>` reveal
@@ -133,7 +132,7 @@ const PANEL_VERBS: Record<string, BasePanelId> = {
   '/system': 'system',
   '/projects': 'projects',
   '/ambient': 'ambient',
-  '/workflows': 'workflows-all',
+  '/workflows': 'workflows',
 }
 
 /** The panel a hash path reveals on the dock tiers, or null for a page. */
@@ -568,7 +567,6 @@ export const RAIL_GLYPH: Record<BasePanelId, string> = {
   projects: '☰',
   ambient: '≋',
   kb: '❖',
-  'workflows-all': '◈',
   library: '▤',
   settings: '⚙',
   mic: '◉',
@@ -1065,12 +1063,17 @@ function parseNode(raw: unknown): PaneNode<'group'> | null {
  * The Diagrams panel became Workflows (mesa task 1607). A layout saved before
  * that names `diagrams` in a group's tabs, its `active`, the (retired) nav list and a
  * `lastSpot`; each is renamed so the panel keeps its place, rather than being
- * dropped as an unknown id. A layout that already holds `workflows` keeps it
- * (the unknown duplicate is dropped by the id filter, never double-docked).
+ * dropped as an unknown id. The All workflows panel (`workflows-all`) merged
+ * into Workflows the same way (naru task 3190), unless the layout already
+ * docks `workflows`: then the old id is left as is and dropped as unknown, so
+ * the panel is never docked twice.
  */
 function renameLegacyPanels(raw: unknown): unknown {
   if (!isObj(raw)) return raw
-  const id = (p: unknown) => (p === 'diagrams' ? 'workflows' : p)
+  const tabsOf = (g: unknown) => (isObj(g) && Array.isArray(g.tabs) ? g.tabs : [])
+  const hasWorkflows =
+    isObj(raw.groups) && Object.values(raw.groups).some((g) => tabsOf(g).some((t) => t === 'workflows' || t === 'diagrams'))
+  const id = (p: unknown) => (p === 'diagrams' || (p === 'workflows-all' && !hasWorkflows) ? 'workflows' : p)
   const list = (v: unknown) => (Array.isArray(v) ? v.map(id) : v)
   const out: Record<string, unknown> = { ...raw }
   if (isObj(raw.groups)) {
