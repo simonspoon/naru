@@ -208,6 +208,14 @@ run 0 "$MESA" task list --project "$P" --tags design
 [ "$(jqs '.[0].id')" = "$T1" ] || fail "list --tags alias: wrong task"
 ok "task list --tags is an alias for --tag"
 
+run 0 "$MESA" task list --project "$P" --limit 2
+[ "$(jqs length)" = "2" ] || fail "list --limit 2: expected 2"
+LIM_EXPECT=$("$MESA" task list --project "$P" | jq -c '[.[].id] | sort | .[-2:]')
+[ "$(jq -c '[.[].id] | sort' <<<"$STDOUT")" = "$LIM_EXPECT" ] || fail "list --limit: must keep the highest ids"
+run 2 "$MESA" task list --limit 0
+[ "$(jqe .error.code)" = "usage" ] || fail "list --limit 0: usage error"
+ok "task list --limit: newest N by id, 0 is a usage error"
+
 run 0 "$MESA" task search DESIGN LAYOUT --project "$P"
 [ "$(jqs type)" = "array" ] || fail "search: must be a bare array"
 [ "$(jqs length)" = "1" ] || fail "search: expected 1 match for DESIGN LAYOUT"
@@ -1052,6 +1060,10 @@ printf '%s' "$STDOUT" >"$TMP/iconv.json"
 # The item is still LISTED — `inbox list` is unscoped (the web page filters by
 # `archived_at`, and there is no archived scoping on either surface) — but it is
 # archived, which is what takes it out of the New view and the unread badge.
+run 0 "$MESA" inbox list --limit 1
+[ "$(jqs length)" = "1" ] || fail "inbox list --limit 1: expected 1"
+run 2 "$MESA" inbox list --limit 0
+[ "$(jqe .error.code)" = "usage" ] || fail "inbox list --limit 0: usage error"
 run 0 "$MESA" inbox list
 [ "$(jqs "map(select(.id == $IQ2)) | length")" = "1" ] ||
   fail "inbox assign: the archived item must still be listed"

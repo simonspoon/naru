@@ -1303,7 +1303,8 @@ EXAMPLES
   naru task list --project 1 --status todo --unblocked
   naru task list --tag writing
   naru task list --parent 42                       # child stories of task 42
-  naru task list --status in_progress --stale-claim-minutes 60   # abandoned holds")]
+  naru task list --status in_progress --stale-claim-minutes 60   # abandoned holds
+  naru task list --project 1 --status done --limit 5   # the 5 highest-id done tasks")]
     List {
         /// Only tasks in this project (id or name)
         #[arg(value_name = "PROJECT")]
@@ -1329,6 +1330,11 @@ EXAMPLES
         /// Only tasks updated at or after this UTC timestamp ("YYYY-MM-DD HH:MM:SS")
         #[arg(long, value_name = "TIMESTAMP")]
         updated_since: Option<String>,
+        /// Keep only the N newest (highest id) of the matching tasks, at least
+        /// 1; filters apply first and the kept rows stay in the usual order
+        #[arg(long, value_name = "N",
+            value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
+        limit: Option<usize>,
     },
     /// Find tasks whose description contains every WORD (case-insensitive)
     ///
@@ -1864,6 +1870,9 @@ EXAMPLES
         quiet: bool,
     },
     /// List inbox items as a bare JSON array, newest first
+    #[command(after_help = "\
+EXAMPLES
+  naru inbox list --open --limit 5   # the 5 newest open items")]
     List {
         /// Only items routed to this project, by id or name (default: the whole inbox)
         #[arg(long)]
@@ -1874,6 +1883,10 @@ EXAMPLES
         /// Only items of this kind: change-request | alert | question | external
         #[arg(long, value_parser = parse_inbox_kind)]
         kind: Option<InboxKind>,
+        /// Only the N newest matching items, at least 1 (filters apply first)
+        #[arg(long, value_name = "N",
+            value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
+        limit: Option<usize>,
     },
     /// Print one inbox item as a full JSON object
     #[command(visible_alias = "get")]
@@ -7747,6 +7760,7 @@ fn run_task(cmd: TaskCmd) -> Result<()> {
             unblocked,
             stale_claim_minutes,
             updated_since,
+            limit,
         } => {
             let project = project.or(project_pos);
             if let Some(bound) = &updated_since {
@@ -7759,8 +7773,8 @@ fn run_task(cmd: TaskCmd) -> Result<()> {
                 Some(minutes) => Some(store.claim_cutoff(minutes)?),
                 None => None,
             };
-            let tasks: Vec<_> = store
-                .list_tasks(project)?
+            let all = store.list_tasks(project)?;
+            let mut tasks: Vec<_> = all
                 .iter()
                 .filter(|t| status.is_none_or(|s| t.status == s))
                 .filter(|t| tag.as_ref().is_none_or(|g| t.tags.iter().any(|x| x == g)))
@@ -7772,8 +7786,15 @@ fn run_task(cmd: TaskCmd) -> Result<()> {
                         .is_none_or(|cutoff| t.claimed_at.as_ref().is_some_and(|at| at <= cutoff))
                 })
                 .filter(|t| updated_since.as_ref().is_none_or(|b| t.updated_at >= *b))
-                .map(compact)
                 .collect();
+            if let Some(n) = limit {
+                let mut ids: Vec<i64> = tasks.iter().map(|t| t.id).collect();
+                ids.sort_unstable_by(|a, b| b.cmp(a));
+                if let Some(&floor) = ids.get(n - 1) {
+                    tasks.retain(|t| t.id >= floor);
+                }
+            }
+            let tasks: Vec<_> = tasks.into_iter().map(compact).collect();
             print_json(&tasks);
         }
         TaskCmd::Search {
@@ -8398,11 +8419,15 @@ fn run_inbox(cmd: InboxCmd) -> Result<()> {
             project,
             open,
             kind,
+            limit,
         } => {
             let mut items =
                 store.list_inbox_items(resolve_project_opt(&store, project.as_deref())?)?;
             items
                 .retain(|i| (!open || i.archived_at.is_none()) && kind.is_none_or(|k| i.kind == k));
+            if let Some(n) = limit {
+                items.truncate(n);
+            }
             print_json(&items)
         }
         InboxCmd::Show { id, quiet } => print_inbox_item(&store.get_inbox_item(id)?, quiet),
@@ -13389,6 +13414,15 @@ mod tests {
         assert!(Cli::try_parse_from(["naru", "ask", "list", "--status", "open"]).is_ok());
         assert!(Cli::try_parse_from(["naru", "ask", "answer", "3", "yes", "do"]).is_ok());
         assert!(Cli::try_parse_from(["naru", "ask", "answer", "3"]).is_err());
+    }
+
+    #[test]
+    fn list_limit_is_a_positive_integer() {
+        for cmd in ["task", "inbox"] {
+            assert!(Cli::try_parse_from(["naru", cmd, "list", "--limit", "5"]).is_ok());
+            assert!(Cli::try_parse_from(["naru", cmd, "list", "--limit", "0"]).is_err());
+            assert!(Cli::try_parse_from(["naru", cmd, "list", "--limit", "x"]).is_err());
+        }
     }
 
     #[test]
