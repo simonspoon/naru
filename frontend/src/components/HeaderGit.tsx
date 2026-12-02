@@ -1,7 +1,7 @@
 import type { GitStatus } from '../types/GitStatus'
 
 /**
- * The active project's git summary beside the header's project switcher (naru
+ * The active project's git summary beside the header's brand (naru
  * task 3173; it was the sidebar's per-project git line): branch, a dirty
  * marker with the changed-path count, ahead/behind arrows when an upstream is
  * set. Renders nothing when the project has no live repo. CSS hides it below

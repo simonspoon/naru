@@ -1,4 +1,4 @@
-// The per-project status chips (palette rows, the header's project switcher):
+// The per-project status chips (the palette's project rows):
 // queued = `todo` tasks, running = `in_progress` tasks — the board's own
 // columns — a branch name when it is not the default, and a dot when the
 // working tree is dirty or ahead of its upstream. Fetched once in App and

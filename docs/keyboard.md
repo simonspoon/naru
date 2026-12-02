@@ -131,9 +131,8 @@ was nowhere to *state* what Naru binds and nothing to rebind.
   rank below the project row and appear only once something is typed, so
   "naru git" finds naru's Git). An empty query lists Panels, Recent projects,
   then Commands, each under its heading. Focus returns to the opener on close.
-  The header's "Go to" hint and the project switcher's "Search all…" row show
-  the palette's shortest chord (`shortestChord`). The switcher's dropdown
-  claims its own arrows/Home/End/Escape before the window listeners.
+  The header's "Go to" hint shows the palette's shortest chord
+  (`shortestChord`).
 - **Tab drills into a project** (naru task 2806). Tab on a project row turns
   the project into a chip before the input, clears the query and lists that
   project's panels — its tab strip (`PANE_TABS`, Board first) — then Create

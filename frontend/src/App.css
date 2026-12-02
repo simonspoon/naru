@@ -119,9 +119,9 @@ header {
   margin-top: 0.2rem;
 }
 
-/* The brand and the project switcher (naru task 2805) sit together on the
-   left; `min-width: 0` lets a long project name truncate instead of pushing
-   the right cluster off the screen. */
+/* The brand and the active project's git summary sit together on the left;
+   `min-width: 0` lets them shrink instead of pushing the right cluster off
+   the screen. */
 .header-left {
   display: flex;
   align-items: center;
@@ -130,8 +130,8 @@ header {
 }
 
 /* Project status chips (naru task 2805): queued (outlined) and running
-   (filled) counts, a non-default branch, and a dot for unsaved work. Shared by
-   the palette rows, the switcher chip and its dropdown. */
+   (filled) counts, a non-default branch, and a dot for unsaved work. Drawn on
+   the palette rows. */
 .pstat {
   display: inline-flex;
   align-items: center;
@@ -183,7 +183,7 @@ header {
   flex: none;
 }
 
-/* The active project's git summary beside the switcher (naru task 3173):
+/* The active project's git summary beside the brand (naru task 3173):
    quiet mono telemetry, hidden below 1280px (its title carries the text). */
 .header-git {
   display: inline-flex;
@@ -212,134 +212,6 @@ header {
   }
 }
 
-/* The wrapper shrinks with the header but keeps a floor; the chip is bounded
-   by it so a long name ellipsizes instead of painting over the dock bar
-   (naru task 3167). */
-.project-switcher {
-  position: relative;
-  min-width: 4.5rem;
-  max-width: 24rem;
-}
-
-.project-switcher-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.6rem;
-  max-width: 100%;
-  overflow: hidden;
-  min-height: 2.2rem;
-  padding: 0 0.7rem;
-  border: 1.5px solid var(--cyan);
-  border-radius: 10px;
-  clip-path: none;
-  background: rgba(var(--cyan-rgb), 0.12);
-  box-shadow: none;
-  color: var(--text-h);
-  font-family: var(--font-sans);
-  font-size: 1rem;
-  font-weight: 700;
-  text-transform: none;
-  letter-spacing: normal;
-  cursor: pointer;
-}
-
-.project-switcher-chip:hover,
-.project-switcher-chip.open {
-  background: rgba(var(--cyan-rgb), 0.2);
-  box-shadow: none;
-}
-
-.project-switcher-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.project-switcher-caret {
-  flex: none;
-  color: var(--cyan);
-  font-size: 0.8rem;
-}
-
-.project-switcher-menu {
-  position: absolute;
-  top: calc(100% + 0.4rem);
-  left: 0;
-  z-index: 1100;
-  width: 20rem;
-  max-width: 90vw;
-  padding: 0.5rem;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  background: var(--panel);
-  border: 1.5px solid var(--cyan);
-  border-radius: var(--r-md);
-  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.5);
-}
-
-.project-switcher-heading {
-  padding: 0.2rem 0.5rem;
-  color: var(--cyan);
-  font-size: 0.75rem;
-  font-weight: 800;
-  letter-spacing: 0.14em;
-}
-
-.project-switcher-empty {
-  padding: 0.3rem 0.5rem;
-  margin: 0;
-}
-
-.project-switcher-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.6rem;
-  width: 100%;
-  min-height: 2.3rem;
-  padding: 0 0.6rem;
-  border: none;
-  border-left: 3px solid transparent;
-  border-radius: 9px;
-  clip-path: none;
-  background: none;
-  box-shadow: none;
-  color: var(--text);
-  font-family: var(--font-sans);
-  font-size: 1rem;
-  font-weight: 650;
-  text-align: left;
-  text-decoration: none;
-  cursor: pointer;
-}
-
-.project-switcher-row:hover,
-.project-switcher-row:focus-visible {
-  background: var(--surface-hover);
-  box-shadow: none;
-  color: var(--cyan);
-}
-
-.project-switcher-row.active {
-  border-left-color: var(--cyan);
-  background: rgba(var(--cyan-rgb), 0.12);
-}
-
-.project-switcher-row-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.project-switcher-search {
-  margin-top: 0.2rem;
-  color: var(--muted);
-}
-
-.project-switcher-kbd,
 .header-hint-kbd {
   padding: 0.05rem 0.4rem;
   border: 1px solid var(--border);
@@ -10015,8 +9887,7 @@ body.live-panel-ratio-resizing .live-panel-divider {
   }
 
   /* The hint and the Inbox link are desktop furniture: the tab bar has the
-     Inbox badge, and the palette is not a thumb gesture (naru task 2805). The
-     switcher keeps a compact name chip without its status chips. */
+     Inbox badge, and the palette is not a thumb gesture (naru task 2805). */
   .header-hint,
   .header-inbox {
     display: none;
@@ -10025,29 +9896,6 @@ body.live-panel-ratio-resizing .live-panel-divider {
   .header-left {
     gap: 0.6rem;
     flex: 1 1 auto;
-  }
-
-  .project-switcher-chip {
-    max-width: 42vw;
-    min-height: 2rem;
-    font-size: 0.9rem;
-  }
-
-  .project-switcher-chips {
-    display: none;
-  }
-
-  .project-switcher-menu {
-    position: fixed;
-    top: 3.2rem;
-    left: 0.75rem;
-    right: 0.75rem;
-    width: auto;
-    max-width: none;
-  }
-
-  .project-switcher-row {
-    min-height: 2.75rem;
   }
 
   /* Full width, rows at least 44px tall. */

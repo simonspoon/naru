@@ -1,5 +1,5 @@
-// The projects the person last opened, newest first, for the header's project
-// switcher. A per-browser preference like `mainCollapse.ts`: localStorage, no
+// The projects the person last opened, newest first, for the palette's Recent
+// projects. A per-browser preference like `mainCollapse.ts`: localStorage, no
 // column, no route. Reads are total — a hand-edited or stale value is simply
 // an empty / shorter list.
 
@@ -23,7 +23,7 @@ export function recordRecent(id: number): void {
 }
 
 /**
- * The switcher's rows: up to `limit` remembered projects that still exist, in
+ * The Recent rows: up to `limit` remembered projects that still exist, in
  * recency order; with none remembered (or none left), the first `limit`
  * projects in server order instead.
  */

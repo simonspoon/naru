@@ -10,7 +10,6 @@ import { AudioAdminPanel } from './components/AudioAdminPanel'
 import { ProjectsPanel } from './components/ProjectsPanel'
 import { CommandPalette } from './components/CommandPalette'
 import { CreateProjectModal } from './components/CreateProjectModal'
-import { ProjectSwitcher } from './components/ProjectSwitcher'
 import { WorkflowsPanel } from './components/WorkflowsPanel'
 import { DockBar, DockLayout } from './components/DockLayout'
 import { DockSlot } from './components/DockSlot'
@@ -628,10 +627,10 @@ function App() {
     pollMs: 5000,
   })
   const unread = unreadCount(inbox)
-  // The projects and their status chips for the palette and the header's
-  // project switcher (naru task 2805), fetched here once for both — the
-  // sidebar keeps its own polls, at the same intervals. Archived projects are
-  // included: the palette keeps them reachable.
+  // The projects and their status chips for the palette (naru task 2805),
+  // fetched here once — the sidebar keeps its own polls, at the same
+  // intervals. Archived projects are included: the palette keeps them
+  // reachable.
   const { data: allProjects } = useFetch(
     () => listProjects(true),
     `projects-app-${navVersion}`,
@@ -782,8 +781,8 @@ function App() {
   // the phone tier's page.
   const pageRoute = projectPageRoute(pagePath)
   const legacyTaskMatch = /^\/tasks\/(\d+)$/.exec(pagePath)
-  // Remember the project route as the latest recent one for the header's
-  // switcher (naru task 2805); ids that vanish later are skipped on read.
+  // Remember the project route as the latest recent one for the palette's
+  // Recent projects (naru task 2805); ids that vanish later are skipped on read.
   useEffect(() => {
     if (activeProjectId !== null) recordRecent(activeProjectId)
   }, [activeProjectId])
@@ -896,13 +895,6 @@ function App() {
             )}
           </span>
         </a>
-        <ProjectSwitcher
-          projects={allProjects ?? []}
-          statuses={statuses}
-          activeProjectId={activeProjectId}
-          searchChord={chordLabel(shortestChord(keymap['command-palette']) ?? '')}
-          onSearchAll={openPalette}
-        />
         {activeProjectId !== null && (
           <HeaderGit git={statusGit?.find((g) => g.project_id === activeProjectId)?.git} />
         )}
