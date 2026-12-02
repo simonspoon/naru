@@ -168,6 +168,28 @@ run 0 bash -c "printf 'the body' | $MESA task create '$P' 'named' --description-
 run 0 "$MESA" task delete "$(jqs .id)"
 ok "task create: positional/flag/file forms; name+body accepted, two bodies are usage"
 
+# the no-acceptance warning (task 3189): missing or blank acceptance warns on
+# stderr naming the new task; stdout stays the created task JSON, exit 0.
+for ACC_CASE in missing blank; do
+  if [ "$ACC_CASE" = missing ]; then
+    run 0 "$MESA" task create "$P" "No acceptance"
+  else
+    run 0 "$MESA" task create "$P" "No acceptance" --acceptance "   "
+  fi
+  TW=$(jqs .id)
+  [ "$(jqs .description)" = "No acceptance" ] || fail "task create ($ACC_CASE acceptance): stdout is the task JSON"
+  [[ "$STDERR" == *"warning: task $TW has no acceptance;"* ]] ||
+    fail "task create ($ACC_CASE acceptance): stderr must warn naming task $TW (got: $STDERR)"
+  run 0 "$MESA" task delete "$TW"
+done
+run 0 "$MESA" task create "$P" "With acceptance" --acceptance "- check"
+TW=$(jqs .id)
+[ "$(jqs .description)" = "With acceptance" ] || fail "task create (acceptance): stdout is the task JSON"
+[ "$(jqs .acceptance)" = "- check" ] || fail "task create (acceptance): acceptance stored"
+[ -z "$STDERR" ] || fail "task create (acceptance): stderr must be empty (got: $STDERR)"
+run 0 "$MESA" task delete "$TW"
+ok "task create: missing/blank acceptance warns on stderr, filled is silent"
+
 # the derived name: first line only, cut to 50 chars with an ellipsis marking
 # the cut. Never stored — it always follows the body it was cut from.
 LONGLINE=$(printf 'y%.0s' $(seq 1 60))
