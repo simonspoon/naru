@@ -1146,6 +1146,9 @@ describe('edge zones (naru task 3131)', () => {
   it('sizes clamp and everything survives a reload', () => {
     let s = setZoneSize(dock(), 'right', 5)
     expect(zoneState(s, 'right').size).toBe(160)
+    // The bottom zone's height floor is half a side's width floor (task 3179).
+    expect(zoneState(setZoneSize(s, 'bottom', 5), 'bottom').size).toBe(80)
+    expect(zoneState(parseState(JSON.parse(JSON.stringify(setZoneSize(s, 'bottom', 100))))!, 'bottom').size).toBe(100)
     s = setZoneSize(s, 'bottom', 333.4)
     s = foldAll(dockToZone(s, 'projects', 'left'))
     const back = parseState(JSON.parse(JSON.stringify(s)))!

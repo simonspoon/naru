@@ -47,7 +47,7 @@ panel like any other; a zone with no panel has no group. The tree helpers act
 on a named tree (`treeOf(state, 'center' | side)`): `dropPanel`,
 `withoutPanel` and `setRatios` split, prune and resize whichever tree the
 target group is in. `DockState.zones` holds each zone's fold and size (px; width for
-a side, height for the bottom; clamped 160–1200; a missing entry is open at
+a side, height for the bottom; clamped from `ZONE_MIN_SIZE` — 160 a side, 80 the bottom — to 1200; a missing entry is open at
 320 / 380 / 260), `DockState.folded` the zones fold-all folded.
 
 - **Docking and splitting.** Inside an open zone everything works as in the
@@ -88,8 +88,11 @@ a side, height for the bottom; clamped 160–1200; a missing entry is open at
   go under its minimum (`zoneMaxSize`). Every zone edge and every split
   divider (centre and zones) is a focusable `separator`: Tab reaches it and
   the Arrow keys along its axis move it 16px (`RESIZE_STEP_PX`; a split keeps
-  the drag's 80px pane floor). A zone edge reports its shown size in px as
-  `aria-valuenow`, between `ZONE_MIN_SIZE` and the most it may take; a
+  the drag's 40px pane floor, `DOCK_MIN_PANE_PX`, halved from 80 by naru task
+  3179 and still taller than the 36px tab strip or a lone panel's corner
+  cluster). A zone is at least 160px wide (left, right) or 80px high (bottom,
+  halved from 160 by the same task) (`ZONE_MIN_SIZE`). A zone edge reports its shown size in px as
+  `aria-valuenow`, between its `ZONE_MIN_SIZE` and the most it may take; a
   divider reports its first neighbour's percent share of the pair (0–100).
 - **Persistence.** Zones, their trees, sizes and folds are part of the
   layout's state in `naru-dock-layouts`; a layout saved before them loads with
@@ -518,7 +521,7 @@ agent-grade and fails; the panel shows that error.
   drop would rearrange the layout unseen) and the covered groups are `inert`. The close button's double-click does not count; a single click
   still just switches tabs.
 - **Thin dividers** resize splits (the other pane surfaces' divider math,
-  `MIN_PANE_PX` floor).
+  with the dock's own 40px `DOCK_MIN_PANE_PX` floor — half their `MIN_PANE_PX`).
 - **Close / reopen.** A tab's × closes the panel; the header's `⋯` menu lists
   **only the closed panels** (`closedPanels`: in no group) —
   opening or docking one removes its row, closing one puts it back, and with

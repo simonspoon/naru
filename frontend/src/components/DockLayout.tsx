@@ -31,6 +31,7 @@ import {
   ZONE_IDS,
   ZONE_MAX_SIZE,
   ZONE_MIN_SIZE,
+  DOCK_MIN_PANE_PX,
   guardLocked,
   RAIL_GLYPH,
   ZONE_ACTION,
@@ -53,7 +54,7 @@ import {
 } from '../dockLayout'
 import { chordLabel, shortestChord } from '../keymap'
 import { useKeymap } from '../keymapStore'
-import { axisPos, computeDropEdge, getNodeAtPath, MIN_PANE_PX, type PaneNode } from '../lib/paneTree'
+import { axisPos, computeDropEdge, getNodeAtPath, type PaneNode } from '../lib/paneTree'
 import { beginPanelDrag, endPanelDrag, usePanelDrag } from '../lib/panelDrag'
 import { DockSlot } from './DockSlot'
 import { dockPanelEntries } from '../plugins'
@@ -419,7 +420,7 @@ function DockZone({ zone, ctx }: { zone: ZoneId; ctx: Ctx }) {
           aria-label={`Resize the ${zone} zone`}
           tabIndex={0}
           aria-valuenow={size}
-          aria-valuemin={Math.min(ZONE_MIN_SIZE, size)}
+          aria-valuemin={Math.min(ZONE_MIN_SIZE[zone], size)}
           aria-valuemax={Math.max(size, max)}
           onMouseDown={onResizeDown}
           onKeyDown={onResizeKey}
@@ -610,7 +611,7 @@ export function DockLayout({
       if (divider.size <= 0) return
       const sum = divider.startA + divider.startB
       const delta = ((axisPos(e, divider.orientation) - divider.startPos) / divider.size) * sum
-      const min = (MIN_PANE_PX / divider.size) * sum
+      const min = (DOCK_MIN_PANE_PX / divider.size) * sum
       const a = Math.min(sum - min, Math.max(min, divider.startA + delta))
       update((s) => {
         const node = getNodeAtPath(treeOf(s, divider.tree), divider.path)
@@ -654,10 +655,10 @@ export function DockLayout({
         if (node.kind !== 'split') return s
         const ratios = node.children.map((c) => c.ratio)
         // px against the split's size (all its children's ratios), each of
-        // the pair floored at MIN_PANE_PX.
+        // the pair floored at DOCK_MIN_PANE_PX.
         const total = ratios.reduce((t, r) => t + r, 0)
         const sum = ratios[i] + ratios[i + 1]
-        const min = Math.min(sum / 2, (MIN_PANE_PX / size) * total)
+        const min = Math.min(sum / 2, (DOCK_MIN_PANE_PX / size) * total)
         const a = Math.min(sum - min, Math.max(min, ratios[i] + ((dir * RESIZE_STEP_PX) / size) * total))
         ratios[i] = a
         ratios[i + 1] = sum - a

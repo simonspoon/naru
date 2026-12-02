@@ -284,7 +284,13 @@ export const ZONE_IDS: readonly ZoneId[] = ['left', 'right', 'bottom']
 /** A zone's fold and its size in px (width for a side, height for the bottom). */
 export type ZoneState = { collapsed: boolean; size: number }
 export const ZONE_DEFAULT_SIZE: Record<ZoneId, number> = { left: 320, right: 380, bottom: 260 }
-export const ZONE_MIN_SIZE = 160
+/** The least a zone may be resized to: a side's width, the bottom's height
+ *  (halved to 80 by naru task 3179). */
+export const ZONE_MIN_SIZE: Record<ZoneId, number> = { left: 160, right: 160, bottom: 80 }
+/** The dock's split-divider floor on a pane's size (naru task 3179: half the
+ *  other pane surfaces' `MIN_PANE_PX`) — still room for a 36px tab strip or a
+ *  lone panel's corner cluster. */
+export const DOCK_MIN_PANE_PX = 40
 export const ZONE_MAX_SIZE = 1200
 
 export type DockState = {
@@ -436,9 +442,9 @@ export function foldAll(state: DockState): DockState {
   return { ...next, folded: [] }
 }
 
-/** A zone divider drag: the size clamped to [ZONE_MIN_SIZE, ZONE_MAX_SIZE]. */
+/** A zone divider drag: the size clamped to [ZONE_MIN_SIZE[zone], ZONE_MAX_SIZE]. */
 export function setZoneSize(state: DockState, zone: ZoneId, size: number): DockState {
-  return withZone(state, zone, { size: Math.round(Math.min(ZONE_MAX_SIZE, Math.max(ZONE_MIN_SIZE, size))) })
+  return withZone(state, zone, { size: Math.round(Math.min(ZONE_MAX_SIZE, Math.max(ZONE_MIN_SIZE[zone], size))) })
 }
 
 /** The centre's guaranteed size (naru task 3133): open zones shrink on screen
@@ -1195,7 +1201,7 @@ export function parseState(raw0: unknown): DockState | null {
       const v = raw.zones[z]
       if (!isObj(v)) continue
       const size = typeof v.size === 'number' && Number.isFinite(v.size) ? v.size : ZONE_DEFAULT_SIZE[z]
-      zones[z] = { collapsed: v.collapsed === true, size: Math.round(Math.min(ZONE_MAX_SIZE, Math.max(ZONE_MIN_SIZE, size))) }
+      zones[z] = { collapsed: v.collapsed === true, size: Math.round(Math.min(ZONE_MAX_SIZE, Math.max(ZONE_MIN_SIZE[z], size))) }
     }
   }
   const folded = Array.isArray(raw.folded) ? ZONE_IDS.filter((z) => (raw.folded as unknown[]).includes(z)) : []
