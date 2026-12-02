@@ -19,9 +19,9 @@
   SMALL by the thresholds above, its own acceptance check (a test, typecheck,
   or command with expected output), and an order (dependencies first). It
   returns the subtask ids + a one-line brief each.
-- **Tags: one flag, comma-separated.** `naru task create` takes `--tags` (alias
-  `--tag`) once; repeating it is a usage error (exit 2).
-  Right: `--tags writing,web`. Wrong: `--tags writing --tags web`.
+- **Tags: comma-separated.** `naru task create` takes `--tags` (alias
+  `--tag`); repeating it also works and the values are merged.
+  Preferred: `--tags writing,web`.
 - **Execute: one fresh implementer per subtask.** A new Agent call
   per subtask — never resume or `SendMessage` the previous implementer into
   the next subtask; the saving is fresh context. Serial is the default, one
@@ -56,7 +56,7 @@
 ```
 Task <id>: split into Naru subtasks. Run `naru task create --help` first, then `naru task create --parent <id> --project <project id>` per subtask.
 Each subtask: one area where possible; small (<=5 files, <=4 acceptance points, <=~60 implementer tool calls, not UI+non-UI); its own acceptance check (test, typecheck, or command + expected output); ordered, dependencies first. Give each a file list and, where its files are disjoint from others' (and no shared lockfile/generated file, no dependency between them), a `parallel-group` label; leave it blank otherwise.
-Tags: pass `--tags` (alias `--tag`) once, comma-separated (`--tags writing,web`); never repeat it (`--tags writing --tags web` fails).
+Tags: pass `--tags` (alias `--tag`) comma-separated (`--tags writing,web`); a repeated flag also works, comma form preferred.
 Return: subtask ids in execution order, one-line brief each. Do not edit code.
 Reporting: end your turn with the report; never SendMessage it as well.
 ```

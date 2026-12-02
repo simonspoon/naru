@@ -1269,12 +1269,13 @@ EXAMPLES
         /// Initial status: backlog|todo|in_progress|done|cancelled (default todo; `queued` or `q` is accepted as `todo`, which is shown as "queued")
         #[arg(long, value_parser = parse_status, default_value = "todo")]
         status: Status,
-        /// Comma-separated tags, e.g. --tags writing,web (alias --tag). Reserved:
+        /// Comma-separated tags, e.g. --tags writing,web (alias --tag); may be
+        /// repeated, the values are merged. Reserved:
         /// a size hint for the model router, `size:small|medium|large` plus an
         /// optional `risk:low|high` (e.g. --tags size:large,risk:high), maps to a
         /// model with no Haiku call (docs/model-router.md "Size hints")
-        #[arg(long, alias = "tag")]
-        tags: Option<String>,
+        #[arg(long, alias = "tag", action = clap::ArgAction::Append)]
+        tags: Option<Vec<String>>,
         /// Parent task id (makes this a subtask; same project required)
         #[arg(long)]
         parent: Option<i64>,
@@ -1462,11 +1463,12 @@ EXAMPLES
         /// New priority: low|medium|high
         #[arg(long, value_parser = parse_priority, group = "fields")]
         priority: Option<Priority>,
-        /// Comma-separated tags; replaces the FULL tag set ("" clears); alias --tag.
+        /// Comma-separated tags; replaces the FULL tag set ("" clears); alias --tag;
+        /// may be repeated, the values are merged into the one new set.
         /// `size:small|medium|large` and `risk:low|high` are the model router's
         /// size hint (docs/model-router.md "Size hints")
-        #[arg(long, alias = "tag", group = "fields")]
-        tags: Option<String>,
+        #[arg(long, alias = "tag", group = "fields", action = clap::ArgAction::Append)]
+        tags: Option<Vec<String>>,
         /// New parent task id (same project required)
         #[arg(long, group = "fields", conflicts_with = "no_parent")]
         parent: Option<i64>,
@@ -5807,12 +5809,14 @@ fn parse_set_value(s: &str) -> Result<(String, String)> {
     Ok((name.to_string(), value.to_string()))
 }
 
-fn parse_tags(s: String) -> Vec<String> {
-    s.split(',')
-        .map(str::trim)
-        .filter(|t| !t.is_empty())
-        .map(String::from)
-        .collect()
+fn parse_tags(values: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for t in values.iter().flat_map(|s| s.split(',')).map(str::trim) {
+        if !t.is_empty() && !out.iter().any(|x| x == t) {
+            out.push(t.to_string());
+        }
+    }
+    out
 }
 
 /// `--description ""` clears the field.
@@ -13448,6 +13452,39 @@ mod tests {
         assert_eq!(stray(&["--task is ignored, why?"]), None);
         assert_eq!(stray(&["keep", "--", "--force"]), None);
         assert_eq!(stray(&["--force", "--", "x"]).as_deref(), Some("--force"));
+    }
+
+    /// The tag set `task create`/`task update` would store for these args.
+    fn parsed_tags(sub: &str, args: &[&str]) -> Option<Vec<String>> {
+        let mut argv = vec!["naru", "task", sub];
+        argv.extend_from_slice(args);
+        match Cli::try_parse_from(argv).unwrap().command {
+            Command::Task(TaskCmd::Create { tags, .. })
+            | Command::Task(TaskCmd::Update { tags, .. }) => tags.map(parse_tags),
+            _ => panic!("not task create/update"),
+        }
+    }
+
+    #[test]
+    fn task_create_tags_repeat_and_merge() {
+        let v = |xs: &[&str]| Some(xs.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let c = |a: &[&str]| parsed_tags("create", &[&["2", "x"], a].concat());
+        assert_eq!(c(&["--tags", "a", "--tags", "b,c"]), v(&["a", "b", "c"]));
+        assert_eq!(c(&["--tag", "a", "--tags", "a"]), v(&["a"]));
+        assert_eq!(c(&["--tags", "a,b"]), v(&["a", "b"]));
+        assert_eq!(c(&[]), None);
+    }
+
+    #[test]
+    fn task_update_tags_repeat_replace_and_clear() {
+        let v = |xs: &[&str]| Some(xs.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let u = |a: &[&str]| parsed_tags("update", &[&["1"], a].concat());
+        assert_eq!(u(&["--tags", "x", "--tag", "y"]), v(&["x", "y"]));
+        assert_eq!(u(&["--tags", "a,b"]), v(&["a", "b"]));
+        assert_eq!(u(&["--tags", ""]), v(&[]));
+        assert_eq!(u(&["--tags", "a", "--tags", ""]), v(&["a"]));
+        // a bare update (no field flag) still errors
+        assert!(Cli::try_parse_from(["naru", "task", "update", "1"]).is_err());
     }
 
     #[test]
