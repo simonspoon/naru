@@ -7,7 +7,7 @@ answered from by a model, where **Naru does every write and every check**
 ```
 naru kb add [--source <label>] [--session <id>] <text…> | --file <path> | --stdin
 naru kb ask <question…>
-naru kb list [--topic <topic>] [--session <id>]
+naru kb list [--topic <topic>] [--session <id>] [--limit N] [--quiet]
 naru kb show <path>
 naru kb usage [--days N]
 naru kb hook            # run by the kb-lookup.sh hook, reads a payload on stdin
@@ -1142,14 +1142,17 @@ Monday. The heuristic misses an agent that uses a fact without naming its note.
 
 `list` prints a bare array of `{path, id, topic, title, tags, updated,
 sessions, first_seen, last_seen, seen}`; `--session <id>` keeps only the notes
-whose `sessions` hold that id (with `--topic`, both must match). `show` prints
+whose `sessions` hold that id (with `--topic`, both must match). `--limit N`
+(at least 1) applies the filters, keeps the N notes with the latest `updated`
+(a note with none counts as oldest; ties by path) and prints them newest first;
+without it the order is by path. `list --quiet` prints each row as `{path,
+topic, title, updated}`. `show` prints
 `{path, body, sessions, id, first_seen, last_seen, seen, sightings}`, where
 `sightings` is the note's rows oldest first, each `{ts, op, source, session,
 machine, arrival, text, backfilled}` (`text` null on a row that had none); a
 path that is not a note in the kb (outside it, malformed, a symlink, absent)
 is `not_found`. `--quiet` on `show` drops `body` and `sightings` (so every
-sighting text), keeping the three counts; `list`, `ask` and `add` accept and
-ignore it.
+sighting text), keeping the three counts; `ask` and `add` accept and ignore it.
 
 Seen fields (naru task 2838): the sightings are the `sightings.jsonl` rows
 keyed to the note's `id` plus those of every id merged into it, minus lines

@@ -3635,6 +3635,15 @@ EXAMPLES
         question: Vec<String>,
     },
     /// List the notes: a bare array of `{path, topic, title, tags, updated, sessions}`
+    ///
+    /// Path order by default. `--limit N` applies the filters first, keeps the
+    /// N notes with the latest `updated` (a note with none counts as oldest;
+    /// ties by path) and prints them newest first. `--quiet` prints each row
+    /// as `{path, topic, title, updated}`.
+    #[command(after_help = "\
+EXAMPLES
+  naru kb list --limit 20 --quiet   # the 20 most recently updated notes, compact
+  naru kb list --topic ops --quiet")]
     List {
         /// Only this topic's notes
         #[arg(long)]
@@ -3642,6 +3651,13 @@ EXAMPLES
         /// Only the notes filed from this Claude Code session
         #[arg(long)]
         session: Option<String>,
+        /// Keep only the N most recently updated notes (at least 1), newest first
+        #[arg(long, value_name = "N",
+            value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
+        limit: Option<usize>,
+        /// Print each row as `{path, topic, title, updated}`
+        #[arg(long)]
+        quiet: bool,
     },
     /// Print one note as `{path, body, sessions}` (`--quiet`: without the body)
     ///
@@ -9110,7 +9126,26 @@ fn run_migrate(cmd: MigrateCmd) -> Result<()> {
 /// Keys dropped from a kb note under `--quiet` (naru task 1919): the body,
 /// and the sightings with their texts (naru task 2838); `first_seen`,
 /// `last_seen` and `seen` stay.
+const QUIET_DROP_KB_LIST: &[&str] = &["id", "tags", "sessions", "first_seen", "last_seen", "seen"];
 const QUIET_DROP_KB_NOTE: &[&str] = &["body", "sightings"];
+
+/// `kb list --limit N`: the N notes with the latest `updated` (ties by path),
+/// newest first; no limit leaves the path order untouched.
+fn kb_limit_newest(
+    mut notes: Vec<crate::core::kb::ListedNote>,
+    limit: Option<usize>,
+) -> Vec<crate::core::kb::ListedNote> {
+    if let Some(n) = limit {
+        notes.sort_by(|a, b| {
+            b.info
+                .updated
+                .cmp(&a.info.updated)
+                .then_with(|| a.info.path.cmp(&b.info.path))
+        });
+        notes.truncate(n);
+    }
+    notes
+}
 
 fn run_kb(cmd: KbCmd) -> Result<()> {
     use crate::core::kb;
@@ -9200,8 +9235,21 @@ fn run_kb(cmd: KbCmd) -> Result<()> {
             })?;
             print_json(&answer);
         }
-        KbCmd::List { topic, session } => {
-            print_json(&kb::list(&root, topic.as_deref(), session.as_deref())?)
+        KbCmd::List {
+            topic,
+            session,
+            limit,
+            quiet,
+        } => {
+            let notes = kb_limit_newest(
+                kb::list(&root, topic.as_deref(), session.as_deref())?,
+                limit,
+            );
+            if quiet {
+                print_json(&quiet_all(&notes, QUIET_DROP_KB_LIST));
+            } else {
+                print_json(&notes);
+            }
         }
         KbCmd::Show { path, quiet } => {
             print_record(&kb::show(&root, &path)?, quiet, QUIET_DROP_KB_NOTE);
@@ -13240,6 +13288,58 @@ mod tests {
             ))),
             minus(&full, QUIET_DROP_RETRO_FINDING),
         );
+    }
+
+    fn listed_note(path: &str, updated: &str) -> crate::core::kb::ListedNote {
+        crate::core::kb::ListedNote {
+            info: crate::core::kb::NoteInfo {
+                path: path.into(),
+                id: Some("x".into()),
+                topic: "t".into(),
+                title: "T".into(),
+                tags: vec!["a".into()],
+                updated: updated.into(),
+                sessions: vec!["s".into()],
+            },
+            first_seen: None,
+            last_seen: None,
+            seen: 0,
+        }
+    }
+
+    /// `kb list --limit` / `--quiet` (naru task 3166).
+    #[test]
+    fn kb_list_limit_newest_first_and_quiet_shape() {
+        let notes = vec![
+            listed_note("a.md", "2026-01-01T00:00:00Z"),
+            listed_note("b.md", "2026-03-01T00:00:00Z"),
+            listed_note("c.md", "2026-02-01T00:00:00Z"),
+            listed_note("d.md", ""),
+        ];
+        let paths = |v: &[crate::core::kb::ListedNote]| {
+            v.iter().map(|n| n.info.path.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            paths(&kb_limit_newest(notes.clone(), None)),
+            ["a.md", "b.md", "c.md", "d.md"]
+        );
+        assert_eq!(
+            paths(&kb_limit_newest(notes.clone(), Some(2))),
+            ["b.md", "c.md"]
+        );
+        assert_eq!(
+            paths(&kb_limit_newest(notes.clone(), Some(9))),
+            ["b.md", "c.md", "a.md", "d.md"]
+        );
+        let rows = quiet_all(&notes, QUIET_DROP_KB_LIST);
+        assert_eq!(
+            sorted_owned(value_keys(&rows[0])),
+            sorted(&["path", "topic", "title", "updated"]),
+        );
+        for bad in ["0", "x"] {
+            assert!(Cli::try_parse_from(["naru", "kb", "list", "--limit", bad]).is_err());
+        }
+        assert!(Cli::try_parse_from(["naru", "kb", "list", "--limit", "2", "--quiet"]).is_ok());
     }
 
     /// Key parity for a kb note (naru task 1919): `--quiet` drops the body
