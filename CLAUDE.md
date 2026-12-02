@@ -104,7 +104,8 @@ reasons behind them, is `docs/contracts.md`; do not break any of them:
 Full text: `docs/contracts.md`.
 
 - **CLI output is JSON only.** Mutations and `show` print the full object;
-  `list` prints a bare array of compact objects; `delete` echoes the destroyed
+  `list` prints a bare array of compact objects (task rows omit `acceptance`;
+  `task show` has it); `delete` echoes the destroyed
   record(s); `get` aliases `show`. Errors are `{"error": {"code", "message"}}`
   on stderr.
 - **`--quiet`** (long form only, never default) prints the compact projection

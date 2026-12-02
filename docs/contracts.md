@@ -98,8 +98,11 @@ The code is the source of truth. These are the invariants you must not break:
   serialized record — never a hand-written second projection (`quiet()` in
   `src/cli.rs`, with a key-parity `#[test]` per record type so a new field on a
   record forces a decision). A task's quiet shape is the **existing
-  `cli.rs::compact()`**, the same bounded object `task list` emits — do not add a
-  second task projection. It drops `description`, `result` and `created_at`,
+  `cli.rs::compact()`** — do not add a
+  second task projection. A `task list`/`task search` row is that object
+  minus `acceptance` (`cli.rs::list_row()`, naru task 3183: per-row
+  acceptance text made a big project's list ~850 KB); read it with
+  `task show`, whose `--quiet` keeps it. It drops `description`, `result` and `created_at`,
   **keeps the derived `name`** — the bounded 50-char first line of the dropped
   `description`, which is what makes a compact row identifiable at all — and
   **keeps `artifact`**: artifact is a bounded pointer (SHA/PR URL/path), and it

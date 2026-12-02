@@ -347,7 +347,7 @@ naru task create "Website redesign" "Draft homepage copy" --tags writing,web
 naru task list "Website redesign" --status todo --unblocked
 
 # Find tasks by words in their description (all words, case-insensitive,
-# literal substrings); same compact array as `task list`
+# literal substrings); same compact array as `task list` (no acceptance)
 naru task search homepage copy --status todo --project "Website redesign"
 
 # Task 2 is blocked by task 1, and "why is it blocked?"
@@ -423,7 +423,8 @@ never needs the server to be running.
 - **stdout is JSON only.** There is no table mode.
   - Mutations and `show` print the full object. `get` is an alias for every
     `show`.
-  - `list` prints a bare array of compact objects.
+  - `list` prints a bare array of compact objects (a task row omits
+    `acceptance`; read it with `task show`).
   - `delete` echoes every record it destroyed.
   - Every task carries the derived `blocked` boolean and `name`, which is
     the first line of its description, cut to 50 characters.

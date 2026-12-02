@@ -3,11 +3,12 @@
 //! Contract (spec Requirement 6):
 //! - `create`/`update`/`show`/`block`/`unblock` print the single full
 //!   post-mutation object, including the derived `blocked` flag.
-//! - `list` prints a bare JSON array (compact task objects, no description).
+//! - `list` prints a bare JSON array (compact task objects, no description;
+//!   `task list`/`task search` rows also drop `acceptance`).
 //! - `delete` prints the full destroyed record(s).
 //! - `--quiet` (opt-in, long form only) swaps that full object for the compact
-//!   projection — the record minus its unbounded free-text fields, the same
-//!   bounded shape `task list` already emits. Accepted on every mutation and
+//!   projection — the record minus its unbounded free-text fields (for a
+//!   task, the `task list` row plus `acceptance`). Accepted on every mutation and
 //!   `show`/`get` in `project`, `task`, `workflow` (+ `node`, `edge`),
 //!   `inbox`, `script`, `artifact` and `live`; composites keep their key
 //!   structure and compact their members. Elsewhere it is accepted and ignored.
@@ -48,7 +49,8 @@ OUTPUT
 
   --quiet (opt-in, long form only; no -q) prints the COMPACT projection
   instead — the record minus its unbounded free-text fields; for a task that
-  is exactly the bounded shape `task list` already emits. Accepted on every
+  is the `task list` row plus `acceptance` (list rows drop it to stay small;
+  read it with `task show`). Accepted on every
   mutation and `show`/`get` in `project`, `task`, `workflow` (+ `node`,
   `edge`), `inbox`, `script`, `artifact` and `live`; composite payloads keep their key structure and
   compact their members. It changes stdout only — never exit codes, stderr or
@@ -1213,7 +1215,7 @@ EXAMPLES
 #[derive(Subcommand)]
 enum TaskCmd {
     /// Create a task in a project; prints the full created task (`--quiet`:
-    /// the compact `task list` shape)
+    /// the compact `task show --quiet` shape)
     ///
     /// A task belongs to exactly one project, fixed at creation. A subtask
     /// (--parent) must be in the same project as its parent.
@@ -1289,11 +1291,12 @@ EXAMPLES
         /// Work receipt (commit SHA / PR URL / path); free text
         #[arg(long)]
         artifact: Option<String>,
-        /// Print the compact task (the `task list` shape) instead of the full object
+        /// Print the compact task (the `task show --quiet` shape) instead of the full object
         #[arg(long)]
         quiet: bool,
     },
-    /// List tasks as a bare JSON array of compact objects (no description)
+    /// List tasks as a bare JSON array of compact objects (no description,
+    /// no acceptance: read it with `task show <id>`)
     ///
     /// Filters combine with AND. The common agent query "open, unblocked
     /// tasks in project X" is one command (see examples).
@@ -1414,12 +1417,12 @@ EXAMPLES
     Show {
         /// Task id
         id: i64,
-        /// Print the compact task (the `task list` shape) instead of the full object
+        /// Print the compact task (the `task show --quiet` shape) instead of the full object
         #[arg(long)]
         quiet: bool,
     },
     /// Update fields on a task; prints the full updated task (`--quiet`: the
-    /// compact `task list` shape)
+    /// compact `task show --quiet` shape)
     ///
     /// Only the flags you pass change; at least one is required.
     /// `--description` REPLACES the whole description: to add context to a
@@ -1504,7 +1507,7 @@ EXAMPLES
         /// `--append` alone is still clap's "no field given" usage error.
         #[arg(long)]
         append: bool,
-        /// Print the compact task (the `task list` shape) instead of the full object
+        /// Print the compact task (the `task show --quiet` shape) instead of the full object
         ///
         /// Deliberately outside the `fields` group: it is a modifier, so
         /// `--quiet` alone is still clap's "no field given" usage error
@@ -1540,7 +1543,7 @@ EXAMPLES
     Delete {
         /// Task id
         id: i64,
-        /// Echo the deleted tasks compactly (the `task list` shape) instead of
+        /// Echo the deleted tasks compactly (the `task show --quiet` shape) instead of
         /// in full
         ///
         /// The full echo is the recovery transcript that stands in for a
@@ -1668,7 +1671,7 @@ EXAMPLES
         /// Take the task even if another owner holds it
         #[arg(long)]
         force: bool,
-        /// Print the compact task (the `task list` shape) instead of the full object
+        /// Print the compact task (the `task show --quiet` shape) instead of the full object
         #[arg(long)]
         quiet: bool,
     },
@@ -1683,7 +1686,7 @@ EXAMPLES
     Release {
         /// Task id
         id: i64,
-        /// Print the compact task (the `task list` shape) instead of the full object
+        /// Print the compact task (the `task show --quiet` shape) instead of the full object
         #[arg(long)]
         quiet: bool,
     },
@@ -1705,7 +1708,7 @@ EXAMPLES
         /// Destination project, by id or name
         #[arg(long)]
         project: String,
-        /// Print the compact task (the `task list` shape) instead of the full object
+        /// Print the compact task (the `task show --quiet` shape) instead of the full object
         #[arg(long)]
         quiet: bool,
     },
@@ -1725,7 +1728,7 @@ EXAMPLES
         /// Task it is blocked by
         #[arg(long)]
         by: i64,
-        /// Print the compact task (the `task list` shape) instead of the full object
+        /// Print the compact task (the `task show --quiet` shape) instead of the full object
         #[arg(long)]
         quiet: bool,
     },
@@ -1741,7 +1744,7 @@ EXAMPLES
         /// Blocker to remove
         #[arg(long)]
         on: i64,
-        /// Print the compact task (the `task list` shape) instead of the full object
+        /// Print the compact task (the `task show --quiet` shape) instead of the full object
         #[arg(long)]
         quiet: bool,
     },
@@ -1749,7 +1752,7 @@ EXAMPLES
     ///
     /// Answers "why is this blocked?" — `blocked_by` lists the tasks this one
     /// waits on, `blocks` the tasks waiting on it. Both are compact task
-    /// objects (no `description`), same shape as `task list`. The task is
+    /// objects (no `description`), the `task show --quiet` shape. The task is
     /// blocked while any entry in `blocked_by` is not done/cancelled, so the
     /// culprits are exactly the ones whose status is neither.
     #[command(after_help = "\
@@ -1924,7 +1927,7 @@ EXAMPLES
         id: i64,
         /// Project to convert the item into a task in (id or name)
         project: String,
-        /// Print the created task in the compact `task list` shape instead of
+        /// Print the created task in the compact `task show --quiet` shape instead of
         /// in full (it is a task, not an inbox item)
         #[arg(long)]
         quiet: bool,
@@ -5926,8 +5929,8 @@ fn resolve_project_opt(store: &Store, arg: Option<&str>) -> Result<Option<i64>> 
     arg.map(|a| resolve_project(store, a)).transpose()
 }
 
-/// Compact task object for `list`: full object minus `description`, whose
-/// first line survives as the bounded `name`.
+/// Compact task object (`--quiet` and composites): full object minus
+/// `description`, whose first line survives as the bounded `name`.
 fn compact(t: &Task) -> serde_json::Value {
     json!({
         "id": t.id,
@@ -5946,6 +5949,17 @@ fn compact(t: &Task) -> serde_json::Value {
         "claimed_at": t.claimed_at,
         "blocked": t.blocked,
     })
+}
+
+/// A `task list`/`task search` row: [`compact`] minus `acceptance`, whose
+/// per-row text made a big project's list hundreds of KB (naru task 3183).
+/// Read it with `task show <id>` (`--quiet` keeps it).
+fn list_row(t: &Task) -> serde_json::Value {
+    let mut v = compact(t);
+    v.as_object_mut()
+        .expect("compact is an object")
+        .remove("acceptance");
+    v
 }
 
 /// A `Task` as the CLI prints it: the record in declaration order plus an
@@ -5976,8 +5990,8 @@ fn task_out(t: &Task) -> TaskOut<'_> {
 
 /// Print one task: the full record, or its quiet shape under `--quiet`.
 ///
-/// The quiet shape is the existing [`compact`] — the same bounded object
-/// `task list` already emits. There is deliberately no second task projection.
+/// The quiet shape is the existing [`compact`] — the `task list` row plus
+/// `acceptance` ([`list_row`]). There is deliberately no other task projection.
 fn print_task(task: &Task, quiet: bool) {
     if quiet {
         print_json(&compact(task));
@@ -6090,7 +6104,7 @@ const ASK_RENOTIFY_DAYS: u32 = 7;
 /// Quiet projection of one record: the serialized record minus `drop`ped keys.
 ///
 /// `Task` does NOT go through here — its quiet shape is the existing
-/// [`compact`], the same bounded object `task list` already emits.
+/// [`compact`] (the `task list` row plus `acceptance`).
 fn quiet(value: &impl serde::Serialize, drop: &[&str]) -> serde_json::Value {
     let mut value = serde_json::to_value(value).expect("json serialize");
     if let Some(obj) = value.as_object_mut() {
@@ -7816,7 +7830,7 @@ fn run_task(cmd: TaskCmd) -> Result<()> {
                     tasks.retain(|t| t.id >= floor);
                 }
             }
-            let tasks: Vec<_> = tasks.into_iter().map(compact).collect();
+            let tasks: Vec<_> = tasks.into_iter().map(list_row).collect();
             print_json(&tasks);
         }
         TaskCmd::Search {
@@ -7828,7 +7842,7 @@ fn run_task(cmd: TaskCmd) -> Result<()> {
             let tasks: Vec<_> = store
                 .search_tasks(&words, project, &status)?
                 .iter()
-                .map(compact)
+                .map(list_row)
                 .collect();
             print_json(&tasks);
         }
@@ -7870,7 +7884,7 @@ fn run_task(cmd: TaskCmd) -> Result<()> {
         TaskCmd::Show { id, quiet } => {
             let task = store.get_task(id)?;
             if quiet {
-                // The compact shape is `task list`'s; notes are free text, so
+                // The compact shape is the `task list` row plus `acceptance`; notes are free text, so
                 // `--quiet` omits them (read them with `task show` plain).
                 print_task(&task, true);
             } else {
@@ -12418,11 +12432,26 @@ mod tests {
                 "blocked",
             ]),
             "Task gained/lost a field: decide whether it belongs in `compact` \
-             (the --quiet and `task list` shape) before updating this list",
+             (the --quiet shape; `task list` rows are it minus acceptance) \
+             before updating this list",
         );
         assert_eq!(
             minus(&sorted_owned(value_keys(&compact(&task))), &["title"]),
             minus(&full, &["description", "result", "created_at"]),
+        );
+    }
+
+    /// naru task 3183: a `task list`/`search` row is the quiet shape minus
+    /// `acceptance` only; `--quiet` on show/create/update (`compact`) keeps it.
+    #[test]
+    fn list_row_is_compact_minus_acceptance() {
+        let task = sample_task();
+        assert!(task.acceptance.is_some());
+        let quiet = value_keys(&compact(&task));
+        assert!(quiet.iter().any(|k| k == "acceptance"));
+        assert_eq!(
+            sorted_owned(value_keys(&list_row(&task))),
+            minus(&sorted_owned(quiet), &["acceptance"]),
         );
     }
 

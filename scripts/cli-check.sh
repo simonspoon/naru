@@ -505,13 +505,24 @@ TA=$(jqs .id)
 ok "task create --acceptance/--artifact: stored, timestamps present"
 
 run 0 "$MESA" task list --project "$P3"
-[ "$(jqs "any(.[]; .id == $TA and .acceptance == \"tests pass\")")" = "true" ] ||
-  fail "list: acceptance must appear in compact objects"
+[ "$(jqs 'any(.[]; has("acceptance"))')" = "false" ] ||
+  fail "list: acceptance must NOT appear in list rows (naru task 3183)"
 [ "$(jqs "any(.[]; .id == $TA and .artifact == \"abc123\")")" = "true" ] ||
   fail "list: artifact must appear in compact objects (bounded pointer, spec 651)"
 [ "$(jqs 'any(.[]; has("description"))')" = "false" ] ||
   fail "list: description must NOT appear in compact objects"
-ok "task list: acceptance + artifact present, description absent (compact shape)"
+run 0 "$MESA" task list --project "$P3" --quiet
+[ "$(jqs 'any(.[]; has("acceptance"))')" = "false" ] ||
+  fail "list --quiet: acceptance must NOT appear in list rows (naru task 3183)"
+run 0 "$MESA" task search acceptance --project "$P3"
+[ "$(jqs length)" -ge 1 ] || fail "search: fixture must match at least one row"
+[ "$(jqs 'any(.[]; has("acceptance"))')" = "false" ] ||
+  fail "search: acceptance must NOT appear in rows (naru task 3183)"
+run 0 "$MESA" task show "$TA" --quiet
+[ "$(jqs .acceptance)" = "tests pass" ] || fail "show --quiet: must keep acceptance"
+run 0 "$MESA" task update "$TA" --priority low --quiet
+[ "$(jqs .acceptance)" = "tests pass" ] || fail "update --quiet: must keep acceptance"
+ok "task list/search: artifact present, description + acceptance absent; show/update --quiet keep acceptance"
 
 run 0 "$MESA" task update "$TA" --acceptance ""
 [ "$(jqs .acceptance)" = "null" ] || fail "update --acceptance \"\": must clear"
