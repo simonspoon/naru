@@ -1082,7 +1082,7 @@ function LibraryDiffPick({
  * The label *is* the wire word here — `mesa`/`disk`/`skip` are what the
  * modal has always shown. */
 const SYNC_CHOICES = [
-  { value: 'mesa', label: 'mesa' },
+  { value: 'mesa', label: 'Naru' },
   { value: 'disk', label: 'disk' },
   { value: 'skip', label: 'skip' },
 ] as const
@@ -1115,8 +1115,8 @@ function LibrarySyncRowView({
       <p className="muted">{statusExplains(row.status)}</p>
       <LibraryDiffPick
         groupName={`sync-${key}`}
-        sideLabels={{ mesa: 'mesa', disk: 'disk' }}
-        mesaBody={row.mesa_body ?? '(not in mesa)'}
+        sideLabels={{ mesa: 'Naru', disk: 'disk' }}
+        mesaBody={row.mesa_body ?? '(not in Naru)'}
         diskBody={row.disk_body ?? '(no file)'}
         diff={hasDiff(row) ? row.diff : null}
         // Read from the side the pick overwrites to the pick itself, or older

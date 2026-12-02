@@ -42,7 +42,7 @@ function runHref(runId: number): string {
 /** Where a script runs, for display only — the server resolves the real one
  * from the binding and never takes it from here. */
 function cwdFor(script: Script, projects: Project[]): string {
-  if (script.project_id === null) return '~/.mesa/workspace'
+  if (script.project_id === null) return '~/.naru/workspace'
   const project = projects.find((p) => p.id === script.project_id)
   return project?.local_path ?? `project ${script.project_id} (no folder)`
 }
@@ -181,7 +181,7 @@ function ScriptForm({
         >
           {/* No project = no folder to run in, so the run's cwd is the
               workspace folder mesa owns (see docs/scripts.md). */}
-          <option value="">~/.mesa/workspace (no project)</option>
+          <option value="">~/.naru/workspace (no project)</option>
           {projects.map((p) => (
             <option key={p.id} value={p.id}>
               {p.name}
@@ -390,7 +390,7 @@ export function ScriptsView({
       <p className="muted">
         Shell scripts you author here and run from a generated form. Each
         declares its own arguments; a script bound to a project runs in that
-        project&apos;s folder, an unbound one in <code>~/.mesa/workspace</code>.
+        project&apos;s folder, an unbound one in <code>~/.naru/workspace</code>.
       </p>
 
       <div className="task-actions">

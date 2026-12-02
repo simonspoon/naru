@@ -182,7 +182,7 @@ export function AppearanceSection() {
     <>
       <h2>Theme</h2>
       <p className="muted">
-        Applies immediately and is remembered in <code>~/.mesa/config.json</code>.{' '}
+        Applies immediately and is remembered in <code>~/.naru/config.json</code>.{' '}
         <em>System</em> follows the operating system's light or dark setting.
       </p>
       <div className="theme-picker" role="radiogroup" aria-label="Colour theme">

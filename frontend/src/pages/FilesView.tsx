@@ -381,8 +381,8 @@ function NoLocalPathPlaceholder({ projectId }: { projectId: number }) {
     <div className="files-placeholder muted">
       <p>
         This project has no linked folder, so Naru cannot browse its files.
-        Run <code>mesa project resolve</code> inside the repo, or{' '}
-        <code>mesa project update {projectId} --path &lt;dir&gt;</code>, to
+        Run <code>naru project resolve</code> inside the repo, or{' '}
+        <code>naru project update {projectId} --path &lt;dir&gt;</code>, to
         link one.
       </p>
     </div>

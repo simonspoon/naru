@@ -71,7 +71,7 @@ describe('statusExplains', () => {
     for (const status of ALL_STATUSES) {
       if (status === 'in-sync') continue
       const text = statusExplains(status).toLowerCase()
-      expect(text).toContain('mesa')
+      expect(text).toContain('naru')
       expect(text).toContain('disk')
     }
   })
@@ -362,12 +362,12 @@ describe('changeDatesLabel', () => {
       changeDatesLabel(
         row({ mesa_updated_at: '2026-09-06 21:04:33', disk_mtime: '2026-09-06 22:11:02' }),
       ),
-    ).toBe('mesa 2026-09-06 21:04 · disk 2026-09-06 22:11 (disk is newer)')
+    ).toBe('Naru 2026-09-06 21:04 · disk 2026-09-06 22:11 (disk is newer)')
   })
 
   it('drops the verdict when only one side has a date', () => {
     expect(changeDatesLabel(row({ mesa_updated_at: '2026-09-06 21:04:33', disk_mtime: null }))).toBe(
-      'mesa 2026-09-06 21:04',
+      'Naru 2026-09-06 21:04',
     )
   })
 
@@ -377,7 +377,7 @@ describe('changeDatesLabel', () => {
 
   it('shows an unexpected timestamp shape verbatim rather than slicing it', () => {
     expect(changeDatesLabel(row({ mesa_updated_at: '2026-09-06T21:04:33Z', disk_mtime: null }))).toBe(
-      'mesa 2026-09-06T21:04:33Z',
+      'Naru 2026-09-06T21:04:33Z',
     )
   })
 })

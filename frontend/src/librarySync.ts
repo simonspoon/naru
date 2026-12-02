@@ -38,11 +38,11 @@ export function statusLabel(status: LibrarySyncStatus): string {
     case 'in-sync':
       return 'In sync'
     case 'mesa-new':
-      return 'New in mesa'
+      return 'New in Naru'
     case 'disk-deleted':
       return 'Deleted on disk'
     case 'mesa-changed':
-      return 'Changed in mesa'
+      return 'Changed in Naru'
     case 'disk-changed':
       return 'Changed on disk'
     case 'both-changed':
@@ -60,17 +60,17 @@ export function statusExplains(status: LibrarySyncStatus): string {
     case 'in-sync':
       return 'The stored copy and the file on disk already match.'
     case 'mesa-new':
-      return 'This item has never been written to disk. Choosing mesa writes the file; choosing disk or skip leaves it missing.'
+      return 'This item has never been written to disk. Choosing Naru writes the file; choosing disk or skip leaves it missing.'
     case 'disk-deleted':
-      return 'The file was deleted from disk since the last sync. Choosing disk deletes the stored copy too; choosing mesa writes the file back.'
+      return 'The file was deleted from disk since the last sync. Choosing disk deletes the stored copy too; choosing Naru writes the file back.'
     case 'mesa-changed':
-      return 'The stored copy changed since the last sync and the file on disk has not. Choosing mesa overwrites the file; choosing disk discards that change and reverts to what is on disk.'
+      return 'The stored copy changed since the last sync and the file on disk has not. Choosing Naru overwrites the file; choosing disk discards that change and reverts to what is on disk.'
     case 'disk-changed':
-      return "The file on disk changed since the last sync and the stored copy has not. Choosing disk pulls the file's contents in; choosing mesa overwrites the file with the old stored copy."
+      return "The file on disk changed since the last sync and the stored copy has not. Choosing disk pulls the file's contents in; choosing Naru overwrites the file with the old stored copy."
     case 'both-changed':
-      return 'Both sides changed since the last sync — a real conflict. Choosing mesa overwrites the file with the stored copy; choosing disk discards the stored change and pulls the file in.'
+      return 'Both sides changed since the last sync — a real conflict. Choosing Naru overwrites the file with the stored copy; choosing disk discards the stored change and pulls the file in.'
     case 'disk-new':
-      return 'A file exists on disk with no matching item in the library. Choosing disk adopts it into the library; choosing mesa or skip leaves it alone.'
+      return 'A file exists on disk with no matching item in the library. Choosing disk adopts it into the library; choosing Naru or skip leaves it alone.'
   }
 }
 
@@ -262,7 +262,7 @@ export function newerOf(a: string | null, b: string | null): 'mesa' | 'disk' | '
  * side is which and which is newer. `null` when neither side has a date —
  * there is nothing to say, and an empty line is not worth the space. */
 export function changeDatesLabel(row: LibrarySyncRow): string | null {
-  return datesLabel(['mesa', row.mesa_updated_at], ['disk', row.disk_mtime])
+  return datesLabel(['Naru', row.mesa_updated_at], ['disk', row.disk_mtime])
 }
 
 /**

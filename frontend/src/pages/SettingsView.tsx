@@ -306,7 +306,7 @@ function SettingsHeader() {
 }
 
 /**
- * Settings: a form over `~/.mesa/config.json` — today, the three command
+ * Settings: a form over `~/.naru/config.json` — today, the three command
  * templates mesa uses to start a coding agent (docs/config.md).
  *
  * Two things the page must not soften, because they are the file's actual
@@ -386,7 +386,7 @@ export function SettingsView({
         <p className="error">{error}</p>
         <p className="muted">
           Naru found a config file it could not read. Fix{' '}
-          <code>~/.mesa/config.json</code> by hand — editing it from here would
+          <code>~/.naru/config.json</code> by hand — editing it from here would
           overwrite whatever is in there.
         </p>
       </div>
@@ -407,7 +407,7 @@ export function SettingsView({
     <div className="settings-page">
       <SettingsHeader />
       <p className="muted">
-        Stored in <code>~/.mesa/config.json</code> and re-read on every spawn —
+        Stored in <code>~/.naru/config.json</code> and re-read on every spawn —
         a change takes effect on the next dispatch, with no server restart.
       </p>
 
@@ -850,7 +850,7 @@ function MemorySection() {
         sessions becomes a candidate the tidy pass reviews — a one-off is
         retired, a standing norm kept — and a retired entry stays searchable
         with{' '}
-        <code>mesa live memory search</code>.
+        <code>naru live memory search</code>.
       </p>
       <p className={overBudget(words) ? 'error' : 'muted'}>
         {budgetMeter(words)}
