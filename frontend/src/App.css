@@ -12077,7 +12077,9 @@ select.library-model-badge {
   height: 26px;
   padding: 0 2px 0 0.5rem;
   border-radius: var(--r-sm);
-  background: var(--surface);
+  /* Opaque in every theme (task 3177): --surface is a 4% wash, so content
+     under the corner showed through. */
+  background: var(--panel-raised);
   box-shadow: 0 0 0 1px var(--hairline);
   font-size: 0.8rem;
   opacity: 0;
@@ -12113,6 +12115,12 @@ select.library-model-badge {
   white-space: nowrap;
   cursor: grab;
   user-select: none;
+}
+
+/* Full-strength grip on the corner cluster: at the tab's 0.7 it fell under
+   3:1 against the opaque background (task 3177). */
+.dock-lone .dock-grip {
+  opacity: 1;
 }
 
 .dock-lone-handle .dock-tab-label {
