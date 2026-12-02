@@ -188,21 +188,22 @@ The model is `panelsList.ts` (pure, unit-tested): built from `PANEL_IDS`
 (`panelEntries`) plus the installed plugins' panels (`dockPanelEntries`), never
 a hand copy of the sidebar, so a panel added to `PANEL_IDS` appears here
 unchanged (an id no group names lands in "Plugins": none is ever dropped).
-`panels` itself is not listed.
+`panels` itself is not listed, nor is `main` (naru task 3184: its row only
+focused Main, which usually shows the Dashboard (the `#/` landing), so it looked inert; Running Tasks
+covers the running work, and task pages stay reachable through the project
+panels and their routes).
 
 Groups, in order, with an empty group's heading omitted:
 
 | Group | Rows |
 |---|---|
-| Work | Inbox, Projects, **Tasks**, Dashboard |
+| Work | Inbox, Projects, Dashboard |
 | Agents | Agents, Terminal, Running Tasks (`watcher`), Workflows, All workflows, Chat |
 | Knowledge | Knowledge base, Library, Whiteboard (`board`), Ambient |
 | System | System, Mark, Mic, Audio, Settings |
 | Plugins | every plugin panel but the dashboard |
 
-The mapping decisions: no `tasks` base panel exists, so **Tasks is the `main`
-panel** (the task views the project tabs use), listed under that name and
-revealed as `main`. **Dashboard is the CC plugin's panel** (`plugin:cc-dashboard`,
+The mapping decision: **Dashboard is the CC plugin's panel** (`plugin:cc-dashboard`,
 labelled by its manifest title), shown in Work only while that plugin is
 installed.
 

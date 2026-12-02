@@ -2,7 +2,9 @@
 // every dock panel, grouped, built from `PANEL_IDS` and the installed plugins'
 // panels rather than a copy of the old sidebar, so a panel added to the dock
 // shows up here without touching this file (an unmapped one lands in
-// "Plugins"). Side-effect free; the component is `PanelsPanel.tsx`.
+// "Plugins"). `main` is not listed (naru task 3184): it usually shows the
+// Dashboard; Running Tasks covers the running work. Side-effect free; the
+// component is `PanelsPanel.tsx`.
 
 import {
   isVisible,
@@ -37,16 +39,13 @@ export type PanelGroup = { name: string; rows: PanelRow[] }
 /** Each group's base panels, in listed order. An id in none of them goes to
  *  `Plugins`, so a panel added to `PANEL_IDS` is never dropped. */
 const GROUPS: Record<string, BasePanelId[]> = {
-  Work: ['inbox', 'projects', 'main'],
+  Work: ['inbox', 'projects'],
   Agents: ['agents', 'terminal', 'watcher', 'workflows', 'workflows-all', 'chat'],
   Knowledge: ['kb', 'library', 'board', 'ambient'],
   System: ['system', 'mark', 'mic', 'audio', 'settings'],
 }
 
 const GROUP_ORDER = ['Work', 'Agents', 'Knowledge', 'System', 'Plugins']
-
-/** The main panel is the task views the project tabs use: listed as "Tasks". */
-const LABEL_OVERRIDE: Partial<Record<BasePanelId, string>> = { main: 'Tasks' }
 
 const PLUGIN_GLYPH = '⬡'
 
@@ -59,10 +58,10 @@ export function panelsList(
   const by = new Map<string, PanelRow[]>(GROUP_ORDER.map((g) => [g, []]))
   const rows = new Map<BasePanelId, PanelRow>()
   for (const e of panelEntries(state)) {
-    if (e.id === 'panels') continue
+    if (e.id === 'panels' || e.id === 'main') continue
     const row: PanelRow = {
       id: e.id,
-      label: LABEL_OVERRIDE[e.id] ?? e.label,
+      label: e.label,
       glyph: RAIL_GLYPH[e.id],
       open: e.open,
     }
@@ -112,7 +111,6 @@ export function filterPanels(groups: readonly PanelGroup[], query: string): Pane
 const PHONE_ROUTES: Partial<Record<BasePanelId, string>> = {
   inbox: '#/inbox',
   projects: '#/projects',
-  main: '#/',
   terminal: '#/terminal',
   watcher: '#/agent-watcher',
   system: '#/system',

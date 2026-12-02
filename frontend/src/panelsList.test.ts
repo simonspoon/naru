@@ -10,17 +10,18 @@ const state = () => PRESETS.talk.make()
 const ids = (g: ReturnType<typeof panelsList>) => g.flatMap((x) => x.rows.map((r) => r.id))
 
 describe('panelsList (naru task 3172)', () => {
-  it('lists every panel id but panels itself, and each plugin panel, exactly once', () => {
+  it('lists every panel id but panels and main (naru task 3184), and each plugin panel, exactly once', () => {
     const all = ids(panelsList(state(), plugins, 0))
-    for (const id of PANEL_IDS) expect(all.filter((x) => x === id)).toHaveLength(id === 'panels' ? 0 : 1)
+    const skipped = ['panels', 'main']
+    for (const id of PANEL_IDS) expect(all.filter((x) => x === id)).toHaveLength(skipped.includes(id) ? 0 : 1)
     for (const p of plugins) expect(all.filter((x) => x === p.id)).toHaveLength(1)
-    expect(all).toHaveLength(PANEL_IDS.length - 1 + plugins.length)
+    expect(all).toHaveLength(PANEL_IDS.length - skipped.length + plugins.length)
   })
 
-  it('groups Work, Agents, Knowledge, System, Plugins in order, with Tasks for main', () => {
+  it('groups Work, Agents, Knowledge, System, Plugins in order, with no Tasks row', () => {
     const g = panelsList(state(), plugins, 0)
     expect(g.map((x) => x.name)).toEqual(['Work', 'Agents', 'Knowledge', 'System', 'Plugins'])
-    expect(g[0].rows.map((r) => r.label)).toEqual(['Inbox', 'Projects', 'Tasks', 'Dashboard'])
+    expect(g[0].rows.map((r) => r.label)).toEqual(['Inbox', 'Projects', 'Dashboard'])
     expect(g[4].rows.map((r) => r.label)).toEqual(['Other thing'])
   })
 
