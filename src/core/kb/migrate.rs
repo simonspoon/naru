@@ -31,7 +31,7 @@ pub const LABEL_CALLS_MAX: usize = 150;
 /// nightly cleanups, which make up to two copies each.
 pub const BACKUPS_KEEP: usize = 14;
 
-pub const MIGRATE_SCHEMA: &str = r#"{"type":"object","additionalProperties":false,"required":["subjects"],"properties":{"subjects":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["title","slug","claims"],"properties":{"title":{"type":"string"},"slug":{"type":"string"},"claims":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["key","text","about","ctx","kind","ev","status","replaces"],"properties":{"key":{"type":"string"},"text":{"type":"string"},"about":{"type":"string"},"ctx":{"type":"object","additionalProperties":false,"required":["project","session","platform","machine"],"properties":{"project":{"type":"array","items":{"type":"string"}},"session":{"type":"array","items":{"type":"string"}},"platform":{"type":"array","items":{"type":"string"}},"machine":{"type":"array","items":{"type":"string"}}}},"kind":{"type":"string"},"ev":{"type":"string"},"status":{"type":"string"},"replaces":{"type":"string"}}}}}}}}}"#;
+pub const MIGRATE_SCHEMA: &str = r#"{"type":"object","additionalProperties":false,"required":["subjects"],"properties":{"subjects":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["title","slug","claims"],"properties":{"title":{"type":"string"},"slug":{"type":"string"},"claims":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["key","text","about","ctx","kind","ev","status","replaces"],"properties":{"key":{"type":"string"},"text":{"type":"string"},"about":{"type":"string"},"ctx":{"type":"object","required":["project","session","platform","machine"],"properties":{"project":{"type":"array","items":{"type":"string"}},"session":{"type":"array","items":{"type":"string"}},"platform":{"type":"array","items":{"type":"string"}},"machine":{"type":"array","items":{"type":"string"}}}},"kind":{"type":"string"},"ev":{"type":"string"},"status":{"type":"string"},"replaces":{"type":"string"}}}}}}}}}"#;
 
 pub const LABEL_SCHEMA: &str = r#"{"type":"object","additionalProperties":false,"required":["reasoning","answer"],"properties":{"reasoning":{"type":"string"},"answer":{"type":"string"}}}"#;
 
@@ -2411,6 +2411,96 @@ mod tests {
         // an id written without its `c-` is the id of the pair
         let l = label_line("REFINES 6d0302", "c-3c7043", "c-6d0302").unwrap();
         assert_eq!(l["claim"], "c-6d0302");
+    }
+
+    /// Every object but a claim's `ctx` refuses extra keys; the `ctx` takes
+    /// them (naru task 3170: haiku's junk key there failed its first answer).
+    pub(super) fn schema_objects_are_closed_but_ctx(schema: &str) {
+        fn walk(v: &Value, path: &str, ctxs: &mut usize) {
+            if let Some(o) = v.as_object() {
+                if o.get("type").and_then(Value::as_str) == Some("object") {
+                    let closed = o.get("additionalProperties") == Some(&json!(false));
+                    if path.ends_with("/ctx") {
+                        *ctxs += 1;
+                        assert!(!closed, "{path} must accept extra keys");
+                        assert_eq!(
+                            o["required"],
+                            json!(["project", "session", "platform", "machine"]),
+                            "{path}"
+                        );
+                        assert_eq!(o["properties"].as_object().unwrap().len(), 4, "{path}");
+                    } else {
+                        assert!(closed, "{path} must stay closed");
+                    }
+                }
+                for (k, c) in o {
+                    walk(c, &format!("{path}/{k}"), ctxs);
+                }
+            } else if let Some(a) = v.as_array() {
+                for (i, c) in a.iter().enumerate() {
+                    walk(c, &format!("{path}/{i}"), ctxs);
+                }
+            }
+        }
+        let mut ctxs = 0;
+        walk(&serde_json::from_str(schema).unwrap(), "", &mut ctxs);
+        assert_eq!(ctxs, 1);
+    }
+
+    #[test]
+    fn the_migrate_schema_leaves_only_ctx_open() {
+        schema_objects_are_closed_but_ctx(MIGRATE_SCHEMA);
+    }
+
+    #[test]
+    fn the_add_schema_leaves_only_ctx_open() {
+        schema_objects_are_closed_but_ctx(crate::core::kb::ADD_SCHEMA);
+    }
+
+    #[test]
+    fn an_extra_ctx_key_is_accepted_and_dropped() {
+        let (_d, root) = kb();
+        let path = note(
+            &root,
+            "a",
+            "11111111-1111-4111-8111-111111111111",
+            "The reply min bar is 0.002 (commit 8e4fea3).",
+        );
+        let call = |_: &str, _: &str| -> std::result::Result<Value, String> {
+            let mut c = claim(
+                "a",
+                "The reply min bar is 0.002 (commit 8e4fea3).",
+                "NEW:reply min|setting|bar#reply-min",
+                "",
+                "current",
+            );
+            c["ctx"]["subagent"] = json!([]);
+            c["ctx"]["junk"] = json!(["x"]);
+            Ok(json!({"subjects": [{"title": "Bar", "slug": "bar", "claims": [c]}]}))
+        };
+        let nolabel =
+            |_: &str, _: &str| -> std::result::Result<Value, String> { Err("none".into()) };
+        let bk = _d.path().join("bk");
+        let r = migrate_claims(
+            &root,
+            &bk,
+            &MigrateOpts {
+                paths: vec![path.clone()],
+                limit: None,
+                budget: None,
+                workers: NOTE_WORKERS,
+            },
+            &call,
+            &nolabel,
+        )
+        .unwrap();
+        assert_eq!(r["migrated"][0]["claims"], 1, "{r}");
+        let cs = parse_claims(&show(&root, &path).unwrap().body);
+        let ctx = &cs[0].meta.as_ref().unwrap().ctx;
+        assert_eq!(
+            ctx,
+            &vec![("session".to_string(), vec!["claude-bg".to_string()])]
+        );
     }
 
     #[test]
