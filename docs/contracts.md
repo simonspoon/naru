@@ -124,8 +124,10 @@ The code is the source of truth. These are the invariants you must not break:
   deliberately does not have. `--quiet` opts out of it for that one call —
   allowed because the caller asked, and it must never become a default.
 - **Exit codes are load-bearing:** 0 success, 1 domain/runtime error, 2 usage
-  error. Codes: `not_found | validation | cycle | conflict | usage`, plus
-  `unavailable`, scoped to surfaces depending on something outside Naru — the
+  error. A reader that closes stdout early (`naru task list | head -c 10`)
+  ends the command quietly with exit 0, no panic text (`quiet_broken_stdout` in
+  `src/cli.rs`; main thread only, SIGPIPE stays ignored). Codes:
+  `not_found | validation | cycle | conflict | usage`, plus `unavailable`, scoped to surfaces depending on something outside Naru — the
   live `cc usage` endpoint, the agents endpoints, `cc text` (the transcript
   file a node's body lives in may have been deleted), the inbox/live speak
   routes (the naru-audio daemon may be down or refuse), `live transcribe`

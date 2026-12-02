@@ -1522,4 +1522,18 @@ run 0 env NARU_HOME="$PH" "$MESA" plugin rescan
 [ "$(jqs length)" = "3" ] || fail "plugin rescan with no serve is the list (bundled cc-dashboard + 2)"
 ok "plugin: list/show/approve/revoke/disable/enable/rescan with no serve, invalid and unknown refused, restart unavailable"
 
+# A reader that closed stdout early (`| head -c 10`) is a quiet exit 0, never
+# a Rust panic (naru task 3155). Stdout is a pipe whose read end is already
+# closed, so every write fails with EPIPE — no race with the reader.
+for args in "task list" "inbox list" "run list" "workflow list" "project list"; do
+  # shellcheck disable=SC2086
+  python3 -c 'import os,subprocess,sys
+r, w = os.pipe(); os.close(r)
+p = subprocess.run(sys.argv[1:], stdout=w, stderr=subprocess.PIPE)
+sys.stderr.write(p.stderr.decode()); sys.exit(p.returncode)' "$MESA" $args 2>"$TMP/epipe" ||
+    fail "$args to a closed pipe: exit $? (stderr: $(cat "$TMP/epipe"))"
+  [ ! -s "$TMP/epipe" ] || fail "$args to a closed pipe: stderr not empty: $(cat "$TMP/epipe")"
+done
+ok "closed stdout: task/inbox/run/workflow/project list exit 0 with empty stderr"
+
 echo "all $CHECKS checks passed"

@@ -6448,6 +6448,7 @@ fn post_live_result(
 }
 
 pub fn run() -> ExitCode {
+    quiet_broken_stdout();
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     let cli = match parse_args(&args) {
         Ok(cli) => cli,
@@ -6482,6 +6483,31 @@ pub fn run() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// A reader that closed stdout early (`naru task list | head -c 10`) makes
+/// `println!` panic with "failed printing to stdout: Broken pipe". On the main
+/// thread that panic already ends the process (exit 101), so exit 0 quietly
+/// instead, like a Unix tool. Any other thread, or any other panic, keeps the
+/// default hook, so `serve`'s workers and the rest are unchanged. SIGPIPE is
+/// left ignored: a write to a closed child pipe or socket is still an error,
+/// never a kill.
+fn quiet_broken_stdout() {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let msg = info
+            .payload()
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .unwrap_or("");
+        if std::thread::current().name() == Some("main")
+            && msg.starts_with("failed printing to stdout")
+            && msg.contains("Broken pipe")
+        {
+            std::process::exit(0);
+        }
+        default(info);
+    }));
 }
 
 /// `naru plugin-run <id>`: the bundled plugin's process. Before any `Store`:
