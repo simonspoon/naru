@@ -16021,6 +16021,28 @@ button.projects-panel-caret:hover {
   overflow-wrap: anywhere;
   pointer-events: none;
 }
+.projects-panel-id {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.projects-panel-ahead {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  font-weight: 600;
+  padding: 0.1rem 0.45em;
+  border-radius: var(--r-pill);
+  background: rgba(var(--amber-rgb), 0.18);
+  color: var(--amber);
+  white-space: nowrap;
+}
+.projects-panel-refresh {
+  flex: none;
+  font-size: 0.95rem;
+  padding: 0.45rem 0.6rem;
+}
 .projects-panel-needs {
   flex: none;
   font-size: 0.75rem;

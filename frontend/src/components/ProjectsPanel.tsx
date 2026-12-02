@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { getProjectCounts } from '../api'
+import { getProjectCounts, getProjectsAhead } from '../api'
 import { projectHref } from '../lastView'
 import {
   countsById,
@@ -15,6 +15,7 @@ import {
 } from '../projectsPanel'
 import { loadRecent } from '../recentProjects'
 import type { Project } from '../types/Project'
+import type { ProjectAhead } from '../types/ProjectAhead'
 import { useFetch } from '../useFetch'
 
 /**
@@ -73,6 +74,10 @@ function ProjectsPanelBody({
 }) {
   const { data, error } = useFetch(getProjectCounts, 'projects-panel-counts', { pollMs: 5000 })
   const counts = useMemo(() => countsById(data ?? []), [data])
+  // Commits ahead of origin: read on opening (a hidden panel is unmounted),
+  // window focus and the refresh button, never on a timer (naru task 3186).
+  const { data: aheadRows, refetch: refetchAhead } = useFetch(getProjectsAhead, 'projects-panel-ahead')
+  const ahead = useMemo(() => new Map((aheadRows ?? []).map((r) => [r.project_id, r])), [aheadRows])
   const [collapsed, setCollapsed] = useState(loadPanelCollapsed)
   const [showArchived, setShowArchived] = useState(loadShowArchived)
   const [pinned, setPinned] = useState(loadPinned)
@@ -198,6 +203,7 @@ function ProjectsPanelBody({
       current={row.project.id === activeProjectId}
       tabbable={key === tabKey}
       loaded={data !== null}
+      ahead={ahead.get(row.project.id)}
       onFocus={() => setFocusKey(key)}
       onToggle={() => setOpen(row.project.id, row.collapsed)}
       onPin={() => setPinned(togglePinned(pinned, row.project.id))}
@@ -222,6 +228,15 @@ function ProjectsPanelBody({
             + New project
           </button>
         )}
+        <button
+          type="button"
+          className="projects-panel-refresh"
+          title="Refresh commits ahead of origin"
+          aria-label="Refresh commits ahead of origin"
+          onClick={() => void refetchAhead()}
+        >
+          ↻
+        </button>
       </div>
       {error !== null && <p className="projects-panel-error">Counts unavailable: {error}</p>}
       <div className="projects-panel-legend" aria-hidden="true">
@@ -279,6 +294,7 @@ function Row({
   current,
   tabbable,
   loaded,
+  ahead,
   onFocus,
   onToggle,
   onPin,
@@ -291,6 +307,8 @@ function Row({
   tabbable: boolean
   /** False until the first counts fetch lands: the cells stay blank. */
   loaded: boolean
+  /** Commits ahead of origin; absent with no repo or no origin. */
+  ahead: ProjectAhead | undefined
   onFocus: () => void
   onToggle: () => void
   onPin: () => void
@@ -306,9 +324,15 @@ function Row({
   ]
     .filter(Boolean)
     .join(' ')
+  const aheadN = ahead?.ahead ?? 0
+  const aheadText =
+    ahead && aheadN > 0
+      ? `${aheadN} commit${aheadN === 1 ? '' : 's'} on ${ahead.branch} not on origin/${ahead.branch}`
+      : ''
+  const named = `${project.name} (#${project.id})${aheadText ? `, ${aheadText}` : ''}`
   const label = !loaded
-    ? project.name
-    : `${project.name}: ${counts.backlog} backlog, ${counts.todo} queued, ${counts.in_progress} running, ${counts.done} done${row.rolledUp ? ', including sub-projects' : ''}${row.needsYou ? ', needs you' : ''}`
+    ? named
+    : `${named}: ${counts.backlog} backlog, ${counts.todo} queued, ${counts.in_progress} running, ${counts.done} done${row.rolledUp ? ', including sub-projects' : ''}${row.needsYou ? ', needs you' : ''}`
   const nameRef = useRef<HTMLSpanElement>(null)
   const [tip, setTip] = useState<{ x: number; y: number } | null>(null)
   // The name is clipped (ellipsis, or the second line cut): show it whole.
@@ -367,6 +391,14 @@ function Row({
       <span className="projects-panel-name" ref={nameRef}>
         {project.name}
       </span>
+      <span className="projects-panel-id" aria-hidden="true" title={`Project id ${project.id}`}>
+        #{project.id}
+      </span>
+      {aheadText && (
+        <span className="projects-panel-ahead" aria-hidden="true" title={aheadText}>
+          ↑{aheadN}
+        </span>
+      )}
       {tip && (
         <span className="projects-panel-tip" role="tooltip" aria-hidden="true" style={{ left: tip.x, top: tip.y }}>
           {project.name}

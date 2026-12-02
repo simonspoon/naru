@@ -98,6 +98,7 @@ import type { ProjectGitView } from './types/ProjectGitView'
 import type { ProjectVersion } from './types/ProjectVersion'
 import type { Priority } from './types/Priority'
 import type { Project } from './types/Project'
+import type { ProjectAhead } from './types/ProjectAhead'
 import type { ProjectCounts } from './types/ProjectCounts'
 import type { Script } from './types/Script'
 import type { ScriptArg } from './types/ScriptArg'
@@ -196,6 +197,13 @@ export function listProjects(includeArchived = false): Promise<Project[]> {
  *  included, for the Projects panel (naru task 2808). */
 export function getProjectCounts(): Promise<ProjectCounts[]> {
   return request('/api/projects/counts')
+}
+
+/** Commits each project's default branch is ahead of origin (as of the last
+ *  fetch), for the Projects panel (naru task 3186). Projects with no repo or
+ *  no origin are absent. */
+export function getProjectsAhead(): Promise<ProjectAhead[]> {
+  return request('/api/projects/ahead')
 }
 
 export function getProject(id: number): Promise<Project> {

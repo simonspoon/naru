@@ -47,8 +47,8 @@ use crate::core::{
     LiveBoardHistoryEntry, LiveBoardHistoryPage, LiveBoardInkEntry, LiveBoardKind,
     LiveBoardSummary, LiveContext, LiveNotebookEntry, LiveNotice, LiveOffer, LiveState, LiveStatus,
     LiveTranscript, LiveWindow, ModelRates, NaruVersion, NextResult, Priority, ProjectAgents,
-    ProjectFileNames, ProjectFileTree, ProjectGitBranches, ProjectGitCommitInfo, ProjectGitLog,
-    ProjectGitRepos, ProjectGitStashes, ProjectGitStatus, ProjectGitView,
+    ProjectAhead, ProjectFileNames, ProjectFileTree, ProjectGitBranches, ProjectGitCommitInfo,
+    ProjectGitLog, ProjectGitRepos, ProjectGitStashes, ProjectGitStatus, ProjectGitView,
     ProjectGitWorktreeDetails, ProjectPatch, ProjectVersion, ReceiptPatch, STALE_CLAIM_MINUTES,
     Script, ScriptArg, ScriptPatch, ScriptRunEvent, ServeBoolSetting, ServeHostsSetting,
     ServeNumberSetting, Status, Store, SystemInfo, Task, TaskNote, TaskPatch, TaskSummary,
@@ -4271,6 +4271,10 @@ fn router(state: AppState) -> Router {
         .route("/api/projects", get(list_projects).post(create_project))
         .route("/api/projects/resolve", get(resolve_project))
         .route("/api/projects/counts", get(project_counts))
+        // Projects panel: commits each project's default branch is ahead of
+        // origin (naru task 3186). Read-only external state, like
+        // /api/git-status.
+        .route("/api/projects/ahead", get(project_ahead))
         .route(
             "/api/projects/{id}",
             get(show_project)
@@ -5376,6 +5380,46 @@ async fn list_projects(
 async fn project_counts(State(state): State<AppState>) -> ApiResult<Response> {
     let store = state.store.lock().unwrap();
     Ok(Json(store.project_counts()?).into_response())
+}
+
+/// Every project's commits ahead of origin on its default branch, for the
+/// Projects panel (naru task 3186). The panel asks once when it opens and on
+/// its refresh button, so nothing is cached; the `git` calls (refs only, no
+/// fetch) run off the async workers on up to eight threads.
+async fn project_ahead(State(state): State<AppState>) -> ApiResult<Response> {
+    let projects = state.store.lock().unwrap().list_projects()?;
+    let dirs: Vec<(i64, String)> = projects
+        .into_iter()
+        .filter_map(|p| Some((p.id, p.local_path?)))
+        .filter(|(_, d)| std::path::Path::new(d).is_dir())
+        .collect();
+    let rows = tokio::task::spawn_blocking(move || {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let rows = std::sync::Mutex::new(Vec::new());
+        std::thread::scope(|s| {
+            for _ in 0..dirs.len().min(8) {
+                s.spawn(|| {
+                    while let Some((id, dir)) =
+                        dirs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                    {
+                        if let Some((branch, ahead)) = git::origin_ahead_of(dir) {
+                            rows.lock().unwrap().push(ProjectAhead {
+                                project_id: *id,
+                                branch,
+                                ahead,
+                            });
+                        }
+                    }
+                });
+            }
+        });
+        let mut rows = rows.into_inner().unwrap();
+        rows.sort_by_key(|r| r.project_id);
+        rows
+    })
+    .await
+    .unwrap_or_default();
+    Ok(Json(rows).into_response())
 }
 
 async fn create_project(

@@ -600,6 +600,35 @@ fn ahead_behind(dir: &str, base: &str, head: &str) -> Option<(u32, u32)> {
     Some((ahead, behind))
 }
 
+/// The default branch of `dir`'s `origin` remote and how many commits the
+/// local branch of that name has that `origin/<branch>` does not (naru task
+/// 3186, the Projects panel's "needs deploying" count). The branch is the one
+/// `refs/remotes/origin/HEAD` names, else `main`, else `master`, whichever
+/// exists both locally and on origin. As of the last fetch (Naru never
+/// fetches); `None` when there is no repo, no origin or no such branch pair.
+/// Refs only, so the branch name is never read as a flag.
+pub fn origin_ahead_of(dir: &str) -> Option<(String, u32)> {
+    let has = |r: &str| read_git_line(dir, &["rev-parse", "--verify", "-q", r]).is_some();
+    let from_head = read_git_line(dir, &["symbolic-ref", "-q", "refs/remotes/origin/HEAD"])
+        .and_then(|r| r.strip_prefix("refs/remotes/origin/").map(String::from));
+    let branch = from_head
+        .into_iter()
+        .chain(["main".to_string(), "master".to_string()])
+        .find(|b| has(&format!("refs/heads/{b}")) && has(&format!("refs/remotes/origin/{b}")))?;
+    let n = read_git_line(
+        dir,
+        &[
+            "rev-list",
+            "--count",
+            &format!("refs/remotes/origin/{branch}..refs/heads/{branch}"),
+            "--",
+        ],
+    )?
+    .parse()
+    .ok()?;
+    Some((branch, n))
+}
+
 /// Fields of the one `git for-each-ref` call behind the Branches view
 /// (naru task 2737), NUL-separated. `%(ahead-behind:HEAD)` (git 2.41+) is the
 /// last, optional one. Each record ends with `\0\x1e` and the newline for-each-ref itself
@@ -4284,6 +4313,50 @@ mod tests {
         g(dir, &["add", name]);
         g(dir, &["commit", "-m", msg]);
         g(dir, &["rev-parse", "HEAD"])
+    }
+
+    /// Naru task 3186: ahead of origin's default branch, from refs only.
+    #[test]
+    fn origin_ahead_of_counts_local_commits_not_on_origin() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("repo");
+        let bare = tmp.path().join("origin.git");
+        let (p, bare) = (p.to_str().unwrap(), bare.to_str().unwrap());
+        assert_eq!(
+            origin_ahead_of(tmp.path().to_str().unwrap()),
+            None,
+            "not a repo"
+        );
+        std::fs::create_dir(p).unwrap();
+        g(p, &["init", "-q", "-b", "trunk"]);
+        commit_file(p, "a", "1", "one");
+        assert_eq!(origin_ahead_of(p), None, "no origin");
+        g(p, &["init", "-q", "--bare", bare]);
+        g(p, &["remote", "add", "origin", bare]);
+        g(p, &["push", "-q", "origin", "trunk"]);
+        // Neither origin/HEAD nor a main/master pair: no default branch.
+        assert_eq!(origin_ahead_of(p), None);
+        g(
+            p,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/trunk",
+            ],
+        );
+        assert_eq!(origin_ahead_of(p), Some(("trunk".into(), 0)));
+        commit_file(p, "b", "2", "two");
+        commit_file(p, "c", "3", "three");
+        assert_eq!(origin_ahead_of(p), Some(("trunk".into(), 2)));
+        // Checked out elsewhere: still the default branch's count.
+        g(p, &["switch", "-q", "-c", "feature"]);
+        commit_file(p, "d", "4", "four");
+        assert_eq!(origin_ahead_of(p), Some(("trunk".into(), 2)));
+        // Without origin/HEAD, falls back to main.
+        g(p, &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"]);
+        g(p, &["branch", "-q", "main", "trunk"]);
+        g(p, &["push", "-q", "origin", "main~1:refs/heads/main"]);
+        assert_eq!(origin_ahead_of(p), Some(("main".into(), 1)));
     }
 
     fn find<'a>(log: &'a [GitCommit], hash: &str) -> &'a GitCommit {

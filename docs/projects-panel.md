@@ -13,6 +13,11 @@ and puts the hash back; on the phone tier it is a page).
 - The name, then **Back / Queue / Run / Done**: the project's tasks in
   `backlog`, `todo`, `in_progress` and `done` (subtasks included; cancelled
   not shown). Zeros are faded.
+- After the name, the project's **id** (`#12`, muted) so it can be named by
+  number, and, when the project's `local_path` repo has an `origin`, an amber
+  **↑N** pill: N commits on its default branch not on `origin/<branch>` (what
+  still needs pushing / deploying; naru task 3186). Zero, no repo or no
+  origin show nothing.
 - **Long names** wrap to two lines (then an ellipsis); the indent is 0.9rem a
   level and the narrow count columns 2.1rem, so the name keeps its room. A name
   still clipped shows in full in a tooltip (`projects-panel-tip`, fixed so the
@@ -76,3 +81,13 @@ App's existing poll. Until the first counts fetch lands the cells are blank
 (never a false 0); a failed fetch shows "Counts unavailable" above the list. Roll-ups are client-side (`projectsPanel.ts`, pure, with
 vitest coverage). No CLI command: `naru task list`, `naru ask list` already
 answer these per project.
+
+`GET /api/projects/ahead` (`git::origin_ahead_of`, `ProjectAhead`): for each
+project whose `local_path` is a folder, `{project_id, branch, ahead}`, where
+`branch` is the one `refs/remotes/origin/HEAD` names, else `main`, else
+`master` (it must exist locally and on origin) and `ahead` is
+`git rev-list --count origin/<branch>..<branch>`. Refs only, as of the last
+fetch: Naru never fetches. Projects with no repo, no origin or no such branch
+are left out. The git calls run on up to eight threads, uncached; the panel
+asks each time it opens (a hidden panel is unmounted), when the window
+regains focus, and on its **↻** button beside the filter, never on a timer.

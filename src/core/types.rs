@@ -1342,6 +1342,20 @@ pub struct ProjectGitStatus {
     pub git: GitStatus,
 }
 
+/// One row of `GET /api/projects/ahead` (naru task 3186): how many commits
+/// the project's `local_path` repo has on its default branch that
+/// `origin/<branch>` does not (`core::git::origin_ahead_of`, as of the last
+/// fetch). Projects with no repo folder, no `origin` or no default branch
+/// pair are omitted.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../frontend/src/types/")]
+pub struct ProjectAhead {
+    #[ts(type = "number")]
+    pub project_id: i64,
+    pub branch: String,
+    pub ahead: u32,
+}
+
 /// `GET /api/projects/{id}/version`: the version of the app in a project's
 /// `local_path`, read out of its package manifest (`core::version`). Derived
 /// on every read, never stored. Both fields are `None` — the quiet empty
