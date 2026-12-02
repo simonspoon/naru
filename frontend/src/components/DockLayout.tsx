@@ -101,6 +101,11 @@ function measureRoom(dock: HTMLElement): ZoneRoom {
   }
 }
 
+/** A lone panel's corner hot zone (naru task 3178): the cluster shows while a
+ *  mouse is within this many px of the group's top and right edges. */
+const LONE_CORNER_W = 160
+const LONE_CORNER_H = 48
+
 const ZONE_NAME: Record<ZoneId, string> = { left: 'Left', right: 'Right', bottom: 'Bottom' }
 
 /** A zone strip's glyph for a panel: the rail's for a built-in, else the
@@ -127,6 +132,48 @@ function usePluginPanels() {
 function DockGroupView({ id, ratio, ctx }: { id: string; ratio: number; ctx: Ctx }) {
   const group = ctx.state.groups[id]
   const ref = useRef<HTMLDivElement>(null)
+  // A lone panel's corner cluster shows only while a mouse is in the group's
+  // top-right corner or over the cluster itself (naru task 3178).
+  const [corner, setCorner] = useState(false)
+  useEffect(() => {
+    if (!corner) return
+    // Leaving through an iframe (a board) never fires the group's
+    // pointerleave here, so the next move anywhere outside clears it.
+    const away = (e: PointerEvent) => {
+      if (!ref.current?.contains(e.target as Node)) setCorner(false)
+    }
+    window.addEventListener('pointermove', away)
+    return () => window.removeEventListener('pointermove', away)
+  }, [corner])
+  const isLone = group?.tabs.length === 1
+  useEffect(() => {
+    const el = ref.current
+    if (!isLone || el === null) return
+    // Native listeners: a panel's content is portaled into its slot (see
+    // DockSlot), so React's pointer events never bubble up to this group.
+    const track = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') return
+      const rect = el.getBoundingClientRect()
+      const target = e.target as HTMLElement
+      // An iframe (a board, a custom panel) swallows every move inside it,
+      // so over one the whole panel counts as the corner, as before 3178.
+      setCorner(
+        target.tagName === 'IFRAME' ||
+          target.closest('.dock-lone') !== null ||
+          (rect.right - e.clientX <= LONE_CORNER_W && e.clientY - rect.top <= LONE_CORNER_H),
+      )
+    }
+    const leave = () => setCorner(false)
+    el.addEventListener('pointermove', track)
+    el.addEventListener('pointerover', track)
+    el.addEventListener('pointerleave', leave)
+    return () => {
+      el.removeEventListener('pointermove', track)
+      el.removeEventListener('pointerover', track)
+      el.removeEventListener('pointerleave', leave)
+      setCorner(false)
+    }
+  }, [isLone])
   if (!group) return null
   // A zone's fold button sits on its top-right group's tab strip, the end of
   // the zone's header row however it is split.
@@ -147,7 +194,7 @@ function DockGroupView({ id, ratio, ctx }: { id: string; ratio: number; ctx: Ctx
   return (
     <div
       ref={ref}
-      className={`dock-group${ctx.zen === id ? ' dock-group-zen' : ''}`}
+      className={`dock-group${ctx.zen === id ? ' dock-group-zen' : ''}${lone !== null && corner ? ' dock-group-corner' : ''}`}
       style={{ flexGrow: ratio, flexBasis: 0, minWidth: 0, minHeight: 0 }}
       data-group={id}
       // Covered by a zen group: out of reach of focus and typing too.
@@ -155,7 +202,8 @@ function DockGroupView({ id, ratio, ctx }: { id: string; ratio: number; ctx: Ctx
     >
       {lone !== null ? (
         // A lone panel has no tab strip (naru task 3176): its grip, name and
-        // close float in the top-right corner, shown on hover or focus.
+        // close float in the top-right corner, shown while the mouse is in
+        // that corner (task 3178) or focus is inside.
         <div className="dock-lone">
           <div
             className="dock-lone-handle"

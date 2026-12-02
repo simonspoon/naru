@@ -488,7 +488,10 @@ agent-grade and fails; the panel shows that error.
 
 - **A lone panel has no tab strip** (naru task 3176). A group holding one
   panel shows no header; its grip, name and × float in the group's top-right
-  corner (`.dock-lone`), shown while the pointer is over the group or focus is
+  corner (`.dock-lone`), shown while a mouse is in the group's top-right
+  corner (the top 48px of the right 160px, `LONE_CORNER_W`/`_H`; naru task
+  3178) or over the cluster itself — over an iframe panel (a board, a custom
+  panel), which sends the page no pointer moves, anywhere on it — or focus is
   inside the cluster (the grip is a tab stop), and always at low opacity where
   the device has no hover (`@media (hover: none)`). The grip drags, its name
   double-clicks to zen, and a zone's fold button sits in the cluster when the
