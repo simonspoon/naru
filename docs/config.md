@@ -1665,8 +1665,8 @@ A twelfth, independent section holds the web UI's colour theme (naru task
   into its place. `"on"` or absent (the default) shows it. Any other value is
   **422 `validation`**; the API takes it as a boolean (`PUT` `{"nav_mark":
   false}`, on removes the key) and `GET` answers `nav_mark: true|false`. Only
-  the nav corner: the conversation head and the phone tier's floating orb are
-  untouched. Toggled in Settings → Appearance → **Mark**; the page mirrors it
+  the nav corner: the conversation head, the phone tier's floating orb and the
+  dockable Mark panel (naru task 3171) are untouched. Toggled in Settings → Appearance → **Mark**; the page mirrors it
   in `localStorage` (`naru-nav-mark`) so a reload with it off never mounts the
   mark before the config answers.
 - **Nothing in Rust reads it** beyond the getter and saver: the theme is the

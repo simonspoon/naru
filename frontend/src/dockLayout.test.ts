@@ -15,6 +15,7 @@ import {
   isCustomPanelId,
   isDockPanelId,
   isInstancePanelId,
+  isPanelId,
   newInstancePanels,
   nextInstanceId,
   panelInstances,
@@ -180,6 +181,28 @@ describe('mic panel (naru task 3078)', () => {
   it('keeps its first spot through a save and load', () => {
     const s = parseState(JSON.parse(JSON.stringify(PRESETS.talk.make())))
     expect(s?.lastSpot.mic).toEqual({ anchor: 'chat', edge: 'top' })
+  })
+})
+
+describe('mark panel (naru task 3171)', () => {
+  it('is a built-in panel titled Mark, closed in every preset', () => {
+    expect(PANEL_IDS).toContain('mark')
+    expect(isPanelId('mark')).toBe(true)
+    expect(panelLabel('mark')).toBe('Mark')
+    expect(panelEntries(PRESETS.talk.make()).find((e) => e.id === 'mark')).toMatchObject({ label: 'Mark', where: 'closed' })
+    for (const p of Object.values(PRESETS)) expect(groupOf(p.make(), 'mark')).toBeNull()
+  })
+  it('opens somewhere consistent when revealed', () => {
+    for (const p of Object.values(PRESETS)) {
+      const s = revealPanel(p.make(), 'mark')
+      consistent(s)
+      expect(groupOf(s, 'mark')).not.toBeNull()
+    }
+  })
+  it('a saved layout from before has no Mark panel', () => {
+    const s = parseState(JSON.parse(JSON.stringify(PRESETS.talk.make())))
+    expect(s).not.toBeNull()
+    expect(groupOf(s!, 'mark')).toBeNull()
   })
 })
 

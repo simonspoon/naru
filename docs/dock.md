@@ -24,10 +24,11 @@ or Rust surface.
 | `project:<id>` | `ProjectTasksPage` for one project, opened by any project route (naru task 3073, "Project tabs" below); transient |
 | `workflow:<id>` | `WorkflowBuilderView` for one workflow, opened from either Workflows panel (naru task 3091, "Workflow tabs" below); transient |
 | `mic` | `MicPanel`, titled "Mic": the microphone, its level and the page's input gain (naru task 3078, "Mic panel" below); mounted only while visible; starts closed in every preset; in a preset's own arrangement it first opens directly above Chat (a layout saved before it existed, or one without Chat, opens it on the right) |
+| `mark` | `OrbPanel`, titled "Mark": the animated mark with its live state and skin, a second instance of the nav orb's view (naru task 3171, "Mark panel" below); mounted only while visible; starts closed in every preset; a first reveal opens it on the right |
 | `audio` | `AudioAdminPanel` (naru task 2676): naru-audio's own admin page (`<daemon>/admin`) in an iframe; Naru rebuilds none of it. Starts closed in every preset; reopen it from the `⋯` menu. See "Audio panel" below |
 
-The live orb is **not** a panel (naru task 1798; it was one, `orb`, from mesa
-task 1574): see "The nav's orb" below. Each panel appears at most once, except a multi-instance kind (Terminal, below). The phone tier (`usePhoneTier()`) is **not**
+The nav's live orb is **not** a panel (naru task 1798; it was one, `orb`, from mesa
+task 1574): see "The nav's orb" below. The `mark` panel (naru task 3171) is a separate, dockable view of the same mark. Each panel appears at most once, except a multi-instance kind (Terminal, below). The phone tier (`usePhoneTier()`) is **not**
 docked and keeps its drawers, tab bar and the old live aside unchanged.
 
 ## Edge zones (naru tasks 3131, 3132)
@@ -181,6 +182,30 @@ Settings → Appearance → **Mark** can turn it off (naru task 2607, the
 `nav-mark` appearance key, `docs/config.md`): then neither `NavOrb` nor the
 portal is rendered, exactly as in a collapsed nav, so the mark's rAF loop is
 not running and the nav links sit directly under the collapse arrow.
+
+The same mark is also a dockable panel (see "Mark panel", naru task 3171).
+
+## Mark panel (naru task 3171)
+
+A base panel `mark` (label "Mark", rail glyph ✺) showing the animated Naru mark
+over its state-coloured glow, dockable anywhere like any other panel. It is a
+second `OrbPanel` instance: `LiveHub` portals it into `hostFor('mark')` only
+while the panel is visible (`LiveDock.markVisible`), so no animation loop runs
+while it is closed; the mic level and indicator state stay `LiveHub`'s. The
+mark is capped at 360px and centred in its slot.
+
+Open it from the `⋯` panels menu, the rail (✺) or the command palette (a
+"Mark" PANEL row, docked tiers only). It is in no preset, so the first reveal
+appends it at the root's right, and later ones return it to its last spot. The
+phone tier has no dock and no Mark panel. Saved layouts from before load
+unchanged, with no Mark panel.
+
+It is independent of the `nav-mark` appearance setting, which keeps governing
+only the sidebar's corner orb until the old sidebar is removed, then is
+retired.
+
+No default keyboard shortcut: Cmd+M is macOS minimize and cannot be reliably
+captured; none was assigned.
 
 ## Agent tabs (naru task 2313)
 

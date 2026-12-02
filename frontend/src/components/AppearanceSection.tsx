@@ -243,7 +243,7 @@ export function AppearanceSection() {
       <p className="muted">The live mark in the nav and conversation panel. Applies immediately.</p>
       <label className="nav-mark-toggle">
         <input type="checkbox" checked={navMark} onChange={(e) => toggleNavMark(e.target.checked)} /> Show the
-        mark at the top of the nav
+        mark at the top of the sidebar
       </label>
       {navMarkError && <p className="error">{navMarkError}</p>}
       <div className="theme-picker mark-skin-picker" role="radiogroup" aria-label="Live mark">

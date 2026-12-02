@@ -36,7 +36,7 @@ import { PLUGIN_ID } from './pluginRoute'
 import { projectTabLabel } from './projectTabs'
 import type { KeymapAction } from './keymap'
 
-export type BasePanelId = 'main' | 'chat' | 'board' | 'agents' | 'terminal' | 'workflows' | 'watcher' | 'audio' | 'projects' | 'inbox' | 'ambient' | 'kb' | 'workflows-all' | 'library' | 'settings' | 'mic'
+export type BasePanelId = 'main' | 'chat' | 'board' | 'agents' | 'terminal' | 'workflows' | 'watcher' | 'audio' | 'projects' | 'inbox' | 'ambient' | 'kb' | 'workflows-all' | 'library' | 'settings' | 'mic' | 'mark'
 
 /** One agent's detail opened from the Agents panel's card list (naru task
  *  2313): `agent:<pane id>`, the pane id being the one `AgentSidebar` mints
@@ -91,7 +91,7 @@ export type InstancePanelId = `${MultiInstancePanel}:${number}`
 
 export type PanelId = BasePanelId | AgentPanelId | CustomPanelId | PluginPanelId | InstancePanelId | ProjectPanelId | WorkflowPanelId
 
-export const PANEL_IDS: readonly BasePanelId[] = ['main', 'chat', 'board', 'agents', 'terminal', 'workflows', 'watcher', 'audio', 'projects', 'inbox', 'ambient', 'kb', 'workflows-all', 'library', 'settings', 'mic']
+export const PANEL_IDS: readonly BasePanelId[] = ['main', 'chat', 'board', 'agents', 'terminal', 'workflows', 'watcher', 'audio', 'projects', 'inbox', 'ambient', 'kb', 'workflows-all', 'library', 'settings', 'mic', 'mark']
 
 const LABELS: Record<BasePanelId, string> = {
   main: 'Main',
@@ -110,6 +110,7 @@ const LABELS: Record<BasePanelId, string> = {
   library: 'Library',
   settings: 'Settings',
   mic: 'Mic',
+  mark: 'Mark',
 }
 
 /** Hashes that reveal a dock panel on the dock tiers and then put the hash
@@ -579,6 +580,7 @@ export const RAIL_GLYPH: Record<BasePanelId, string> = {
   library: '▤',
   settings: '⚙',
   mic: '◉',
+  mark: '✺',
 }
 
 /** The keymap action that folds each zone (naru task 3131). */

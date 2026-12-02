@@ -81,6 +81,7 @@ function buildEntries(
   nav: { hidden: boolean; toggle: (() => void) | null },
   onNewProject: () => void,
   onOpenDashboard: (() => void) | null,
+  onOpenMark: (() => void) | null,
 ): { panels: Entry[]; projects: Entry[]; commands: Entry[]; subviews: Entry[] } {
   const panel = (id: string, label: string, hash: () => string, keywords?: string): Entry => ({
     id,
@@ -105,6 +106,10 @@ function buildEntries(
     panel('ambient', 'Ambient', () => '#/ambient', 'listening hears'),
     panel('settings', 'Settings', () => '#/settings', 'config keyboard shortcuts'),
     panel('scripts', 'Scripts', () => '#/library/scripts', 'shell run library'),
+    // Docked tiers only (naru task 3171): the phone tier has no dock to hold it.
+    ...(onOpenMark
+      ? [{ id: 'mark', label: 'Mark', keywords: 'orb naru live voice', tag: 'PANEL', run: onOpenMark } as Entry]
+      : []),
   ]
   const hiddenIds = effectivelyArchivedIds(projects)
   const projectEntries: Entry[] = []
@@ -228,6 +233,7 @@ export function CommandPalette({
   onToggleNav,
   onNewProject,
   onOpenDashboard,
+  onOpenMark,
 }: {
   onClose: () => void
   projects: Project[]
@@ -238,6 +244,8 @@ export function CommandPalette({
   onNewProject: () => void
   // Null on the phone tier, which has no dock: the entry goes to the page.
   onOpenDashboard: (() => void) | null
+  // Null on the phone tier: the Mark panel exists only in the dock.
+  onOpenMark: (() => void) | null
 }) {
   const keymap = useKeymap()
   const [query, setQuery] = useState('')
@@ -250,8 +258,8 @@ export function CommandPalette({
   const [opener] = useState(() => document.activeElement)
 
   const entries = useMemo(
-    () => buildEntries(projects, statuses, { hidden: navHidden, toggle: onToggleNav }, onNewProject, onOpenDashboard),
-    [projects, statuses, navHidden, onToggleNav, onNewProject, onOpenDashboard],
+    () => buildEntries(projects, statuses, { hidden: navHidden, toggle: onToggleNav }, onNewProject, onOpenDashboard, onOpenMark),
+    [projects, statuses, navHidden, onToggleNav, onNewProject, onOpenDashboard, onOpenMark],
   )
   const rows = useMemo((): Row[] => {
     if (drill) {

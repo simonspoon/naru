@@ -366,6 +366,7 @@ function App() {
   const inboxVisible = isVisible(dock.state, 'inbox', navOff)
   const ambientVisible = isVisible(dock.state, 'ambient', navOff)
   const micVisible = isVisible(dock.state, 'mic', navOff)
+  const markVisible = isVisible(dock.state, 'mark', navOff)
   const kbVisible = isVisible(dock.state, 'kb', navOff)
   const workflowsAllVisible = isVisible(dock.state, 'workflows-all', navOff)
   const workflowsVisible = isVisible(dock.state, 'workflows', navOff)
@@ -474,10 +475,11 @@ function App() {
     [dockUpdate, setNavOff],
   )
   const openDashboard = useCallback(() => reveal(pluginPanelId(CC_PLUGIN_ID)), [reveal])
+  const openMark = useCallback(() => reveal('mark'), [reveal])
   const liveDock = useMemo<LiveDock | null>(
     () =>
-      docked ? { chatVisible, boardVisible, orbPanelShown, reveal, hide, setBoardFrozen } : null,
-    [docked, chatVisible, boardVisible, orbPanelShown, reveal, hide],
+      docked ? { chatVisible, boardVisible, orbPanelShown, markVisible, reveal, hide, setBoardFrozen } : null,
+    [docked, chatVisible, boardVisible, orbPanelShown, markVisible, reveal, hide],
   )
   const [agentsCollapsed, setAgentsCollapsed] = useState(true)
   // The main panel folded to a rail so the live and agents panels take its
@@ -1195,6 +1197,7 @@ function App() {
           onToggleNav={docked ? toggleNav : null}
           onNewProject={openNewProject}
           onOpenDashboard={docked ? openDashboard : null}
+          onOpenMark={docked ? openMark : null}
         />
       )}
       {/* Hosted here, not in the sidebar, so "New project" works with the

@@ -13069,6 +13069,28 @@ body.dock-resizing .dock-body {
   inset: 0;
 }
 
+/* The Mark dock panel (naru task 3171, docs/dock.md "Mark panel"): a second
+   OrbPanel in a dock slot. The mark is capped and centred by the stage; the
+   resting glow wears the mark's violet like the sidebar's. */
+.dock-host-mark {
+  background: var(--panel);
+  overflow: hidden;
+}
+
+.dock-host-mark > .orb-panel {
+  position: absolute;
+  inset: 0;
+}
+
+.dock-host-mark .orb-panel-mark {
+  max-width: 360px;
+  max-height: 360px;
+}
+
+.dock-host-mark .orb-panel:not(.bright):not(.mode-speak):not(.mode-think) .orb-panel-glow {
+  background: var(--violet);
+}
+
 /* The collapse handle and the orb, pinned above the nav's scrolling (naru task
    1805). Sticky inside .sidebar's scroll box; the negative margins undo its
    padding so it starts at the box edge (sticky `top` is measured from inside
