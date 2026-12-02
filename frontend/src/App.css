@@ -12061,6 +12061,72 @@ select.library-model-badge {
   min-height: 0;
 }
 
+/* A lone panel's corner cluster (naru task 3176): no tab strip, the grip,
+   name and close float over the top-right corner on hover or focus. Touch
+   has no hover, so there it stays faintly visible. */
+.dock-lone {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  /* Above panel content (stacked up to ~24), below the drag shield (30). */
+  z-index: 25;
+  max-width: calc(100% - 12px);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 26px;
+  padding: 0 2px 0 0.5rem;
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  box-shadow: 0 0 0 1px var(--hairline);
+  font-size: 0.8rem;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s;
+}
+
+.dock-group:hover > .dock-lone,
+.dock-lone:focus-within {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: none) {
+  /* Only the controls take taps, not the gaps between them. */
+  .dock-lone {
+    opacity: 0.6;
+  }
+
+  .dock-lone > * {
+    pointer-events: auto;
+  }
+}
+
+.dock-lone-handle {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding-right: 0.2rem;
+  color: var(--text-h);
+  font-weight: 600;
+  min-width: 0;
+  white-space: nowrap;
+  cursor: grab;
+  user-select: none;
+}
+
+.dock-lone-handle .dock-tab-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dock-lone .dock-zone-fold {
+  margin-left: 0;
+  padding: 0 0.4rem;
+  align-self: stretch;
+}
+
 .dock-slot {
   position: absolute;
   inset: 0;

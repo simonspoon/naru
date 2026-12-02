@@ -2,7 +2,8 @@
 
 The desktop tiers' panel layout. The dock is the only navigation: there is no
 fixed left sidebar since naru task 3173 (below); every panel is a **dockable
-panel** with a tab header and a grip. Frontend-only: no CLI, API or Rust surface.
+panel** with a grip: a tab in its group's tab strip, or, for a lone panel, a
+corner cluster (below). Frontend-only: no CLI, API or Rust surface.
 
 | Panel | Content |
 |---|---|
@@ -485,6 +486,15 @@ agent-grade and fails; the panel shows that error.
 
 ## Gestures
 
+- **A lone panel has no tab strip** (naru task 3176). A group holding one
+  panel shows no header; its grip, name and × float in the group's top-right
+  corner (`.dock-lone`), shown while the pointer is over the group or focus is
+  inside the cluster (the grip is a tab stop), and always at low opacity where
+  the device has no hover (`@media (hover: none)`). The grip drags, its name
+  double-clicks to zen, and a zone's fold button sits in the cluster when the
+  group is the zone's top-right one — everything the tab did. Dropping a second
+  panel into the group brings the tab strip back; closing a group down to one
+  panel takes it away again.
 - **Drag by the tab** (or, for any panel, by a row of the `⋯` menu; the
   in-flight drag is `lib/panelDrag.ts`). Dropping on a panel's body lights five zones
   (`computeDropEdge`'s rule: the middle 40% stacks, the outer ring is

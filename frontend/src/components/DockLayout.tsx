@@ -137,6 +137,7 @@ function DockGroupView({ id, ratio, ctx }: { id: string; ratio: number; ctx: Ctx
   const frozen = ctx.locked.has(group.active)
   const shielded = ctx.dragging !== null && !frozen
   const spot = ctx.over?.group === id ? ctx.over.spot : null
+  const lone = group.tabs.length === 1 ? group.tabs[0] : null
 
   function pointerSpot(e: DragEvent): DropSpot {
     const rect = ref.current!.getBoundingClientRect()
@@ -152,49 +153,84 @@ function DockGroupView({ id, ratio, ctx }: { id: string; ratio: number; ctx: Ctx
       // Covered by a zen group: out of reach of focus and typing too.
       inert={ctx.zen !== null && ctx.zen !== id}
     >
-      <div className="dock-tabs" role="tablist">
-        {group.tabs.map((t) => {
-          const lock = ctx.locked.has(t)
-          return (
-            <div
-              key={t}
-              role="tab"
-              aria-selected={t === group.active}
-              className={`dock-tab${t === group.active ? ' active' : ''}`}
-              // No drags while zen: a drop would rearrange the layout unseen.
-              draggable={!lock && ctx.zen === null}
-              onClick={() => ctx.update((s) => activateTab(s, id, t))}
-              onDoubleClick={(e) => {
-                if ((e.target as HTMLElement).closest('.dock-tab-close')) return
-                ctx.toggleZen(id)
-              }}
-              onDragStart={(e) => beginPanelDrag(e, t)}
-              onDragEnd={ctx.onDragEnd}
-              title={lock ? 'Unsent ink on the board holds it in place' : `Drag ${panelFullLabel(t, ctx.state)} to rearrange`}
+      {lone !== null ? (
+        // A lone panel has no tab strip (naru task 3176): its grip, name and
+        // close float in the top-right corner, shown on hover or focus.
+        <div className="dock-lone">
+          <div
+            className="dock-lone-handle"
+            role="button"
+            aria-label={`Drag ${panelFullLabel(lone, ctx.state)} to rearrange`}
+            tabIndex={0}
+            draggable={!ctx.locked.has(lone) && ctx.zen === null}
+            onDoubleClick={() => ctx.toggleZen(id)}
+            onDragStart={(e) => beginPanelDrag(e, lone)}
+            onDragEnd={ctx.onDragEnd}
+            title={ctx.locked.has(lone) ? 'Unsent ink on the board holds it in place' : `Drag ${panelFullLabel(lone, ctx.state)} to rearrange`}
+          >
+            <span className="dock-grip" aria-hidden="true">
+              ⠿
+            </span>
+            <span className="dock-tab-label">{panelLabel(lone, ctx.state)}</span>
+          </div>
+          {!ctx.locked.has(lone) && (
+            <button
+              type="button"
+              className="dock-tab-close"
+              aria-label={`Close ${panelLabel(lone, ctx.state)}`}
+              title={`Close ${panelLabel(lone, ctx.state)}`}
+              onClick={() => ctx.update((s) => closePanel(s, lone))}
             >
-              <span className="dock-grip" aria-hidden="true">
-                ⠿
-              </span>
-              <span className="dock-tab-label">{panelLabel(t, ctx.state)}</span>
-              {!lock && (
-                <button
-                  type="button"
-                  className="dock-tab-close"
-                  aria-label={`Close ${panelLabel(t, ctx.state)}`}
-                  title={`Close ${panelLabel(t, ctx.state)}`}
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    ctx.update((s) => closePanel(s, t))
-                  }}
-                >
-                  ×
-                </button>
-              )}
-            </div>
-          )
-        })}
-        {fold !== null && <ZoneFold zone={fold} ctx={ctx} />}
-      </div>
+              ×
+            </button>
+          )}
+          {fold !== null && <ZoneFold zone={fold} ctx={ctx} />}
+        </div>
+      ) : (
+        <div className="dock-tabs" role="tablist">
+          {group.tabs.map((t) => {
+            const lock = ctx.locked.has(t)
+            return (
+              <div
+                key={t}
+                role="tab"
+                aria-selected={t === group.active}
+                className={`dock-tab${t === group.active ? ' active' : ''}`}
+                // No drags while zen: a drop would rearrange the layout unseen.
+                draggable={!lock && ctx.zen === null}
+                onClick={() => ctx.update((s) => activateTab(s, id, t))}
+                onDoubleClick={(e) => {
+                  if ((e.target as HTMLElement).closest('.dock-tab-close')) return
+                  ctx.toggleZen(id)
+                }}
+                onDragStart={(e) => beginPanelDrag(e, t)}
+                onDragEnd={ctx.onDragEnd}
+                title={lock ? 'Unsent ink on the board holds it in place' : `Drag ${panelFullLabel(t, ctx.state)} to rearrange`}
+              >
+                <span className="dock-grip" aria-hidden="true">
+                  ⠿
+                </span>
+                <span className="dock-tab-label">{panelLabel(t, ctx.state)}</span>
+                {!lock && (
+                  <button
+                    type="button"
+                    className="dock-tab-close"
+                    aria-label={`Close ${panelLabel(t, ctx.state)}`}
+                    title={`Close ${panelLabel(t, ctx.state)}`}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      ctx.update((s) => closePanel(s, t))
+                    }}
+                  >
+                    ×
+                  </button>
+                )}
+              </div>
+            )
+          })}
+          {fold !== null && <ZoneFold zone={fold} ctx={ctx} />}
+        </div>
+      )}
       <div className="dock-body">
         {group.tabs.map((t) => (
           <DockSlot key={t} panel={t} active={t === group.active} />
