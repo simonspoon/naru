@@ -490,10 +490,17 @@ agent-grade and fails; the panel shows that error.
 ## Gestures
 
 - **A lone panel has no tab strip** (naru task 3176). A group holding one
-  panel shows no header; its grip, name and × float in the group's top-right
-  corner (`.dock-lone`), shown while a mouse is in the group's top-right
-  corner (the top 48px of the right 160px, `LONE_CORNER_W`/`_H`; naru task
-  3178) or over the cluster itself — over an iframe panel (a board, a custom
+  panel shows no header; its grip, name and × sit on the right end of the
+  group's top edge (`.dock-lone`; naru task 3180): 20px tall, 12px of it in
+  the gap above and 8px over a strip the panel's body leaves empty
+  (`.dock-group-lone > .dock-body`'s top margin), so it never covers panel
+  content. That is why the vertical gaps are 14px — a column split's divider,
+  the centre-over-bottom-zone gap and the dock's top padding — while the
+  horizontal ones stay 8px; the bottom zone's resize edge sits inside its gap,
+  under the cluster. In zen there is no gap above, so the cluster sits in a
+  28px gutter at the top of the panel instead. It is shown while a mouse is
+  in the group's top-right corner (the top 48px of the right 160px,
+  `LONE_CORNER_W`/`_H`; naru task 3178) or over the cluster itself — over an iframe panel (a board, a custom
   panel), which sends the page no pointer moves, anywhere on it — or focus is
   inside the cluster (the grip is a tab stop), and always at low opacity where
   the device has no hover (`@media (hover: none)`). The grip drags, its name

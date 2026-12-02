@@ -195,7 +195,7 @@ function DockGroupView({ id, ratio, ctx }: { id: string; ratio: number; ctx: Ctx
   return (
     <div
       ref={ref}
-      className={`dock-group${ctx.zen === id ? ' dock-group-zen' : ''}${lone !== null && corner ? ' dock-group-corner' : ''}`}
+      className={`dock-group${ctx.zen === id ? ' dock-group-zen' : ''}${lone !== null ? ' dock-group-lone' : ''}${lone !== null && corner ? ' dock-group-corner' : ''}`}
       style={{ flexGrow: ratio, flexBasis: 0, minWidth: 0, minHeight: 0 }}
       data-group={id}
       // Covered by a zen group: out of reach of focus and typing too.
@@ -203,8 +203,8 @@ function DockGroupView({ id, ratio, ctx }: { id: string; ratio: number; ctx: Ctx
     >
       {lone !== null ? (
         // A lone panel has no tab strip (naru task 3176): its grip, name and
-        // close float in the top-right corner, shown while the mouse is in
-        // that corner (task 3178) or focus is inside.
+        // close sit on the top edge's right end (task 3180), shown while the
+        // mouse is in that corner (task 3178) or focus is inside.
         <div className="dock-lone">
           <div
             className="dock-lone-handle"

@@ -11935,6 +11935,9 @@ select.library-model-badge {
   min-height: 0;
   display: flex;
   padding: 0.5rem;
+  /* Room above a top-row lone panel's cluster, which straddles its top
+     edge (naru task 3180). */
+  padding-top: 14px;
 }
 
 .dock {
@@ -12062,19 +12065,31 @@ select.library-model-badge {
 }
 
 /* A lone panel's corner cluster (naru task 3176): no tab strip, the grip,
-   name and close float over the top-right corner on corner hover or focus. Touch
-   has no hover, so there it stays faintly visible. */
+   name and close float at the top-right corner on corner hover or focus. Touch
+   has no hover, so there it stays faintly visible. Since task 3180 it
+   straddles the panel's top edge: 12px of it in the gap above, the other 8px
+   over a strip the body leaves empty, so it never covers panel content. */
+.dock-group-lone {
+  overflow: visible;
+}
+
+.dock-group-lone > .dock-body {
+  margin-top: 8px;
+  overflow: hidden;
+  border-radius: 0 0 var(--r-md) var(--r-md);
+}
+
 .dock-lone {
   position: absolute;
-  top: 6px;
-  right: 6px;
+  top: -12px;
+  right: 12px;
   /* Above panel content (stacked up to ~24), below the drag shield (30). */
   z-index: 25;
-  max-width: calc(100% - 12px);
+  max-width: calc(100% - 24px);
   display: flex;
   align-items: center;
   gap: 2px;
-  height: 26px;
+  height: 20px;
   padding: 0 2px 0 0.5rem;
   border-radius: var(--r-sm);
   /* Opaque in every theme (task 3177): --surface is a 4% wash, so content
@@ -12135,6 +12150,17 @@ select.library-model-badge {
   margin-left: 0;
   padding: 0 0.4rem;
   align-self: stretch;
+}
+
+/* Zen fills the window, so there is no gap above: the cluster sits in a top
+   gutter inside the panel instead (naru task 3180). */
+.dock-group-zen.dock-group-lone > .dock-lone {
+  top: 4px;
+}
+
+.dock-group-zen.dock-group-lone > .dock-body {
+  margin-top: 28px;
+  border-radius: 0;
 }
 
 .dock-slot {
@@ -12263,7 +12289,9 @@ select.library-model-badge {
 }
 
 .dock-divider-column {
-  height: 8px;
+  /* 14px, not 8: a lone panel's cluster straddles the top edge of the panel
+     below (naru task 3180). */
+  height: 14px;
   cursor: row-resize;
 }
 
@@ -12285,7 +12313,7 @@ select.library-model-badge {
 .dock-divider-column::before {
   left: 0;
   right: 0;
-  top: 3px;
+  top: 6px;
   height: 2px;
 }
 
@@ -12378,7 +12406,8 @@ body.dock-resizing .dock-body {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 0.5rem;
+  /* As tall as a column divider (naru task 3180). */
+  gap: 14px;
 }
 
 .dock-zrow {
@@ -12450,7 +12479,10 @@ body.dock-resizing .dock-body {
   left: 0;
   right: 0;
   height: 8px;
-  top: -6px;
+  /* Inside the 14px gap above the zone, under a lone panel's cluster that
+     straddles it (naru task 3180). */
+  top: -11px;
+  z-index: 24;
   cursor: row-resize;
 }
 
