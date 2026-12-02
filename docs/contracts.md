@@ -101,8 +101,12 @@ The code is the source of truth. These are the invariants you must not break:
   `cli.rs::compact()`** — do not add a
   second task projection. A `task list`/`task search` row is that object
   minus `acceptance` (`cli.rs::list_row()`, naru task 3183: per-row
-  acceptance text made a big project's list ~850 KB); read it with
-  `task show`, whose `--quiet` keeps it. It drops `description`, `result` and `created_at`,
+  acceptance text made a big project's list ~850 KB) and minus the `title`
+  alias (naru task 3187: a byte-for-byte copy of `name`); read them with
+  `task show`, whose `--quiet` keeps both. (Separately, without `--status`
+  or `--all`, `task list` lists only open tasks — backlog, todo,
+  in_progress — and prints a stderr `note:` counting the done/cancelled ones
+  hidden; naru task 3187.) The quiet task shape drops `description`, `result` and `created_at`,
   **keeps the derived `name`** — the bounded 50-char first line of the dropped
   `description`, which is what makes a compact row identifiable at all — and
   **keeps `artifact`**: artifact is a bounded pointer (SHA/PR URL/path), and it

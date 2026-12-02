@@ -92,9 +92,10 @@ done
 echo "ok: all 5 tasks reflect the writes"
 
 # ---- final state consistent from both surfaces ----
-# `title` is a CLI-only output alias of `name` (mesa task 1513); the API has none.
-CLI_VIEW=$("$MESA" task list --project "$P" | jq -S 'map(del(.title)) | sort_by(.id)')
-API_VIEW=$(curl -s "$BASE/api/tasks?project=$P" | jq -S 'sort_by(.id)')
+# `--all`: the API lists closed tasks too; the CLI's default is open only (naru task 3187).
+# CLI list rows omit `acceptance` (naru task 3183); the API rows keep it.
+CLI_VIEW=$("$MESA" task list --project "$P" --all | jq -S 'sort_by(.id)')
+API_VIEW=$(curl -s "$BASE/api/tasks?project=$P" | jq -S 'map(del(.acceptance)) | sort_by(.id)')
 [ "$CLI_VIEW" = "$API_VIEW" ] ||
   fail "surfaces disagree:
 CLI: $CLI_VIEW

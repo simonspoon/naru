@@ -1296,20 +1296,24 @@ EXAMPLES
         quiet: bool,
     },
     /// List tasks as a bare JSON array of compact objects (no description,
-    /// no acceptance: read it with `task show <id>`)
+    /// no acceptance, no `title` alias: read them with `task show <id>`)
     ///
+    /// Without --status or --all only open tasks (backlog, todo, in_progress)
+    /// are listed, and a stderr note counts the done/cancelled ones hidden.
     /// Filters combine with AND. The common agent query "open, unblocked
     /// tasks in project X" is one command (see examples).
     #[command(after_help = "\
 EXAMPLES
-  naru task list                                   # everything
+  naru task list                                   # every open task (backlog, todo, in_progress)
+  naru task list 1 --all                           # open and closed (done, cancelled)
+  naru task list 1 --status done,cancelled         # closed only
   naru task list 1 --status todo --unblocked       # scoped to a project (id or name)
   naru task list --project 1 --status todo --unblocked
   naru task list --tag writing
   naru task list --parent 42                       # child stories of task 42
   naru task list --status in_progress --stale-claim-minutes 60   # abandoned holds
   naru task list --project 1 --status done --limit 5   # the 5 highest-id done tasks
-  naru task list 1 --status backlog,todo,in_progress   # everything open")]
+  naru task list 1 --status backlog,todo,in_progress   # everything open (the default)")]
     List {
         /// Only tasks in this project (id or name)
         #[arg(value_name = "PROJECT")]
@@ -1319,8 +1323,13 @@ EXAMPLES
         project: Option<String>,
         /// Only tasks with this status: backlog|todo|in_progress|done|cancelled (`queued`/`q` = todo);
         /// comma-separated and/or repeated to match any of several
+        /// Without it (and without --all) only open tasks are listed:
+        /// backlog, todo and in_progress
         #[arg(long, value_parser = parse_status, value_delimiter = ',', action = clap::ArgAction::Append)]
         status: Vec<Status>,
+        /// Include done and cancelled tasks too (the default lists open tasks only)
+        #[arg(long, conflicts_with = "status")]
+        all: bool,
         /// Only tasks carrying this tag (alias --tags; still a single tag)
         #[arg(long, alias = "tags")]
         tag: Option<String>,
@@ -5952,13 +5961,14 @@ fn compact(t: &Task) -> serde_json::Value {
 }
 
 /// A `task list`/`task search` row: [`compact`] minus `acceptance`, whose
-/// per-row text made a big project's list hundreds of KB (naru task 3183).
-/// Read it with `task show <id>` (`--quiet` keeps it).
+/// per-row text made a big project's list hundreds of KB (naru task 3183),
+/// and minus the `title` alias, a byte-for-byte copy of `name` (naru task
+/// 3187). Read them with `task show <id>` (`--quiet` keeps both).
 fn list_row(t: &Task) -> serde_json::Value {
     let mut v = compact(t);
-    v.as_object_mut()
-        .expect("compact is an object")
-        .remove("acceptance");
+    let row = v.as_object_mut().expect("compact is an object");
+    row.remove("acceptance");
+    row.remove("title");
     v
 }
 
@@ -7791,6 +7801,7 @@ fn run_task(cmd: TaskCmd) -> Result<()> {
             project_pos,
             project,
             status,
+            all,
             tag,
             parent,
             unblocked,
@@ -7809,8 +7820,8 @@ fn run_task(cmd: TaskCmd) -> Result<()> {
                 Some(minutes) => Some(store.claim_cutoff(minutes)?),
                 None => None,
             };
-            let all = store.list_tasks(project)?;
-            let mut tasks: Vec<_> = all
+            let rows = store.list_tasks(project)?;
+            let mut tasks: Vec<_> = rows
                 .iter()
                 .filter(|t| status.is_empty() || status.contains(&t.status))
                 .filter(|t| tag.as_ref().is_none_or(|g| t.tags.iter().any(|x| x == g)))
@@ -7823,6 +7834,18 @@ fn run_task(cmd: TaskCmd) -> Result<()> {
                 })
                 .filter(|t| updated_since.as_ref().is_none_or(|b| t.updated_at >= *b))
                 .collect();
+            // naru task 3187: no --status and no --all lists open tasks only;
+            // closed ones are 90%+ of an old project and are counted on stderr.
+            if status.is_empty() && !all {
+                let before = tasks.len();
+                tasks.retain(|t| !t.status.is_complete());
+                let hidden = before - tasks.len();
+                if hidden > 0 {
+                    eprintln!(
+                        "note: {hidden} done/cancelled tasks hidden; pass --status done,cancelled or --all to include them"
+                    );
+                }
+            }
             if let Some(n) = limit {
                 let mut ids: Vec<i64> = tasks.iter().map(|t| t.id).collect();
                 ids.sort_unstable_by(|a, b| b.cmp(a));
@@ -12441,17 +12464,19 @@ mod tests {
         );
     }
 
-    /// naru task 3183: a `task list`/`search` row is the quiet shape minus
-    /// `acceptance` only; `--quiet` on show/create/update (`compact`) keeps it.
+    /// naru tasks 3183/3187: a `task list`/`search` row is the quiet shape
+    /// minus `acceptance` and the `title` alias only; `--quiet` on
+    /// show/create/update (`compact`) keeps both.
     #[test]
-    fn list_row_is_compact_minus_acceptance() {
+    fn list_row_is_compact_minus_acceptance_and_title() {
         let task = sample_task();
         assert!(task.acceptance.is_some());
         let quiet = value_keys(&compact(&task));
         assert!(quiet.iter().any(|k| k == "acceptance"));
+        assert!(quiet.iter().any(|k| k == "title"));
         assert_eq!(
             sorted_owned(value_keys(&list_row(&task))),
-            minus(&sorted_owned(quiet), &["acceptance"]),
+            minus(&sorted_owned(quiet), &["acceptance", "title"]),
         );
     }
 

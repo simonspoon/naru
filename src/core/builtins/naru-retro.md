@@ -23,8 +23,8 @@ else.
 
 1. Find the window. `naru retro status` prints the last run (`last_run`,
    null on the first ever) — everything that finished after its `started_at`
-   is in scope. `naru task list` and keep, client-side, the tasks with
-   `status: done` whose `updated_at` falls in the window. `naru cc sessions
+   is in scope. `naru task list --status done` and keep, client-side, the tasks
+   whose `updated_at` falls in the window. `naru cc sessions
    --window 7d` lists the sessions; `naru cc errors --window 7d` is the
    friction signal in one place: `denials`, `by_tool`, `by_command`,
    `by_message`. `naru cc session <id>` is the detail for one.

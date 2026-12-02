@@ -114,7 +114,8 @@ aged claim, excludes a fresh one and never lists an unclaimed task.
 
 `scripts/cli-check.sh` pins the CLI half of the filter over the same three
 cases, plus `--stale-claim-minutes 0`, that it ANDs with `--status`, that an
-unflagged `task list` is unchanged, that `task next` reports `stale_claims`,
+unflagged `task list` is unchanged (all three fixture tasks are open, so the
+open-only default hides none), that `task next` reports `stale_claims`,
 and that reading it releases nothing while `task release` does. Both scripts
 age a claim with a direct `sqlite3 UPDATE` against the throwaway `MESA_DB`:
 nothing in `Store` moves `claimed_at` backwards, which is the property under

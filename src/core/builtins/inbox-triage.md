@@ -31,7 +31,7 @@ decides where a request goes, it never does the work.
    its absolute path. Exactly one confident match, or stop at step 6.
 
 4. Is it real?
-   - **Duplicate**: `naru task list <project>` across all statuses. An open task
+   - **Duplicate**: `naru task list <project> --all` (every status; the bare list is open tasks only). An open task
      that already covers it means append the item's detail to that task
      (`naru task update <task id> --append --result "<detail>"`) and archive
      the item with `--reason "duplicate of task <task id>"`.

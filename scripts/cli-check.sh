@@ -363,7 +363,8 @@ run 0 "$MESA" task list "$PS" --status backlog --stale-claim-minutes 0
 ok "task list --stale-claim-minutes: ANDs with --status"
 
 # The flag changes stdout only when it is passed: with the stale claim sitting
-# right there, an unflagged `task list` is unchanged and still shows all three.
+# right there, an unflagged `task list` is unchanged and still shows all three
+# (all open, so the open-only default hides none).
 BEFORE=$("$MESA" task list "$PS")
 [ "$BEFORE" = "$("$MESA" task list "$PS")" ] || fail "task list: default output is not stable"
 [ "$(jq length <<<"$BEFORE")" = "3" ] || fail "task list with no flag: must list every task"
@@ -533,7 +534,8 @@ run 0 "$MESA" task update "$TA" --status done --no-artifact gate --result "shipp
 [ "$(jqs .result)" = "shipped in abc123" ] || fail "update --result: not stored"
 ok "task update --status done --result: stored"
 
-run 0 "$MESA" task list --project "$P3"
+run 0 "$MESA" task list --project "$P3" --all
+[ "$(jqs 'any(.[]; .status == "done")')" = "true" ] || fail "list --all: the done task must be listed"
 [ "$(jqs 'any(.[]; has("result"))')" = "false" ] ||
   fail "list: result must NOT appear in compact objects"
 ok "task list: result absent (compact shape)"
@@ -1420,8 +1422,8 @@ run 0 "$MESA" task show "$TF"
 run 0 "$MESA" task show "$TF" --quiet
 [ "$(jqs '.title == .name')" = "true" ] || fail "task show --quiet: title"
 run 0 "$MESA" task list "$PF"
-[ "$(jqs '.[0].title == .[0].name')" = "true" ] || fail "task list: title"
-ok "task JSON carries title == name (full, quiet, list)"
+[ "$(jqs '.[0] | has("title")')" = "false" ] || fail "task list: rows must not carry the title alias"
+ok "task JSON carries title == name (full, quiet); list rows drop it (naru task 3187)"
 
 # Positional NAME plus --description BODY: name is the derived first line.
 run 0 "$MESA" task create "$PF" "Named task" --description "The body text."
@@ -1548,7 +1550,8 @@ ok "plugin: list/show/approve/revoke/disable/enable/rescan with no serve, invali
 # A reader that closed stdout early (`| head -c 10`) is a quiet exit 0, never
 # a Rust panic (naru task 3155). Stdout is a pipe whose read end is already
 # closed, so every write fails with EPIPE — no race with the reader.
-for args in "task list" "inbox list" "run list" "workflow list" "project list"; do
+# `task list --all`: the bare list's hidden-closed-tasks note is stderr (naru task 3187).
+for args in "task list --all" "inbox list" "run list" "workflow list" "project list"; do
   # shellcheck disable=SC2086
   python3 -c 'import os,subprocess,sys
 r, w = os.pipe(); os.close(r)
