@@ -720,8 +720,10 @@ export function activateTab(state: DockState, group: string, panel: PanelId): Do
 /**
  * Brings `panel` on screen: front tab if it is already docked, else reopened
  * where it last sat (beside the panel it was next to, if that one is open),
- * else on the root's right. Returns the same object when nothing changes, so
- * a caller can reveal on every event without re-rendering.
+ * else as a tab in Main's group, like a project tab (naru task 3175: a new
+ * column on the root's right got a quarter of the centre, a sliver beside the
+ * side zones), else on the root's right. Returns the same object when nothing
+ * changes, so a caller can reveal on every event without re-rendering.
  */
 export function revealPanel(state: DockState, panel: PanelId): DockState {
   const gid = groupOf(state, panel)
@@ -730,6 +732,8 @@ export function revealPanel(state: DockState, panel: PanelId): DockState {
   if (spot && 'zone' in spot) return dockToZone(state, panel, spot.zone)
   const anchorGroup = spot && 'anchor' in spot ? groupOf(state, spot.anchor) : null
   if (spot && 'anchor' in spot && anchorGroup !== null) return dropPanel(state, panel, anchorGroup, spot.edge)
+  const mainGroup = groupOf(state, 'main')
+  if (mainGroup !== null) return unfoldFor(dropPanel(state, panel, mainGroup, 'center'), panel)
   return appendAtRight(state, panel)
 }
 

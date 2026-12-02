@@ -22,7 +22,7 @@ panel** with a tab header and a grip. Frontend-only: no CLI, API or Rust surface
 | `settings` | `SettingsView`, titled "Settings": its tab is the panel's own state (naru task 3040, "Settings panel" below); mounted only while visible; starts closed in every preset |
 | `project:<id>` | `ProjectTasksPage` for one project, opened by any project route (naru task 3073, "Project tabs" below); transient |
 | `workflow:<id>` | `WorkflowBuilderView` for one workflow, opened from either Workflows panel (naru task 3091, "Workflow tabs" below); transient |
-| `mic` | `MicPanel`, titled "Mic": the microphone, its level and the page's input gain (naru task 3078, "Mic panel" below); mounted only while visible; starts closed in every preset; in a preset's own arrangement it first opens directly above Chat (a layout saved before it existed, or one without Chat, opens it on the right) |
+| `mic` | `MicPanel`, titled "Mic": the microphone, its level and the page's input gain (naru task 3078, "Mic panel" below); mounted only while visible; starts closed in every preset; in a preset's own arrangement it first opens directly above Chat (a layout saved before it existed, or one without Chat, opens it in Main's group, see Close / reopen) |
 | `mark` | `OrbPanel`, titled "Mark": the animated mark with its live state and skin, the animated mark with its live state and skin (naru task 3171, "Mark panel" below); mounted only while visible; every preset docks it in the left zone, above Panels |
 | `panels` | `PanelsPanel`, titled "Panels": every panel in one grouped, filterable list (naru task 3172, "Panels panel" below); mounted only while visible; every preset docks it in the left zone, under Mark |
 | `audio` | `AudioAdminPanel` (naru task 2676): naru-audio's own admin page (`<daemon>/admin`) in an iframe; Naru rebuilds none of it. Starts closed in every preset; reopen it from the `⋯` menu. See "Audio panel" below |
@@ -514,7 +514,10 @@ agent-grade and fails; the panel shows that error.
   The menu is hidden, not unmounted, while a row is dragged — unmounting the
   drag source cancels the drag — and closes on drop or dragend. A closed panel remembers where it sat
   (`lastSpot`: beside the neighbour it left, or stacked with its tab mate) and
-  reopens there, else on the root's right.
+  reopens there; a panel with no spot (never opened, or its neighbour gone)
+  joins Main's group in front, like a project tab (naru task 3175: a new
+  column on the root's right got a quarter of the centre, a ~125px sliver
+  beside the side zones), else, with Main closed, on the root's right.
 - **Saved layouts.** The header switcher holds Talk, Review and Build plus any
   the person adds with `+` (the current arrangement under a new name). Edits
   save into the active layout live; a built-in has a reset (`↺`). Every layout,

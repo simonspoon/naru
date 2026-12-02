@@ -479,10 +479,29 @@ describe('closePanel / revealPanel', () => {
     expect(isVisible(s, 'terminal')).toBe(true)
     expect(revealPanel(s, 'terminal')).toBe(s)
   })
-  it('a never-docked panel with no lastSpot lands at the right', () => {
-    const s = revealPanel(talk(), 'workflows')
+  it("a never-docked panel with no lastSpot joins Main's group, in front (naru task 3175)", () => {
+    for (const p of Object.values(PRESETS)) {
+      const s = revealPanel(p.make(), 'inbox')
+      consistent(s)
+      expect(isVisible(s, 'inbox')).toBe(true)
+      expect(groupOf(s, 'inbox')).toBe(groupOf(s, 'main'))
+      // No new column: the centre holds the same groups as before.
+      expect(Object.keys(s.groups).sort()).toEqual(Object.keys(p.make().groups).sort())
+    }
+  })
+  it('opening an open panel again only brings it forward, never a duplicate', () => {
+    let s = revealPanel(PRESETS.dock.make(), 'kb')
+    s = revealPanel(s, 'main')
+    s = revealPanel(s, 'kb')
+    consistent(s)
+    expect(isVisible(s, 'kb')).toBe(true)
+    expect(Object.values(s.groups).flatMap((g) => g.tabs).filter((t) => t === 'kb')).toHaveLength(1)
+  })
+  it('with Main closed, a never-docked panel lands at the right', () => {
+    const s = revealPanel(closePanel(talk(), 'main'), 'workflows')
     consistent(s)
     expect(isVisible(s, 'workflows')).toBe(true)
+    expect(s.tree.children.length).toBe(4)
   })
 })
 
@@ -989,7 +1008,7 @@ describe('project tabs (naru task 3073)', () => {
 describe('workflow tabs (naru task 3091)', () => {
   const a = workflowPanelId(156)
   const b = workflowPanelId(14)
-  const withAll = () => revealPanel(talk(), 'workflows-all')
+  const withAll = () => dropPanel(talk(), 'workflows-all', 'g-board', 'center')
   it('opens beside the panel it came from, in front; two can be open at once', () => {
     let s = openWorkflowPanel(withAll(), a, 'UI Test 2421', 'workflows-all')
     consistent(s)
