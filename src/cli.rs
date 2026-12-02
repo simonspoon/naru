@@ -53,7 +53,7 @@ OUTPUT
   `edge`), `inbox`, `script`, `artifact` and `live`; composite payloads keep their key structure and
   compact their members. It changes stdout only — never exit codes, stderr or
   stored data — and default output is byte-identical to before the flag
-  existed. On a `delete` it waives the full echo, which is mesa's recovery
+  existed. On a `delete` it waives the full echo, which is Naru's recovery
   transcript standing in for the absent confirmation prompt: allowed because
   you asked, never a default.
   `naru task update <id> --quiet` with no field flag is still a usage error
@@ -62,7 +62,7 @@ OUTPUT
   Errors are JSON on stderr:
     {\"error\": {\"code\": \"not_found|cycle|validation|conflict|usage|unavailable\", \"message\": \"...\"}}
   Exit codes: 0 success, 1 domain/runtime error, 2 usage error. `unavailable`
-  is scoped to the commands that depend on something outside mesa:
+  is scoped to the commands that depend on something outside Naru:
   `cc usage` (missing token or unreachable upstream), `task execute` (the
   hook shell could not be started), `live start` (the `claude` binary that
   drives the conversation could not be started) and `live look` (the `loki`
@@ -79,7 +79,7 @@ EXAMPLES
   naru task create --project 1 --description \"Draft homepage copy\" --tags writing,web
   naru task list --project 1 --status todo --unblocked
   naru task block 3 --by 1        # task 3 is blocked by task 1
-  naru backup /tmp/mesa-snap.db
+  naru backup /tmp/naru-snap.db
 
 SECURITY
   Task descriptions and project names may originate from untrusted sources.
@@ -174,7 +174,7 @@ EXAMPLES
     /// tools, synced against `.claude/`
     #[command(subcommand)]
     Library(LibraryCmd),
-    /// Run a spoken conversation with mesa (the agent side of the Live page)
+    /// Run a spoken conversation with Naru (the agent side of the Live page)
     #[command(subcommand)]
     Live(LiveCmd),
     /// Each project's own notebook — the memory agents working in it keep,
@@ -188,7 +188,7 @@ EXAMPLES
     #[command(subcommand)]
     Cc(CcCmd),
     /// The session retrospective: run it, see when it is due, and its
-    /// finding log (mesa task 1158)
+    /// finding log (naru task 1158)
     #[command(subcommand)]
     Retro(RetroCmd),
     /// The knowledge base: add raw material, ask it questions, browse its notes
@@ -204,7 +204,7 @@ EXAMPLES
     /// 2684, docs/model-router.md)
     #[command(name = "model-router", subcommand)]
     ModelRouter(ModelRouterCmd),
-    /// Move mesa and Claude Code's home directory to a new computer
+    /// Move Naru and Claude Code's home directory to a new computer
     /// (docs/migrate.md)
     #[command(subcommand)]
     Migrate(MigrateCmd),
@@ -324,15 +324,15 @@ EXAMPLES
     /// Restore by pointing MESA_DB at the snapshot.
     #[command(after_help = "\
 EXAMPLES
-  naru backup /tmp/mesa-snap.db
-  MESA_DB=/tmp/mesa-snap.db naru task list   # read the snapshot")]
+  naru backup /tmp/naru-snap.db
+  MESA_DB=/tmp/naru-snap.db naru task list   # read the snapshot")]
     Backup {
         /// Destination file for the snapshot; must not already exist
         path: PathBuf,
     },
     /// Print the host's system state: memory, CPU, disk, GPU, uptime
     ///
-    /// A live reading of the machine mesa is running on, derived on every
+    /// A live reading of the machine Naru is running on, derived on every
     /// call and never stored. Anything this host will not report is `null` —
     /// never a zero. Takes roughly 200ms: CPU utilisation is the difference
     /// between two samples. Byte-identical to `GET /api/system`.
@@ -341,7 +341,7 @@ EXAMPLES
   naru system
   naru system | jq .ram_used_bytes")]
     System,
-    /// A self-disarming alarm for a supervisor's handoffs (mesa task 1512)
+    /// A self-disarming alarm for a supervisor's handoffs (naru task 1512)
     #[command(subcommand)]
     Alarm(AlarmCmd),
     /// List, approve and manage plugins (naru tasks 3022 and 3023, docs/plugins.md)
@@ -437,7 +437,7 @@ EXAMPLES
         #[arg(long)]
         base_url: Option<String>,
     },
-    /// Pick one of several options with a small, fast, local rule set (mesa task 1653)
+    /// Pick one of several options with a small, fast, local rule set (naru task 1653)
     ///
     /// A "System One" call for hooks and workflows: no network, no model, no
     /// key. Prints `{choice, confidence, agreement, backend, rule}`; "no
@@ -1180,8 +1180,8 @@ enum ProjectPathCmd {
     /// succeeds and changes nothing.
     #[command(after_help = "\
 EXAMPLES
-  naru project path add mesa /Users/me/old/mesa
-  naru project path add 3 /Users/me/old/mesa --quiet")]
+  naru project path add naru /Users/me/old/naru
+  naru project path add 3 /Users/me/old/naru --quiet")]
     Add {
         /// Project id or name
         #[arg(value_name = "ID|NAME")]
@@ -1229,7 +1229,7 @@ enum TaskCmd {
     #[command(after_help = "\
 EXAMPLES
   naru task create 1 \"Draft homepage copy\" --acceptance \"- copy reviewed\"
-  naru task create mesa \"Review copy\" --priority high --tags writing,review
+  naru task create naru \"Review copy\" --priority high --tags writing,review
   naru task create 1 \"In flight\" --status in_progress  # straight into a column
   naru task create --project 1 --description \"Outline\" --parent 7  # flag form; subtask of task 7
   naru task create 1 --description-file - < spec.md   # multi-line body from stdin
@@ -1346,7 +1346,7 @@ EXAMPLES
     #[command(after_help = "\
 EXAMPLES
   naru task search login redirect
-  naru task search login --status todo --status in_progress --project mesa")]
+  naru task search login --status todo --status in_progress --project naru")]
     Search {
         /// Words that must all appear in the description
         #[arg(value_name = "WORDS", required = true, num_args = 1..)]
@@ -1947,7 +1947,7 @@ EXAMPLES
     /// inbox. Both directions are idempotent. `--reason` records why
     /// ("duplicate of task 12", "shipped in abc123"); it is stored as
     /// `archive_reason` and cleared by `--undo`; `--outcome` records the same
-    /// verdict in one of four fixed words (mesa task 1248), stored as
+    /// verdict in one of four fixed words (naru task 1248), stored as
     /// `archive_outcome` and cleared the same way.
     Archive {
         /// Inbox item id
@@ -1991,7 +1991,7 @@ enum ScriptCmd {
     /// `body` and `description`)
     ///
     /// The body is opaque shell source, handed to `bash -c` verbatim at run
-    /// time — mesa never inspects, rewrites or splices anything into it. Give
+    /// time — Naru never inspects, rewrites or splices anything into it. Give
     /// it positionally, with --body, or from a file (`-` = stdin), so a
     /// multi-line script can arrive from a heredoc.
     ///
@@ -2015,7 +2015,7 @@ ARGUMENTS
 EXAMPLES
   naru script create deploy 'set -eu; echo \"deploying $NARU_ARG_ENV\"' \\
     --arg env:text:required=staging
-  naru script create --name tidy --body-file - < tidy.sh --project mesa
+  naru script create --name tidy --body-file - < tidy.sh --project naru
   naru script create fmt 'cargo fmt' --arg-json '[{\"name\":\"mode\",\
 \"kind\":\"choice\",\"required\":true,\"choices\":[\"check\",\"write\"]}]'")]
     Create {
@@ -2140,7 +2140,7 @@ EXAMPLES
     ///
     /// Prints {script_id, exit_code, stdout, stderr, truncated}. The script's
     /// own nonzero exit is DATA: this command still exits 0, exactly like
-    /// `task execute`. Exit 1 is reserved for mesa-side failure — unknown
+    /// `task execute`. Exit 1 is reserved for Naru-side failure — unknown
     /// script, invalid values, an unusable working directory, or bash not
     /// starting. Output is captured (not streamed) and capped at 64 KiB per
     /// stream, with `truncated` saying so.
@@ -2985,12 +2985,12 @@ enum ArtifactCmd {
     /// without `body`)
     ///
     /// The body is stored verbatim — HTML, SVG or markdown source, never
-    /// interpreted by mesa itself. Give it with --body or from a file
+    /// interpreted by Naru itself. Give it with --body or from a file
     /// (`-` = stdin), so a multi-line document can arrive from a heredoc.
     #[command(after_help = "\
 EXAMPLES
   naru artifact create 1 mockup --body '<h1>hi</h1>'
-  naru artifact create mesa dashboard --body-file - < dashboard.html
+  naru artifact create naru dashboard --body-file - < dashboard.html
   naru artifact create 1 notes --content-type text/markdown --body '# Notes'")]
     Create {
         /// Project the artifact belongs to, by id or name (immutable after creation)
@@ -3105,7 +3105,7 @@ enum LibraryCmd {
     #[command(after_help = "\
 EXAMPLES
   naru library create prompt my-note --body 'remember this'
-  naru library create agent reviewer --body-file reviewer.md --scope project --project mesa")]
+  naru library create agent reviewer --body-file reviewer.md --scope project --project naru")]
     Create {
         /// agent|skill|hook|prompt|claude-md|tool|panel
         #[arg(value_name = "KIND", required_unless_present = "kind")]
@@ -3193,7 +3193,7 @@ EXAMPLES
         #[arg(long, group = "fields", conflicts_with = "no_export_command")]
         export_command: bool,
         /// Stop exporting this prompt: the file under `.claude/commands` is
-        /// removed if it still holds what mesa wrote, left for `sync status`
+        /// removed if it still holds what Naru wrote, left for `sync status`
         /// to report as disk-new if it was hand-edited
         #[arg(long, group = "fields")]
         no_export_command: bool,
@@ -3230,7 +3230,7 @@ EXAMPLES
     /// Register a hook item in `.claude/settings.json`, or ask where it is
     #[command(subcommand)]
     Hook(LibraryHookCmd),
-    /// Compare mesa's library against the files on disk, and reconcile
+    /// Compare Naru's library against the files on disk, and reconcile
     #[command(subcommand)]
     Sync(LibrarySyncCmd),
     /// Snapshot the library into a portable bundle (db rows only; no `--quiet`)
@@ -3241,7 +3241,7 @@ EXAMPLES
     #[command(after_help = "\
 EXAMPLES
   naru library export > my-library.json
-  naru library export mesa --output mesa-library.json")]
+  naru library export naru --output naru-library.json")]
     Export {
         /// Only this project's project-scope rows; user-scope rows are always
         /// included
@@ -3351,7 +3351,7 @@ EXAMPLES
 /// to drop.
 #[derive(Subcommand)]
 enum LibraryHookCmd {
-    /// Print where this hook is registered, and what mesa would register it as
+    /// Print where this hook is registered, and what Naru would register it as
     Status {
         /// Library item id or name; must be a `hook`
         item: String,
@@ -3412,7 +3412,7 @@ EXAMPLES
     #[command(after_help = "\
 EXAMPLES
   naru library hook adopt /Users/me/.claude/warm.sh
-  naru library hook adopt /repo/tools/guard.py --scope project --project mesa")]
+  naru library hook adopt /repo/tools/guard.py --scope project --project naru")]
     Adopt {
         /// The script's path exactly as `orphans` lists it
         path: String,
@@ -3443,8 +3443,8 @@ enum LibrarySyncCmd {
     /// results as a JSON array
     #[command(after_help = "\
 EXAMPLES
-  naru library sync apply --resolve .claude/agents/reviewer.md=mesa
-  naru library sync apply mesa --all-disk")]
+  naru library sync apply --resolve .claude/agents/reviewer.md=naru
+  naru library sync apply naru --all-disk")]
     Apply {
         /// Only this project's project-scope items; user-scope items are
         /// always included
@@ -3517,7 +3517,7 @@ EXAMPLES
     /// not already exist.
     #[command(after_help = "\
 EXAMPLES
-  naru migrate export ~/mesa-move.tar.gz
+  naru migrate export ~/naru-move.tar.gz
   naru migrate export /Volumes/usb/move.tar.gz --with-sessions")]
     Export {
         /// Archive to write (.tar.gz); must not already exist
@@ -3542,7 +3542,7 @@ EXAMPLES
     /// file it would restore exists with different content, unless --force.
     #[command(after_help = "\
 EXAMPLES
-  naru migrate import ~/mesa-move.tar.gz
+  naru migrate import ~/naru-move.tar.gz
   naru migrate import move.tar.gz --home-map /Users/old=/Users/new
   naru migrate import move.tar.gz --repo-root ~/code")]
     Import {
@@ -4066,7 +4066,7 @@ enum LiveCmd {
     #[command(after_help = "\
 EXAMPLES
   naru live start                 # global conversation, runs in ~/.mesa/workspace
-  naru live start mesa            # scoped to a project (id or name)
+  naru live start naru            # scoped to a project (id or name)
   naru live start --project 1
   naru live start --no-agent      # session only; drive `listen` yourself")]
     Start {
@@ -4110,7 +4110,7 @@ EXAMPLES
     ///
     /// Prints the oldest undelivered `user` turn and marks it delivered, so an
     /// utterance is handed out exactly once no matter how many listeners run.
-    /// A delegate's result posted with `live result` (mesa task 1359) is
+    /// A delegate's result posted with `live result` (naru task 1359) is
     /// handed out the same way, and BEFORE any waiting turn; it prints as a
     /// result record, told apart from a turn by its `"kind": "result"`.
     /// With nothing to hear it polls (about twice a second) until --wait
@@ -4118,10 +4118,10 @@ EXAMPLES
     /// is DATA, not an error. It also returns `null` early if the session ends
     /// while waiting, so the loop notices a stopped conversation promptly.
     ///
-    /// The default wait is DELIBERATELY long (mesa task 871). Waiting inside
+    /// The default wait is DELIBERATELY long (naru task 871). Waiting inside
     /// this process costs nothing; waiting in the agent's loop costs a whole
     /// model turn per `null`, so a short default burns tokens for every quiet
-    /// minute of a conversation. 3000s (mesa task 1347) wakes an idle agent
+    /// minute of a conversation. 3000s (naru task 1347) wakes an idle agent
     /// once inside each hour of the prompt cache's 1-hour TTL, so every wake
     /// is a cache read, and stays under the one-hour command timeout the
     /// Claude Code settings allow, so the wait ends by printing `null` rather
@@ -4135,7 +4135,7 @@ EXAMPLES
         /// Seconds to wait for an utterance; 0 polls once and returns
         #[arg(long, value_name = "SECONDS", default_value_t = 3000)]
         wait: u64,
-        /// The lease from the first line of your prompt (mesa task 1150)
+        /// The lease from the first line of your prompt (naru task 1150)
         ///
         /// Checked before anything is taken: a lease the session no longer
         /// holds is `conflict` — the conversation was handed off, so stop.
@@ -4147,7 +4147,7 @@ EXAMPLES
         #[arg(long)]
         quiet: bool,
     },
-    /// Barge-in hook (mesa task 1595): deliver mid-turn speech to the live agent
+    /// Barge-in hook (naru task 1595): deliver mid-turn speech to the live agent
     ///
     /// Reads a Claude Code PreToolUse/PostToolUse payload on stdin; run by the
     /// `live-barge-in.sh` library hook, not by hand. For the `naru-live` main
@@ -4158,7 +4158,7 @@ EXAMPLES
     Hook,
     /// Post what a delegate found for the agent driving the conversation; prints the result
     ///
-    /// For a delegate of a live conversation (mesa task 1359) — a subagent or
+    /// For a delegate of a live conversation (naru task 1359) — a subagent or
     /// fork the driving agent started for a long job — as its last step. The
     /// result is stored against the live session and handed to whichever
     /// agent is driving it by its next `live listen`, exactly once, so it
@@ -4215,7 +4215,7 @@ EXAMPLES
         /// The spoken message (everything after `say`); quoting is optional
         #[arg(required = true, num_args = 1.., trailing_var_arg = true)]
         text: Vec<String>,
-        /// The lease from the first line of your prompt (mesa task 1150)
+        /// The lease from the first line of your prompt (naru task 1150)
         ///
         /// A stale lease is `conflict` and nothing is said: the conversation
         /// was handed off. Must come BEFORE the message text, like --quiet.
@@ -4253,7 +4253,7 @@ EXAMPLES
         /// What to say while the page changes
         #[arg(long, value_name = "TEXT")]
         say: Option<String>,
-        /// The lease from the first line of your prompt (mesa task 1150)
+        /// The lease from the first line of your prompt (naru task 1150)
         ///
         /// A stale lease is `conflict` and the browser stays put.
         #[arg(long, value_name = "N")]
@@ -4279,7 +4279,7 @@ EXAMPLES
         /// What to say while the panels move
         #[arg(long, value_name = "TEXT")]
         say: Option<String>,
-        /// The lease from the first line of your prompt (mesa task 1150)
+        /// The lease from the first line of your prompt (naru task 1150)
         ///
         /// A stale lease is `conflict` and the panels stay where they are.
         #[arg(long, value_name = "N")]
@@ -4308,7 +4308,7 @@ EXAMPLES
         /// What to say as the mode changes
         #[arg(long, value_name = "TEXT")]
         say: Option<String>,
-        /// The lease from the first line of your prompt (mesa task 1150)
+        /// The lease from the first line of your prompt (naru task 1150)
         ///
         /// A stale lease is `conflict` and nothing is written.
         #[arg(long, value_name = "N")]
@@ -4319,11 +4319,11 @@ EXAMPLES
     },
     /// Hand the conversation to a fresh agent; prints the session with its new lease
     ///
-    /// For the agent driving a long call (mesa task 1150): its context grows
+    /// For the agent driving a long call (naru task 1150): its context grows
     /// without limit, but the turns queue in the database, so the driver can be
     /// replaced mid-call without the person noticing. Type a short note after
     /// `handoff` — the current topic, what is pending, any promise made — and
-    /// mesa spawns a successor on the SAME session through the same
+    /// Naru spawns a successor on the SAME session through the same
     /// `live-agent` template, with that note and the last 10 turns appended to
     /// the ordinary prompt. The session's `lease` is bumped as the successor
     /// is bound, so the caller's own `listen`/`say --lease` is `conflict` from
@@ -4357,7 +4357,7 @@ EXAMPLES
     },
     /// Print how full the driving agent's context is: `{session_id, agent_id, lease, context_tokens, handoff_tokens, over_handoff, dream}`
     ///
-    /// How the agent decides a handoff is due (mesa task 1150): the occupied
+    /// How the agent decides a handoff is due (naru task 1150): the occupied
     /// context of its own newest request, read live off the transcript the
     /// Agents sidebar already reads (`cc::session_pulse`), located through
     /// `claude agents --json --all` from the session's spawn receipt.
@@ -4367,7 +4367,7 @@ EXAMPLES
     /// context has reached it. A session
     /// with no agent bound, or one `claude agents` does not list, is
     /// `unavailable`. `dream` is why the notebook wants a dream pass — the
-    /// reason the next handoff will rest the conversation to run one (mesa
+    /// reason the next handoff will rest the conversation to run one (naru
     /// task 1155) — or null when it does not. CLI-only, like `look`; takes
     /// no --quiet.
     Context,
@@ -4382,7 +4382,7 @@ EXAMPLES
     /// mid-turn, nothing sent; `unavailable` for a session with no agent or
     /// a legacy `--bg` one. Takes no --lease; --quiet is accepted and ignored.
     Interrupt,
-    /// Record mesa's own report about the agent as a spoken turn; prints it
+    /// Record Naru's own report about the agent as a spoken turn; prints it
     ///
     /// KIND is `permission` (the agent's Claude Code session is blocked on a
     /// permission prompt), `agent-ended` (the agent's run is over, naru task
@@ -4390,7 +4390,7 @@ EXAMPLES
     /// is queued; the live agent picks the next Naru improvement, naru task
     /// 3057) or `fix-failed` (a retro fix failed with nothing automatic left,
     /// written by `naru retro act`, naru task 3117). Not the agent's verb — the web page posts these off its
-    /// poll (mesa task 1157) — so it takes no --lease. Written at most once
+    /// poll (naru task 1157) — so it takes no --lease. Written at most once
     /// per kind per working span: a repeat prints the existing turn and
     /// writes nothing. `idle-nudge` is not deduped (its caller keeps its own
     /// cap) and prints `null`, exit 0, when no live session is active.
@@ -4416,7 +4416,7 @@ EXAMPLES
     /// Without --session this is the current live session, exactly as before.
     /// With --session ID it reads any session's turns, live or ended — how
     /// the summariser agent spawned by `live stop` reads a conversation that
-    /// has just finished (mesa task 921); ID must name a session that exists.
+    /// has just finished (naru task 921); ID must name a session that exists.
     #[command(after_help = "\
 EXAMPLES
   naru live turns
@@ -4443,7 +4443,7 @@ EXAMPLES
     ///
     /// The window is found by the box the conversation's browser reports —
     /// its position and size — not by its title, because several headless
-    /// browsers on a developer machine are titled `mesa` too. So a session
+    /// browsers on a developer machine are titled `Naru` too. So a session
     /// nobody has joined in a browser (one started with --no-agent, or driven
     /// from the CLI) is `unavailable`, as is a machine with no `loki`
     /// installed, and a window that has moved or closed since it reported.
@@ -4460,18 +4460,18 @@ EXAMPLES
         #[arg(long, value_name = "PATH")]
         output: Option<String>,
     },
-    /// A session's remembered summary (mesa task 921) — set/show/list
+    /// A session's remembered summary (naru task 921) — set/show/list
     #[command(subcommand)]
     Summary(LiveSummaryCmd),
-    /// The notebook and the archive (mesa task 1147) — list/show/add/replace/delete/touch/search, plus merge/restore/dream (mesa task 1152)
+    /// The notebook and the archive (naru task 1147) — list/show/add/replace/delete/touch/search, plus merge/restore/dream (naru task 1152)
     #[command(subcommand)]
     Memory(LiveMemoryCmd),
-    /// The conversation's whiteboard (mesa task 1071) — push/show/list/clear/keep
+    /// The conversation's whiteboard (naru task 1071) — push/show/list/clear/keep
     #[command(subcommand)]
     Board(LiveBoardCmd),
 }
 
-/// The live conversation's **whiteboard** (mesa task 1071): the pictures the
+/// The live conversation's **whiteboard** (naru task 1071): the pictures the
 /// agent puts in front of the person when a mockup, a report, a diagram
 /// snapshot or a screenshot answers better than a sentence read aloud does.
 ///
@@ -4595,7 +4595,7 @@ EXAMPLES
         /// Say this while the board appears; without it nothing is spoken
         #[arg(long, value_name = "TEXT")]
         say: Option<String>,
-        /// The lease from the first line of your prompt (mesa task 1150)
+        /// The lease from the first line of your prompt (naru task 1150)
         ///
         /// A stale lease is `conflict` and nothing is pushed. Must come
         /// BEFORE the body text, like --quiet.
@@ -4609,7 +4609,7 @@ EXAMPLES
     },
     /// Take the whiteboard down; prints the boards it destroyed
     ///
-    /// The echo is the recovery transcript mesa has instead of a confirmation
+    /// The echo is the recovery transcript Naru has instead of a confirmation
     /// prompt — bodiless, like every other board listing.
     Clear {
         /// Print the destroyed boards in their compact shape
@@ -4629,7 +4629,7 @@ EXAMPLES
     /// it as `<stem>-ink.png` and reports it under an added `ink` key.
     #[command(after_help = "\
 EXAMPLES
-  naru live board keep --project mesa
+  naru live board keep --project naru
   naru live board keep --task 42 --name overlap.png
   naru live board keep --id 7 --project 1 --name plan.md")]
     #[command(group(ArgGroup::new("destination").required(true).args(["project", "task"])))]
@@ -4757,7 +4757,7 @@ EXAMPLES
     },
 }
 
-/// Live memory (mesa task 1147): the **notebook** — the bullets earlier
+/// Live memory (naru task 1147): the **notebook** — the bullets earlier
 /// conversations left for later ones, every active one riding in every live
 /// agent's prompt under a word budget — and the **archive**, every turn,
 /// summary and notebook entry ever written, searched on demand.
@@ -4866,7 +4866,7 @@ EXAMPLES
     },
     /// Mark one entry as kept, a standing norm the dream pass decided stays; prints the record
     ///
-    /// The dream pass's answer to an entry marked unused (mesa task 1337):
+    /// The dream pass's answer to an entry marked unused (naru task 1337):
     /// a kept entry is no longer a retirement candidate, and the dream pass
     /// never deletes it to bring the notebook within its budget. Needs no
     /// live session; keeping a kept entry changes nothing.
@@ -4917,7 +4917,7 @@ EXAMPLES
     },
     /// Fold two or more entries into one new entry; prints the new record
     ///
-    /// The dream pass's edit (mesa task 1152). Every source is retired as
+    /// The dream pass's edit (naru task 1152). Every source is retired as
     /// `merged` with `merged_into` pointing at the new row, which takes the
     /// oldest source's provenance. Judged like a replace on the notebook it
     /// would leave: `validation` when the net words removed exceed the 30%
@@ -4955,7 +4955,7 @@ EXAMPLES
     },
     /// Move one live-notebook entry into a project's notebook; prints the moved record
     ///
-    /// For a bullet that turned out to be about one project (mesa task 1333).
+    /// For a bullet that turned out to be about one project (naru task 1333).
     /// Same id and provenance; never refused for the project's budget, as an
     /// add is not.
     #[command(after_help = "\
@@ -4987,7 +4987,7 @@ EXAMPLES
     Dream,
 }
 
-/// Project notebooks (mesa task 1333, `docs/project-memory.md`): each
+/// Project notebooks (naru task 1333, `docs/project-memory.md`): each
 /// project's own memory, kept by the agents working in it and printed into
 /// every new Claude Code session there by the `project-memory.sh`
 /// SessionStart hook — the replacement for Claude Code's folder memory.
@@ -5177,7 +5177,7 @@ enum AttachmentCmd {
     ///
     /// TASK is a bare task id (not name-resolved — only project arguments get
     /// name resolution in this repo). The file at PATH is read off local disk
-    /// and a copy is stored under mesa's data directory. Missing/unreadable
+    /// and a copy is stored under Naru's data directory. Missing/unreadable
     /// PATH, or a task that does not exist, or a file over the 25 MiB per-file
     /// cap are all errors.
     #[command(after_help = "\
@@ -5270,7 +5270,7 @@ enum CcCmd {
     /// Ingests anything new from Claude Code's own session transcripts under
     /// ~/.claude/projects (the same pass `cc sync` runs), then aggregates the
     /// persisted `cc_*` rows — so a session stays counted after Claude Code
-    /// deletes its transcript. This is telemetry, not mesa data — no project
+    /// deletes its transcript. This is telemetry, not Naru data — no project
     /// or task is touched. Costs are estimates from a static price table.
     #[command(after_help = "\
 EXAMPLES
@@ -5390,7 +5390,7 @@ EXAMPLES
     /// are the separate population a `PreToolUse` hook refused outright, where
     /// nothing ran at all.
     ///
-    /// Only failures whose result line has been ingested since mesa learned to
+    /// Only failures whose result line has been ingested since Naru learned to
     /// read one are counted — `naru cc sync --rebuild` backfills the history.
     #[command(after_help = "\
 EXAMPLES
@@ -5529,7 +5529,7 @@ EXAMPLES
         #[arg(long, value_name = "DATE")]
         until: Option<String>,
     },
-    /// Ingest new transcript lines into the mesa store and print a report
+    /// Ingest new transcript lines into the Naru store and print a report
     ///
     /// Walks Claude Code's transcripts and incrementally ingests anything new
     /// into the `cc_*` tables — the same ingest every dashboard read runs
@@ -5586,9 +5586,9 @@ EXAMPLES
     ///
     /// The read-only half of the cost guard (`docs/cost-guard.md`): the same
     /// thresholds `serve --watch-cost` files inbox alerts against, evaluated
-    /// once against `cc live` and printed. A session mesa cannot attribute to
+    /// once against `cc live` and printed. A session Naru cannot attribute to
     /// a task reports `task_id: null` — it is filed nowhere, so this is where
-    /// it stays visible. Reads transcripts and the mesa db; writes nothing.
+    /// it stays visible. Reads transcripts and the Naru db; writes nothing.
     #[command(after_help = "\
 EXAMPLES
   naru cc guard                 # the last 60 minutes
@@ -11740,6 +11740,59 @@ mod tests {
                 "{help}"
             );
         }
+    }
+
+    /// Every command's long help calls the product Naru. The only `mesa` left
+    /// is a real, still-honoured legacy name: `~/.mesa`, `MESA_*` variables,
+    /// `.../mesa/` and `mesa.db` on a pre-rename install, "formerly mesa", and
+    /// the `mesa` alias of the binary, of `--resolve` and of `--all-mesa`.
+    #[test]
+    fn help_never_names_the_product_mesa() {
+        fn walk(cmd: &clap::Command, path: &str, bad: &mut Vec<String>) {
+            let mut c = cmd.clone();
+            let help = c.render_long_help().to_string();
+            let mut text = help.clone();
+            for ok in [
+                "~/.mesa",
+                "/mesa/",
+                "mesa.db",
+                "formerly mesa",
+                "all-mesa",
+                "naru|mesa|disk|skip",
+                "naru and mesa are the same choice",
+                "(naru|mesa|disk|skip)",
+                "`naru`/`mesa`",
+                "naru/mesa",
+            ] {
+                text = text.replace(ok, "");
+            }
+            for line in text.lines() {
+                let lower = line.to_lowercase();
+                let mut from = 0;
+                while let Some(i) = lower[from..].find("mesa") {
+                    let at = from + i;
+                    let word =
+                        |b: Option<u8>| b.is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_');
+                    let before = at.checked_sub(1).map(|j| lower.as_bytes()[j]);
+                    let after = lower.as_bytes().get(at + 4).copied();
+                    if !word(before) && !word(after) {
+                        bad.push(format!("{path}: {}", line.trim()));
+                    }
+                    from = at + 4;
+                }
+            }
+            for sub in cmd.get_subcommands() {
+                walk(sub, &format!("{path} {}", sub.get_name()), bad);
+            }
+        }
+        let mut bad = Vec::new();
+        walk(&<Cli as clap::CommandFactory>::command(), "naru", &mut bad);
+        assert!(
+            bad.is_empty(),
+            "{} stale mentions:\n{}",
+            bad.len(),
+            bad.join("\n")
+        );
     }
 
     /// `did_you_mean` offers a near miss and drops a far or opposite guess.
