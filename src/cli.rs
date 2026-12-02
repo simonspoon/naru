@@ -1305,7 +1305,8 @@ EXAMPLES
   naru task list --tag writing
   naru task list --parent 42                       # child stories of task 42
   naru task list --status in_progress --stale-claim-minutes 60   # abandoned holds
-  naru task list --project 1 --status done --limit 5   # the 5 highest-id done tasks")]
+  naru task list --project 1 --status done --limit 5   # the 5 highest-id done tasks
+  naru task list 1 --status backlog,todo,in_progress   # everything open")]
     List {
         /// Only tasks in this project (id or name)
         #[arg(value_name = "PROJECT")]
@@ -1313,9 +1314,10 @@ EXAMPLES
         /// Only tasks in this project (id or name); flag form of [PROJECT]
         #[arg(long, conflicts_with = "project_pos")]
         project: Option<String>,
-        /// Only tasks with this status: backlog|todo|in_progress|done|cancelled (`queued`/`q` = todo)
-        #[arg(long, value_parser = parse_status)]
-        status: Option<Status>,
+        /// Only tasks with this status: backlog|todo|in_progress|done|cancelled (`queued`/`q` = todo);
+        /// comma-separated and/or repeated to match any of several
+        #[arg(long, value_parser = parse_status, value_delimiter = ',', action = clap::ArgAction::Append)]
+        status: Vec<Status>,
         /// Only tasks carrying this tag (alias --tags; still a single tag)
         #[arg(long, alias = "tags")]
         tag: Option<String>,
@@ -7780,7 +7782,7 @@ fn run_task(cmd: TaskCmd) -> Result<()> {
             let all = store.list_tasks(project)?;
             let mut tasks: Vec<_> = all
                 .iter()
-                .filter(|t| status.is_none_or(|s| t.status == s))
+                .filter(|t| status.is_empty() || status.contains(&t.status))
                 .filter(|t| tag.as_ref().is_none_or(|g| t.tags.iter().any(|x| x == g)))
                 .filter(|t| parent.is_none_or(|p| t.parent_id == Some(p)))
                 .filter(|t| !unblocked || !t.blocked)
@@ -13538,6 +13540,30 @@ mod tests {
         assert_eq!(u(&["--tags", "a", "--tags", ""]), v(&["a"]));
         // a bare update (no field flag) still errors
         assert!(Cli::try_parse_from(["naru", "task", "update", "1"]).is_err());
+    }
+
+    /// The status filter `task list` would apply for these args.
+    fn list_statuses(args: &[&str]) -> std::result::Result<Vec<Status>, clap::Error> {
+        let mut argv = vec!["naru", "task", "list"];
+        argv.extend_from_slice(args);
+        match Cli::try_parse_from(argv)?.command {
+            Command::Task(TaskCmd::List { status, .. }) => Ok(status),
+            _ => panic!("not task list"),
+        }
+    }
+
+    #[test]
+    fn task_list_status_comma_and_repeat() {
+        assert_eq!(
+            list_statuses(&["--status", "todo,in_progress"]).unwrap(),
+            vec![Status::Todo, Status::InProgress]
+        );
+        assert_eq!(
+            list_statuses(&["--status", "backlog", "--status", "q"]).unwrap(),
+            vec![Status::Backlog, Status::Todo]
+        );
+        assert!(list_statuses(&["--status", "todo,bogus"]).is_err());
+        assert!(list_statuses(&[]).unwrap().is_empty());
     }
 
     #[test]
