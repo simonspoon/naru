@@ -18,7 +18,7 @@ The code is the source of truth. These are the invariants you must not break:
   its first non-empty line cut to 50 chars (`…` marks the cut), computed on
   every read by `types::task_name` — the one implementation, shared by the
   board card, `task list`, the not-found hint and every agent session name.
-  Never re-derive it in TypeScript, never store it, never add a `title` back. (The CLI's task JSON does carry a `title` key equal to `name` — an output-only alias added in `cli.rs` (`TaskOut`, `compact()`) for agents that guess it, mesa task 1513; it is not on the `Task` type, the API or ts-rs, and is never stored or an input.)
+  Never re-derive it in TypeScript, never store it, never add a `title` back. (The CLI's task JSON does carry a `title` key equal to `name` — an output-only alias added in `cli.rs` (`TaskOut`, `compact()`) for agents that guess it, mesa task 1513; it is not on the `Task` type, the API or ts-rs, and is never stored. `task create --title` is an input-only flag for the name role, filling the positional DESCRIPTION's name slot; it is not a stored field.)
 - **All DB writes go through `Store` methods** (`src/core/store.rs`) — the single
   insertion point. Do not open a second write path.
 - **All agent spawns go through `agents::spawn_bg`** (or, for the two `naru run` sessions, `core::runner`), whose argv comes from a

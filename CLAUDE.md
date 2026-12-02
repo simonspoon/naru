@@ -74,7 +74,7 @@ reasons behind them, is `docs/contracts.md`; do not break any of them:
   `description` is required, non-empty, and *is* the task's identity; `name` is
   its first non-empty line cut to 50 chars, computed by `types::task_name` (the
   one implementation). Never re-derive it in TypeScript, store it, or add a
-  `title` back (the CLI's output-only `title` alias in `cli.rs` is not an input).
+  `title` back (the CLI's output-only `title` alias in `cli.rs` is not an input; `task create --title` is only a flag for the name slot).
 - **All DB writes go through `Store` methods** (`src/core/store.rs`). Do not
   open a second write path.
 - **All agent spawns go through `agents::spawn_bg`**, `core::runner` (for

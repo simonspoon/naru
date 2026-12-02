@@ -1220,7 +1220,7 @@ enum TaskCmd {
     ///
     /// The description is required and is the task's whole identity: its first
     /// non-empty line, cut to 50 chars, is the `name` the board and every agent
-    /// session show. Give it positionally, with --description, or from a file.
+    /// session show. Give it positionally, with --description, --title (the name), or from a file.
     ///
     /// --acceptance holds the task's checks, one bullet line each (`- ` prefix),
     /// written by the task's author; lines are referred to by 1-based number
@@ -1233,7 +1233,8 @@ EXAMPLES
   naru task create 1 \"In flight\" --status in_progress  # straight into a column
   naru task create --project 1 --description \"Outline\" --parent 7  # flag form; subtask of task 7
   naru task create 1 --description-file - < spec.md   # multi-line body from stdin
-  naru task create 1 \"Draft copy\" --description \"Three sections.\"  # name + body")]
+  naru task create 1 \"Draft copy\" --description \"Three sections.\"  # name + body
+  naru task create --project 1 --title \"Draft copy\" --description \"Three sections.\"  # same, name as a flag")]
     Create {
         /// Project the task belongs to, by id or name (change it later with `task move`)
         #[arg(value_name = "PROJECT", required_unless_present = "project")]
@@ -1241,9 +1242,14 @@ EXAMPLES
         /// The task itself, in free text; its first non-empty line is the task's name
         #[arg(
             value_name = "DESCRIPTION",
-            required_unless_present_any = ["description", "description_file", "project"],
+            required_unless_present_any = ["description", "description_file", "project", "title"],
         )]
         description_pos: Option<String>,
+        /// The task's name (flag form of the positional DESCRIPTION's name role);
+        /// with --description/--description-file the stored description is
+        /// `<TITLE>\n\n<BODY>`, alone it is the description
+        #[arg(long, allow_hyphen_values = true)]
+        title: Option<String>,
         /// Project, by id or name (flag form of PROJECT); with it, a lone
         /// positional is the DESCRIPTION
         #[arg(long)]
@@ -7636,7 +7642,24 @@ fn log_close_guard(task_id: i64, session: &str, outcome: &str, still_running: &s
 
 /// `task create`'s PROJECT and DESCRIPTION positionals beside `--project`: with
 /// the flag, a lone positional parsed into the project slot is the description.
+/// `--title` fills the name slot, so it may not also be given positionally.
 fn create_positionals(
+    project: Option<String>,
+    project_pos: Option<String>,
+    description_pos: Option<String>,
+    title: Option<String>,
+) -> Result<(String, Option<String>)> {
+    let (project, description_pos) = create_project_slots(project, project_pos, description_pos)?;
+    match (title, description_pos) {
+        (Some(_), Some(_)) => Err(Error::Validation(
+            "give the name once: positionally or with --title".into(),
+        )),
+        (Some(title), None) => Ok((project, Some(title))),
+        (None, description) => Ok((project, description)),
+    }
+}
+
+fn create_project_slots(
     project: Option<String>,
     project_pos: Option<String>,
     description_pos: Option<String>,
@@ -7658,6 +7681,7 @@ fn run_task(cmd: TaskCmd) -> Result<()> {
         TaskCmd::Create {
             project_pos,
             description_pos,
+            title,
             project,
             description,
             description_file,
@@ -7671,12 +7695,12 @@ fn run_task(cmd: TaskCmd) -> Result<()> {
             quiet,
         } => {
             let (project, description_pos) =
-                create_positionals(project, project_pos, description_pos)?;
+                create_positionals(project, project_pos, description_pos, title)?;
             let mut stdin_used = false;
             let body = resolve_field(description, description_file, &mut stdin_used)?;
             if description_pos.is_none() && body.is_none() {
                 return Err(Error::Validation(
-                    "a description is required: give it positionally, with --description, or with --description-file".into(),
+                    "a description is required: give it positionally, with --description, --title, or --description-file".into(),
                 ));
             }
             // A positional beside a body is the name; the derived name is the
@@ -11750,8 +11774,9 @@ mod tests {
                 project_pos,
                 description_pos,
                 project,
+                title,
                 ..
-            }) => create_positionals(project, project_pos, description_pos),
+            }) => create_positionals(project, project_pos, description_pos, title),
             _ => panic!("not task create"),
         }
     }
@@ -11775,6 +11800,30 @@ mod tests {
         );
         let err = create_resolved(&["2", "hello", "--project", "2"]).unwrap_err();
         assert!(matches!(err, Error::Validation(m) if m.contains("give the project once")));
+    }
+
+    #[test]
+    fn task_create_title_flag() {
+        let some = |p: &str, d: &str| (p.to_string(), Some(d.to_string()));
+        assert_eq!(
+            create_resolved(&["--project", "2", "--title", "X", "--description", "Y"]).unwrap(),
+            some("2", "X")
+        );
+        assert_eq!(
+            create_resolved(&["2", "--title", "X"]).unwrap(),
+            some("2", "X")
+        );
+        assert_eq!(
+            create_resolved(&["--project", "2", "--title", "-X"]).unwrap(),
+            some("2", "-X")
+        );
+        for args in [
+            &["--project", "2", "hello", "--title", "X"][..],
+            &["2", "hello", "--title", "X"][..],
+        ] {
+            let err = create_resolved(args).unwrap_err();
+            assert!(matches!(err, Error::Validation(m) if m.contains("give the name once")));
+        }
     }
 
     #[test]
