@@ -36,6 +36,14 @@ export NARU_HOOKS_FILE="$dev/hooks.json"
 export NARU_ATTACHMENTS_DIR="$dev/attachments"
 export NARU_AUDIO_URL="http://127.0.0.1:7871"
 
+# Fail fast when the dev db will not open (naru task 3160): migrations are
+# positional, so a branch binary can migrate the shared db past what main runs.
+if ! err="$("$bin" project list --quiet 2>&1 >/dev/null)"; then
+  echo "dev-env: cannot open $NARU_DB: $err" >&2
+  echo "dev-env: a branch binary likely migrated the shared dev db; start on a fresh one with NARU_DEV_DIR=\$(mktemp -d) scripts/dev-env.sh" >&2
+  exit 1
+fi
+
 exec "$bin" serve --port "$port" \
   --watch-queue=false --watch-inbox=false --watch-cost=false \
   --watch-retro=false --watch-workflows=false
