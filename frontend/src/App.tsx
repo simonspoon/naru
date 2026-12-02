@@ -58,6 +58,7 @@ import { chordLabel, matchesShortcut, shortestChord, type Keymap } from './keyma
 import { useKeymap } from './keymapStore'
 import { rememberView } from './lastView'
 import { AgentWatcherView } from './pages/AgentWatcherView'
+import { SystemView } from './pages/SystemView'
 import { InboxView } from './pages/InboxView'
 import { LibraryView } from './pages/LibraryView'
 import { KbView } from './pages/KbView'
@@ -343,6 +344,7 @@ function App() {
   const agentsVisible = isVisible(dock.state, 'agents')
   const terminalVisible = isVisible(dock.state, 'terminal')
   const watcherVisible = isVisible(dock.state, 'watcher')
+  const systemVisible = isVisible(dock.state, 'system')
   const audioVisible = isVisible(dock.state, 'audio')
   const projectsVisible = isVisible(dock.state, 'projects')
   const inboxVisible = isVisible(dock.state, 'inbox')
@@ -756,6 +758,7 @@ function App() {
   // that visibility toggle and the nav's active-link highlight.
   const terminalMatch = /^\/terminal$/.exec(pagePath)
   const agentWatcherMatch = /^\/agent-watcher$/.exec(pagePath)
+  const systemMatch = /^\/system$/.exec(pagePath)
   // The Projects panel (naru task 2808): a verb on the dock tiers, a page on the phone.
   const projectsPanelMatch = /^\/projects$/.exec(pagePath)
   // Knowledge base viewer (naru task 1928): #/kb, and #/kb/<note path>.
@@ -818,6 +821,8 @@ function App() {
   } else if (agentWatcherMatch && !docked) {
     // Global full-page timeline of every running agent: no project frame.
     page = <AgentWatcherView />
+  } else if (systemMatch && !docked) {
+    page = <SystemView />
   } else if (inboxFilter !== null && !docked) {
     // Global inbox: lives above projects, so it renders on its own (no project
     // frame) and carries no active project in the nav.
@@ -1112,6 +1117,7 @@ function App() {
           })}
         {docked &&
           createPortal(<AgentWatcherView active={watcherVisible} />, hostFor('watcher'))}
+        {docked && createPortal(<SystemView active={systemVisible} />, hostFor('system'))}
         {docked && createPortal(<AudioAdminPanel active={audioVisible} />, hostFor('audio'))}
         {/* Mounted only while shown, like the Projects panel: a hidden Inbox
             neither polls nor publishes its live context. */}

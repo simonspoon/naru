@@ -223,6 +223,27 @@ describe('panels panel (naru task 3172)', () => {
   })
 })
 
+describe('Running Tasks and System panels (naru task 3181)', () => {
+  it('titles the watcher Running Tasks, and a saved layout holding it still loads it', () => {
+    expect(panelLabel('watcher')).toBe('Running Tasks')
+    const saved = parseState(JSON.parse(JSON.stringify(revealPanel(PRESETS.talk.make(), 'watcher'))))!
+    expect(groupOf(saved, 'watcher')).not.toBeNull()
+    expect(panelEntries(saved).find((e) => e.id === 'watcher')).toMatchObject({ label: 'Running Tasks', open: true })
+  })
+  it('adds a System panel, closed in every preset, revealed by #/system', () => {
+    expect(PANEL_IDS).toContain('system')
+    expect(isPanelId('system')).toBe(true)
+    expect(panelLabel('system')).toBe('System')
+    expect(panelVerb('/system')).toBe('system')
+    for (const p of Object.values(PRESETS)) {
+      expect(groupOf(p.make(), 'system')).toBeNull()
+      const s = revealPanel(p.make(), 'system')
+      consistent(s)
+      expect(groupOf(s, 'system')).not.toBeNull()
+    }
+  })
+})
+
 describe('ambient panel (naru task 3036)', () => {
   it('is a built-in panel titled Ambient, in the panels menu', () => {
     expect(PANEL_IDS).toContain('ambient')

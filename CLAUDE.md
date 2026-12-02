@@ -169,7 +169,7 @@ Each doc is authoritative. The longer summaries that used to sit here are in
 | Listen (speech to text) | `docs/listen.md` |
 | Agents | `docs/agents.md` |
 | Terminal | `docs/terminal.md` |
-| Agent watcher | `docs/agent-watcher.md` |
+| Running Tasks (formerly Agent watcher) + System panel | `docs/agent-watcher.md` |
 | Project panes | `docs/project-panes.md` |
 | Dock | `docs/dock.md` |
 | Projects panel | `docs/projects-panel.md` |

@@ -13,7 +13,8 @@ corner cluster (below). Frontend-only: no CLI, API or Rust surface.
 | `agents` | `AgentSidebar` with its `docked` prop: the card list alone (naru task 2313, "Agent tabs" below) |
 | `terminal` | the global `TerminalPage` |
 | `workflows` | `WorkflowsPanel`: every workflow across all projects (naru task 3074); a row, or creating one, opens that workflow in its own tab (naru task 3091, "Workflow tabs" below); the list is mounted only while visible (a saved layout naming the old `diagrams` id is renamed on load) |
-| `watcher` | `AgentWatcherView` (the Agent watcher timeline; polls only while the panel is visible; starts closed in every preset) |
+| `watcher` | `AgentWatcherView`, titled "Running Tasks" (formerly "Agent watcher"; the id stays `watcher`, so a saved layout holding it loads unchanged, naru task 3181): the running jobs; polls only while the panel is visible; starts closed in every preset |
+| `system` | `SystemView`, titled "System": the host's CPU/memory/GPU sparklines and disk bar, split out of Running Tasks (naru task 3181, [`agent-watcher.md`](agent-watcher.md) "System panel"); polls only while the panel is visible; starts closed in every preset; `#/system` reveals it (the phone tier's page) |
 | `projects` | `ProjectsPanel`: the project tree with task counts (naru task 2808, [`projects-panel.md`](projects-panel.md)); starts closed in every preset |
 | `inbox` | `InboxView` with its New / Read / Archived tabs switching in place (naru task 3035, "Inbox panel" below); mounted only while visible; starts closed in every preset |
 | `ambient` | `AmbientView`: what the ambient listener heard (naru task 3036, "Ambient panel" below); mounted only while visible; starts closed in every preset |
@@ -194,9 +195,9 @@ Groups, in order, with an empty group's heading omitted:
 | Group | Rows |
 |---|---|
 | Work | Inbox, Projects, **Tasks**, Dashboard |
-| Agents | Agents, Terminal, Agent watcher, Workflows, All workflows, Chat |
+| Agents | Agents, Terminal, Running Tasks (`watcher`), Workflows, All workflows, Chat |
 | Knowledge | Knowledge base, Library, Whiteboard (`board`), Ambient |
-| System | Mark, Mic, Audio, Settings |
+| System | System, Mark, Mic, Audio, Settings |
 | Plugins | every plugin panel but the dashboard |
 
 The mapping decisions: no `tasks` base panel exists, so **Tasks is the `main`

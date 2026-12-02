@@ -27,6 +27,13 @@ describe('panelsList (naru task 3172)', () => {
   it('omits an empty group', () => {
     expect(panelsList(state(), [], 0).map((x) => x.name)).toEqual(['Work', 'Agents', 'Knowledge', 'System'])
   })
+  it('lists Running Tasks under Agents and the System panel under System (naru task 3181)', () => {
+    const g = panelsList(state(), [], 0)
+    const labels = (name: string) => g.find((x) => x.name === name)!.rows.map((r) => r.label)
+    expect(labels('Agents')).toContain('Running Tasks')
+    expect(labels('System')[0]).toBe('System')
+    expect(g.flatMap((x) => x.rows).map((r) => r.label)).not.toContain('Agent watcher')
+  })
 
   it('marks open panels and badges inbox unread and terminal instances', () => {
     const s = revealPanel(state(), 'mark')
@@ -70,7 +77,8 @@ describe('plugin pages and the phone drawer (naru task 3173)', () => {
     expect(route('Settings')).toBe('#/settings')
     expect(route('Knowledge base')).toBe('#/kb')
     expect(route('Terminal')).toBe('#/terminal')
-    expect(route('Agent watcher')).toBe('#/agent-watcher')
+    expect(route('Running Tasks')).toBe('#/agent-watcher')
+    expect(route('System')).toBe('#/system')
     expect(route('Dashboard')).toBe('#/p/cc-dashboard')
     expect(route('Page only')).toBe('#/p/pageonly')
     for (const none of ['Chat', 'Whiteboard', 'Mark', 'Mic', 'Audio']) expect(rows.map((r) => r.label)).not.toContain(none)

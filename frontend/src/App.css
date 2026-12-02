@@ -13326,7 +13326,8 @@ body.dock-resizing .dock-body {
   color: var(--amber);
 }
 
-/* Agent watcher (naru tasks 2541, 3129, docs/agent-watcher.md). --proj is a
+/* Running Tasks, formerly Agent watcher, and the System panel that reuses
+   its classes (naru tasks 2541, 3129, 3181, docs/agent-watcher.md). --proj is a
    project's colour from the feed (the agent palette, theme-independent on
    purpose), text stays on theme colours. */
 .agent-watch {
@@ -13336,11 +13337,11 @@ body.dock-resizing .dock-body {
   padding: 0.5rem;
   height: 100%;
   min-height: 0;
-  /* Only when the host is shorter than the list's head plus the stats. */
+  /* Only when the host is shorter than its content. */
   overflow-y: auto;
 }
 
-/* Stats in their own strip below the running list. */
+/* The System panel's stats strip (naru task 3181). */
 .orbit-stats {
   flex: none;
   align-self: flex-start;

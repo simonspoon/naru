@@ -456,7 +456,7 @@ export function getSystemInfo(): Promise<SystemInfo> {
   return request('/api/system')
 }
 
-/** The newest host sample plus a short history, for the watcher's sparklines. */
+/** The newest host sample plus a short history, for the System panel's sparklines. */
 export function getSystemStats(): Promise<SystemStats> {
   return request('/api/system/stats')
 }

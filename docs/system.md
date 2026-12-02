@@ -68,7 +68,7 @@ is inside `core::system`), and nothing is written anywhere.
 ## Stats feed (naru task 2540)
 
 `GET /api/system/stats` → `SystemStats { sample, history, intervalSecs,
-gpuAvailable }`, camelCase — the agent watcher's sparklines. A `SystemSample`
+gpuAvailable }`, camelCase — the System panel's sparklines (naru task 3181; the agent watcher's before). A `SystemSample`
 is `at` (Unix s), `cpuPct`, `memUsedBytes`/`memTotalBytes`, `gpuPct`,
 `diskUsedBytes`/`diskTotalBytes` (the database's volume, as above;
 used = total − available).

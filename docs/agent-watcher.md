@@ -1,8 +1,11 @@
-# Agent watcher (naru tasks 1909, 2541, 2551, 2564, 2568, 3122, 3129, 3157)
+# Running Tasks, formerly Agent watcher (naru tasks 1909, 2541, 2551, 2564, 2568, 3122, 3129, 3157, 3181)
 
-A live list of everything running on the machine, a dock panel (`watcher`,
-starts closed; reopen from the header `⋯` menu) and, on the phone tier, a full
-page at `#/agent-watcher` (the "Agent watcher" row of the Panels list).
+A live list of everything running on the machine, a dock panel titled
+"Running Tasks" (id `watcher`, kept from when it was the "Agent watcher" so
+saved layouts load it unchanged; starts closed; reopen from the Panels list)
+and, on the phone tier, a full page at `#/agent-watcher` (the "Running Tasks"
+row of the Panels list). The host sparklines it used to show below the list
+are the separate System panel since naru task 3181 ("System panel" below).
 The page draws from `GET /api/agents/orbit` (below, "Watcher page"); the
 per-session timeline it drew before naru task 2541 is gone from the page, but
 its endpoint `GET /api/agents/watch` stays — the orbit feed is built on it.
@@ -190,13 +193,13 @@ Naru's own purple (`#a371f7`) is not in the palette; a global workflow is
 `orbit::GLOBAL_COLOR` (`#8b949e`). Every item carries its colour, so the page
 never recomputes it.
 
-System sparklines come from `GET /api/system/stats` (`docs/system.md`).
+The System panel's sparklines come from `GET /api/system/stats` (`docs/system.md`).
 
 ## Watcher page (naru tasks 2541, 3122, 3129, 3157)
 
 `frontend/src/pages/AgentWatcherView.tsx` draws; `frontend/src/agentOrbit.ts`
 holds the cards, stage words, sparkline points, links and collapse state
-(pure, tested). Both feeds poll every 5 s while the panel is visible.
+(pure, tested). The feed polls every 5 s while the panel is visible.
 
 - **Running** (`checkCards`): a section headed `Running (n)` with one card
   per running job — every task job, with or without acceptance lines, and
@@ -222,15 +225,23 @@ holds the cards, stage words, sparkline points, links and collapse state
   shows one column with no horizontal overflow; the grid scrolls. Nothing
   running: `Nothing running`. `agentsAvailable: false` adds a note that job
   states may be out of date.
-- **Stats** (a strip below the list): CPU, memory and GPU sparklines over
+- Project colours are the feed's (the agent palette, theme-independent);
+  every text colour is a theme variable, so light and dark both read.
+
+## System panel (naru task 3181)
+
+`frontend/src/pages/SystemView.tsx`: the dock panel `system`, titled "System"
+(the System group of the Panels list), and the phone page `#/system`. It polls
+`GET /api/system/stats` every 5 s while visible and draws what was the
+watcher's stats strip, unchanged:
+
+- **Stats**: CPU, memory and GPU sparklines over
   the stats history and a disk bar, each with its newest percent; GPU says
   "unavailable" when the host cannot report it. Its head is a button
   (`aria-expanded`, naru task 2563) collapsing it to one line of
   `CPU MEM GPU DISK` percents; the state is per browser in `localStorage`
   `naru-watcher-stats-collapsed` (`'1'` = collapsed, absent = expanded;
-  `loadCollapsed`/`saveCollapsed`).
-- Project colours are the feed's (the agent palette, theme-independent);
-  every text colour is a theme variable, so light and dark both read.
+  `loadCollapsed`/`saveCollapsed`, key unchanged from the watcher).
 
 ## Tests
 

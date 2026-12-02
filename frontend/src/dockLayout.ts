@@ -36,7 +36,7 @@ import { PLUGIN_ID } from './pluginRoute'
 import { projectTabLabel } from './projectTabs'
 import type { KeymapAction } from './keymap'
 
-export type BasePanelId = 'main' | 'chat' | 'board' | 'agents' | 'terminal' | 'workflows' | 'watcher' | 'audio' | 'projects' | 'inbox' | 'ambient' | 'kb' | 'workflows-all' | 'library' | 'settings' | 'mic' | 'mark' | 'panels'
+export type BasePanelId = 'main' | 'chat' | 'board' | 'agents' | 'terminal' | 'workflows' | 'watcher' | 'audio' | 'projects' | 'inbox' | 'ambient' | 'kb' | 'workflows-all' | 'library' | 'settings' | 'mic' | 'mark' | 'panels' | 'system'
 
 /** One agent's detail opened from the Agents panel's card list (naru task
  *  2313): `agent:<pane id>`, the pane id being the one `AgentSidebar` mints
@@ -91,7 +91,7 @@ export type InstancePanelId = `${MultiInstancePanel}:${number}`
 
 export type PanelId = BasePanelId | AgentPanelId | CustomPanelId | PluginPanelId | InstancePanelId | ProjectPanelId | WorkflowPanelId
 
-export const PANEL_IDS: readonly BasePanelId[] = ['main', 'chat', 'board', 'agents', 'terminal', 'workflows', 'watcher', 'audio', 'projects', 'inbox', 'ambient', 'kb', 'workflows-all', 'library', 'settings', 'mic', 'mark', 'panels']
+export const PANEL_IDS: readonly BasePanelId[] = ['main', 'chat', 'board', 'agents', 'terminal', 'workflows', 'watcher', 'audio', 'projects', 'inbox', 'ambient', 'kb', 'workflows-all', 'library', 'settings', 'mic', 'mark', 'panels', 'system']
 
 const LABELS: Record<BasePanelId, string> = {
   main: 'Main',
@@ -100,7 +100,7 @@ const LABELS: Record<BasePanelId, string> = {
   agents: 'Agents',
   terminal: 'Terminal',
   workflows: 'Workflows',
-  watcher: 'Agent watcher',
+  watcher: 'Running Tasks',
   audio: 'Audio',
   projects: 'Projects',
   inbox: 'Inbox',
@@ -112,6 +112,7 @@ const LABELS: Record<BasePanelId, string> = {
   mic: 'Mic',
   mark: 'Mark',
   panels: 'Panels',
+  system: 'System',
 }
 
 /** Hashes that reveal a dock panel on the dock tiers and then put the hash
@@ -130,6 +131,7 @@ const LABELS: Record<BasePanelId, string> = {
 const PANEL_VERBS: Record<string, BasePanelId> = {
   '/terminal': 'terminal',
   '/agent-watcher': 'watcher',
+  '/system': 'system',
   '/projects': 'projects',
   '/inbox': 'inbox',
   '/inbox/read': 'inbox',
@@ -578,6 +580,7 @@ export const RAIL_GLYPH: Record<BasePanelId, string> = {
   mic: '◉',
   mark: '✺',
   panels: '☷',
+  system: '▁▃',
 }
 
 /** The keymap action that folds each zone (naru task 3131). */

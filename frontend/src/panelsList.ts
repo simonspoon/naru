@@ -40,7 +40,7 @@ const GROUPS: Record<string, BasePanelId[]> = {
   Work: ['inbox', 'projects', 'main'],
   Agents: ['agents', 'terminal', 'watcher', 'workflows', 'workflows-all', 'chat'],
   Knowledge: ['kb', 'library', 'board', 'ambient'],
-  System: ['mark', 'mic', 'audio', 'settings'],
+  System: ['system', 'mark', 'mic', 'audio', 'settings'],
 }
 
 const GROUP_ORDER = ['Work', 'Agents', 'Knowledge', 'System', 'Plugins']
@@ -115,6 +115,7 @@ const PHONE_ROUTES: Partial<Record<BasePanelId, string>> = {
   main: '#/',
   terminal: '#/terminal',
   watcher: '#/agent-watcher',
+  system: '#/system',
   'workflows-all': '#/workflows',
   kb: '#/kb',
   library: '#/library',
