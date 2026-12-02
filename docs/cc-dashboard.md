@@ -923,8 +923,7 @@ comments — several entries are the bare `DELETE FROM cc_files;` cursor clear.
   `#/cc/sessions/<id>[/timeline|/graph]` →
   `#/p/cc-dashboard/sessions/<id>[/timeline]`), and `#/` lands on the plugin
   when it is running. Below, `#/cc…` names the plugin's routes by their old
-  spelling. A global **CC Dashboard** entry in the sidebar (above Projects, next to
-  Inbox) — KPI cards, a daily stacked-token chart and model donut (tiny
+  spelling. A global **CC Dashboard** entry in the Panels list (Work group) — KPI cards, a daily stacked-token chart and model donut (tiny
   hand-rolled SVG in `frontend/src/components/charts.tsx`, no chart dependency),
   and sortable skill/agent/project/session tables. Its four sub-pages —
   Overview (`#/cc`), Skills & Agents, Projects, Sessions — are a tab strip at

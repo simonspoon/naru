@@ -14,9 +14,7 @@ import type { PanelId } from '../dockLayout'
 // A panel with no slot (closed, or a background tab) is parked in a hidden div
 // rather than detached, so its content keeps a parent either way.
 
-// `nav-orb` is not a panel: it is the permanent orb at the top of the
-// expanded nav (naru task 1798), hosted the same way.
-export type HostId = PanelId | 'nav-orb'
+export type HostId = PanelId
 
 const hosts = new Map<HostId, HTMLDivElement>()
 let parkEl: HTMLDivElement | null = null

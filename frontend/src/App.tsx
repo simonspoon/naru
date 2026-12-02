@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import './App.css'
 import { getCcUsage, getGitStatus, getNaruVersion, getTask, listInbox, listProjects, listTasks } from './api'
@@ -33,24 +33,25 @@ import {
   pluginPanels,
   projectPanelId,
   projectPanels,
-  revealNeedsNav,
   workflowPanelId,
   workflowPanels,
   foldAll,
   guardLocked,
   toggleZone,
+  zoneOpen,
+  zoneState,
   ZONE_ACTION,
   ZONE_IDS,
   type AgentPanelId,
   type PanelId,
 } from './dockLayout'
-import { NavOrb, NavRail, NavZone } from './components/NavDock'
 import { hostFor } from './lib/dockHosts'
-import { currentNavMark, subscribeNavMark } from './navMark'
 import { DoneToasts } from './components/DoneToasts'
 import { PhoneTabBar } from './components/PhoneTabBar'
 import { PtyPool } from './components/PtyPool'
-import { AmbientBadge, Sidebar } from './components/Sidebar'
+import { AmbientBadge } from './components/AmbientBadge'
+import { HeaderGit } from './components/HeaderGit'
+import { PanelsDrawer } from './components/PanelsDrawer'
 import { inboxFilterFromPath, type InboxFilter } from './inboxFilter'
 import { unreadCount } from './inboxRead'
 import { chordLabel, matchesShortcut, shortestChord, type Keymap } from './keymap'
@@ -69,7 +70,7 @@ import { splitHashQuery } from './ccOrigin'
 import { CC_PLUGIN_ID, ccRedirectHash, landingHash } from './ccRedirect'
 import { LiveSessionBoardsPage } from './pages/LiveSessionBoardsPage'
 import { usePlugins } from './pluginStore'
-import { dockPanelEntries } from './plugins'
+import { dockPanelEntries, navRows } from './plugins'
 import { parsePluginRoute } from './pluginRoute'
 import { LiveHub, type LiveDock } from './components/LiveHub'
 import { ProjectTasksPage } from './pages/ProjectTasksPage'
@@ -83,8 +84,7 @@ import { isSettingsPath, settingsTabFromPath, type SettingsTab } from './setting
 import { detectNativeHost } from './nativeHost'
 import { TerminalPage } from './pages/TerminalPage'
 import { closeTerminalInstance } from './lib/terminalShells'
-import { isNavLinkClick, loadMainCollapsed, saveMainCollapsed } from './mainCollapse'
-import { loadNavHidden, saveNavHidden } from './navHidden'
+import { loadMainCollapsed, saveMainCollapsed } from './mainCollapse'
 import { buildStatuses } from './projectStatus'
 import { recordRecent } from './recentProjects'
 import { isPhone, onPhoneTierChange, usePhoneTier } from './phoneTier'
@@ -332,50 +332,29 @@ function App() {
   // keyboard-aware shell (mesa task 560). Mounted here because `#root` is the
   // element the var sizes and App is the only permanent owner of it.
   useVisualViewportHeightVar()
-  // Both sidebars' collapse state lives here rather than inside each of them
-  // (mesa task 556): the phone tab bar's Agents/More slots open the drawers,
-  // so a third party now drives what used to be two private booleans. The
-  // sidebars are otherwise unchanged — in particular they are still permanent
-  // mounts that only ever toggle CSS, never unmount, which is what keeps
-  // AgentSidebar's live PTY sessions alive across a tab switch.
-  //
-  // The nav sidebar starts collapsed on phones (it is an overlay drawer
-  // there); the agents sidebar defaults to collapsed at every width.
-  const [navCollapsed, setNavCollapsed] = useState(isPhone)
-  // The desktop tiers have no rail any more (naru task 2805): the nav is
-  // either shown or gone, and gone is the default (`navHidden.ts`). That
-  // choice is its own persisted flag so the phone drawer's `navCollapsed`
-  // above, and the tier crossings that reset it, never touch it. `navOff` is
-  // the flag every desktop behaviour below reads — one name for "the nav is
-  // not on screen" on either tier — and `setNavOff` writes whichever backs it.
-  const [navHidden, setNavHiddenState] = useState(loadNavHidden)
-  const navOff = docked ? navHidden : navCollapsed
-  const setNavOff = useCallback(
-    (off: boolean) => {
-      if (docked) {
-        saveNavHidden(off)
-        setNavHiddenState(off)
-      } else setNavCollapsed(off)
-    },
-    [docked],
-  )
-  // A panel docked in a hidden nav is not mounted, so it counts as hidden
-  // there.
-  const agentsVisible = isVisible(dock.state, 'agents', navOff)
-  const terminalVisible = isVisible(dock.state, 'terminal', navOff)
-  const watcherVisible = isVisible(dock.state, 'watcher', navOff)
-  const audioVisible = isVisible(dock.state, 'audio', navOff)
-  const projectsVisible = isVisible(dock.state, 'projects', navOff)
-  const inboxVisible = isVisible(dock.state, 'inbox', navOff)
-  const ambientVisible = isVisible(dock.state, 'ambient', navOff)
-  const micVisible = isVisible(dock.state, 'mic', navOff)
-  const markVisible = isVisible(dock.state, 'mark', navOff)
-  const panelsVisible = isVisible(dock.state, 'panels', navOff)
-  const kbVisible = isVisible(dock.state, 'kb', navOff)
-  const workflowsAllVisible = isVisible(dock.state, 'workflows-all', navOff)
-  const workflowsVisible = isVisible(dock.state, 'workflows', navOff)
-  const libraryVisible = isVisible(dock.state, 'library', navOff)
-  const settingsVisible = isVisible(dock.state, 'settings', navOff)
+  // The two phone drawers' open state lives here rather than inside each of
+  // them (mesa task 556): the phone tab bar's Agents/More slots open them, so
+  // a third party drives what used to be two private booleans. The agents
+  // sidebar is a permanent mount that only ever toggles CSS, never unmounts,
+  // which is what keeps its live PTY sessions alive across a tab switch. The
+  // left drawer (the Panels list, naru task 3173) mounts only while open; the
+  // desktop tiers have no left sidebar, the dock's left zone is the nav.
+  const [panelsDrawerOpen, setPanelsDrawerOpen] = useState(false)
+  const agentsVisible = isVisible(dock.state, 'agents')
+  const terminalVisible = isVisible(dock.state, 'terminal')
+  const watcherVisible = isVisible(dock.state, 'watcher')
+  const audioVisible = isVisible(dock.state, 'audio')
+  const projectsVisible = isVisible(dock.state, 'projects')
+  const inboxVisible = isVisible(dock.state, 'inbox')
+  const ambientVisible = isVisible(dock.state, 'ambient')
+  const micVisible = isVisible(dock.state, 'mic')
+  const markVisible = isVisible(dock.state, 'mark')
+  const panelsVisible = isVisible(dock.state, 'panels')
+  const kbVisible = isVisible(dock.state, 'kb')
+  const workflowsAllVisible = isVisible(dock.state, 'workflows-all')
+  const workflowsVisible = isVisible(dock.state, 'workflows')
+  const libraryVisible = isVisible(dock.state, 'library')
+  const settingsVisible = isVisible(dock.state, 'settings')
   // The Inbox panel's sub-view (naru task 3035): set by the `#/inbox[/…]`
   // verb, switched in place by the panel's own tabs. Adjusted during render
   // off the changed path, ahead of the effect below that bounces the hash.
@@ -415,8 +394,8 @@ function App() {
   if (projectRoute !== null && projectTabHashes[projectRoute.projectId] !== hash) {
     setProjectTabHashes({ ...projectTabHashes, [projectRoute.projectId]: hash })
   }
-  const chatVisible = isVisible(dock.state, 'chat', navOff)
-  const boardVisible = isVisible(dock.state, 'board', navOff)
+  const chatVisible = isVisible(dock.state, 'chat')
+  const boardVisible = isVisible(dock.state, 'board')
   // Further Terminal panels (naru task 3071), each its own shell. One that
   // leaves the dock — its × or a layout switch — takes its shell with it.
   const terminalInstancesKey = panelInstances(dock.state, 'terminal').filter(isInstancePanelId).sort().join(' ')
@@ -427,42 +406,25 @@ function App() {
     openTerminalInstances.current = terminalInstances
   }, [terminalInstances])
   const agentTabs = useMemo(
-    () => agentPanels(dock.state).map((id) => ({ id, visible: isVisible(dock.state, id, navOff) })),
-    [dock.state, navOff],
+    () => agentPanels(dock.state).map((id) => ({ id, visible: isVisible(dock.state, id) })),
+    [dock.state],
   )
-  // The nav's permanent orb (naru task 1798) shows in a shown nav on the
-  // dock tiers only; the phone tier keeps its floating orb. The Appearance
-  // setting (naru task 2607) removes it — slot, mark and animation loop.
-  const navMark = useSyncExternalStore(subscribeNavMark, currentNavMark)
-  const orbPanelShown = docked && !navOff && navMark
-  // Revealing a panel that would stay hidden in a hidden nav shows it —
-  // and only then (`revealNeedsNav`), so a board push or a route change never
-  // re-shows a nav the person hid. The refs are the latest dock state
-  // and collapse, so the callback below stays stable for LiveHub's effects.
+  // The latest dock state, so the callbacks below stay stable for LiveHub's
+  // effects.
   const dockStateRef = useRef(dock.state)
-  const navOffRef = useRef(navOff)
   useEffect(() => {
     dockStateRef.current = dock.state
-    navOffRef.current = navOff
-  }, [dock.state, navOff])
-  const dockReveal = dock.reveal
-  const reveal = useCallback(
-    (p: PanelId) => {
-      if (revealNeedsNav(dockStateRef.current, p, navOffRef.current)) setNavOff(false)
-      dockReveal(p)
-    },
-    [dockReveal, setNavOff],
-  )
+  }, [dock.state])
+  const reveal = dock.reveal
   const revealProjects = useCallback(() => reveal('projects'), [reveal])
   // Opens a project's tab, or brings it forward; its label follows the
   // project list (`applyProjectNames` below).
   const openProjectTab = useCallback(
     (id: number) => {
       const p = projectPanelId(id)
-      if (revealNeedsNav(dockStateRef.current, p, navOffRef.current)) setNavOff(false)
       dockUpdate((s) => openProjectPanel(s, p, s.labels?.[p] ?? `Project ${id}`))
     },
-    [dockUpdate, setNavOff],
+    [dockUpdate],
   )
   // A workflow opened from a Workflows panel gets its own tab beside that
   // panel (naru task 3091, docs/dock.md "Workflow tabs"), never Main or its
@@ -473,10 +435,9 @@ function App() {
     (w: Workflow, from: PanelId) => {
       const p = workflowPanelId(w.id)
       setWorkflowTabs((t) => ({ ...t, [w.id]: { projectId: w.project_id, from } }))
-      if (revealNeedsNav(dockStateRef.current, p, navOffRef.current)) setNavOff(false)
       dockUpdate((s) => openWorkflowPanel(s, p, w.name, from))
     },
-    [dockUpdate, setNavOff],
+    [dockUpdate],
   )
   const openDashboard = useCallback(() => reveal(pluginPanelId(CC_PLUGIN_ID)), [reveal])
   const openMark = useCallback(() => reveal('mark'), [reveal])
@@ -485,6 +446,17 @@ function App() {
   // focus to its filter box.
   const { list: pluginList } = usePlugins()
   const pluginPanelInfos = useMemo(() => (pluginList === null ? [] : dockPanelEntries(pluginList)), [pluginList])
+  // Plugin pages with no dock panel: a row in the list that follows their address.
+  const pluginPageRows = useMemo(
+    () => (pluginList === null ? [] : navRows(pluginList).filter((r) => !r.panel)),
+    [pluginList],
+  )
+  // The phone drawer navigates to a plugin's page, so a panel-only plugin has
+  // no row there (naru task 3173).
+  const phonePluginPanels = useMemo(() => {
+    const paged = new Set((pluginList === null ? [] : navRows(pluginList)).map((r) => `plugin:${r.id}`))
+    return pluginPanelInfos.filter((p) => paged.has(p.id))
+  }, [pluginList, pluginPanelInfos])
   const [focusedGroup, setFocusedGroup] = useState<string | null>(null)
   const [panelsFocusSeq, setPanelsFocusSeq] = useState(0)
   const openPanels = useCallback(() => {
@@ -550,8 +522,8 @@ function App() {
   }, [docked, keymap, openPanels])
   const liveDock = useMemo<LiveDock | null>(
     () =>
-      docked ? { chatVisible, boardVisible, orbPanelShown, markVisible, reveal, hide, setBoardFrozen } : null,
-    [docked, chatVisible, boardVisible, orbPanelShown, markVisible, reveal, hide],
+      docked ? { chatVisible, boardVisible, markVisible, reveal, hide, setBoardFrozen } : null,
+    [docked, chatVisible, boardVisible, markVisible, reveal, hide],
   )
   const [agentsCollapsed, setAgentsCollapsed] = useState(true)
   // The main panel folded to a rail so the live and agents panels take its
@@ -630,31 +602,15 @@ function App() {
     if (project) openProjectTab(project.projectId)
     else reveal('main')
   }, [path, hash, docked, reveal, openProjectTab])
-  // `useState(isPhone)` above decides the nav drawer's state once, at mount,
-  // and nothing re-decided it afterwards (mesa task 562; the flaw predates the
-  // hoist to App and was filed against Sidebar.tsx, where it used to live).
-  // That is not merely a stale default: the same boolean *means* two different
-  // things either side of 600px — an in-flow sidebar above it, a fixed overlay
-  // drawer below (`.sidebar:not(.collapsed)` in App.css's phone block) — so
-  // crossing the boundary without re-deciding strands the nav in the other
-  // tier's interpretation. Measured at 390x844: an expanded desktop sidebar
-  // became a 256px overlay drawer nobody opened, and a collapsed phone rail
-  // stayed a 34px stub on a 1200px window.
-  //
-  // Keyed on the *crossing*, not on the current value. A plain derived value
-  // (`collapsed = phone`) would re-assert on every render and fight the user's
-  // own toggle — reopening a drawer they just closed — so within a tier this
-  // is inert and manual toggles survive (verified at 390 -> 375).
+  // Crossing the 600px boundary closes both phone drawers: they are fixed
+  // overlays on the phone tier, and a drawer left open while the window grew
+  // would be stranded open (or open on return) without anyone having asked.
+  // Keyed on the *crossing*, not on the current value, so within a tier
+  // manual toggles survive (mesa task 562).
   useEffect(
     () =>
       onPhoneTierChange((phone) => {
-        // Entering the phone tier collapses both drawers, because both become
-        // fixed overlays there and neither was opened *as* one. Leaving it
-        // only restores the nav: the nav's wide-screen default is expanded,
-        // while the agents sidebar defaults to collapsed at every width, so
-        // auto-expanding it on the way out would invent state nobody asked
-        // for.
-        setNavCollapsed(phone)
+        setPanelsDrawerOpen(false)
         if (phone) setAgentsCollapsed(true)
       }),
     [],
@@ -731,8 +687,8 @@ function App() {
   )
   const [creatingProject, setCreatingProject] = useState(false)
   const openNewProject = useCallback(() => setCreatingProject(true), [setCreatingProject])
-  const toggleNav = useCallback(() => setNavOff(!navOff), [setNavOff, navOff])
   const openPalette = useCallback(() => setPaletteOpen(true), [])
+  const closePanelsDrawer = useCallback(() => setPanelsDrawerOpen(false), [])
   // Which build am I looking at? No `pollMs`: a running server's version
   // cannot change, only a restarted one's. Pure decoration: no error branch,
   // and nothing renders until it lands (a placeholder would be noise).
@@ -858,7 +814,7 @@ function App() {
   } else if (pluginMatch) {
     page = <PluginPage id={pluginMatch.id} rest={pluginMatch.rest} />
   } else if (projectsPanelMatch && !docked) {
-    page = <ProjectsPanel active projects={allProjects ?? []} activeProjectId={null} />
+    page = <ProjectsPanel active projects={allProjects ?? []} activeProjectId={null} onNewProject={openNewProject} />
   } else if (agentWatcherMatch && !docked) {
     // Global full-page timeline of every running agent: no project frame.
     page = <AgentWatcherView />
@@ -942,6 +898,9 @@ function App() {
           searchChord={chordLabel(shortestChord(keymap['command-palette']) ?? '')}
           onSearchAll={openPalette}
         />
+        {activeProjectId !== null && (
+          <HeaderGit git={statusGit?.find((g) => g.project_id === activeProjectId)?.git} />
+        )}
         </div>
         {/* The right cluster (mesa task 857): the live conversation's controls
             sit beside the plan-limit chips, on every page. */}
@@ -960,12 +919,11 @@ function App() {
             {mainCollapsed ? '▣' : '◧'}
           </button>
           )}
-          {/* The header carries what the nav did, so a hidden nav loses
-              nothing (naru task 2805): the Ambient "listening" badge while it
-              is hidden, and always the Inbox with its unread count and the
-              way into the palette. The Inbox link is hidden on the phone
-              tier, where the tab bar has the badge. */}
-          {docked && navOff && <AmbientBadge compact active={ambientVisible} />}
+          {/* The header carries what the sidebar did (naru tasks 2805, 3173):
+              the Ambient "listening" badge, the Inbox with its unread count
+              and the way into the palette. The Inbox link is hidden on the
+              phone tier, where the tab bar has the badge. */}
+          {docked && <AmbientBadge active={ambientVisible} />}
           <a
             className={`header-inbox${(docked ? inboxVisible : inboxFilter !== null) ? ' active' : ''}`}
             href="#/inbox"
@@ -986,22 +944,29 @@ function App() {
             </span>
           </button>
           {/* A `collapse-sidebars` turn moves both panels at once (task 859):
-              the conversation asked for room, and "the sidebars" is the pair.
-              Both flags live here already — the phone tab bar writes the same
-              two — so the hub relays the request rather than owning it. */}
+              the conversation asked for room, and "the sidebars" is the pair
+              — docked, the left zone and the Agents panel; on the phone tier
+              the two drawers, which the tab bar writes too. So the hub relays
+              the request rather than owning it. */}
           <LiveHub
             slot={docked ? null : liveSlot}
             dock={liveDock}
-            navCollapsed={navOff}
+            navCollapsed={docked ? !zoneOpen(dock.state, 'left') : !panelsDrawerOpen}
             agentsCollapsed={docked ? !agentsVisible : agentsCollapsed}
             activeProjectId={activeProjectId}
             onSidebars={(collapsed) => {
-              setNavOff(collapsed)
-              if (!docked) setAgentsCollapsed(collapsed)
-              // Docked, "closing the agents panel" is closing the panel, which
-              // remembers its spot for the expand that follows.
-              else if (collapsed) hide('agents')
-              else reveal('agents')
+              // Docked, "the nav" is the left zone: fold or unfold it (a no-op
+              // when it holds nothing, or a locked board would go off screen).
+              if (docked) {
+                dockUpdate(guardLocked(locked, (s) => (zoneState(s, 'left').collapsed === collapsed ? s : toggleZone(s, 'left'))))
+                // "Closing the agents panel" is closing the panel, which
+                // remembers its spot for the expand that follows.
+                if (collapsed) hide('agents')
+                else reveal('agents')
+              } else {
+                setPanelsDrawerOpen(!collapsed)
+                setAgentsCollapsed(collapsed)
+              }
             }}
           />
           <HeaderUsage />
@@ -1009,41 +974,7 @@ function App() {
       </header>
       <div
         className={`shell-body${mainCollapsed && !docked ? ' main-collapsed' : ''}${docked ? ' docked' : ''}`}
-        onClick={(e) => {
-          if (!docked && mainCollapsed && isNavLinkClick(e.target)) setMainCollapsed(false)
-        }}
       >
-        {/* Not rendered at all while hidden on a desktop tier, so its four
-            polls stop with it (naru task 2805). The phone tier always mounts
-            it: the drawer is a CSS toggle there. */}
-        {!(docked && navHidden) && (
-        <Sidebar
-          activeProjectId={activeProjectId}
-          inboxFilter={docked ? (inboxVisible ? inboxPanelFilter : null) : inboxFilter}
-          settingsActive={docked ? settingsVisible : settingsMatch !== null}
-          kbActive={docked ? kbVisible : kbMatch !== null}
-          ambientActive={docked ? ambientVisible : ambientMatch !== null}
-          workflowsActive={(docked ? workflowsAllVisible : workflowsOverviewMatch !== null) || globalWorkflowMatch !== null}
-          libraryActive={docked ? libraryVisible : libraryRoute !== null}
-          terminalActive={terminalActive}
-          agentWatcherActive={agentWatcherMatch !== null}
-          pluginId={pluginMatch?.id ?? null}
-          version={navVersion}
-          unread={unread}
-          collapsed={navOff}
-          onCollapsedChange={setNavOff}
-          orb={docked && navMark ? <NavOrb /> : undefined}
-          dockZone={
-            docked ? <NavZone state={dock.state} update={dock.update} locked={locked} /> : undefined
-          }
-          onRevealPluginPanel={docked ? (id) => reveal(pluginPanelId(id)) : undefined}
-          rail={
-            docked ? (
-              <NavRail state={dock.state} navCollapsed={navOff} unread={unread} onReveal={reveal} onExpand={() => setNavOff(false)} />
-            ) : undefined
-          }
-        />
-        )}
         {docked ? (
           <div className="dock-area" ref={dockAreaRef}>
             <DockLayout state={dock.state} update={dock.update} locked={locked} />
@@ -1105,7 +1036,7 @@ function App() {
         {docked &&
           terminalInstances.map((id) =>
             createPortal(
-              <TerminalPage instance={id} active={isVisible(dock.state, id as PanelId, navOff)} />,
+              <TerminalPage instance={id} active={isVisible(dock.state, id as PanelId)} />,
               hostFor(id as PanelId),
               id,
             ),
@@ -1138,7 +1069,7 @@ function App() {
             const pid = Number(id.slice('project:'.length))
             const r = projectPageRoute(splitHashQuery(projectTabHashes[pid] ?? `/projects/${pid}`).path)
             return createPortal(
-              r && isVisible(dock.state, id, navOff) ? (
+              r && isVisible(dock.state, id) ? (
                 <main>
                   <ProjectTasksPage
                     {...r}
@@ -1201,8 +1132,8 @@ function App() {
             panelsVisible ? (
               <PanelsPanel
                 state={dock.state}
-                navCollapsed={navOff}
                 plugins={pluginPanelInfos}
+                pages={pluginPageRows}
                 unread={unread}
                 focused={focusedPanel}
                 focusSeq={panelsFocusSeq}
@@ -1254,6 +1185,7 @@ function App() {
               active={projectsVisible}
               projects={allProjects ?? []}
               activeProjectId={activeProjectId}
+              onNewProject={openNewProject}
             />,
             hostFor('projects'),
           )}
@@ -1267,13 +1199,23 @@ function App() {
       {/* Phone-tier only (hidden by CSS above 600px), outside `.shell-body`
           because it is `position: fixed` and must not participate in the
           shell's flex row. */}
+      {!docked && panelsDrawerOpen && (
+        <PanelsDrawer
+          state={dock.state}
+          plugins={phonePluginPanels}
+          pages={pluginPageRows}
+          unread={unread}
+          onClose={closePanelsDrawer}
+          onNavigate={() => setMainCollapsed(false)}
+        />
+      )}
       <PhoneTabBar
         activeProjectId={activeProjectId}
         inboxActive={inboxFilter !== null}
         unread={unread}
-        navOpen={!navCollapsed}
+        navOpen={panelsDrawerOpen}
         agentsOpen={!agentsCollapsed}
-        onNavOpenChange={(open) => setNavCollapsed(!open)}
+        onNavOpenChange={setPanelsDrawerOpen}
         onAgentsOpenChange={(open) => setAgentsCollapsed(!open)}
       />
       {paletteOpen && (
@@ -1281,8 +1223,6 @@ function App() {
           onClose={() => setPaletteOpen(false)}
           projects={allProjects ?? []}
           statuses={statuses}
-          navHidden={navOff}
-          onToggleNav={docked ? toggleNav : null}
           onNewProject={openNewProject}
           onOpenDashboard={docked ? openDashboard : null}
           onOpenMark={docked ? openMark : null}

@@ -2616,8 +2616,7 @@ second, oldest first so the newest line is at the bottom, each with its speaker
 (a matched person by name, `You` for the enrolled owner, `Someone else`,
 `Unknown`) and the wake / idea / can-help markers. Naru stores none of it; a
 line outlives the ring only if a workflow saves it. While the session's
-`ambient` reads `true` the nav shows a **Listening** badge on every page (also
-on the collapsed nav), which opens the view. The parsing is `ambientLog.ts`.
+`ambient` reads `true` the header shows a **Listening** badge on every page, which opens the view. The parsing is `ambientLog.ts`.
 
 **The agent can ask for the switch** (naru task 1813): `naru live ambient
 <on|off> [--say <TEXT>] [--lease <N>]` writes a pending request on the session
@@ -3531,8 +3530,7 @@ conversation") working with no backend change.
   **On the desktop dock tiers the free-floating orb is retired** (mesa task
   1574, `docs/dock.md`): the same sphere, glow, pie and badge render as the
   `orb` **dock panel** (`InlineOrb`/`OrbPanel` in `LiveOrb.tsx`, sized to the
-  panel, no dragging or top-edge snap) and as the collapsed nav rail's mini
-  orb, whether the panel is open or closed. The floating orb, its drag, snap
+  panel, no dragging or top-edge snap), whether the panel is open or closed. The floating orb, its drag, snap
   and `naru.live-orb` placement remain **the phone tier's** (`LiveHub` renders
   it only when there is no dock).
 - **Docked (mesa task 1567, `docs/dock.md`):** on the desktop tiers the chat and

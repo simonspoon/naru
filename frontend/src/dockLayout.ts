@@ -11,9 +11,9 @@
 //   `projectPanes.dropTab` makes; a centre drop stacks the panel as a tab.
 // - **Closed is not absent.** Closing a panel remembers the spot it left
 //   (`lastSpot`), so reopening puts it back beside whatever it sat next to.
-// - **The nav is a dock zone too** (mesa task 1574): `nav` is an ordered stack
-//   of panels docked into the left navigation, outside the split tree. A panel
-//   is in a group *or* in `nav`, never both.
+// - **There is no nav list** (naru task 3173): the fixed left sidebar is gone,
+//   and a saved layout's old `nav` panels move into the left zone on load
+//   (`parseState`). Every preset starts with that zone holding Mark above Panels.
 
 import {
   canonicalize,
@@ -210,7 +210,6 @@ export function panelInstances(state: DockState, kind: MultiInstancePanel): (Mul
   const out: (MultiInstancePanel | InstancePanelId)[] = []
   const mine = (t: PanelId) => t === kind || (isInstancePanelId(t) && instanceKind(t) === kind)
   for (const g of Object.values(state.groups)) for (const t of g.tabs) if (mine(t)) out.push(t as MultiInstancePanel | InstancePanelId)
-  for (const p of state.nav) if (mine(p)) out.push(p as MultiInstancePanel | InstancePanelId)
   return out
 }
 
@@ -270,8 +269,8 @@ export type DockRoot = SplitNode<'group'>
 export type DockGroup = { tabs: PanelId[]; active: PanelId }
 export type DropSpot = DropEdge | 'center'
 /** Where a closed panel last sat: beside `anchor`, on `edge` of it (`center` =
- *  stacked in its group), or in the nav zone. */
-export type LastSpot = { anchor: PanelId; edge: DropSpot } | { nav: true } | { zone: ZoneId }
+ *  stacked in its group), or in an edge zone. */
+export type LastSpot = { anchor: PanelId; edge: DropSpot } | { zone: ZoneId }
 
 /** The three edge zones (naru task 3131, "Edge zones" in docs/dock.md): VS
  *  Code's side bars and panel. Each zone is its own split tree of tab groups
@@ -291,8 +290,6 @@ export const ZONE_MAX_SIZE = 1200
 export type DockState = {
   tree: DockRoot
   groups: Record<string, DockGroup>
-  /** Panels docked into the left navigation, top to bottom (mesa task 1574). */
-  nav: PanelId[]
   lastSpot: Partial<Record<PanelId, LastSpot>>
   /** Each edge zone's fold and size (naru task 3131); a missing entry is an
    *  open zone at its default size. */
@@ -517,16 +514,8 @@ export function groupOf(state: DockState, panel: PanelId): string | null {
   return null
 }
 
-/** Docked in the nav zone. */
-export function inNav(state: DockState, panel: PanelId): boolean {
-  return state.nav.includes(panel)
-}
-
-/** In the nav zone, or the front tab of its group — what the user can see.
- *  A collapsed nav mounts nothing but its rail, so a panel docked in it
- *  is visible only while the nav is expanded. */
-export function isVisible(state: DockState, panel: PanelId, navCollapsed = false): boolean {
-  if (inNav(state, panel)) return !navCollapsed
+/** The front tab of its group, in a zone that is not folded — what the user can see. */
+export function isVisible(state: DockState, panel: PanelId): boolean {
   const g = groupOf(state, panel)
   if (g === null || state.groups[g].active !== panel) return false
   // A folded zone shows only its strip (naru task 3131).
@@ -539,30 +528,30 @@ export function isVisible(state: DockState, panel: PanelId, navCollapsed = false
  *  instance is never closed-but-listed: see `newInstancePanels`. */
 export function closedPanels(state: DockState, plugins: readonly PluginPanelInfo[] = []): PanelId[] {
   const all: PanelId[] = [...PANEL_IDS, ...plugins.map((p) => p.id)]
-  return all.filter((p) => groupOf(state, p) === null && !inNav(state, p))
+  return all.filter((p) => groupOf(state, p) === null)
 }
 
 /** What the panels menu offers beside the closed panels (naru task 3071): for
  *  each multi-instance kind that is already open, its next instance — a new
  *  one, never a reopened one. A closed kind is in `closedPanels` instead. */
 export function newInstancePanels(state: DockState): InstancePanelId[] {
-  return MULTI_INSTANCE_PANELS.filter((k) => groupOf(state, k) !== null || inNav(state, k)).map((k) => nextInstanceId(state, k))
+  return MULTI_INSTANCE_PANELS.filter((k) => groupOf(state, k) !== null).map((k) => nextInstanceId(state, k))
 }
 
-export type PanelEntry = { id: BasePanelId; label: string; where: 'nav' | 'dock' | 'closed'; open: boolean }
+export type PanelEntry = { id: BasePanelId; label: string; where: 'dock' | 'closed'; open: boolean }
 
-/** The nav's Panels list: every panel, where it sits, and whether it is
+/** The Panels list: every panel, where it sits, and whether it is
  *  showing (a background tab is docked but not open). */
-export function panelEntries(state: DockState, navCollapsed = false): PanelEntry[] {
+export function panelEntries(state: DockState): PanelEntry[] {
   return PANEL_IDS.map((id) => ({
     id,
     label: LABELS[id],
-    where: inNav(state, id) ? 'nav' : groupOf(state, id) !== null ? 'dock' : 'closed',
-    open: isVisible(state, id, navCollapsed),
+    where: groupOf(state, id) !== null ? 'dock' : 'closed',
+    open: isVisible(state, id),
   }))
 }
 
-/** Each built-in panel's icon: the nav rail's, and a zone strip's. */
+/** Each built-in panel's icon: a zone strip's and the Panels list's. */
 export const RAIL_GLYPH: Record<BasePanelId, string> = {
   main: '▦',
   chat: '✎',
@@ -605,7 +594,6 @@ export function guardLocked(locked: ReadonlySet<PanelId>, fn: (s: DockState) => 
 // --- Gestures ----------------------------------------------------------
 
 function withoutPanel(state: DockState, panel: PanelId): DockState {
-  if (inNav(state, panel)) return { ...state, nav: state.nav.filter((p) => p !== panel) }
   const gid = groupOf(state, panel)
   if (gid === null) return state
   const g = state.groups[gid]
@@ -622,7 +610,6 @@ function withoutPanel(state: DockState, panel: PanelId): DockState {
 
 /** Where `panel` sits now, so a later reopen can put it back. */
 function spotOf(state: DockState, panel: PanelId): LastSpot | undefined {
-  if (inNav(state, panel)) return { nav: true }
   const gid = groupOf(state, panel)
   if (gid === null) return undefined
   const zone = zoneOfGroup(gid)
@@ -695,28 +682,11 @@ export function dropPanel(state: DockState, panel: PanelId, target: string, spot
   return withTree(next, key, normalize(splitLeafAt(withLeaf, from2, to, spot)))
 }
 
-/** `panel` dropped into the nav zone at `index` (before the item now there;
- *  default: the bottom). The panel leaves wherever it was; moving within the
- *  zone reorders. May leave the tree with no group at all: a layout whose only
- *  docked panels are in the nav is valid (`parseState` keeps it). */
-export function dockToNav(state: DockState, panel: PanelId, index?: number): DockState {
-  const spotLeft = spotOf(state, panel)
-  const base = withoutPanel(state, panel)
-  const nav = [...base.nav]
-  // `index` counts the list as the person saw it, panel included.
-  const was = state.nav.indexOf(panel)
-  const want = index === undefined ? nav.length : was !== -1 && was < index ? index - 1 : index
-  const at = Math.max(0, Math.min(want, nav.length))
-  nav.splice(at, 0, panel)
-  const lastSpot = spotLeft && !('nav' in spotLeft) ? { ...base.lastSpot, [panel]: spotLeft } : base.lastSpot
-  return { ...base, nav, lastSpot, tree: normalize(base.tree) }
-}
-
 export function closePanel(state: DockState, panel: PanelId): DockState {
   // A further instance (naru task 3071) is forgotten on close like a transient
   // tab: the menu opens a fresh one rather than reopening it.
   if (isTransientPanelId(panel) || isInstancePanelId(panel)) {
-    if (groupOf(state, panel) === null && !inNav(state, panel)) return state
+    if (groupOf(state, panel) === null) return state
     const gid = groupOf(state, panel)
     let next = withoutPanel(state, panel)
     // A closed agent tab hands the front back toward the Agents tab it opened
@@ -726,7 +696,7 @@ export function closePanel(state: DockState, panel: PanelId): DockState {
     if (gid !== null && left !== undefined && next.groups[gid]) next = activateTab(next, gid, left)
     const labels = { ...next.labels }
     if (isTransientPanelId(panel)) delete labels[panel]
-    // A drag may have left it a spot (`dropPanel`, `dockToNav`); it has none.
+    // A drag may have left it a spot (`dropPanel`); it has none.
     const lastSpot = { ...next.lastSpot }
     delete lastSpot[panel]
     return { ...next, tree: normalize(next.tree), labels, lastSpot }
@@ -754,11 +724,9 @@ export function activateTab(state: DockState, group: string, panel: PanelId): Do
  * a caller can reveal on every event without re-rendering.
  */
 export function revealPanel(state: DockState, panel: PanelId): DockState {
-  if (inNav(state, panel)) return state
   const gid = groupOf(state, panel)
   if (gid !== null) return unfoldFor(activateTab(state, gid, panel), panel)
   const spot = state.lastSpot[panel]
-  if (spot && 'nav' in spot) return dockToNav(state, panel)
   if (spot && 'zone' in spot) return dockToZone(state, panel, spot.zone)
   const anchorGroup = spot && 'anchor' in spot ? groupOf(state, spot.anchor) : null
   if (spot && 'anchor' in spot && anchorGroup !== null) return dropPanel(state, panel, anchorGroup, spot.edge)
@@ -769,11 +737,11 @@ export function revealPanel(state: DockState, panel: PanelId): DockState {
  * Opens an agent tab (naru task 2313), or brings it to the front when it is
  * already docked — clicking a card twice never makes a duplicate. A new tab
  * joins `anchor`'s group (the Agents panel's), right after it and any agent
- * tabs already beside it; with the anchor in the nav or closed it goes on the
+ * tabs already beside it; with the anchor closed it goes on the
  * root's right.
  */
 export function openAgentPanel(state: DockState, panel: AgentPanelId, label: string, anchor: PanelId = 'agents'): DockState {
-  if (inNav(state, panel) || groupOf(state, panel) !== null) return revealPanel(state, panel)
+  if (groupOf(state, panel) !== null) return revealPanel(state, panel)
   const labels = { ...state.labels, [panel]: label }
   const gid = groupOf(state, anchor)
   if (gid === null) return { ...appendAtRight(state, panel), labels }
@@ -790,7 +758,7 @@ export function openAgentPanel(state: DockState, panel: AgentPanelId, label: str
  * whose anchor is closed.
  */
 export function openCustomPanel(state: DockState, panel: CustomPanelId, label: string): DockState {
-  if (inNav(state, panel) || groupOf(state, panel) !== null) return revealPanel(state, panel)
+  if (groupOf(state, panel) !== null) return revealPanel(state, panel)
   return { ...appendAtRight(state, panel), labels: { ...state.labels, [panel]: label } }
 }
 
@@ -798,11 +766,11 @@ export function openCustomPanel(state: DockState, panel: CustomPanelId, label: s
  * Opens a project tab (naru task 3073), or brings it to the front when it is
  * already docked — opening a project twice never makes a duplicate. A new tab
  * joins `anchor`'s group (Main's), right after it and any project tabs
- * already beside it; with the anchor in the nav or closed it goes on the
+ * already beside it; with the anchor closed it goes on the
  * root's right. `name` is the project's full name.
  */
 export function openProjectPanel(state: DockState, panel: ProjectPanelId, name: string, anchor: PanelId = 'main'): DockState {
-  if (inNav(state, panel) || groupOf(state, panel) !== null) return revealPanel(state, panel)
+  if (groupOf(state, panel) !== null) return revealPanel(state, panel)
   const labels = { ...state.labels, [panel]: name }
   const gid = groupOf(state, anchor)
   if (gid === null) return { ...appendAtRight(state, panel), labels }
@@ -817,11 +785,11 @@ export function openProjectPanel(state: DockState, panel: ProjectPanelId, name: 
  * Opens a workflow tab (naru task 3091), or brings it to the front when it is
  * already docked — opening a workflow twice never makes a duplicate. A new tab
  * joins `anchor`'s group (the Workflows panel it was opened from), right after
- * it and any workflow tabs already beside it; with the anchor in the nav or
+ * it and any workflow tabs already beside it; with the anchor
  * closed it goes on the root's right. `name` is the workflow's name.
  */
 export function openWorkflowPanel(state: DockState, panel: WorkflowPanelId, name: string, anchor: PanelId): DockState {
-  if (inNav(state, panel) || groupOf(state, panel) !== null) return revealPanel(state, panel)
+  if (groupOf(state, panel) !== null) return revealPanel(state, panel)
   const labels = { ...state.labels, [panel]: name }
   const gid = groupOf(state, anchor)
   if (gid === null) return { ...appendAtRight(state, panel), labels }
@@ -836,7 +804,6 @@ export function openWorkflowPanel(state: DockState, panel: WorkflowPanelId, name
 export function workflowPanels(state: DockState): WorkflowPanelId[] {
   const out: WorkflowPanelId[] = []
   for (const g of Object.values(state.groups)) for (const t of g.tabs) if (isWorkflowPanelId(t)) out.push(t)
-  for (const p of state.nav) if (isWorkflowPanelId(p)) out.push(p)
   return out
 }
 
@@ -844,7 +811,6 @@ export function workflowPanels(state: DockState): WorkflowPanelId[] {
 export function projectPanels(state: DockState): ProjectPanelId[] {
   const out: ProjectPanelId[] = []
   for (const g of Object.values(state.groups)) for (const t of g.tabs) if (isProjectPanelId(t)) out.push(t)
-  for (const p of state.nav) if (isProjectPanelId(p)) out.push(p)
   return out
 }
 
@@ -866,7 +832,6 @@ export function applyProjectNames(state: DockState, projects: readonly { id: num
 export function customPanels(state: DockState): CustomPanelId[] {
   const out: CustomPanelId[] = []
   for (const g of Object.values(state.groups)) for (const t of g.tabs) if (isCustomPanelId(t)) out.push(t)
-  for (const p of state.nav) if (isCustomPanelId(p)) out.push(p)
   return out
 }
 
@@ -874,14 +839,13 @@ export function customPanels(state: DockState): CustomPanelId[] {
 export function pluginPanels(state: DockState): PluginPanelId[] {
   const out: PluginPanelId[] = []
   for (const g of Object.values(state.groups)) for (const t of g.tabs) if (isPluginPanelId(t)) out.push(t)
-  for (const p of state.nav) if (isPluginPanelId(p)) out.push(p)
   return out
 }
 
 /**
  * Brings the layout in line with the installed plugins, once `GET /api/plugins`
  * has answered: a docked or remembered `plugin:<id>` whose plugin is gone is
- * dropped (tab, nav entry, last spot), and each live plugin's panel title is
+ * dropped (tab, last spot), and each live plugin's panel title is
  * written into `labels` for `panelLabel`. Returns the same object when nothing
  * changes, so it can run on every poll.
  */
@@ -947,34 +911,7 @@ export function applyPluginPanelsToStore(
 export function agentPanels(state: DockState): AgentPanelId[] {
   const out: AgentPanelId[] = []
   for (const g of Object.values(state.groups)) for (const t of g.tabs) if (isAgentPanelId(t)) out.push(t)
-  for (const p of state.nav) if (isAgentPanelId(p)) out.push(p)
   return out
-}
-
-/** Whether `revealPanel` would *change* anything by putting a closed `panel`
- *  back into the nav zone (its last spot). A programmatic reveal of a panel
- *  that is already docked changes nothing, so it must not re-expand a nav the
- *  person collapsed; only this case does. */
-export function revealLandsInNav(state: DockState, panel: PanelId): boolean {
-  if (inNav(state, panel) || groupOf(state, panel) !== null) return false
-  const spot = state.lastSpot[panel]
-  return spot !== undefined && 'nav' in spot
-}
-
-/** Whether revealing `panel` must expand a collapsed nav: only when it would
- *  otherwise stay hidden there — a panel docked in the nav, or closed
- *  with the nav as its last spot. Any other reveal (a board push, a route
- *  change) leaves the person's collapse alone; once expanded, later reveals
- *  find the panel visible and change nothing. */
-export function revealNeedsNav(state: DockState, panel: PanelId, navCollapsed: boolean): boolean {
-  return navCollapsed && (inNav(state, panel) || revealLandsInNav(state, panel))
-}
-
-/** Where a dragged panel lands in the nav zone: the index of the first item
- *  whose vertical midpoint is below `y`, else the end. */
-export function navDropIndex(items: { top: number; height: number }[], y: number): number {
-  for (let i = 0; i < items.length; i++) if (y < items[i].top + items[i].height / 2) return i
-  return items.length
 }
 
 /** Writes every child ratio of the split at `path` of tree `key` (a divider
@@ -997,8 +934,29 @@ function group(...tabs: PanelId[]): DockGroup {
 }
 
 /** The Mic panel (naru task 3078) starts closed and first opens above Chat. */
-function make(tree: DockRoot, groups: Record<string, DockGroup>, nav: PanelId[] = []): DockState {
-  return { tree, groups, nav, lastSpot: { mic: { anchor: 'chat', edge: 'top' } } }
+function make(tree: DockRoot, groups: Record<string, DockGroup>, extra: Partial<DockState> = {}): DockState {
+  const left = leftZone()
+  return {
+    tree,
+    groups: { ...groups, ...left.groups },
+    lastSpot: { mic: { anchor: 'chat', edge: 'top' } },
+    zones: { left: { collapsed: false, size: LEFT_ZONE_SIZE } },
+    ...extra,
+    zoneTrees: { left: left.tree, ...extra.zoneTrees },
+  }
+}
+
+/** The left zone every preset starts with (naru task 3173), where the fixed
+ *  sidebar used to be: the Mark above the Panels list, the Panels list taking
+ *  the larger share. One helper, so no preset can drift from the rest. */
+export const LEFT_ZONE_SIZE = 360
+const LEFT_MARK_GROUP = `${zoneGroupId('left')}:mark`
+const LEFT_PANELS_GROUP = `${zoneGroupId('left')}:panels`
+function leftZone(): { groups: Record<string, DockGroup>; tree: DockRoot } {
+  return {
+    groups: { [LEFT_MARK_GROUP]: group('mark'), [LEFT_PANELS_GROUP]: group('panels') },
+    tree: split('column', [1, leaf(LEFT_MARK_GROUP)], [2.7, leaf(LEFT_PANELS_GROUP)]),
+  }
 }
 
 export const PRESETS: Record<string, { name: string; make: () => DockState }> = {
@@ -1039,25 +997,26 @@ export const PRESETS: Record<string, { name: string; make: () => DockState }> = 
   },
   // The edge-zone layout (naru task 3131, the dock-panels mockup): the page
   // alone in the centre, Agents in the right zone, the conversation, the
-  // whiteboard and the terminal stacked in the bottom zone, the left zone empty.
+  // whiteboard and the terminal stacked in the bottom zone, Mark and Panels in the left.
   dock: {
     name: 'Dock',
-    make: () => ({
-      tree: split('row', [1, leaf('g-main')]),
-      groups: {
-        'g-main': group('main'),
-        [zoneGroupId('right')]: group('agents'),
-        [zoneGroupId('bottom')]: group('chat', 'board', 'terminal'),
-      },
-      zoneTrees: {
-        left: split('row'),
-        right: split('row', [1, leaf(zoneGroupId('right'))]),
-        bottom: split('row', [1, leaf(zoneGroupId('bottom'))]),
-      },
-      nav: [],
-      // Mic joins the conversation's zone.
-      lastSpot: { mic: { zone: 'bottom' } },
-    }),
+    make: () =>
+      make(
+        split('row', [1, leaf('g-main')]),
+        {
+          'g-main': group('main'),
+          [zoneGroupId('right')]: group('agents'),
+          [zoneGroupId('bottom')]: group('chat', 'board', 'terminal'),
+        },
+        {
+          zoneTrees: {
+            right: split('row', [1, leaf(zoneGroupId('right'))]),
+            bottom: split('row', [1, leaf(zoneGroupId('bottom'))]),
+          },
+          // Mic joins the conversation's zone.
+          lastSpot: { mic: { zone: 'bottom' } },
+        },
+      ),
   },
 }
 
@@ -1097,7 +1056,7 @@ function parseNode(raw: unknown): PaneNode<'group'> | null {
 
 /**
  * The Diagrams panel became Workflows (mesa task 1607). A layout saved before
- * that names `diagrams` in a group's tabs, its `active`, the nav list and a
+ * that names `diagrams` in a group's tabs, its `active`, the (retired) nav list and a
  * `lastSpot`; each is renamed so the panel keeps its place, rather than being
  * dropped as an unknown id. A layout that already holds `workflows` keeps it
  * (the unknown duplicate is dropped by the id filter, never double-docked).
@@ -1150,6 +1109,17 @@ export function parseState(raw0: unknown): DockState | null {
     if (tabs.length === 0) continue
     groups[gid] = { tabs, active: isSavedPanelId(g.active) && tabs.includes(g.active) ? g.active : tabs[0] }
   }
+  // The retired nav list (mesa task 1574, naru task 3173): its panels move to
+  // the left zone as one tab group, none lost; one already docked stays put. A
+  // saved `orb` is an unknown id (naru task 1798) and dropped.
+  if (Array.isArray(raw.nav)) {
+    const moved = [...new Set(raw.nav.filter(isSavedPanelId))].filter((p) => !seen.has(p))
+    if (moved.length > 0) {
+      let gid = `${zoneGroupId('left')}:nav`
+      while (groups[gid] !== undefined) gid += 'x'
+      groups[gid] = { tabs: moved, active: moved[0] }
+    }
+  }
   const leaves = collectLeafIds(tree0)
   // Each zone's split tree (naru task 3132); absent in a 3131-shape layout.
   const rawZoneTrees: Partial<Record<ZoneId, DockRoot>> = {}
@@ -1159,6 +1129,21 @@ export function parseState(raw0: unknown): DockState | null {
   }
   const allLeaves = [...leaves, ...ZONE_IDS.flatMap((z) => (rawZoneTrees[z] ? collectLeafIds(rawZoneTrees[z]) : []))]
   if (new Set(allLeaves).size !== allLeaves.length) return null
+  // A layout saved before naru task 3173 navigated by the old sidebar; with it
+  // gone, one holding neither Mark nor Panels gains the presets' left zone
+  // (once: a layout saved since has no `nav` key).
+  const lz = leftZone()
+  const docked = (p: PanelId) => Object.values(groups).some((g) => g.tabs.includes(p))
+  if (
+    Array.isArray(raw.nav) &&
+    !docked('mark') &&
+    !docked('panels') &&
+    Object.keys(lz.groups).every((gid) => groups[gid] === undefined && !allLeaves.includes(gid))
+  ) {
+    Object.assign(groups, lz.groups)
+    const old = rawZoneTrees.left
+    rawZoneTrees.left = old && old.children.length > 0 ? split('column', [2, lz.tree], [1, old]) : lz.tree
+  }
   // Prune leaves with no group (or another tree's group), then groups with no leaf.
   let tree = tree0 as DockRoot
   for (const id of leaves) if (groups[id] === undefined || zoneOfGroup(id) !== null) tree = removeLeaf(tree, id)
@@ -1177,27 +1162,15 @@ export function parseState(raw0: unknown): DockState | null {
     }
     zoneTrees[z] = normalize(zt)
   }
-  // The nav zone (mesa task 1574). A missing `nav` key is an empty zone. The
-  // orb is no panel any more (naru task 1798): a saved `orb` is an unknown id
-  // and dropped here, wherever it sat (a group tab, the nav list, a lastSpot).
-  const nav: PanelId[] = []
-  if (Array.isArray(raw.nav)) {
-    for (const p of raw.nav) {
-      if (!isSavedPanelId(p) || nav.includes(p)) continue
-      if (seen.has(p)) return null
-      nav.push(p)
-    }
-  }
-  // Nothing docked is no layout (a preset takes over) — unless the nav zone
-  // holds panels the layout itself named: docking the last group panel into
-  // the nav leaves exactly that, and must survive a reload.
-  if (Object.keys(groups).length === 0 && !(Array.isArray(raw.nav) && nav.length > 0)) return null
+  // Nothing docked is no layout: a preset takes over.
+  if (Object.keys(groups).length === 0) return null
   const lastSpot: DockState['lastSpot'] = {}
   if (isObj(raw.lastSpot)) {
     for (const [p, s] of Object.entries(raw.lastSpot)) {
       if (!isSavedPanelId(p) || !isObj(s)) continue
+      // The retired nav zone is the left zone now (naru task 3173).
       if (s.nav === true) {
-        lastSpot[p] = { nav: true }
+        lastSpot[p] = { zone: 'left' }
         continue
       }
       if (typeof s.zone === 'string' && (ZONE_IDS as readonly string[]).includes(s.zone)) {
@@ -1222,7 +1195,7 @@ export function parseState(raw0: unknown): DockState | null {
     }
   }
   const folded = Array.isArray(raw.folded) ? ZONE_IDS.filter((z) => (raw.folded as unknown[]).includes(z)) : []
-  return { tree: normalize(tree), groups, nav, lastSpot, zones, zoneTrees, folded }
+  return { tree: normalize(tree), groups, lastSpot, zones, zoneTrees, folded }
 }
 
 export function defaultStore(): DockStore {

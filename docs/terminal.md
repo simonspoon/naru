@@ -1,7 +1,7 @@
 # Terminal (shell)
 
 The **Terminal** page is a global nav entry (`#/terminal`,
-left `Sidebar` link next to Inbox) showing one real interactive
+the Terminal row of the Panels list) showing one real interactive
 shell — plain `$SHELL` processes at `~/.mesa/workspace`, not `claude attach`
 sessions.
 Unlike Agents, there is no server-side session registry: every websocket

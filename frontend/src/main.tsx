@@ -18,7 +18,6 @@ import './themes.css'
 import { getAppearance } from './api'
 import { applyTheme, isEditorDirty, parseSetting, storedSetting } from './theme'
 import { setMarkSkin } from './markSkin'
-import { setNavMark } from './navMark'
 import App from './App.tsx'
 
 // Apply the last-known theme before first render so a reload does not flash the
@@ -32,11 +31,10 @@ function syncAppearance() {
   if (isEditorDirty()) return
   getAppearance().then(
     (a) => {
-      const key = JSON.stringify({ theme: a.theme, custom: a.custom, mark_skin: a.mark_skin, nav_mark: a.nav_mark })
+      const key = JSON.stringify({ theme: a.theme, custom: a.custom, mark_skin: a.mark_skin })
       if (key === lastAppearance) return
       lastAppearance = key
       setMarkSkin(a.mark_skin)
-      setNavMark(a.nav_mark)
       applyTheme(parseSetting(a.theme), a.custom ?? null)
     },
     () => {},

@@ -1734,7 +1734,7 @@ shape of a conflict `same` row) records the dropped claim exactly.
 
 ## Web page (`#/kb`, naru task 1928)
 
-A nav entry "Knowledge base" opens `#/kb`: an Ask box over
+A Panels row "Knowledge base" opens `#/kb`: an Ask box over
 `POST /api/kb/ask` showing exactly what `naru kb ask` returns — the answer, the
 sources (path + title, each linked to `#/kb/<note path>`, which shows that
 note's source sessions — each linked to `#/cc/sessions/<id>` — its markdown

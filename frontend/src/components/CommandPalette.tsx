@@ -66,9 +66,9 @@ function navigate(hash: string) {
 }
 
 /**
- * The palette's rows. Panels first (everything the left nav offers, plus
+ * The palette's rows. Panels first (everything the Panels list offers, plus
  * Ambient), then every project — "Go to" the project via its remembered tab
- * (`projectHref`, the sidebar link) — then commands. Per project there are
+ * (`projectHref`, the remembered tab) — then commands. Per project there are
  * also flat "<name> — <panel>" rows for each of its tabs and "Create task in
  * <name>" (which lands on the create-task route — ProjectTasksPage opens the
  * form with its description field focused); those rank below the project row
@@ -78,7 +78,6 @@ function navigate(hash: string) {
 function buildEntries(
   projects: Project[],
   statuses: Map<number, ProjectStatus>,
-  nav: { hidden: boolean; toggle: (() => void) | null },
   onNewProject: () => void,
   onOpenDashboard: (() => void) | null,
   onOpenMark: (() => void) | null,
@@ -141,15 +140,6 @@ function buildEntries(
       })
   }
   const commands: Entry[] = []
-  if (nav.toggle) {
-    commands.push({
-      id: 'toggle-nav',
-      label: nav.hidden ? 'Show sidebar' : 'Hide sidebar',
-      keywords: 'nav navigation menu left toggle',
-      tag: 'COMMAND',
-      run: nav.toggle,
-    })
-  }
   commands.push(
     {
       id: 'new-project',
@@ -233,8 +223,6 @@ export function CommandPalette({
   onClose,
   projects,
   statuses,
-  navHidden,
-  onToggleNav,
   onNewProject,
   onOpenDashboard,
   onOpenMark,
@@ -243,9 +231,6 @@ export function CommandPalette({
   onClose: () => void
   projects: Project[]
   statuses: Map<number, ProjectStatus>
-  navHidden: boolean
-  // Null on the phone tier, which has no hide/show-sidebar command.
-  onToggleNav: (() => void) | null
   onNewProject: () => void
   // Null on the phone tier, which has no dock: the entry goes to the page.
   onOpenDashboard: (() => void) | null
@@ -265,8 +250,8 @@ export function CommandPalette({
   const [opener] = useState(() => document.activeElement)
 
   const entries = useMemo(
-    () => buildEntries(projects, statuses, { hidden: navHidden, toggle: onToggleNav }, onNewProject, onOpenDashboard, onOpenMark, onOpenPanels),
-    [projects, statuses, navHidden, onToggleNav, onNewProject, onOpenDashboard, onOpenMark, onOpenPanels],
+    () => buildEntries(projects, statuses, onNewProject, onOpenDashboard, onOpenMark, onOpenPanels),
+    [projects, statuses, onNewProject, onOpenDashboard, onOpenMark, onOpenPanels],
   )
   const rows = useMemo((): Row[] => {
     if (drill) {

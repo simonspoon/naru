@@ -18,7 +18,7 @@ page's.
 | `Enter` | — | global | Activates the focused element (native browser behavior) |
 | `Cmd/Ctrl+K`, `Cmd/Ctrl+Shift+P` | `command-palette` | global | Command palette (naru task 2805: two shipped chords; a rebind replaces both, so a keymap that stored only the old chord keeps just that one; a chord whose keydown a surface already `preventDefault`ed — CodeMirror's Ctrl-K on a Mac — is left to it) |
 | `Cmd/Ctrl+Shift+L` | `live-listen` | global | Opens and shuts the microphone during a live conversation (task 887) |
-| `Cmd/Ctrl+B` | `dock-left` | docked tiers | Folds the left dock zone to its icon strip, or opens it (naru task 3131, `docs/dock.md` "Edge zones") |
+| `Cmd/Ctrl+B` | `dock-left` | docked tiers | Folds the left dock zone (Mark and Panels, since the sidebar's removal, naru task 3173) to its icon strip, or opens it (naru task 3131, `docs/dock.md` "Edge zones") |
 | `Cmd/Ctrl+Shift+B` | `dock-right` | docked tiers | Same for the right zone |
 | `Cmd/Ctrl+`` ` `` | `dock-bottom` | docked tiers | Same for the bottom zone (Ctrl on a Mac; Cmd+` is the system's) |
 | `Cmd/Ctrl+J` | `dock-fold-all` | docked tiers | Folds every open zone for full-screen content; again to reopen exactly those |
@@ -126,7 +126,7 @@ was nowhere to *state* what Naru binds and nothing to rebind.
 - The palette (naru task 2805) fuzzy-matches (`paletteSearch.ts`: subsequence,
   prefix / word-start / contiguous beat scattered, matched characters in
   `<mark>`) over panels, every project (archived ones last, tagged `ARCHIVED`),
-  and commands (Show/Hide sidebar on desktop tiers, New project, Live
+  and commands (New project, Live
   conversation, flat per-project "<name> — <panel>" rows and Create task, which
   rank below the project row and appear only once something is typed, so
   "naru git" finds naru's Git). An empty query lists Panels, Recent projects,

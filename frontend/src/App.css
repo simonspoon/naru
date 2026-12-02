@@ -183,6 +183,35 @@ header {
   flex: none;
 }
 
+/* The active project's git summary beside the switcher (naru task 3173):
+   quiet mono telemetry, hidden below 1280px (its title carries the text). */
+.header-git {
+  display: inline-flex;
+  gap: 0.5em;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+.header-git-branch {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.header-git-dirty {
+  color: var(--amber);
+}
+
+@media (max-width: 1279px) {
+  .header-git {
+    display: none;
+  }
+}
+
 /* The wrapper shrinks with the header but keeps a floor; the chip is bounded
    by it so a long name ellipsizes instead of painting over the dock bar
    (naru task 3167). */
@@ -365,10 +394,11 @@ header {
   box-shadow: none;
 }
 
-/* The ambient badge reuses the nav's markup; in the header it is just a dot. */
+/* In the header the ambient badge is just a dot. */
 .header-right .ambient-badge {
   width: auto;
   padding: 0 0.4rem;
+  text-decoration: none;
 }
 
 /* App shell: header on top, then sidebar + full-width main. Fills the
@@ -380,63 +410,6 @@ header {
   align-items: stretch;
   flex: 1;
   min-height: 0;
-}
-
-.sidebar {
-  flex: none;
-  /* Drag-resizable (mesa task 665): the width comes from a custom property
-     set inline by Sidebar.tsx, never an inline `width` — the phone tier's
-     drawer rule below has to be able to win. 220px is both the default and
-     the fallback painted before any stored width is applied. */
-  width: var(--nav-width, 220px);
-  /* Sticky + its own scroll, decoupled from `main`'s height: with
-     align-items: stretch on .shell-body, a plain min-height let the
-     sidebar stretch to match a tall project board, pushing the nav-footer
-     down past the bottom of the viewport (#295). */
-  position: sticky;
-  top: 0;
-  /* Fills the shell-body's definite height (no longer the old `100vh - 3rem`
-     guess at the header height) — the shell is viewport-locked now. */
-  height: 100%;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  border-right: 1px solid var(--border);
-  background: rgba(var(--bg-rgb), 0.6);
-  /* No bottom padding: `.nav-footer` is sticky to the bottom of this scroll
-     box and supplies that gap itself as padding. Left here, it would sit
-     BELOW the sticky footer (sticky pins the margin box to the padding-box
-     edge), leaving a strip where scrolled nav content shows past it. */
-  padding: 1rem 1rem 0;
-  display: flex;
-  flex-direction: column;
-}
-
-/* Collapsed sidebar: shrink to just the re-expand handle. Wins over the
-   custom property above, so a dragged width is remembered but not applied
-   while collapsed. */
-.sidebar.collapsed {
-  width: auto;
-  padding: 0.5rem 0.35rem;
-}
-
-/* Nav drag handle (mesa task 665). A zero-width flex item between the nav and
-   `.main-slot`, stretched full-height by `.shell-body`'s `align-items:
-   stretch`; the grabbable strip is the negative margins, so it straddles the
-   nav's border without stealing layout space from either side. Rendered only
-   when the nav is expanded, so there is no collapsed-state rule to write. */
-.nav-resize-handle {
-  flex: none;
-  width: 6px;
-  /* Negative margins pull the 6px strip back to a net-zero contribution to
-     the flex row, so adding it neither shifts `main` nor eats nav width. */
-  margin: 0 -3px;
-  cursor: col-resize;
-  z-index: 1;
-}
-
-.nav-resize-handle:hover,
-.nav-resize-handle.resizing {
-  background-color: var(--cyan-dim, rgba(var(--cyan-rgb), 0.3));
 }
 
 /* Collapse/expand handle: chromeless, right-aligned above the nav entries. */
@@ -455,66 +428,10 @@ header {
   line-height: 1;
 }
 
-.sidebar.collapsed .sidebar-toggle {
-  align-self: center;
-}
-
 .sidebar-toggle:hover {
   background: none;
   box-shadow: none;
   color: var(--cyan);
-}
-
-/* The three top-level nav entries (Inbox, CC Dashboard, Projects) share one
-   style. Projects is a <button> disclosure header, so reset button chrome to
-   match the <a> links exactly. */
-.nav-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-  width: 100%;
-  padding: 0.25rem 0.5rem;
-  border: none;
-  border-left: 2px solid transparent;
-  border-radius: 0;
-  clip-path: none;
-  background: none;
-  box-shadow: none;
-  color: inherit;
-  text-align: left;
-  cursor: pointer;
-  font-family: var(--font-sans);
-  font-size: 0.85rem;
-  font-weight: 600;
-}
-
-.nav-item-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.nav-item:hover:not(:disabled) {
-  background: var(--surface);
-  box-shadow: none;
-  color: var(--cyan);
-}
-
-.nav-item.active {
-  border-left-color: var(--cyan);
-  background: rgba(var(--cyan-rgb), 0.06);
-  text-shadow: var(--text-glow);
-}
-
-/* Projects header: spacing above the simple links, with its disclosure caret. */
-.nav-section {
-  margin-top: 0.5rem;
-}
-
-.nav-caret {
-  flex: none;
-  color: var(--muted);
 }
 
 .inbox-badge {
@@ -748,241 +665,18 @@ header {
   max-width: 100%;
 }
 
-.nav-projects {
-  list-style: none;
-  margin: 0.25rem 0 0;
-  padding: 0;
-}
-
-.nav-projects a {
-  display: flex;
-  align-items: center;
-  /* wrap so the full-width git line lands under the name + badge row */
-  flex-wrap: wrap;
-  gap: 0 0.4rem;
-  padding: 0.25rem 0.5rem;
-  border-left: 2px solid transparent;
-}
-
-/* Drag-reorderable row in the ACTIVE project list (mesa task 666). The whole
-   row is the drag handle, so it carries the board card's `touch-action:
-   pan-y` for the same reason: the touch sensor activates on a 250ms delay
-   rather than a distance, so a vertical swipe still scrolls the phone drawer
-   instead of picking a project up. `none` here would make the drawer's own
-   list — most of its height — un-scrollable by touch.
-
-   Rows in `.nav-archived` deliberately never get this class: that group is
-   ordered but not sortable. */
-.nav-project-row {
-  touch-action: pan-y;
-  display: flex;
-  align-items: flex-start;
-  /* One indent step per nesting level (mesa task 668). The tree is drawn as
-     one FLAT list — nested <ul>s would break the single sortable context the
-     drag needs — so depth is a custom property the row carries and this rule
-     turns into space. */
-  padding-left: calc(var(--nav-depth, 0) * 0.75rem);
-}
-
-.nav-project-row > a {
-  flex: 1;
-  min-width: 0;
-}
-
-/* Subtree disclosure on a project that has children. Sized like the caret in
-   the section headers, and given the same width as a spacer on leaf rows so
-   names at one level line up whether or not their neighbours nest. */
-.nav-subtree-caret {
-  flex: none;
-  width: 1rem;
-  padding: 0.25rem 0;
-  border: 0;
-  background: none;
-  color: var(--muted);
-  font-size: 0.7rem;
-  line-height: 1.2;
-  text-align: center;
-}
-
-button.nav-subtree-caret:hover:not(:disabled) {
-  color: var(--cyan);
-  background: none;
-  box-shadow: none;
-}
-
-.nav-project-row.dragging {
-  opacity: 0.4;
-}
-
-.nav-project-row.dragging a {
-  cursor: grabbing;
-}
-
 /* Live drop feedback (mesa task 669). One drag now expresses two operations,
    so the two outcomes must be distinguishable BEFORE the release: an
    insertion line at the row's edge means "sibling of this row, before/after
    it"; the row itself lit means "nest inside it". Only a drop that would
    actually write gets a hint, so no feedback at all is the readout for an
    impossible (cycle) or no-op drop. */
-/* The hinted row paints ABOVE the row being dragged: the dragged one follows
-   the pointer and therefore sits right on top of its own target, which would
-   otherwise swallow the very feedback the drop depends on. */
-.nav-project-row.drop-before,
-.nav-project-row.drop-after,
-.nav-project-row.drop-into {
-  position: relative;
-  z-index: 1;
-}
 
-.nav-project-row.dragging {
-  position: relative;
-  z-index: 0;
-}
-
-.nav-project-row.drop-before::after,
-.nav-project-row.drop-after::after {
-  content: '';
-  position: absolute;
-  /* Starts at the row's own indent, so the line shows which LEVEL the row
-     would land at, not merely where in the list. */
-  left: calc(var(--nav-depth, 0) * 0.75rem);
-  right: 0;
-  height: 2px;
-  background: var(--cyan);
-  box-shadow: 0 0 6px var(--cyan-dim);
-  pointer-events: none;
-}
-
-.nav-project-row.drop-before::after {
-  top: -1px;
-}
-
-.nav-project-row.drop-after::after {
-  bottom: -1px;
-}
-
-.nav-project-row.drop-into {
-  outline: 1px solid var(--magenta);
-  outline-offset: -1px;
-  background: rgba(var(--magenta-rgb), 0.12);
-}
-
-/* Git status under the project name: quiet telemetry, not a call to action. */
-.nav-git {
-  flex-basis: 100%;
-  display: flex;
-  gap: 0.5em;
-  overflow: hidden;
-  white-space: nowrap;
-  font-family: inherit;
-  font-size: 0.68rem;
-  color: var(--muted);
-}
-.nav-git-branch {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.nav-git-dirty {
-  color: var(--amber);
-}
-.nav-project-name {
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 /* Per-project todo count: same shape as the inbox badge, muted palette —
    informational, not a call to action. */
 .todo-badge {
   background: rgba(var(--cyan-rgb), 0.14);
   color: var(--muted);
-}
-
-.nav-projects a.active {
-  border-left-color: var(--cyan);
-  background: rgba(var(--cyan-rgb), 0.06);
-  text-shadow: var(--text-glow);
-}
-
-/* Archived-projects disclosure, nested under the Projects section: same
-   `.nav-section` spacing/caret, indented one notch so it
-   reads as a group within Projects rather than a sibling top-level entry.
-   Muted text — informational, not a primary nav target. */
-.nav-subsection {
-  margin-top: 0.35rem;
-  padding-left: 1.25rem;
-  color: var(--muted);
-  font-size: 0.78rem;
-}
-
-/* Archived entries: no git line / live-dot / todo badge (main-loop ruling 2 —
-   no live decoration), so the row is just the name plus a restore action. */
-.nav-archived a {
-  padding-left: 1.25rem;
-}
-
-.nav-archived li {
-  display: flex;
-  align-items: center;
-  gap: 0.25rem;
-  /* Archived roots nest their descendants too (mesa task 668) — same indent
-     step as the active list, on top of the group's own base padding. */
-  padding-left: calc(var(--nav-depth, 0) * 0.75rem);
-}
-
-.nav-archived li a {
-  flex: 1;
-  min-width: 0;
-}
-
-.nav-unarchive-button {
-  flex: none;
-  padding: 0.1rem 0.4rem;
-  font-size: 0.68rem;
-  color: var(--muted);
-}
-
-.nav-unarchive-button:hover:not(:disabled) {
-  color: var(--cyan);
-}
-
-.nav-archived-error {
-  margin: 0.25rem 0 0 1.25rem;
-  font-size: 0.7rem;
-}
-
-.nav-create-button {
-  width: 100%;
-  margin-top: 1rem;
-}
-
-/* The machine-level entry (Settings), pinned to the bottom
-   of the sidebar two ways at once, because they answer different questions:
-   `margin-top: auto` puts it at the bottom when the nav is SHORTER than the
-   viewport, and `position: sticky; bottom: 0` keeps them in view when it is
-   TALLER and scrolling (mesa task 654) — a long project list then runs
-   underneath them rather than carrying them off-screen.
-
-   The negative side margins + matching padding bleed the block across the
-   sidebar's own 1rem side padding, so scrolled content can't peek out beside
-   it; the sidebar drops its bottom padding for the same reason (see there).
-   The opaque background is what content hides behind — the sidebar's own is
-   translucent, so it cannot be inherited here. */
-.nav-footer {
-  position: sticky;
-  bottom: 0;
-  z-index: 1;
-  margin: auto -1rem 0;
-  padding: 0.75rem 1rem 1rem;
-  border-top: 1px solid var(--hairline);
-  background: var(--bg);
-}
-
-/* The Settings entry is the footer's only occupant (Restart server moved to
-   the Settings page in task 655); it is the same `.nav-item` link as the
-   top-level nav entries, just without their spacing. */
-.nav-footer .nav-item {
-  margin-bottom: 0;
 }
 
 /* `main` and `TerminalPage` occupy the same visual slot, stacked via
@@ -1715,7 +1409,6 @@ main {
   font-size: 0.75rem;
   margin-top: 0.2rem;
 }
-
 
 /* ── Workflows (mesa task 1607) ────────────────────────────────────────────
    The index rows, the builder (palette · canvas · inspector) and the run
@@ -3449,7 +3142,6 @@ main {
 /* Set on <body> for the duration of a resize drag so text elsewhere on the
    page doesn't get selected as the pointer sweeps across it. */
 body.agent-sidebar-resizing,
-body.nav-resizing,
 body.files-tree-resizing,
 body.live-sidebar-resizing {
   user-select: none;
@@ -5136,7 +4828,6 @@ body.live-panel-ratio-resizing {
     background: var(--cyan-dim, rgba(var(--cyan-rgb), 0.3));
   }
 }
-
 
 /* Phone-tier tree collapse (mesa task 559). Off by default and switched on
    inside the ≤600px block — the same "the breakpoint lives in CSS alone"
@@ -7476,27 +7167,13 @@ body.live-panel-ratio-resizing {
     box-shadow: inset 0 2px 0 var(--cyan);
   }
 
-  /* The collapsed rails exist only to host their re-expand handles, which the
-     tab bar has replaced — on a 390px screen that is pure width tax.
-
-     The nav rail holds nothing else, so it can go entirely. The agents rail
-     may NOT: `.agent-sidebar.collapsed .agent-sidebar-body` is deliberately
-     `visibility: hidden` rather than `display: none` so an attached
-     terminal's fitted layout box survives a collapse/expand cycle with no
-     refit. Clip the aside to zero width instead — the same mechanism as its
-     usual 2.5rem collapse (`overflow: hidden` on the aside, an explicit width
-     on the body inside), just with no rail left over. */
-  .sidebar.collapsed {
-    display: none;
-  }
-
   .agent-sidebar.collapsed {
     width: 0;
     border-left: none;
   }
 
   /* The expanded sidebar overlays the page as a drawer (it starts collapsed
-     on phones and closes itself after navigation — Sidebar.tsx). Both drawers
+     on phones and closes itself after navigation — PanelsDrawer.tsx). Both drawers
      stop above the tab bar rather than running under it, since the bar stays
      tappable while they are open. */
   /* `height` rather than `bottom`, for both drawers (mesa task 560): a
@@ -7506,13 +7183,9 @@ body.live-panel-ratio-resizing {
      any terminal attached inside it. Sizing off `--phone-shell-height`
      instead keeps the drawer inside the visible area. Identical to `100dvh -
      reserve` whenever no keyboard is up. */
-  /* No resize on this tier: the expanded nav is a fixed-position overlay
-     drawer at a fixed width, so there is nothing on the flex row to drag. */
-  .nav-resize-handle {
-    display: none;
-  }
-
-  .sidebar:not(.collapsed) {
+  .panels-drawer {
+    display: flex;
+    flex-direction: column;
     position: fixed;
     top: 0;
     left: 0;
@@ -7524,6 +7197,11 @@ body.live-panel-ratio-resizing {
     background: rgba(var(--bg-rgb), 0.97);
     border-right: 1px solid var(--border-bright);
     box-shadow: 4px 0 24px rgba(var(--shadow-rgb), 0.6);
+  }
+
+  .panels-drawer > .panels-panel {
+    flex: 1;
+    min-height: 0;
   }
 
   /* Same drawer treatment, mirrored to the right edge — opened by the tab
@@ -12964,111 +12642,6 @@ body.dock-resizing .dock-body {
   color: var(--cyan);
 }
 
-/* The nav as a dock zone, the rail and the nav's orb (mesa task 1574, naru
-   task 1798, docs/dock.md). Desktop tiers only: the phone tier never renders
-   any of these. */
-.nav-dock {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-  margin: 0.25rem 0 0.75rem;
-}
-
-.nav-dock-item {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  background: var(--panel);
-  border-radius: var(--r-md);
-  box-shadow: var(--ring);
-  overflow: hidden;
-}
-
-.nav-dock-head {
-  flex: none;
-  height: 30px;
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-  padding: 0 0.3rem 0 0.6rem;
-  background: var(--surface);
-  border-bottom: 1px solid var(--hairline);
-  color: var(--muted);
-  font-size: 0.75rem;
-  font-weight: 600;
-  cursor: grab;
-  user-select: none;
-}
-
-.nav-dock-label {
-  flex: 1;
-  color: var(--text-h);
-}
-
-.nav-dock .nav-dock-close {
-  padding: 0 0.3rem;
-  min-width: 0;
-  background: transparent;
-  color: var(--muted);
-  box-shadow: none;
-  border: 1px solid transparent;
-  line-height: 1.2;
-}
-
-.nav-dock .nav-dock-close:hover {
-  color: var(--text-h);
-  background: var(--surface-raised);
-}
-
-.nav-dock-body {
-  position: relative;
-  height: 230px;
-}
-
-.nav-dock-line {
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 0;
-  height: 2px;
-  background: var(--cyan);
-  z-index: 2;
-}
-
-.nav-dock > .nav-dock-line {
-  position: relative;
-}
-
-.nav-dock-empty {
-  padding: 1rem;
-  text-align: center;
-  color: var(--cyan);
-  font-size: 0.8rem;
-  border: 1px dashed var(--cyan);
-  border-radius: var(--r-md);
-}
-
-/* The collapsed nav as a rail: expand handle, links, one icon per panel. */
-.sidebar.collapsed.has-rail {
-  align-items: center;
-  padding: 0.5rem 0.4rem;
-}
-
-.nav-rail {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.6rem;
-  margin-top: 0.4rem;
-}
-
-/* The permanent orb at the top of the expanded nav (naru task 1798): the old
-   orb panel's body (170px, card look), without any panel chrome. */
-.nav-orb > .dock-host {
-  position: absolute;
-  inset: 0;
-}
-
 /* The Mark dock panel (naru task 3171, docs/dock.md "Mark panel"): a second
    OrbPanel in a dock slot. The mark is capped and centred by the stage; the
    resting glow wears the mark's violet like the sidebar's. */
@@ -13239,92 +12812,6 @@ body.dock-resizing .dock-body {
 
 .panels-empty {
   margin: 1rem 0.6rem;
-}
-
-/* The collapse handle and the orb, pinned above the nav's scrolling (naru task
-   1805). Sticky inside .sidebar's scroll box; the negative margins undo its
-   padding so it starts at the box edge (sticky `top` is measured from inside
-   that padding, hence -1rem) and never moves, and the solid background hides
-   the links scrolling beneath. */
-.nav-top {
-  position: sticky;
-  top: -1rem;
-  z-index: 2;
-  display: flex;
-  flex-direction: column;
-  flex: none;
-  margin: -1rem -1rem 0;
-  padding: 1rem 1rem 0.75rem;
-  background: var(--bg);
-}
-
-.nav-orb {
-  position: relative;
-  /* Never shrunk by the nav's tree (naru task 1805). */
-  flex: none;
-  height: 112px;
-  margin: 0.25rem 0 0;
-  background: var(--panel);
-  border-radius: var(--r-md);
-  box-shadow: var(--ring);
-  overflow: hidden;
-}
-
-.sidebar .nav-rail-icon {
-  text-decoration: none;
-}
-
-.nav-rail-badge {
-  position: absolute;
-  right: -6px;
-  top: -6px;
-  min-width: 14px;
-  padding: 0 3px;
-  border-radius: 8px;
-  background: var(--cyan);
-  color: var(--on-accent-alt);
-  font-size: 0.6rem;
-  line-height: 14px;
-  text-align: center;
-}
-
-.nav-rail-sep {
-  width: 26px;
-  height: 1px;
-  background: var(--hairline);
-}
-
-.sidebar .nav-rail-icon {
-  position: relative;
-  width: 28px;
-  height: 28px;
-  min-width: 0;
-  padding: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: transparent;
-  box-shadow: var(--ring);
-  border: none;
-  border-radius: 8px;
-  color: var(--muted);
-  font-size: 0.8rem;
-}
-
-.sidebar .nav-rail-icon.open {
-  color: var(--cyan);
-}
-
-.sidebar .nav-rail-icon.open::after {
-  content: '';
-  position: absolute;
-  right: -3px;
-  top: -3px;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--cyan);
-  box-shadow: 0 0 6px var(--cyan);
 }
 
 /* The nav's orb (mesa task 1577, naru task 1798): the animated mark filling its box over a
@@ -13681,12 +13168,6 @@ body.dock-resizing .dock-body {
   gap: 0.25rem;
 }
 
-/* The nav corner mark on/off (naru task 2607), above the skin picker. */
-.nav-mark-toggle {
-  display: block;
-  margin: 0 0 0.75rem;
-}
-
 .mark-skin-import {
   margin-top: 0.75rem;
 }
@@ -13735,130 +13216,6 @@ body.dock-resizing .dock-body {
   padding-left: 1.1rem;
   font-size: 0.82rem;
   color: var(--amber);
-}
-
-/* Expanded docked desktop nav restyle (naru task 1850). Every rule is scoped
-   to `.shell-body.docked .sidebar:not(.collapsed)`: the phone tier is not
-   `docked` and the collapsed rail is `.collapsed`, so both keep the old look.
-   Theme variables only (the -rgb triplets), so every theme tints it. */
-
-/* The wash spills from the mark's colours behind the nav. The same gradient
-   list is painted on the sidebar and on the pinned `.nav-top` (its top-left
-   coincides with the sidebar's: margin -1rem cancels the sidebar padding), so
-   the head is opaque yet shows no seam. Fixed px radii centred on the mark
-   (naru task 1869); wide soft ellipses (width a % of the nav, so identical
-   on both boxes; height px) fading out well below the mark (naru task 1870).
-   Only while the mark is there: turned off in Settings (naru task 2607) the
-   nav has no `.nav-orb`, and no glow left where it was. */
-.shell-body.docked .sidebar:not(.collapsed):has(.nav-orb) {
-  --nav-wash:
-    radial-gradient(ellipse 80% 190px at 50% 41px, rgba(var(--cyan-rgb), 0.28), transparent 70%),
-    radial-gradient(ellipse 110% 250px at 25% 56px, rgba(var(--violet-rgb), 0.28), transparent 70%),
-    radial-gradient(ellipse 110% 250px at 78% 66px, rgba(var(--magenta-rgb), 0.2), transparent 70%);
-  background-image: var(--nav-wash);
-  background-repeat: no-repeat;
-}
-
-/* Opaque again so scrolled items never show through the mark; the wash is
-   repainted over the sidebar's base colour. */
-.shell-body.docked .sidebar:not(.collapsed) .nav-top {
-  background-color: var(--bg);
-  background-image: var(--nav-wash);
-  background-repeat: no-repeat;
-  background-position: 0 0;
-}
-
-/* Fixed height (the base 112px), full nav width: the mark inside is a fixed
-   size, centred, so widening the nav never grows the panel. */
-.shell-body.docked .sidebar:not(.collapsed) .nav-orb {
-  width: 100%;
-  margin: 0;
-  background: none;
-  box-shadow: none;
-  border-radius: 0;
-  overflow: visible;
-  pointer-events: auto;
-}
-
-.shell-body.docked .sidebar:not(.collapsed) .orb-panel-mark {
-  width: 140px;
-}
-
-/* The glow behind the resting mark wears the mark's own violet, not idle's
-   slate. */
-.shell-body.docked .sidebar:not(.collapsed) .orb-panel:not(.bright):not(.mode-speak):not(.mode-think) .orb-panel-glow {
-  background: var(--violet);
-}
-
-/* The five main nav links (direct children of the nav; Settings in the
-   footer and the Projects heading are not) are soft cards: a tint, a straight
-   left accent bar (border-left, so it never curls at the corners) and a gap.
-   The active one is brighter with a 3px bar; padding-left is 1px less so the
-   text stays put. */
-.shell-body.docked .sidebar:not(.collapsed) > a.nav-item {
-  margin-bottom: 6px;
-  padding: 9px 14px 9px 14px;
-  border: none;
-  border-left: 2px solid rgba(var(--cyan-rgb), 0.35);
-  border-radius: 10px;
-  background: rgba(var(--cyan-rgb), 0.05);
-  box-shadow: none;
-}
-
-.shell-body.docked .sidebar:not(.collapsed) > a.nav-item:hover {
-  background: rgba(var(--cyan-rgb), 0.1);
-  border-left-color: rgba(var(--cyan-rgb), 0.6);
-}
-
-.shell-body.docked .sidebar:not(.collapsed) > a.nav-item.active {
-  padding-left: 13px;
-  border-left: 3px solid var(--cyan);
-  background: rgba(var(--cyan-rgb), 0.13);
-  box-shadow: 0 0 14px rgba(var(--cyan-rgb), 0.15);
-  color: var(--text-h);
-}
-
-/* "Projects" is a plain section heading, not a card. */
-.shell-body.docked .sidebar:not(.collapsed) .nav-item.nav-section:not(.nav-subsection) {
-  margin-top: 16px;
-  padding: 0 0.5rem;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--muted);
-}
-
-.shell-body.docked .sidebar:not(.collapsed) .nav-item.nav-section:not(.nav-subsection):hover {
-  background: none;
-  color: var(--text-h);
-}
-
-/* Project rows: plain light rows, no card, bar or border. */
-.shell-body.docked .sidebar:not(.collapsed) .nav-projects li {
-  margin-top: 2px;
-}
-
-.shell-body.docked .sidebar:not(.collapsed) .nav-projects a {
-  padding: 6px 10px;
-  border: none;
-  border-radius: 7px;
-  background: none;
-  box-shadow: none;
-}
-
-.shell-body.docked .sidebar:not(.collapsed) .nav-projects a:hover {
-  background: rgba(var(--cyan-rgb), 0.05);
-}
-
-.shell-body.docked .sidebar:not(.collapsed) .nav-projects a.active {
-  background: rgba(var(--cyan-rgb), 0.08);
-  text-shadow: none;
-}
-
-.shell-body.docked .sidebar:not(.collapsed) > a.nav-item:focus-visible,
-.shell-body.docked .sidebar:not(.collapsed) .nav-projects a:focus-visible {
-  outline: 1px solid rgba(var(--cyan-rgb), 0.6);
 }
 
 /* Agent watcher (naru tasks 2541, 3129, docs/agent-watcher.md). --proj is a
@@ -14693,11 +14050,6 @@ span.orbit-spark {
   gap: 0.5rem;
   color: var(--green);
   font-weight: 600;
-}
-
-.sidebar.collapsed .ambient-badge {
-  justify-content: center;
-  padding: 0.5rem 0;
 }
 
 /* A custom panel (naru task 2613, docs/custom-panels.md): the sandboxed frame
@@ -16793,9 +16145,20 @@ button.git-side-stashswitch[aria-disabled='true'] {
   --pp-col: 3.1rem;
 }
 .projects-panel-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
   padding: 0.75rem 0.75rem 0.5rem;
 }
+.projects-panel-new {
+  flex: none;
+  white-space: nowrap;
+  font-size: 0.85rem;
+  padding: 0.45rem 0.7rem;
+}
 .projects-panel-filter {
+  flex: 1;
+  min-width: 0;
   width: 100%;
   font-size: 1rem;
   padding: 0.5rem 0.75rem;
@@ -17208,32 +16571,6 @@ main:has(> .plugin-shell-page[data-state='frame']) {
 .plugin-perm-flag {
   font-size: 0.75rem;
   font-weight: 600;
-}
-
-/* A plugin's status dot, in the nav row and on the collapsed rail's icon. */
-.plugin-dot {
-  flex: none;
-  width: 0.5rem;
-  height: 0.5rem;
-  border-radius: 50%;
-  background: var(--muted);
-}
-
-.plugin-dot-restarting,
-.plugin-dot-approval {
-  background: var(--amber);
-}
-
-.plugin-dot-error {
-  background: var(--red);
-}
-
-.plugin-dot-rail {
-  position: absolute;
-  right: -3px;
-  top: -3px;
-  width: 6px;
-  height: 6px;
 }
 
 /* The Mic panel (naru task 3078, docs/dock.md "Mic panel"): large,

@@ -804,8 +804,6 @@ async function openPcmCapture(
 export type LiveDock = {
   chatVisible: boolean
   boardVisible: boolean
-  /** The nav's orb is on screen (an expanded nav), so only then does it render. */
-  orbPanelShown: boolean
   /** The Mark dock panel is visible: a second orb mounts in its host only then. */
   markVisible: boolean
   reveal: (panel: 'chat' | 'board' | 'main') => void
@@ -5895,7 +5893,6 @@ export function LiveHub({
           </div>,
           dockHosts.hostFor('chat'),
         )}
-      {dock?.orbPanelShown && createPortal(<OrbPanel {...orbProps} />, dockHosts.hostFor('nav-orb'))}
       {dock?.markVisible && createPortal(<OrbPanel {...orbProps} />, dockHosts.hostFor('mark'))}
       {dock &&
         createPortal(

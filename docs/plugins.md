@@ -455,8 +455,8 @@ from the frame's message.
   reload.
 - The plugin page is recorded as a last view like the other routes (~99) only
   while its plugin is `running`.
-- Nav (`frontend/src/components/Sidebar.tsx` ~632–661, and the nav rail): one
-  row per plugin with `ui.page.nav`, from `GET /api/plugins`, after the
+- Nav (the Panels list, `panelsList.ts`; the old sidebar and rail were removed in naru task 3173): one
+  row per plugin with `ui.page.nav` or a panel, from `GET /api/plugins`, after the
   built-in rows, in manifest-name order. A plugin that is not `running` keeps
   its row with a small status dot.
 - **Embedding.** Core views may mount `<PluginFrame id route>` themselves. This
@@ -887,7 +887,7 @@ the CSP string, the log tail), `sdk.js` beside it (served as
 `pluginRoute.ts`, `plugins.ts` (both pure, with vitest), `pluginStore.ts` (the
 one poller), `components/PluginFrame.tsx`, `PluginShell.tsx` (also
 `PluginPage`), `PluginDockSync.tsx`, and edits to `App.tsx`, `dockLayout.ts`,
-`lastView.ts`, `Sidebar.tsx`, `NavDock.tsx`, `DockLayout.tsx`. The echo
+`lastView.ts`, `DockLayout.tsx` (and the since-removed `Sidebar.tsx`, `NavDock.tsx`). The echo
 fixture is `examples/plugin_echo_ui/` and `scripts/dev-plugin-echo.sh <home>`
 installs it (never into the real home).
 
@@ -949,8 +949,8 @@ Additions and deviations from the text above:
 - **`unavailable`** (host off on this serve) is shown as a one-line reason,
   like `disabled`.
 - **Dock.** As designed; the details are in `docs/dock.md` ("Plugin panel
-  tabs"). The nav rail's panel buttons are built-ins only; plugin pages are rows
-  in the sidebar and icons in the rail's page list.
+  tabs"). The Panels list shows a plugin's panel, and a page with no panel as a row
+  that follows the page's address (naru task 3173).
 - **Not in 3024:** embedding (`surface: "embed"` is accepted by the rpc route
   and the frame, but no core view mounts one until 3025), `events.subscribe`,
   bundled UI files (a bundled manifest has no directory yet; 3025 adds the

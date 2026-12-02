@@ -1469,7 +1469,7 @@ this graph's shape over stub recording and transcription commands and a stub mod
 
 ## Web UI
 
-`#/workflows` (left nav; mesa task 1632) is the global overview, also shown as the Library's Workflows tab at `#/library/workflows` (mesa task 1676):
+`#/workflows` (the All workflows row of the Panels list; mesa task 1632) is the global overview, also shown as the Library's Workflows tab at `#/library/workflows` (mesa task 1676):
 one table of every workflow across all projects with project, on/off, last run,
 last failure and next run, polled every 5s (the On column is the workflow's `enabled` switch). A row opens the workflow in its
 owning project's view; a global (project-less) workflow's row links to

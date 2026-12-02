@@ -74,15 +74,21 @@ canvas gesture model* below.
 
 ### 2. An overlay drawer owns the whole viewport, via a scrim
 
-At phone width both sidebars stop being columns and become `position: fixed`
-overlay drawers (`z-index: 1200`):
+At phone width the two drawers are `position: fixed` overlays
+(`z-index: 1200`). The agents sidebar stops being a column; the left drawer is
+the Panels list (naru task 3173: the old fixed left sidebar is gone):
 
-- `.sidebar:not(.collapsed)` — left, `min(16rem, 85vw)`. Starts collapsed on
-  phones and closes itself on `hashchange` (`Sidebar.tsx`).
+- `.panels-drawer` — left, `min(16rem, 85vw)`, `PanelsDrawer.tsx`: `PanelsPanel`
+  in its `phone` mode, mounted only while open. A row navigates to the panel's
+  page (`panelsList.ts::phoneRoute`: `#/inbox`, `#/projects`, `#/terminal`,
+  `#/agent-watcher`, `#/workflows`, `#/library`, `#/kb`, `#/ambient`,
+  `#/settings`, a plugin's `#/p/<id>`) and closes the drawer; the scrim and
+  Escape close it too. Panels with no page here (Chat, Whiteboard, Mark, Mic,
+  Audio) are left out.
 - `.agent-sidebar:not(.collapsed)` — right, `min(24rem, 90vw)`. Already
   defaults to collapsed.
 
-Each renders a **`.drawer-scrim`** sibling while expanded — `display: none`
+Each renders a **`.drawer-scrim`** sibling while open — `display: none`
 by default, `display: block` inside the phone tier, so there is no second JS
 media query to keep in sync. It sits at `z-index: 1150`: under the drawers,
 over the page.
@@ -140,7 +146,7 @@ touch-sized handle or control as a known gap rather than a verified one.
 |---|---|
 | Bottom nav | four-slot tab bar; the only nav chrome on a phone |
 | Board (kanban) | single column; touch-scroll + long-press drag both work |
-| Sidebars | overlay drawers with scrim + tap-to-dismiss; rails hidden, opened from the tab bar. The desktop-only hidden-nav preference (`navHidden.ts`) never applies here |
+| Drawers | the Panels list and the Agents sidebar are overlay drawers with scrim + tap-to-dismiss, opened from the tab bar |
 | Header | brand + a compact project-name chip (status chips hidden) + the live controls; the "Go to" hint and Inbox link are hidden (the tab bar has the Inbox badge); the palette is full width with 44px rows |
 | Git tab | `.git-layout` stacks; diff pane keeps a viewport-bound box |
 | CC Dashboard | grids collapse to 1 column; wide tables scroll inside `.cc-table-wrap` behind a frozen identity column — see *CC Dashboard tables* |
@@ -176,17 +182,16 @@ behind a drawer.
 ```
 
 - Four slots: **Board** (the active project; with no active project the slot
-  reads *Projects* and opens the left drawer, since there is no `#/projects`
-  index route), **Inbox** (carries the unassigned badge), **Agents** (opens
-  the right drawer), **More** (opens the left drawer — CC Dashboard,
-  Terminal, project list, archived group).
+  reads *Projects* and opens the left drawer, whose Projects row goes to
+  `#/projects`, the project list page), **Inbox** (carries the unassigned badge), **Agents** (opens
+  the right drawer), **More** (opens the left drawer — the Panels list:
+  Dashboard, Terminal, Projects with its pinned, archived and sub-project
+  tree and **+ New project**, Settings).
 - The bar is fixed with `padding-bottom: env(safe-area-inset-bottom)` so iOS's
   home indicator does not sit on the tap targets. `--phone-tabbar-reserve`
   (bar height + that inset) is what `main`, `.terminal-page` and both drawers
   keep clear.
-- The collapsed rails are gone at this tier, but by two *different* mechanisms,
-  and the difference is load-bearing. `.sidebar.collapsed` holds nothing but
-  its handle, so it is `display: none`. `.agent-sidebar.collapsed` may not be:
+- The agents rail is gone at this tier, and it may not be `display: none`:
   its body is deliberately `visibility: hidden` rather than `display: none` so
   an attached terminal's fitted layout box survives a collapse/expand cycle
   with no refit. It is clipped to `width: 0` instead — the same mechanism as
@@ -194,10 +199,9 @@ behind a drawer.
 - The bar sits *above* the drawers in the `z-index` ladder, so switching tabs
   while a drawer is open is one tap rather than dismiss-then-tap. The drawers
   otherwise keep their scrim and self-close behavior unchanged.
-- Both sidebars' `collapsed` state moved to `App.tsx`, since the bar is now a
+- Both drawers' open state lives in `App.tsx`, since the bar is a
   third party driving what were two private booleans. Slots that navigate also
-  close both drawers explicitly: the left drawer's self-close listens for
-  `hashchange`, which does not fire when you tap the project you are already
+  close both drawers explicitly: `hashchange` does not fire when you tap the project you are already
   on, and the right drawer never self-closed on navigation at all.
 - One inbox poll lives in `App.tsx` and feeds both badges. `useFetch` caches
   nothing across components, so an identical `key` in each would still be two
@@ -511,11 +515,13 @@ repeats, stays at 1.
 
 Most phone state is styling, and CSS re-evaluates a media query for free when
 the viewport changes. The exception is a **React state value whose meaning
-differs either side of 600px** — and there is exactly one: both sidebars'
-`collapsed` flag, which selects an in-flow sidebar above the breakpoint and a
-fixed overlay drawer below it (`.sidebar:not(.collapsed)` in the phone block).
+differs either side of 600px** — and there is exactly one: the drawers'
+open flag (the agents sidebar's `collapsed`; the left sidebar's was the same
+until naru task 3173 removed it, the Panels drawer now starts closed and mounts
+only while open), which selects an in-flow sidebar above the breakpoint and a
+fixed overlay drawer below it.
 
-`App.tsx` seeded that flag with `useState(isPhone)`, which decides it once, at
+`App.tsx` once seeded that flag with `useState(isPhone)`, which decides it once, at
 mount, and never again. Nothing re-decided it on a rotation, an iPad split-view
 change, or a desktop window resize, so the flag stayed valid while its meaning
 changed underneath it. Measured on the unfixed build:
@@ -543,11 +549,9 @@ re-asserts on every render, so it would reopen a drawer the user just closed.
 Edge-triggering leaves intra-tier behaviour untouched — verified by opening the
 drawer at 390px and resizing to 375px, where it stays open.
 
-Entering the phone tier collapses **both** drawers, since both become fixed
-overlays there and neither was opened as one. Leaving it restores only the nav:
-the nav's wide-screen default is expanded, while the agents sidebar defaults to
-collapsed at every width, so auto-expanding it on the way out would invent
-state nobody asked for.
+Crossing the boundary closes **both** drawers, since both are fixed overlays
+on the phone tier and neither was opened as one; nothing is auto-opened on the
+way out.
 
 Keep the setState in the subscription callback rather than an effect body —
 `react-hooks/set-state-in-effect` is a CI-gated lint error, and it is pointing

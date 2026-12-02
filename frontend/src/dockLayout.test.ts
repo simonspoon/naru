@@ -25,7 +25,6 @@ import {
   panelVerb,
   closePanel,
   closedPanels,
-  dockToNav,
   debouncedSaver,
   defaultStore,
   deleteLayout,
@@ -35,7 +34,6 @@ import {
   restoreDefaultLayouts,
   dropPanel,
   groupOf,
-  inNav,
   isVisible,
   panelEntries,
   PANEL_IDS,
@@ -44,9 +42,6 @@ import {
   PRESETS,
   resetLayout,
   revealPanel,
-  revealLandsInNav,
-  revealNeedsNav,
-  navDropIndex,
   saveAs,
   selectLayout,
   serializeStore,
@@ -100,9 +95,6 @@ function consistent(s: DockState) {
   const tabs = Object.values(s.groups).flatMap((g) => g.tabs)
   expect(new Set(tabs).size).toBe(tabs.length)
   for (const g of Object.values(s.groups)) expect(g.tabs).toContain(g.active)
-  // The nav zone holds each panel at most once and shares none with a group.
-  expect(new Set(s.nav).size).toBe(s.nav.length)
-  for (const p of s.nav) expect(tabs).not.toContain(p)
 }
 
 describe('presets', () => {
@@ -184,43 +176,50 @@ describe('mic panel (naru task 3078)', () => {
   })
 })
 
+// A layout saved before the left zone held Mark and Panels (naru task 3173).
+function withoutLeftZone(state: DockState): DockState {
+  const raw = JSON.parse(JSON.stringify(state))
+  for (const g of Object.keys(raw.groups)) if (g.startsWith('zone:left')) delete raw.groups[g]
+  delete raw.zoneTrees.left
+  delete raw.zones.left
+  return parseState(raw)!
+}
+
 describe('mark panel (naru task 3171)', () => {
-  it('is a built-in panel titled Mark, closed in every preset', () => {
+  it('is a built-in panel titled Mark, docked in the left zone of every preset', () => {
     expect(PANEL_IDS).toContain('mark')
     expect(isPanelId('mark')).toBe(true)
     expect(panelLabel('mark')).toBe('Mark')
-    expect(panelEntries(PRESETS.talk.make()).find((e) => e.id === 'mark')).toMatchObject({ label: 'Mark', where: 'closed' })
-    for (const p of Object.values(PRESETS)) expect(groupOf(p.make(), 'mark')).toBeNull()
+    expect(panelEntries(PRESETS.talk.make()).find((e) => e.id === 'mark')).toMatchObject({ label: 'Mark', where: 'dock' })
+    for (const p of Object.values(PRESETS)) expect(zoneOf(p.make(), 'mark')).toBe('left')
   })
   it('opens somewhere consistent when revealed', () => {
     for (const p of Object.values(PRESETS)) {
-      const s = revealPanel(p.make(), 'mark')
+      const s = revealPanel(withoutLeftZone(p.make()), 'mark')
       consistent(s)
       expect(groupOf(s, 'mark')).not.toBeNull()
     }
   })
   it('a saved layout from before has no Mark panel', () => {
-    const s = parseState(JSON.parse(JSON.stringify(PRESETS.talk.make())))
-    expect(s).not.toBeNull()
-    expect(groupOf(s!, 'mark')).toBeNull()
+    const s = withoutLeftZone(PRESETS.talk.make())
+    expect(groupOf(s, 'mark')).toBeNull()
   })
 })
 
 describe('panels panel (naru task 3172)', () => {
-  it('is a built-in panel titled Panels, closed in every preset', () => {
+  it('is a built-in panel titled Panels, docked in the left zone of every preset', () => {
     expect(PANEL_IDS).toContain('panels')
     expect(isPanelId('panels')).toBe(true)
     expect(panelLabel('panels')).toBe('Panels')
-    for (const p of Object.values(PRESETS)) expect(groupOf(p.make(), 'panels')).toBeNull()
+    for (const p of Object.values(PRESETS)) expect(zoneOf(p.make(), 'panels')).toBe('left')
   })
   it('opens somewhere consistent when revealed, and a saved layout from before loads without it', () => {
     for (const p of Object.values(PRESETS)) {
-      const s = revealPanel(p.make(), 'panels')
+      const s = revealPanel(withoutLeftZone(p.make()), 'panels')
       consistent(s)
       expect(groupOf(s, 'panels')).not.toBeNull()
     }
-    const s = parseState(JSON.parse(JSON.stringify(PRESETS.talk.make())))
-    expect(groupOf(s!, 'panels')).toBeNull()
+    expect(groupOf(withoutLeftZone(PRESETS.talk.make()), 'panels')).toBeNull()
   })
 })
 
@@ -299,105 +298,80 @@ describe('settings panel (naru task 3040)', () => {
   })
 })
 
-describe('nav zone', () => {
-  it('presets leave the nav zone empty (the orb is no panel)', () => {
-    for (const p of Object.values(PRESETS)) expect(p.make().nav).toEqual([])
-    expect(PANEL_IDS).not.toContain('orb')
-  })
-  it('moves a panel out of its group into the nav and back', () => {
-    const into = dockToNav(talk(), 'chat')
-    consistent(into)
-    expect(inNav(into, 'chat')).toBe(true)
-    expect(groupOf(into, 'chat')).toBeNull()
-    expect(collectLeafIds(into.tree)).not.toContain('g-chat')
-    const out = dropPanel(into, 'chat', 'g-main', 'right')
-    consistent(out)
-    expect(inNav(out, 'chat')).toBe(false)
-    expect(groupOf(out, 'chat')).not.toBeNull()
-  })
-  it('reorders within the zone', () => {
-    let s = dockToNav(dockToNav(talk(), 'agents'), 'chat')
-    expect(s.nav).toEqual(['agents', 'chat'])
-    s = dockToNav(s, 'chat', 0)
-    expect(s.nav).toEqual(['chat', 'agents'])
-    s = dockToNav(s, 'chat')
-    expect(s.nav).toEqual(['agents', 'chat'])
-    // Dropped below itself: the index is the list the person saw.
-    expect(dockToNav(s, 'agents', 2).nav).toEqual(['chat', 'agents'])
-    expect(dockToNav(s, 'agents', 1).nav).toEqual(['agents', 'chat'])
-  })
-  it('a reveal lands in the nav only for a closed panel whose last spot is the nav', () => {
-    const s = dockToNav(talk(), 'chat')
-    expect(revealLandsInNav(s, 'chat')).toBe(false) // already docked there
-    expect(revealLandsInNav(closePanel(s, 'chat'), 'chat')).toBe(true)
-    expect(revealLandsInNav(talk(), 'chat')).toBe(false)
-    expect(revealLandsInNav(closePanel(talk(), 'chat'), 'chat')).toBe(false)
-  })
-  it('expands a collapsed nav only when the reveal would otherwise stay hidden', () => {
-    const s = dockToNav(talk(), 'chat')
-    expect(revealNeedsNav(s, 'chat', true)).toBe(true)
-    expect(revealNeedsNav(s, 'chat', false)).toBe(false) // already expanded: nothing to do
-    expect(revealNeedsNav(closePanel(s, 'chat'), 'chat', true)).toBe(true)
-    // A board push or a route change on panels docked elsewhere leaves it be.
-    expect(revealNeedsNav(s, 'board', true)).toBe(false)
-    expect(revealNeedsNav(s, 'main', true)).toBe(false)
-    expect(revealNeedsNav(closePanel(talk(), 'board'), 'board', true)).toBe(false)
-  })
-  it('a panel in a collapsed nav is not visible', () => {
-    const s = dockToNav(talk(), 'chat')
-    expect(isVisible(s, 'chat')).toBe(true)
-    expect(isVisible(s, 'chat', false)).toBe(true)
-    expect(isVisible(s, 'chat', true)).toBe(false)
-    expect(isVisible(s, 'main', true)).toBe(true)
-    expect(panelEntries(s, true).find((e) => e.id === 'chat')?.open).toBe(false)
-  })
-  it('docking the last group panel into the nav leaves a layout that survives a reload', () => {
-    let s = talk()
-    for (const p of ['main', 'chat', 'board', 'agents', 'terminal'] as const) s = dockToNav(s, p)
-    expect(s.tree.children).toHaveLength(0)
-    expect(Object.keys(s.groups)).toHaveLength(0)
-    const back = parseState(JSON.parse(JSON.stringify(s)))
-    expect(back).not.toBeNull()
-    expect(back!.nav).toEqual(['main', 'chat', 'board', 'agents', 'terminal'])
-    // The same emptiness with nothing in the nav is still no layout.
-    const raw = JSON.parse(JSON.stringify(s))
-    raw.nav = []
-    expect(parseState(raw)).toBeNull()
-  })
-  it('navDropIndex picks the first item whose midpoint is below the pointer', () => {
-    const items = [
-      { top: 0, height: 100 },
-      { top: 110, height: 100 },
-    ]
-    expect(navDropIndex(items, 10)).toBe(0)
-    expect(navDropIndex(items, 60)).toBe(1)
-    expect(navDropIndex(items, 150)).toBe(1)
-    expect(navDropIndex(items, 170)).toBe(2)
-    expect(navDropIndex([], 5)).toBe(0)
-  })
+describe('panel list and the retired nav zone (naru task 3173)', () => {
   it('lists every panel with where it sits and whether it is open', () => {
     const e = panelEntries(talk())
     expect(e.map((x) => x.id)).toEqual([...PANEL_IDS])
     const by = Object.fromEntries(e.map((x) => [x.id, x]))
     expect(by.chat).toMatchObject({ where: 'dock', open: true })
+    expect(by.mark).toMatchObject({ where: 'dock', open: true })
     expect(by.terminal).toMatchObject({ where: 'dock', open: false })
     expect(by.workflows).toMatchObject({ where: 'closed', open: false })
   })
-  it('a layout saved before the nav zone has an empty nav', () => {
+  it('every preset starts with the left zone: Mark above Panels, 360 wide, not folded', () => {
+    for (const [id, preset] of Object.entries(PRESETS)) {
+      const s = preset.make()
+      consistent(s)
+      expect(zonePanels(s, 'left'), id).toEqual(['mark', 'panels'])
+      const tree = zoneTree(s, 'left')
+      expect(tree.orientation, id).toBe('column')
+      expect(tree.children.map((c) => c.ratio), id).toEqual([1, 2.7])
+      expect(tree.children.map((c) => s.groups[(c.node as { id: string }).id].tabs), id).toEqual([['mark'], ['panels']])
+      expect(zoneState(s, 'left'), id).toEqual({ collapsed: false, size: 360 })
+      expect(zoneOpen(s, 'left'), id).toBe(true)
+      expect(isVisible(s, 'mark'), id).toBe(true)
+      expect(isVisible(s, 'panels'), id).toBe(true)
+    }
+  })
+  it('a saved layout with nav panels loads them into the left zone and maps lastSpot {nav}', () => {
     const raw = JSON.parse(JSON.stringify(talk()))
-    delete raw.nav
+    raw.nav = ['kb', 'settings']
+    raw.lastSpot = { ...raw.lastSpot, library: { nav: true } }
     const s = parseState(raw)!
     consistent(s)
-    expect(s.nav).toEqual([])
+    expect(zonePanels(s, 'left')).toEqual(expect.arrayContaining(['kb', 'settings']))
+    expect(zoneOf(s, 'kb')).toBe('left')
+    expect(zoneOf(s, 'settings')).toBe('left')
+    expect(s.lastSpot.library).toEqual({ zone: 'left' })
+    expect(JSON.stringify(s)).not.toContain('"nav"')
+    // None is lost: the zone keeps what it had, and each docked panel stays once.
+    expect(zonePanels(s, 'left')).toEqual(expect.arrayContaining(['mark', 'panels']))
+  })
+  it('a pre-3173 layout with neither Mark nor Panels gains them in the left zone, once', () => {
+    const raw = JSON.parse(JSON.stringify(withoutLeftZone(talk())))
+    raw.nav = ['kb']
+    const s = parseState(raw)!
+    consistent(s)
+    expect(zonePanels(s, 'left')).toEqual(['mark', 'panels', 'kb'])
+    expect(zoneTree(s, 'left').orientation).toBe('column')
+    // Saved again (no `nav` key) and the person closes them: they stay closed.
+    const closed = JSON.parse(JSON.stringify(closePanel(closePanel(s, 'mark'), 'panels')))
+    expect(zonePanels(parseState(closed)!, 'left')).toEqual(['kb'])
+  })
+  it('a nav panel already docked elsewhere stays where it is; unknown ids drop', () => {
+    const raw = JSON.parse(JSON.stringify(talk()))
+    raw.nav = ['chat', 'orb', 'kb', 'kb']
+    const s = parseState(raw)!
+    consistent(s)
+    expect(zoneOf(s, 'chat')).toBeNull()
+    expect(groupOf(s, 'chat')).not.toBeNull()
+    expect(zoneOf(s, 'kb')).toBe('left')
+    expect(JSON.stringify(s)).not.toContain('orb')
+  })
+  it('a layout whose only panels were in the nav survives as a left zone', () => {
+    const raw = JSON.parse(JSON.stringify(talk()))
+    for (const g of Object.values(raw.groups) as { tabs: string[] }[]) g.tabs = []
+    raw.nav = ['main', 'chat']
+    const s = parseState(raw)!
+    expect(zonePanels(s, 'left')).toEqual(['main', 'chat'])
+    consistent(s)
+  })
+  it('a layout saved before the nav zone loads', () => {
+    const raw = JSON.parse(JSON.stringify(talk()))
+    delete raw.nav
+    consistent(parseState(raw)!)
   })
   it('a saved layout holding the retired orb panel loads without it (naru task 1798)', () => {
-    // As the previous build saved it: orb in the nav, in a group, and a lastSpot.
-    const inNavRaw = JSON.parse(JSON.stringify(dockToNav(talk(), 'chat')))
-    inNavRaw.nav = ['orb', 'chat']
-    const a = parseState(inNavRaw)!
-    consistent(a)
-    expect(a.nav).toEqual(['chat'])
-
     const grouped = JSON.parse(JSON.stringify(talk()))
     grouped.groups['g-orb'] = { tabs: ['orb'], active: 'orb' }
     grouped.groups['g-main'].tabs.push('orb')
@@ -405,14 +379,6 @@ describe('nav zone', () => {
     const b = parseState(grouped)!
     consistent(b)
     expect(JSON.stringify(b)).not.toContain('orb')
-
-    // Through the whole store: every layout of the old shape loses it.
-    const old = JSON.parse(JSON.stringify(defaultStore()))
-    for (const l of old.layouts) l.state.nav = ['orb']
-    for (const l of parseStore(old).layouts) {
-      expect(l.state.nav).toEqual([])
-      expect(JSON.stringify(l.state)).not.toContain('orb')
-    }
   })
   it('a layout saved with the Diagrams panel keeps it as Workflows, wherever it sat', () => {
     const grouped = dropPanel(talk(), 'workflows', 'g-board', 'top')
@@ -421,21 +387,18 @@ describe('nav zone', () => {
     const g = parseState(JSON.parse(legacy(grouped)))!
     consistent(g)
     expect(groupOf(g, 'workflows')).not.toBeNull()
-    const inTheNav = dockToNav(talk(), 'workflows')
-    const n = parseState(JSON.parse(legacy(inTheNav)))!
-    expect(n.nav).toContain('workflows')
+    const inTheNav = { ...JSON.parse(JSON.stringify(talk())), nav: ['diagrams'] }
+    const n = parseState(inTheNav)!
+    expect(zoneOf(n, 'workflows')).toBe('left')
     const closed = closePanel(grouped, 'workflows')
     const c = parseState(JSON.parse(legacy(closed)))!
     expect(c.lastSpot.workflows).toEqual(closed.lastSpot.workflows)
     expect(JSON.stringify(c)).not.toContain('diagrams')
   })
-  it('round-trips the nav and its last spot; rejects a panel in a group and the nav', () => {
-    const s = closePanel(dockToNav(talk(), 'chat'), 'chat')
+  it('round-trips a closed panel whose last spot is the left zone', () => {
+    const s = closePanel(dockToZone(talk(), 'chat', 'left'), 'chat')
     const back = parseState(JSON.parse(JSON.stringify(s)))!
-    expect(back.lastSpot.chat).toEqual({ nav: true })
-    const raw = JSON.parse(JSON.stringify(talk()))
-    raw.nav = ['main']
-    expect(parseState(raw)).toBeNull()
+    expect(back.lastSpot.chat).toEqual({ zone: 'left' })
   })
 })
 
@@ -453,7 +416,7 @@ describe('dropPanel', () => {
     consistent(s)
     expect(groupOf(s, 'chat')).not.toBe('g-main')
     expect(isVisible(s, 'chat')).toBe(true)
-    expect(docked(s)).toHaveLength(5)
+    expect(docked(s)).toHaveLength(7)
   })
   it('splits a tab off its own stack', () => {
     const s = dropPanel(talk(), 'terminal', 'g-work', 'right')
@@ -560,7 +523,6 @@ describe('parse', () => {
     expect(parseState({ tree: 3, groups: {} })).toBeNull()
     const raw = JSON.parse(JSON.stringify(talk()))
     for (const g of Object.values(raw.groups) as { tabs: string[] }[]) g.tabs = []
-    raw.nav = []
     expect(parseState(raw)).toBeNull()
   })
 })
@@ -747,7 +709,7 @@ describe('agent tabs (naru task 2313)', () => {
   })
   it('a dragged agent tab leaves no last spot once closed', () => {
     let s = openAgentPanel(talk(), a, 'A')
-    s = dockToNav(s, a)
+    s = dockToZone(s, a, 'left')
     expect(s.lastSpot[a]).toBeDefined()
     s = closePanel(s, a)
     expect(s.lastSpot[a]).toBeUndefined()
@@ -791,7 +753,7 @@ describe('custom panel tabs (naru task 2613)', () => {
   })
   it('closing forgets it: no last spot, no label, never in the reopen menu', () => {
     let s = openCustomPanel(talk(), p, 'Project stats')
-    s = dockToNav(s, p)
+    s = dockToZone(s, p, 'left')
     expect(s.lastSpot[p]).toBeDefined()
     s = closePanel(s, p)
     consistent(s)
@@ -838,21 +800,21 @@ describe('plugin panel tabs (naru task 3024)', () => {
   })
   it('remembers its last spot on close and is put back there', () => {
     let s = revealPanel(talk(), p)
-    s = dockToNav(s, p)
+    s = dockToZone(s, p, 'left')
     s = closePanel(s, p)
-    expect(s.lastSpot[p]).toEqual({ nav: true })
+    expect(s.lastSpot[p]).toEqual({ zone: 'left' })
     expect(closedPanels(s, infos)).toContain(p)
-    expect(inNav(revealPanel(s, p), p)).toBe(true)
+    expect(zoneOf(revealPanel(s, p), p)).toBe('left')
   })
   it('survives a reload: parse keeps the tab, the nav entry and the last spot', () => {
     let s = revealPanel(talk(), p)
     const q = pluginPanelId('other')
-    s = dockToNav(revealPanel(s, q), q)
-    s = closePanel(dockToNav(s, p), p)
+    s = dockToZone(revealPanel(s, q), q, 'left')
+    s = closePanel(dockToZone(s, p, 'left'), p)
     const back = parseState(JSON.parse(JSON.stringify(s)))!
     consistent(back)
-    expect(inNav(back, q)).toBe(true)
-    expect(back.lastSpot[p]).toEqual({ nav: true })
+    expect(zoneOf(back, q)).toBe('left')
+    expect(back.lastSpot[p]).toEqual({ zone: 'left' })
     const docked = parseState(JSON.parse(JSON.stringify(revealPanel(talk(), p))))!
     expect(isVisible(docked, p)).toBe(true)
   })
@@ -866,8 +828,8 @@ describe('plugin panel tabs (naru task 3024)', () => {
   it('a gone plugin drops its tab, last spot and label; a live one stays', () => {
     const q = pluginPanelId('gone')
     let s = revealPanel(revealPanel(talk(), p), q)
-    s = closePanel(dockToNav(s, q), q)
-    s = revealPanel(dockToNav(s, q), q)
+    s = closePanel(dockToZone(s, q, 'left'), q)
+    s = revealPanel(dockToZone(s, q, 'left'), q)
     const next = applyPluginPanels(s, infos)
     consistent(next)
     expect(pluginPanels(next)).toEqual([p])
@@ -878,7 +840,7 @@ describe('plugin panel tabs (naru task 3024)', () => {
   it('an invalid plugin (listed, no panel) keeps its tab and label; an absent one drops', () => {
     const q = pluginPanelId('broken')
     let s = applyPluginPanels(revealPanel(revealPanel(talk(), p), q), [...infos, { id: q, label: 'Broken' }])
-    s = closePanel(dockToNav(s, q), q)
+    s = closePanel(dockToZone(s, q, 'left'), q)
     s = revealPanel(s, q)
     const kept = applyPluginPanels(s, infos, [p, q])
     expect(pluginPanels(kept)).toContain(q)
@@ -951,10 +913,10 @@ describe('multi-instance panels (naru task 3071)', () => {
   it('instances survive a save and reload', () => {
     let s = talk()
     s = revealPanel(s, 'terminal:2')
-    s = dockToNav(s, 'terminal:3')
+    s = dockToZone(s, 'terminal:3', 'left')
     const back = parseState(JSON.parse(JSON.stringify(s)))!
     expect(groupOf(back, 'terminal:2')).toBe(groupOf(s, 'terminal:2'))
-    expect(inNav(back, 'terminal:3')).toBe(true)
+    expect(zoneOf(back, 'terminal:3')).toBe('left')
   })
 })
 
@@ -1081,7 +1043,7 @@ describe('edge zones (naru task 3131)', () => {
     consistent(s)
     expect(zonePanels(s, 'right')).toEqual(['agents'])
     expect(zonePanels(s, 'bottom')).toEqual(['chat', 'board', 'terminal'])
-    expect(zonePanels(s, 'left')).toEqual([])
+    expect(zonePanels(s, 'left')).toEqual(['mark', 'panels'])
     expect(isVisible(s, 'agents')).toBe(true)
     expect(isVisible(s, 'chat')).toBe(true)
     expect(isVisible(s, 'board')).toBe(false)
@@ -1124,7 +1086,7 @@ describe('edge zones (naru task 3131)', () => {
     s = toggleZone(s, 'bottom')
     expect(isVisible(s, 'chat')).toBe(true)
     // An empty zone has nothing to fold.
-    const d = dock()
+    const d = closePanel(closePanel(dock(), 'mark'), 'panels')
     expect(toggleZone(d, 'left')).toBe(d)
   })
   it('a strip icon unfolds with that panel in front; its front icon folds again', () => {
@@ -1169,7 +1131,7 @@ describe('edge zones (naru task 3131)', () => {
     s = foldAll(dockToZone(s, 'projects', 'left'))
     const back = parseState(JSON.parse(JSON.stringify(s)))!
     consistent(back)
-    expect(zonePanels(back, 'left')).toEqual(['projects'])
+    expect(zonePanels(back, 'left')).toEqual(['mark', 'projects', 'panels'])
     expect(zoneState(back, 'right')).toEqual({ collapsed: true, size: 160 })
     expect(zoneState(back, 'bottom')).toEqual({ collapsed: true, size: 333 })
     expect(back.folded).toEqual(['left', 'right', 'bottom'])
@@ -1179,7 +1141,7 @@ describe('edge zones (naru task 3131)', () => {
     let s = dockToZone(dock(), 'main', 'left')
     expect(s.tree.children).toHaveLength(0)
     s = parseState(JSON.parse(JSON.stringify(s)))!
-    expect(zonePanels(s, 'left')).toEqual(['main'])
+    expect(zonePanels(s, 'left')).toEqual(['mark', 'main', 'panels'])
     const old = parseState(JSON.parse(JSON.stringify(talk())))!
     expect(zoneState(old, 'bottom')).toEqual({ collapsed: false, size: 260 })
   })
@@ -1195,8 +1157,10 @@ describe('edge zones as split trees (naru task 3132)', () => {
   // A root holding one split (a top/bottom drop under the row root) reads as that split.
   const top = (r: PaneNode<'group'>): PaneNode<'group'> => (r.kind === 'split' && r.children.length === 1 ? r.children[0].node : r)
   it('an edge drop splits each zone both ways, in the zone and not the centre', () => {
+    // The left zone's Mark and Panels are closed first, so each zone starts alike.
+    const bare = closePanel(closePanel(dock(), 'mark'), 'panels')
     for (const z of ZONE_IDS) {
-      const base = dockToZone(dock(), 'projects', z)
+      const base = dockToZone(bare, 'projects', z)
       const gid = groupOf(base, 'projects')!
       const centre = shape(base.tree)
       for (const [edge, o] of [['right', 'row'], ['bottom', 'column']] as const) {
@@ -1285,7 +1249,6 @@ describe('edge zones as split trees (naru task 3132)', () => {
         'zone:right': { tabs: ['agents', 'kb'], active: 'kb' },
         'zone:bottom': { tabs: ['chat', 'board', 'terminal'], active: 'board' },
       },
-      nav: [],
       lastSpot: {},
       zones: { bottom: { collapsed: true, size: 300 } },
       folded: [],
@@ -1311,7 +1274,8 @@ describe('edge zones as split trees (naru task 3132)', () => {
     raw2.zoneTrees.left = { kind: 'split', id: 'q', orientation: 'row', children: [{ ratio: 1, node: { kind: 'leaf', id: 'ghost' } }] }
     const back = parseState(raw2)!
     consistent(back)
-    expect(zonePanels(back, 'left')).toEqual([])
+    // No zoned panel is lost: its group rejoins the zone's tree.
+    expect(zonePanels(back, 'left')).toEqual(['mark', 'panels'])
   })
 })
 

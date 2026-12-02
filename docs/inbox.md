@@ -237,7 +237,7 @@ never triaged, and 315 archived summaries with no reason.
   ignored on the way back). PATCH body is
   `{project_id: <number>}` (required) and **returns the created task** (not the
   item); the item is left archived as `converted-to-task`, and a second PATCH of
-  the same item is a 409 `conflict` (mesa task 1269). Web UI: the **Inbox** lives above Projects in the sidebar (with an
+  the same item is a 409 `conflict` (mesa task 1269). Web UI: the **Inbox** is a row of the Panels list and a header link (each with an
   unread-count badge); `#/inbox` lists items, each with an "Assign to"
   project dropdown that converts the item to a backlog task on selection (and
   archives the item as converted, which moves it to the Archived view, where its

@@ -24,7 +24,13 @@ export type PanelRow = {
   open: boolean
   /** A badge: the Inbox's unread count, or the Terminal's open instances. */
   count?: number
+  /** A plugin page with no dock panel: the row follows this address instead
+   *  of revealing a panel. */
+  href?: string
 }
+
+/** A plugin page listed in the nav that has no dock panel (`navRows`). */
+export type PluginPageRow = { id: string; label: string; href: string }
 
 export type PanelGroup = { name: string; rows: PanelRow[] }
 
@@ -46,13 +52,13 @@ const PLUGIN_GLYPH = '⬡'
 
 export function panelsList(
   state: DockState,
-  navCollapsed: boolean,
   plugins: readonly PluginPanelInfo[],
   unread: number,
+  pages: readonly PluginPageRow[] = [],
 ): PanelGroup[] {
   const by = new Map<string, PanelRow[]>(GROUP_ORDER.map((g) => [g, []]))
   const rows = new Map<BasePanelId, PanelRow>()
-  for (const e of panelEntries(state, navCollapsed)) {
+  for (const e of panelEntries(state)) {
     if (e.id === 'panels') continue
     const row: PanelRow = {
       id: e.id,
@@ -78,10 +84,13 @@ export function panelsList(
   }
   for (const [id, row] of rows) if (!placed.has(id)) by.get('Plugins')!.push(row)
   for (const p of plugins) {
-    const row: PanelRow = { id: p.id, label: p.label, glyph: PLUGIN_GLYPH, open: isVisible(state, p.id, navCollapsed) }
+    const row: PanelRow = { id: p.id, label: p.label, glyph: PLUGIN_GLYPH, open: isVisible(state, p.id) }
     // The CC dashboard is the "Dashboard" of the Work group; any other
     // plugin's panel is a plugin.
     by.get(p.id === `plugin:${CC_PLUGIN_ID}` ? 'Work' : 'Plugins')!.push(row)
+  }
+  for (const p of pages) {
+    by.get('Plugins')!.push({ id: `plugin:${p.id}`, label: p.label, glyph: PLUGIN_GLYPH, open: false, href: p.href })
   }
   return GROUP_ORDER.map((name) => ({ name, rows: by.get(name)! })).filter((g) => g.rows.length > 0)
 }
@@ -93,5 +102,38 @@ export function filterPanels(groups: readonly PanelGroup[], query: string): Pane
   if (q === '') return [...groups]
   return groups
     .map((g) => ({ name: g.name, rows: g.rows.filter((r) => r.label.toLowerCase().includes(q)) }))
+    .filter((g) => g.rows.length > 0)
+}
+
+/** Where each built-in panel's row goes on the phone tier (naru task 3173),
+ *  which has no dock to reveal into: the panel's page. A panel with no page
+ *  there (Chat, Whiteboard, Mark, Mic, Audio, per-project Workflows) is left
+ *  out, and the Agents panel is the tab bar's own slot. */
+const PHONE_ROUTES: Partial<Record<BasePanelId, string>> = {
+  inbox: '#/inbox',
+  projects: '#/projects',
+  main: '#/',
+  terminal: '#/terminal',
+  watcher: '#/agent-watcher',
+  'workflows-all': '#/workflows',
+  kb: '#/kb',
+  library: '#/library',
+  ambient: '#/ambient',
+  settings: '#/settings',
+}
+
+/** The address a Panels row opens on the phone tier, or null for a panel that
+ *  has no page there. A plugin's row opens its page (`pluginHref`). */
+export function phoneRoute(row: PanelRow, pluginHref: (id: string) => string): string | null {
+  if (row.href !== undefined) return row.href
+  const id = row.id
+  if (id.startsWith('plugin:')) return pluginHref(id.slice('plugin:'.length))
+  return PHONE_ROUTES[id as BasePanelId] ?? null
+}
+
+/** The groups narrowed to the rows that have a page on the phone tier. */
+export function phoneRows(groups: readonly PanelGroup[], pluginHref: (id: string) => string): PanelGroup[] {
+  return groups
+    .map((g) => ({ name: g.name, rows: g.rows.filter((r) => phoneRoute(r, pluginHref) !== null) }))
     .filter((g) => g.rows.length > 0)
 }

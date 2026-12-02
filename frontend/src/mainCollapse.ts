@@ -21,12 +21,6 @@ export function mainFloor(collapsed: boolean, floor: number): number {
   return collapsed ? 0 : floor
 }
 
-/** True when a click landed on a left-nav link — the gesture that brings a
- *  folded main panel back (the nav is how you choose what main shows). */
-export function isNavLinkClick(target: EventTarget | null): boolean {
-  return target instanceof Element && target.closest('nav.sidebar a') !== null
-}
-
 /** Whether the shell is folded right now, read off the layout — the two
  *  width clamps run inside drag/observer callbacks that have no App state. */
 export function mainIsCollapsed(): boolean {

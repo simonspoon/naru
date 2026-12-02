@@ -2,8 +2,9 @@
 
 A dock panel (`projects`, label **Projects**) listing only projects, as the
 indented parent / sub-project tree, each row with four task counts. It sits
-beside the left nav and the palette and replaces neither. Starts closed in
-every preset; open it from the header `⋯` menu, or the palette's **Projects**
+in the Panels list, the header `⋯` menu and the palette. It started as a companion to the
+left sidebar, which naru task 3173 removed: it is now the project tree. Starts
+closed in every preset; open it from the Panels list, the header `⋯` menu, or the palette's **Projects**
 row (`#/projects`, a verb like `#/agent-watcher`: docked it reveals the panel
 and puts the hash back; on the phone tier it is a page).
 
@@ -31,6 +32,15 @@ and puts the hash back; on the phone tier it is a page).
 - Click opens the project exactly as the palette does
   (`location.hash = projectHref(id)`, the project's remembered tab). The caret
   expands / collapses; the star pins / unpins.
+
+## New project, and what the sidebar tree had that this does not
+
+A **+ New project** button beside the filter opens the same create form as the
+palette's command (naru task 3173). Gaps against the removed sidebar tree, not
+built: no drag to **reorder or re-parent** (a project's `sort_order` and parent
+are still editable from its Settings tab and `naru project update`), no per-row
+**git line** (the header shows the active project's branch), and no one-click
+**restore** on an archived row (restore from the project's own Settings tab).
 
 ## Sections, filter, archived
 

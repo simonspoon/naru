@@ -2,7 +2,7 @@
 
 A live list of everything running on the machine, a dock panel (`watcher`,
 starts closed; reopen from the header `⋯` menu) and, on the phone tier, a full
-page at `#/agent-watcher` (nav entry "Agent watcher", right after Terminal).
+page at `#/agent-watcher` (the "Agent watcher" row of the Panels list).
 The page draws from `GET /api/agents/orbit` (below, "Watcher page"); the
 per-session timeline it drew before naru task 2541 is gone from the page, but
 its endpoint `GET /api/agents/watch` stays — the orbit feed is built on it.

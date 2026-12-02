@@ -1,9 +1,8 @@
 # Dock (mesa task 1567)
 
-The desktop tiers' panel layout. The left nav stays on the left (collapsible as
-before) and is itself a **dock zone** (mesa task 1574, below); everything else
-is a **dockable panel** with a tab header and a grip. Frontend-only: no CLI, API
-or Rust surface.
+The desktop tiers' panel layout. The dock is the only navigation: there is no
+fixed left sidebar since naru task 3173 (below); every panel is a **dockable
+panel** with a tab header and a grip. Frontend-only: no CLI, API or Rust surface.
 
 | Panel | Content |
 |---|---|
@@ -24,12 +23,12 @@ or Rust surface.
 | `project:<id>` | `ProjectTasksPage` for one project, opened by any project route (naru task 3073, "Project tabs" below); transient |
 | `workflow:<id>` | `WorkflowBuilderView` for one workflow, opened from either Workflows panel (naru task 3091, "Workflow tabs" below); transient |
 | `mic` | `MicPanel`, titled "Mic": the microphone, its level and the page's input gain (naru task 3078, "Mic panel" below); mounted only while visible; starts closed in every preset; in a preset's own arrangement it first opens directly above Chat (a layout saved before it existed, or one without Chat, opens it on the right) |
-| `mark` | `OrbPanel`, titled "Mark": the animated mark with its live state and skin, a second instance of the nav orb's view (naru task 3171, "Mark panel" below); mounted only while visible; starts closed in every preset; a first reveal opens it on the right |
-| `panels` | `PanelsPanel`, titled "Panels": every panel in one grouped, filterable list (naru task 3172, "Panels panel" below); mounted only while visible; starts closed in every preset; a first reveal opens it on the right |
+| `mark` | `OrbPanel`, titled "Mark": the animated mark with its live state and skin, the animated mark with its live state and skin (naru task 3171, "Mark panel" below); mounted only while visible; every preset docks it in the left zone, above Panels |
+| `panels` | `PanelsPanel`, titled "Panels": every panel in one grouped, filterable list (naru task 3172, "Panels panel" below); mounted only while visible; every preset docks it in the left zone, under Mark |
 | `audio` | `AudioAdminPanel` (naru task 2676): naru-audio's own admin page (`<daemon>/admin`) in an iframe; Naru rebuilds none of it. Starts closed in every preset; reopen it from the `⋯` menu. See "Audio panel" below |
 
-The nav's live orb is **not** a panel (naru task 1798; it was one, `orb`, from mesa
-task 1574): see "The nav's orb" below. The `mark` panel (naru task 3171) is a separate, dockable view of the same mark. Each panel appears at most once, except a multi-instance kind (Terminal, below). The phone tier (`usePhoneTier()`) is **not**
+The old sidebar's orb is gone (naru task 3173; it was a panel, `orb`, from mesa task 1574, then a fixed
+element, naru task 1798): the `mark` panel is the mark's one dock view. Each panel appears at most once, except a multi-instance kind (Terminal, below). The phone tier (`usePhoneTier()`) is **not**
 docked and keeps its drawers, tab bar and the old live aside unchanged.
 
 ## Edge zones (naru tasks 3131, 3132)
@@ -99,13 +98,13 @@ a side, height for the bottom; clamped 160–1200; a missing entry is open at
   rejects the layout; a leaf in the wrong tree or without a group is pruned. A closed zoned panel's `lastSpot` is `{zone}` and it reopens there.
 - **The Dock layout.** A fourth built-in, `dock`, follows the mockup
   (`~/.naru/mockups/dock-panels/`): Main alone in the centre, Agents in the
-  right zone, Chat, Whiteboard and Terminal stacked in the bottom zone, the left
-  zone empty; Mic first opens in the bottom zone. It is the default for a fresh
+  right zone, Chat, Whiteboard and Terminal stacked in the bottom zone, Mark and
+  Panels in the left zone; Mic first opens in the bottom zone. It is the default for a fresh
   store. A store saved before it (v1/v2) gains it once, last in the switcher
   and not active, and is rewritten as v3; from v3 a deleted Dock stays deleted.
 
-The left **nav** (the Sidebar, its orb and its own nav zone) is unchanged and
-is not itself a panel; the Projects panel is the dockable project tree.
+The Projects panel is the dockable project tree. Every preset starts with the
+same **left zone** (naru task 3173, below), where the sidebar used to be.
 
 ## Multi-instance panels (naru task 3071)
 
@@ -116,7 +115,7 @@ is open, the `⋯` menu lists its next instance after the closed panels
 (`newInstancePanels`: the smallest free n), opened by a click or dragged where
 it should go like any row; with the kind closed, the menu reopens the kind
 itself as before, and `#/terminal` still reveals the first instance. An
-instance drags, docks, stacks and goes into the nav like any panel and is
+instance drags, docks and stacks like any panel and is
 saved in the layout, so the arrangement survives a reload (the shells, as for
 the first Terminal, are fresh after one). A close forgets it: no last spot,
 never listed as closed, and its number is free again. Each instance is a
@@ -125,66 +124,37 @@ id in `lib/terminalShells.ts`); one leaving the dock — its × or a layout swit
 — takes its shell with it (`closeTerminalInstance`). Another kind opts in by
 joining the list and rendering one body per `panelInstances(state, kind)`.
 
-## The nav is hidden by default on the desktop tiers (naru task 2805)
+## No fixed sidebar: the left zone (naru task 3173)
 
-On the dock tiers the left nav is either fully shown or not rendered at all —
-no rail, no handle; the dock area takes the full width. Hidden is the default
-and persists per browser (`navHidden.ts`, key `naru-nav-shown`; only the
-literal `shown` shows it). `App` reads one flag, `navOff` (`navHidden` on the
-dock tiers, the phone drawer's `navCollapsed` otherwise), everywhere it used
-`navCollapsed`: `isVisible`/`revealNeedsNav`, the orb, `reveal`, LiveHub's
-collapse/expand-sidebars, the « toggle and the palette's Show/Hide sidebar
-command. The `Sidebar` is not mounted while hidden, so its polls stop; the
-header carries the project switcher, the Inbox link with its unread badge, the
-"Go to ⌘K" hint and — nav hidden — the compact Ambient badge (`AmbientBadge`,
-shared with the nav). The rail code (`NavRail`, `.has-rail`) is kept but
-unreachable on the dock tiers. A panel docked in the nav is parked (not
-mounted) until the nav is shown or the panel is revealed. The phone tier is
-unchanged, and crossing tiers leaves the desktop preference alone.
+The fixed left sidebar is gone on every tier, and with it the nav zone (`DockState.nav`, mesa task 1574),
+the collapsed rail, the nav orb, the hidden-nav preference (task 2805,
+`navHidden.ts`) and the Settings toggle for the orb (task 2607). The dock is the
+only navigation, and `Cmd/Ctrl+B` (`dock-left`) folds and unfolds the left zone.
 
-## The nav zone and the rail (mesa task 1574)
-
-`DockState.nav` is an ordered stack of panels docked into the left nav, above
-its links, outside the split tree; a panel is in a group **or** in `nav`.
-Presets leave it empty. Each nav item has a grip (drag it out), a label and a close; dropping a dragged
-panel on the zone (`NavZone`, `components/NavDock.tsx`) inserts it where the
-cyan line shows (`dockToNav`); an empty zone takes no room until a drag starts.
-Any panel may be docked there. A panel in a collapsed nav is not mounted, so it
-counts as hidden (`isVisible(state, panel, navCollapsed)`), and revealing one expands the nav — only then
-(`revealNeedsNav`): a board push or route change on any other panel never
-re-expands a nav the person collapsed.
-
-There is no Panels list in the nav: the header `⋯` menu (see Close / reopen)
-is the one place that lists panels. It replaces the old top-right chat and
-whiteboard toggles, which are no longer rendered when docked (the phone tier
-keeps them).
-
-Collapsing the nav leaves a slim **rail**: the expand handle, the dashboard (⌂)
-and inbox (✉, with its unread count) links, a separator, and one icon per
-panel (dotted when open; a click reveals it). Panels docked in a collapsed nav
-are parked, not shown. The orb is hidden in the rail (no mini variant).
-
-## The nav's orb (naru task 1798)
-
-A permanent, fixed element at the top of the expanded nav, under the collapse
-arrow and above the nav links: the animated mark over its state-coloured glow
-(`LiveOrb.tsx`'s `OrbPanel`), with no title bar, grip or close, and no part of
-the dock state — it cannot be moved, closed or listed in the `⋯` menu. Its
-mic / pause / sound buttons stay in the page header (`OrbHeaderControls`).
-`NavOrb` (`components/NavDock.tsx`) is only a mount point for the stable
-`nav-orb` host (`dockHosts`); `LiveHub` (mounted once, in the header) owns the
-mic level, playback level and indicator state and portals the orb into that
-host while the nav is expanded, so closing Chat stops nothing. Collapsing the
-nav unmounts the orb's view (only the host stays stable) and expanding mounts
-it afresh; the state is LiveHub's, so nothing of the conversation restarts. The phone tier has no dock, no nav
-orb, and keeps its floating orb.
-
-Settings → Appearance → **Mark** can turn it off (naru task 2607, the
-`nav-mark` appearance key, `docs/config.md`): then neither `NavOrb` nor the
-portal is rendered, exactly as in a collapsed nav, so the mark's rAF loop is
-not running and the nav links sit directly under the collapse arrow.
-
-The same mark is also a dockable panel (see "Mark panel", naru task 3171).
+- **Every preset** (`talk`, `review`, `build`, `dock`) starts with one shared
+  left zone (`make` in `dockLayout.ts`, one helper so none can drift): a
+  column split with the Mark group above the Panels group (ratios 1 : 2.7),
+  `zones.left` 360px, not folded. The sidebar's items live there: Panels lists
+  every dock panel (Inbox with its unread badge, Projects, Terminal, Agent
+  watcher, Workflows, Library, Knowledge base, Settings, each plugin).
+- **Moved to the header**: the version (`.brand-version`), the **Listening**
+  badge (`AmbientBadge`, always while docked), the Inbox link, and the active
+  project's git summary (`HeaderGit`: branch, `±N` dirty, ahead/behind; mono, hidden
+  below 1280px, the text also in its title). The Projects panel has a
+  **+ New project** button; the palette keeps its **New project** command and
+  drops the old Show/Hide sidebar one.
+- **A saved layout** from before has its `nav` panels moved into the left
+  zone on load (`parseState`): appended as one tab group, none lost; a panel
+  also docked in a group stays in that group, an unknown id (the retired `orb`)
+  is dropped. A `lastSpot` of `{nav: true}` becomes `{zone: 'left'}`, so a closed
+  panel reopens there. A layout from before this task holding neither Mark nor
+  Panels gains the presets' left zone above whatever it had there, once: a
+  layout saved since has no `nav` key, so closing them later sticks.
+- **LiveHub**: `collapse-sidebars` / `expand-sidebars` fold or unfold the left
+  zone (a no-op while it holds nothing, or while a board holding unsent ink
+  would go off screen) and close or reopen the Agents panel, as before. The view
+  line's `nav collapsed|open` reads the left zone.
+- **The phone tier** is not docked: see `docs/mobile.md` (a Panels drawer).
 
 ## Mark panel (naru task 3171)
 
@@ -195,15 +165,11 @@ while the panel is visible (`LiveDock.markVisible`), so no animation loop runs
 while it is closed; the mic level and indicator state stay `LiveHub`'s. The
 mark is capped at 360px and centred in its slot.
 
-Open it from the `⋯` panels menu, the rail (✺) or the command palette (a
-"Mark" PANEL row, docked tiers only). It is in no preset, so the first reveal
-appends it at the root's right, and later ones return it to its last spot. The
-phone tier has no dock and no Mark panel. Saved layouts from before load
-unchanged, with no Mark panel.
-
-It is independent of the `nav-mark` appearance setting, which keeps governing
-only the sidebar's corner orb until the old sidebar is removed, then is
-retired.
+Open it from the `⋯` panels menu, the Panels list or the command palette (a
+"Mark" PANEL row, docked tiers only). Every preset docks it at the top of the
+left zone (naru task 3173); a closed one returns to its last spot. The phone tier
+has no dock and no Mark panel. The `nav-mark` appearance key governed only the
+retired sidebar orb: the API still carries it, nothing reads it.
 
 No default keyboard shortcut: Cmd+M is macOS minimize and cannot be reliably
 captured; none was assigned.
@@ -211,7 +177,7 @@ captured; none was assigned.
 ## Panels panel (naru task 3172)
 
 A base panel `panels` (label "Panels", rail glyph ☷): one list of every dock
-panel, so the old sidebar's link list has a dockable successor. `PanelsPanel`
+panel, the successor of the old sidebar's link list. `PanelsPanel`
 is portalled into `hostFor('panels')` by `App` only while the panel is visible.
 The model is `panelsList.ts` (pure, unit-tested): built from `PANEL_IDS`
 (`panelEntries`) plus the installed plugins' panels (`dockPanelEntries`), never
@@ -243,7 +209,11 @@ of the **focused** panel is a cyan-bordered pill with `aria-current`. The dock
 has no focus state of its own, so `App` keeps view-state (not in the saved
 layout): the group that last took `focusin` or a pointer down inside the dock
 area, ignoring the Panels panel itself, and a row click moves it to the group
-now holding the revealed panel; the row is that group's active tab.
+now holding the revealed panel; the row is that group's active tab. A plugin
+page with no dock panel (`NavRow.panel` false) is a row under Plugins that
+follows the page's address (`PanelRow.href`). On the phone tier the same list
+is the left drawer's body (`phone` prop; docs/mobile.md): rows with no page
+there are left out and a row navigates (`phoneRoute`).
 
 The "Filter panels" box narrows rows by label (case-insensitive substring) and
 drops a heading left with none; an empty result reads "No panels match "x"".
@@ -259,7 +229,7 @@ can claim it: its `document` listener runs first and prevents default, and this
 one stands down on `defaultPrevented`; where the Files tab lets the chord
 pass, Cmd/Ctrl+P opens Panels. There is also a "Panels" PANEL row in
 the command palette (docked tiers only). Saved layouts from before load
-unchanged, with no Panels panel; the phone tier has none.
+unchanged, with no Panels panel; the phone tier's drawer is the same list.
 
 ## Agent tabs (naru task 2313)
 
@@ -268,7 +238,7 @@ chip, no collapsible "Agents n" rail header, no in-panel pane tree. A card
 click opens that agent as its **own tab**, `agent:<pane id>` (the pane id the
 card always minted: a job id, a `run:` id or a child pane id), in the Agents
 panel's group, right after Agents and any agent tabs already beside it, in
-front (`openAgentPanel`); with Agents in the nav or closed it goes on the
+front (`openAgentPanel`); with Agents closed it goes on the
 root's right. Clicking the card again only brings that tab forward, so a card
 never opens twice. The tab's title is the pane's label cut to 24 characters,
 fixed when it opens (`DockState.labels`); the body is the phone tier's solo
@@ -303,7 +273,7 @@ titled by the manifest's `ui.panel.title` (`docs/plugins.md` section 5). Unlike
 thing, so it is listed in the `⋯` menu and the "every panel is closed" list
 after the built-ins (`closedPanels(state, plugins)`), a close remembers its
 spot (`lastSpot`), and `parseState` keeps it, so it survives a reload. `PANEL_IDS`
-stays the fixed built-in list and the rail's panel buttons are built-ins only (its page icons do include plugin pages). The entries come
+stays the fixed built-in list and the Panels list shows a plugin's panel from the plugin list. The entries come
 from the shared plugin list (`pluginStore.ts`, one poller of `GET /api/plugins`);
 `PluginDockSync` runs `applyPluginPanelsToStore` on every answer, which drops a
 tab, nav entry and last spot whose plugin is gone from **every** saved layout and
@@ -315,10 +285,8 @@ has no dock and shows the plugin's page instead. Moving the tab between groups
 reparents the iframe, which reloads it.
 
 A plugin whose nav page also has a panel (`NavRow.panel`, naru task 3033: the
-Dashboard is the first) is opened from the nav as that panel on the docked
-tiers: its sidebar row and rail icon call `revealPanel(plugin:<id>)` instead of
-following the link (a modified click still follows the `href` to the page,
-and the rail icon is marked `open` like a built-in's). The phone tier, with no
+Dashboard is the first) is opened as that panel on the docked tiers: its
+Panels row calls `revealPanel(plugin:<id>)`. The phone tier, with no
 dock, keeps the link; the Go to palette's Dashboard entry does the same. This is the pattern for turning a main page into a
 dockable panel one at a time.
 
@@ -328,7 +296,7 @@ On the dock tiers opening a project no longer replaces the Main panel's page:
 every project route (`#/projects/<id>` and each of its views, tasks, workflows,
 create-task — `projectTabs.ts::projectPageRoute`) opens that project as its own
 tab, `project:<id>`, in Main's group right after Main and any project tabs
-already there, in front (`openProjectPanel`; with Main in the nav or closed it
+already there, in front (`openProjectPanel`; with Main closed it
 goes on the root's right). Opening an open project only brings its tab
 forward, so a project never opens twice. The tab shows the project's name cut
 to 25 characters with an ellipsis (`projectTabLabel`); its hover title has the
@@ -350,7 +318,7 @@ keeps the latest address that is a Main page (`useMainHash`: never a project
 view, a panel verb or `#/live`), or "Select a project." when the page loaded
 on a project and has been on no Main page since. A tab body is mounted only
 while shown, and only the tab the address is on takes the create-task `a` key
-(`keysActive`). A project tab docked in the nav does not move the address. The
+(`keysActive`). A project tab in a folded zone does not move the address. The
 phone tier, with no dock, keeps the project page in main.
 
 ## Workflow tabs (naru task 3091)
@@ -361,7 +329,7 @@ titled with the workflow's name as it was opened — never in Main, never in its
 project's tab (`WorkflowsOverview`'s `onOpen`; a modified click keeps the
 link's own navigation). It joins the opening panel's group right after it and
 any workflow tabs already there, in front (`openWorkflowPanel`; with that panel
-in the nav or closed it goes on the root's right). Opening an open workflow
+closed it goes on the root's right). Opening an open workflow
 only brings its tab forward, so a workflow never opens twice; several can be
 open at once. Its "← workflows" closes the tab and reveals the panel it was
 opened from (`onBack`); deleting the workflow closes it. Transient like a
@@ -378,8 +346,7 @@ The global Inbox is the first core page with sub-routes to become a built-in
 panel. On the dock tiers `#/inbox`, `#/inbox/read` and `#/inbox/archived` are
 panel verbs (`panelVerb` in `dockLayout.ts`): each reveals the `inbox` panel on
 the sub-view it names (`inboxFilterFromPath`) and the hash goes back to where
-the person was, so the sidebar row, the rail's ✉ icon (it stands for the panel,
-which the rail's panel list leaves out), the header Inbox link, the Go to
+the person was, so the Panels row, the header Inbox link, the Go to
 palette's Inbox entry and `naru live navigate '#/inbox'` all open the panel.
 Inside it the tabs switch the view in App state (`InboxView`'s `onFilter`)
 instead of moving the address; links that leave the inbox (a project, a task)
@@ -391,11 +358,10 @@ keeps the page. Library and Settings follow this shape.
 
 The Ambient page (`AmbientView`, docs/live.md "The Ambient view") is the
 built-in `ambient` panel on the dock tiers. `#/ambient` is a panel verb, so
-everything that links there — the nav's "Listening" badge (full and compact),
-the header's compact badge while the nav is hidden, the Go to palette's
+everything that links there — the header's "Listening" badge (a dot, always
+while docked), the Go to palette's
 Ambient entry — reveals the panel and the hash goes back; a badge is marked
-active while the panel is visible. The collapsed rail shows it as ≋ like any
-other panel. Mounted only while visible, so a hidden panel does not poll the
+active while the panel is visible. Mounted only while visible, so a hidden panel does not poll the
 log. The phone tier, with no dock, keeps the page.
 
 ## Knowledge base panel (naru task 3037)
@@ -409,7 +375,7 @@ a source of an Ask answer, a duplicate or the back link (`kb-back`) switches
 in place (`kbFilter.ts::kbLinkTarget`) and the app's address never moves; a
 modified click still follows the href, and links that leave the knowledge
 base (a session) navigate main as before. The Ask box and the duplicates and
-merge views work in the panel. The collapsed rail shows it as ❖. Mounted only
+merge views work in the panel. Mounted only
 while visible. The phone tier, with no dock, keeps the page.
 
 ## All workflows panel (naru task 3038)
@@ -422,7 +388,7 @@ two were not merged. `#/workflows` is a
 panel verb, so the nav row, the Go to palette's Workflows entry and the `⋯`
 menu reveal the panel and the hash goes back. Opening a workflow from it (a
 row, or creating one) opens it in its own tab beside the panel ("Workflow tabs"
-above, naru task 3091), while the panel stays open. The collapsed rail shows it as ◈. Mounted only while visible, so a hidden
+above, naru task 3091), while the panel stays open. Mounted only while visible, so a hidden
 panel does not poll the list. The phone tier, with no dock, keeps the page.
 
 ## Library panel (naru task 3039)
@@ -438,8 +404,7 @@ inside the panel a tab, starting or closing a run, or a plain click on a run
 chip switches in place (`LibraryView` `onRoute`, `libraryLinkTarget`) and the
 app hash never moves; a modified click follows the href, and links that leave
 the Library (a workflow) navigate main as before. "Open as panel" on a
-panel-kind row opens its custom tab from inside the panel. The collapsed rail
-shows it as ▤. Mounted only while visible. The phone tier, with no dock, keeps
+panel-kind row opens its custom tab from inside the panel. Mounted only while visible. The phone tier, with no dock, keeps
 the page (and the `#/scripts` redirect), without "open as panel".
 
 ## Settings panel (naru task 3040)
@@ -448,12 +413,11 @@ The global Settings page (`SettingsView`, `#/settings`, the `~/.mesa/config.json
 editor) is the built-in `settings` panel on the dock tiers, titled "Settings".
 `#/settings` and every `#/settings/<tab>` are panel verbs
 (`settingsTab.ts::isSettingsPath`): each reveals the panel on the tab the hash
-names (`settingsTabFromPath`) and the hash goes back, so the nav footer's
+names (`settingsTabFromPath`) and the hash goes back, so the Panels
 Settings row, the Go to palette's Settings entry and the `⋯` menu open it. The
 tab is panel state: the strip switches in place (`SettingsView` `onTab`) and
 the app hash never moves. A project's own settings tab
-(`#/projects/<id>/settings`) is not part of it and stays a project tab. The
-collapsed rail shows it as ⚙. Mounted only while visible, and never at the same
+(`#/projects/<id>/settings`) is not part of it and stays a project tab. Mounted only while visible, and never at the same
 time as the page, so its voice and keyboard sections run once. Recording a
 chord on the Keyboard tab holds the keyboard only while the person stays in
 Settings: a key or a press outside `.settings-page` (another panel) cancels the
@@ -521,7 +485,7 @@ agent-grade and fails; the panel shows that error.
 
 ## Gestures
 
-- **Drag by the tab** (or, for any panel, by a nav item or a row of the `⋯` menu; the
+- **Drag by the tab** (or, for any panel, by a row of the `⋯` menu; the
   in-flight drag is `lib/panelDrag.ts`). Dropping on a panel's body lights five zones
   (`computeDropEdge`'s rule: the middle 40% stacks, the outer ring is
   quartered): left/right/top/bottom split the target, the centre stacks the
@@ -531,7 +495,7 @@ agent-grade and fails; the panel shows that error.
   cancels the drag in some browsers. A group showing a board that holds unsent
   ink takes no drops and its tab does not drag or close.
 - **Double-click a tab title** (naru task 2423) to fill the whole window with
-  its group, over the nav, the header and every other panel; double-click a
+  its group, over the header and every other panel; double-click a
   tab title there again to put it back. It is view state in `DockLayout`
   (`zen`), never dock state: the group is lifted in place with `position:
   fixed` (`.dock-group-zen`), not moved, so nothing remounts and the
@@ -543,7 +507,7 @@ agent-grade and fails; the panel shows that error.
 - **Thin dividers** resize splits (the other pane surfaces' divider math,
   `MIN_PANE_PX` floor).
 - **Close / reopen.** A tab's × closes the panel; the header's `⋯` menu lists
-  **only the closed panels** (`closedPanels`: in no group and not in the nav) —
+  **only the closed panels** (`closedPanels`: in no group) —
   opening or docking one removes its row, closing one puts it back, and with
   none closed it says "Every panel is open". A click reopens a row where it sat;
   dragging a row docks it where dropped (the same `panelDrag` flow as a tab).
@@ -567,8 +531,8 @@ agent-grade and fails; the panel shows that error.
 
 | Piece | File | Owns |
 |---|---|---|
-| State | `frontend/src/dockLayout.ts` (+ `.test.ts`) | pure: types, `dropPanel`, `dockToNav`, `closePanel`, `revealPanel`, `isVisible`, `panelEntries` (the rail), presets, versioned parse/serialize, saved-layout CRUD (rename, delete, move, restore defaults) |
-| Nav | `frontend/src/components/NavDock.tsx` | the nav zone, the collapsed rail |
+| State | `frontend/src/dockLayout.ts` (+ `.test.ts`) | pure: types, `dropPanel`, `dockToZone`, `closePanel`, `revealPanel`, `isVisible`, `panelEntries`, presets, versioned parse/serialize, saved-layout CRUD (rename, delete, move, restore defaults) |
+| Phone drawer | `frontend/src/components/PanelsDrawer.tsx` | the phone tier's left drawer: the Panels list (naru task 3173) |
 | Store hook | `frontend/src/useDockStore.ts` | the store in React, persisted on every change; stable `reveal`/`hide` |
 | Hosts | `frontend/src/lib/dockHosts.ts`, `components/DockSlot.tsx` | one container per panel, moved between groups |
 | Chrome | `frontend/src/components/DockLayout.tsx` | the split tree, tab strips, shield/zones, dividers, the edge zones and their strips, the header bar |
@@ -602,15 +566,14 @@ agents' pane tree and the page's local state reset).
 One `localStorage` key, `naru-dock-layouts` = `{v: 3, active, layouts: [{id,
 name, builtin, state}]}`; machine-local. A v1 store (before a built-in could be
 deleted) loads with any missing built-in put back and is rewritten as v2; in v2
-a deleted built-in stays deleted, and an empty store is the default one. A state carries `nav` (the zone's
-panels); a layout saved before task 1574 has no `nav` key and loads with an
-empty one. Parsing is total: unknown panel ids are dropped — which is how a
+a deleted built-in stays deleted, and an empty store is the default one. A state no longer
+carries `nav` (naru task 3173): a saved one is moved into the left zone on load
+(see "No fixed sidebar"). Parsing is total: unknown panel ids are dropped — which is how a
 layout saved while the orb was a panel (`orb` in a group, the nav list or a
 `lastSpot`) loads without it, leaving no duplicate and no empty group — a panel in two groups (or a group named twice) rejects that
 layout, and a layout with nothing docked falls back to its preset (a built-in)
 or is dropped (a user one) — never an empty layout. (So a user layout with
-every panel closed is dropped on the next reload; one whose only docked panels
-are in the nav zone is kept.) Writes are debounced
+every panel closed is dropped on the next reload.) Writes are debounced
 (250ms, flushed on page hide and unmount), so a divider drag is one write.
 While a board holds unsent ink the header's switch, `+` and reset are disabled.
 
@@ -627,8 +590,8 @@ a group's front tab, and every opener goes through the dock.
   `#/ambient`, `#/kb[/<note path>]`, `#/workflows`, `#/library[/…]` (with `#/scripts[/runs/<id>]`) and `#/settings[/<tab>]` are verbs like `#/live`: each reveals its panel (terminal / watcher /
   projects / ambient / workflows-all, inbox on the named sub-view, kb on the named note, library on the named tab or run, or settings on the named tab) and the hash goes back to where the
   person was.
-- `collapse-sidebars` collapses the nav and closes the agents panel (remembering
-  its spot); `expand-sidebars` expands the nav and reveals agents.
+- `collapse-sidebars` folds the left zone and closes the agents panel (remembering
+  its spot); `expand-sidebars` unfolds the zone and reveals agents.
 - The view line (`chatOpen`/`agentsOpen`/`boardOpen`/`navCollapsed`) reads dock
   visibility.
 - Unsent ink freezes the board: the dock blocks its tab drag and close. (Its

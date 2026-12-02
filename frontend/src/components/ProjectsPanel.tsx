@@ -28,11 +28,14 @@ export function ProjectsPanel({
   active,
   projects,
   activeProjectId,
+  onNewProject,
 }: {
   active: boolean
   /** Every project, archived included (App's one poll). */
   projects: Project[]
   activeProjectId: number | null
+  /** Opens App's New project form (naru task 3173: it was the sidebar's). */
+  onNewProject?: () => void
 }) {
   // Kept here, outside the polling body, so hiding the panel keeps the text.
   const [filter, setFilter] = useState('')
@@ -41,6 +44,7 @@ export function ProjectsPanel({
     <ProjectsPanelBody
       projects={projects}
       activeProjectId={activeProjectId}
+      onNewProject={onNewProject}
       filter={filter}
       setFilter={setFilter}
     />
@@ -57,11 +61,13 @@ type Keyed = { key: string; row: PanelRow<Project>; inTree: boolean }
 function ProjectsPanelBody({
   projects,
   activeProjectId,
+  onNewProject,
   filter,
   setFilter,
 }: {
   projects: Project[]
   activeProjectId: number | null
+  onNewProject?: () => void
   filter: string
   setFilter: (v: string) => void
 }) {
@@ -211,6 +217,11 @@ function ProjectsPanelBody({
           onChange={(e) => setFilter(e.target.value)}
           onKeyDown={onFilterKeyDown}
         />
+        {onNewProject && (
+          <button type="button" className="projects-panel-new" onClick={onNewProject}>
+            + New project
+          </button>
+        )}
       </div>
       {error !== null && <p className="projects-panel-error">Counts unavailable: {error}</p>}
       <div className="projects-panel-legend" aria-hidden="true">
