@@ -9,11 +9,26 @@ header {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  /* An over-full row wraps instead of squeezing `.header-left` to nothing
+     under the dock bar and pushing `.header-right` off screen (naru task
+     3168). A row that fits never wraps, so wide layouts are untouched. */
+  flex-wrap: wrap;
   gap: 1rem;
+  row-gap: 0.4rem;
   border-bottom: 1px solid var(--border-bright);
   box-shadow: 0 1px 12px rgba(var(--cyan-rgb), 0.15);
   padding: 0.6rem 1.5rem;
   background: rgba(var(--bg-rgb), 0.85);
+}
+
+/* Desktop: two auto margins share the free space exactly as `space-between`
+   does on one row, and still right-align the dock bar and the right cluster
+   once the row wraps (naru task 3168). */
+@media (min-width: 601px) {
+  header > .dock-bar,
+  header > .header-right {
+    margin-left: auto;
+  }
 }
 
 /* Claude subscription limits, on every page. Sized to fit inside the existing
