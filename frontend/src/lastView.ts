@@ -94,8 +94,8 @@ export function getLastProjectTab(projectId: number): ProjectTab {
 }
 
 /** Record the view `path` is on. A path that is not a project
- *  route (`/inbox`, `/settings`, `/terminal`, `/`) leaves the memory
- *  untouched — which is what makes "go to the Inbox and come back" restore the
+ *  route (`/settings`, `/terminal`, `/`) leaves the memory
+ *  untouched — which is what makes "go to Settings and come back" restore the
  *  view you left. */
 export function rememberView(path: string): void {
   const view = projectViewFromPath(path)

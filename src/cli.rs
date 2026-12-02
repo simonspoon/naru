@@ -4255,7 +4255,7 @@ EXAMPLES
     /// sentence spoken as the page changes; without it the turn is a pure
     /// action and says nothing.
     ///
-    /// The app's routes: `#/`, `#/live`, `#/inbox`, `#/cc`, `#/library`,
+    /// The app's routes: `#/`, `#/live`, `#/cc`, `#/library`,
     /// `#/library/scripts`, `#/library/workflows`, `#/settings`,
     /// `#/settings/keyboard`, `#/settings/voice`, `#/settings/memory`,
     /// `#/settings/pricing`, `#/settings/system`, `#/terminal`,
@@ -4265,7 +4265,7 @@ EXAMPLES
     /// `#/projects/<id>/dashboard`, `#/projects/<id>/settings`.
     #[command(after_help = "\
 EXAMPLES
-  naru live navigate '#/inbox' --say \"Opening your inbox.\"
+  naru live navigate '#/projects' --say \"Opening your projects.\"
   naru live navigate '#/projects/3/tasks/42'")]
     Navigate {
         /// Hash route to send the browser to (must start with `#/`)

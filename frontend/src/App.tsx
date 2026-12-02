@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import './App.css'
-import { getCcUsage, getGitStatus, getNaruVersion, getTask, listInbox, listProjects, listTasks } from './api'
+import { getCcUsage, getGitStatus, getNaruVersion, getTask, listProjects, listTasks } from './api'
 import { AgentSidebar } from './components/AgentSidebar'
 import { CustomPanel } from './components/CustomPanel'
 import { PluginDockSync } from './components/PluginDockSync'
@@ -51,14 +51,11 @@ import { PtyPool } from './components/PtyPool'
 import { AmbientBadge } from './components/AmbientBadge'
 import { HeaderGit } from './components/HeaderGit'
 import { PanelsDrawer } from './components/PanelsDrawer'
-import { inboxFilterFromPath, type InboxFilter } from './inboxFilter'
-import { unreadCount } from './inboxRead'
 import { chordLabel, matchesShortcut, shortestChord, type Keymap } from './keymap'
 import { useKeymap } from './keymapStore'
 import { rememberView } from './lastView'
 import { AgentWatcherView } from './pages/AgentWatcherView'
 import { SystemView } from './pages/SystemView'
-import { InboxView } from './pages/InboxView'
 import { LibraryView } from './pages/LibraryView'
 import { KbView } from './pages/KbView'
 import { AmbientView } from './pages/AmbientView'
@@ -346,7 +343,6 @@ function App() {
   const systemVisible = isVisible(dock.state, 'system')
   const audioVisible = isVisible(dock.state, 'audio')
   const projectsVisible = isVisible(dock.state, 'projects')
-  const inboxVisible = isVisible(dock.state, 'inbox')
   const ambientVisible = isVisible(dock.state, 'ambient')
   const micVisible = isVisible(dock.state, 'mic')
   const markVisible = isVisible(dock.state, 'mark')
@@ -356,19 +352,16 @@ function App() {
   const workflowsVisible = isVisible(dock.state, 'workflows')
   const libraryVisible = isVisible(dock.state, 'library')
   const settingsVisible = isVisible(dock.state, 'settings')
-  // The Inbox panel's sub-view (naru task 3035): set by the `#/inbox[/…]`
-  // verb, switched in place by the panel's own tabs. Adjusted during render
+  // The Knowledge base, Library and Settings panels' sub-views: set by their
+  // verbs, switched in place by the panels' own links. Adjusted during render
   // off the changed path, ahead of the effect below that bounces the hash.
-  const [inboxPanelFilter, setInboxPanelFilter] = useState<InboxFilter>('new')
-  const [inboxSeenPath, setInboxSeenPath] = useState<string | null>(null)
+  const [verbSeenPath, setVerbSeenPath] = useState<string | null>(null)
   const [kbPanelNote, setKbPanelNote] = useState<string | null>(null)
   const [libraryPanelRouteState, setLibraryPanelRoute] = useState<LibraryRoute>({ tab: 'claude-code', runId: null })
   const [settingsPanelTab, setSettingsPanelTab] = useState<SettingsTab>('hooks')
-  if (path !== inboxSeenPath) {
-    setInboxSeenPath(path)
-    const sub = inboxFilterFromPath(path)
-    if (sub !== null) setInboxPanelFilter(sub)
-    // Likewise the Knowledge base panel's note (naru task 3037): `#/kb` is
+  if (path !== verbSeenPath) {
+    setVerbSeenPath(path)
+    // The Knowledge base panel's note (naru task 3037): `#/kb` is
     // its front page, `#/kb/<path>` that note; links inside switch in place.
     if (isKbPath(path)) setKbPanelNote(kbPathFromRoute(path))
     // And the Library panel's tab and run (naru task 3039), old Scripts
@@ -616,17 +609,6 @@ function App() {
       }),
     [],
   )
-  // One inbox poll for two badges. The sidebar's nav entry and the phone tab
-  // bar both show the count of items still UNREAD (mesa task 831 — before it,
-  // the count was every item, which never went down while triage was pending),
-  // and a fetch each would let them skew by up to a poll interval —
-  // `useFetch` caches nothing
-  // across components, so an identical `key` in both would still be two
-  // independent requests.
-  const { data: inbox } = useFetch(() => listInbox(), 'inbox-nav', {
-    pollMs: 5000,
-  })
-  const unread = unreadCount(inbox)
   // The projects and their status chips for the palette (naru task 2805),
   // fetched here once — the sidebar keeps its own polls, at the same
   // intervals. Archived projects are included: the palette keeps them
@@ -721,12 +703,7 @@ function App() {
     }
   }, [refetchVersion])
 
-  // The inbox and its three sub-views (mesa task 845). One page, one fetch:
-  // capture group 1 names the slice to show, and its absence is the "New"
-  // triage queue, so the plain `#/inbox` URL every existing link uses still
-  // lands where it always did.
-  const inboxFilter = inboxFilterFromPath(pagePath)
-  // Settings: global, above projects like the Inbox — the config file it edits
+  // Settings: global, above projects — the config file it edits
   // is per-machine, not per-project. The optional segment is the page's tab
   // (`settingsTab.ts`, mesa task 1140); anchored, so `/projects/<id>/settings`
   // below is never mistaken for it.
@@ -822,10 +799,6 @@ function App() {
     page = <AgentWatcherView />
   } else if (systemMatch && !docked) {
     page = <SystemView />
-  } else if (inboxFilter !== null && !docked) {
-    // Global inbox: lives above projects, so it renders on its own (no project
-    // frame) and carries no active project in the nav.
-    page = <InboxView filter={inboxFilter} />
   } else if (ccRedirect !== null) {
     page = <HashRedirect to={ccRedirect} />
   } else if (rootMatch) {
@@ -917,18 +890,9 @@ function App() {
           </button>
           )}
           {/* The header carries what the sidebar did (naru tasks 2805, 3173):
-              the Ambient "listening" badge, the Inbox with its unread count
-              and the way into the palette. The Inbox link is hidden on the
-              phone tier, where the tab bar has the badge. */}
+              the Ambient "listening" badge and the way into the palette. The
+              Inbox link is gone (naru task 3185): the inbox is agent-only. */}
           {docked && <AmbientBadge active={ambientVisible} />}
-          <a
-            className={`header-inbox${(docked ? inboxVisible : inboxFilter !== null) ? ' active' : ''}`}
-            href="#/inbox"
-            title="Inbox"
-          >
-            Inbox
-            {unread > 0 && <span className="inbox-badge">{unread}</span>}
-          </a>
           <button
             type="button"
             className="header-hint"
@@ -1059,7 +1023,7 @@ function App() {
             createPortal(<PluginShell id={id.slice('plugin:'.length)} surface="panel" />, hostFor(id), id),
           )}
         {/* One per project tab (naru task 3073), on the view its address
-            names; mounted only while shown, like the Inbox panel. Only the
+            names; mounted only while shown, like the Projects panel. Only the
             tab the address is on takes the create-task key. */}
         {docked &&
           projectPanels(dock.state).map((id) => {
@@ -1111,13 +1075,6 @@ function App() {
           createPortal(<AgentWatcherView active={watcherVisible} />, hostFor('watcher'))}
         {docked && createPortal(<SystemView active={systemVisible} />, hostFor('system'))}
         {docked && createPortal(<AudioAdminPanel active={audioVisible} />, hostFor('audio'))}
-        {/* Mounted only while shown, like the Projects panel: a hidden Inbox
-            neither polls nor publishes its live context. */}
-        {docked &&
-          createPortal(
-            inboxVisible ? <InboxView filter={inboxPanelFilter} onFilter={setInboxPanelFilter} /> : null,
-            hostFor('inbox'),
-          )}
         {/* Mounted only while shown (naru task 3036): a hidden Ambient panel
             does not poll the audio server's log every second. */}
         {docked && createPortal(ambientVisible ? <AmbientView /> : null, hostFor('ambient'))}
@@ -1132,7 +1089,6 @@ function App() {
                 state={dock.state}
                 plugins={pluginPanelInfos}
                 pages={pluginPageRows}
-                unread={unread}
                 focused={focusedPanel}
                 focusSeq={panelsFocusSeq}
                 onReveal={revealFromPanels}
@@ -1202,15 +1158,12 @@ function App() {
           state={dock.state}
           plugins={phonePluginPanels}
           pages={pluginPageRows}
-          unread={unread}
           onClose={closePanelsDrawer}
           onNavigate={() => setMainCollapsed(false)}
         />
       )}
       <PhoneTabBar
         activeProjectId={activeProjectId}
-        inboxActive={inboxFilter !== null}
-        unread={unread}
         navOpen={panelsDrawerOpen}
         agentsOpen={!agentsCollapsed}
         onNavOpenChange={setPanelsDrawerOpen}

@@ -96,7 +96,6 @@ function buildEntries(
     onOpenDashboard
       ? { id: 'cc', label: 'Dashboard', keywords: 'cc claude code telemetry', tag: 'PANEL', run: onOpenDashboard }
       : panel('cc', 'Dashboard', () => pluginHref(CC_PLUGIN_ID), 'cc claude code telemetry'),
-    panel('inbox', 'Inbox', () => '#/inbox'),
     panel('terminal', 'Terminal', () => '#/terminal', 'shell'),
     panel('watcher', 'Running Tasks', () => '#/agent-watcher', 'agents running watcher'),
     panel('system', 'System', () => '#/system', 'cpu memory gpu disk stats'),

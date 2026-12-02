@@ -80,7 +80,7 @@ the Panels list (naru task 3173: the old fixed left sidebar is gone):
 
 - `.panels-drawer` — left, `min(16rem, 85vw)`, `PanelsDrawer.tsx`: `PanelsPanel`
   in its `phone` mode, mounted only while open. A row navigates to the panel's
-  page (`panelsList.ts::phoneRoute`: `#/inbox`, `#/projects`, `#/terminal`,
+  page (`panelsList.ts::phoneRoute`: `#/projects`, `#/terminal`,
   `#/agent-watcher`, `#/workflows`, `#/library`, `#/kb`, `#/ambient`,
   `#/settings`, a plugin's `#/p/<id>`) and closes the drawer; the scrim and
   Escape close it too. Panels with no page here (Chat, Whiteboard, Mark, Mic,
@@ -147,7 +147,7 @@ touch-sized handle or control as a known gap rather than a verified one.
 | Bottom nav | four-slot tab bar; the only nav chrome on a phone |
 | Board (kanban) | single column; touch-scroll + long-press drag both work |
 | Drawers | the Panels list and the Agents sidebar are overlay drawers with scrim + tap-to-dismiss, opened from the tab bar |
-| Header | brand + the live controls; the "Go to" hint and Inbox link are hidden (the tab bar has the Inbox badge); the palette is full width with 44px rows |
+| Header | brand + the live controls; the "Go to" hint is hidden; the palette is full width with 44px rows |
 | Git tab | `.git-layout` stacks; diff pane keeps a viewport-bound box |
 | CC Dashboard | grids collapse to 1 column; wide tables scroll inside `.cc-table-wrap` behind a frozen identity column — see *CC Dashboard tables* |
 | History rows | wrap instead of holding fixed timestamp/actor columns |
@@ -155,7 +155,6 @@ touch-sized handle or control as a known gap rather than a verified one.
 | Files tab | tree collapses when a file opens, behind a breadcrumb toggle; per-file diffs go unified; the content half is one pane, never split — see *Files tab and the unified diff* |
 | Workflow canvas | React Flow's own pan/zoom/move by touch; palette becomes a tap-to-add row — see *The canvas gesture model* |
 | Terminal / Agent panes | one pane, no split UI; shell height follows the on-screen keyboard — see *Terminal and agent panes* |
-| Inbox | body text wraps unbreakable URLs; the assign `<select>` is capped to its row — see *Crossing the breakpoint* for the audit's other half. Since task 828 an item is collapsed to a 3-line preview with the playback glyphs pinned right: the preview is the flex item that gives way (`min-width: 0`), so the row holds at 390px with no rule of its own, and the triage controls only exist inside an opened item |
 | Project page header / tab strip | `.tabs` already wraps to two rows at 390px; all six tabs in-view and hit-testable, no change needed |
 | Command palette | 351px wide inside a 390px viewport, input autofocused; no change needed |
 | Archived projects group | drawer rows hold at 223px with a 56-char name; `restore` stays visible and hittable |
@@ -177,13 +176,13 @@ behind a drawer.
 │  [ card ]            │  main — full width, no rails
 │  [ card ]            │
 ├──────────────────────┤
-│ Board Inbox Agents ⋯ │  fixed tab bar (⋯ = More)
+│   Board  Agents  ⋯   │  fixed tab bar (⋯ = More)
 └──────────────────────┘
 ```
 
-- Four slots: **Board** (the active project; with no active project the slot
+- Three slots (naru task 3185 dropped Inbox): **Board** (the active project; with no active project the slot
   reads *Projects* and opens the left drawer, whose Projects row goes to
-  `#/projects`, the project list page), **Inbox** (carries the unassigned badge), **Agents** (opens
+  `#/projects`, the project list page), **Agents** (opens
   the right drawer), **More** (opens the left drawer — the Panels list:
   Dashboard, Terminal, Projects with its pinned, archived and sub-project
   tree and **+ New project**, Settings).
@@ -203,9 +202,6 @@ behind a drawer.
   third party driving what were two private booleans. Slots that navigate also
   close both drawers explicitly: `hashchange` does not fire when you tap the project you are already
   on, and the right drawer never self-closed on navigation at all.
-- One inbox poll lives in `App.tsx` and feeds both badges. `useFetch` caches
-  nothing across components, so an identical `key` in each would still be two
-  requests and the two counts could skew by a poll interval.
 
 **The constraint that governs the implementation:** `AgentSidebar` and the
 Terminal page are permanent sibling mounts in `App.tsx` and must never

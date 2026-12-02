@@ -14,14 +14,12 @@ export function PanelsDrawer({
   state,
   plugins,
   pages,
-  unread,
   onClose,
   onNavigate,
 }: {
   state: DockState
   plugins: readonly PluginPanelInfo[]
   pages: readonly PluginPageRow[]
-  unread: number
   onClose: () => void
   /** After a row navigates: a folded main panel unfolds to show the page. */
   onNavigate: () => void
@@ -41,7 +39,6 @@ export function PanelsDrawer({
           state={state}
           plugins={plugins}
           pages={pages}
-          unread={unread}
           focused={null}
           focusSeq={0}
           onReveal={() => {}}

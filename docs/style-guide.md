@@ -84,7 +84,7 @@ Values below are the `dark` theme; every one is re-defined per theme
 | `--violet` (`-dim`, `-edge`) | second accent: the person's side, change-request kind, agent panes |
 | `--magenta` | blocked, rare emphasis (`--magenta-soft` one-off text) |
 | `--amber` | in progress, medium priority, warnings |
-| `--green` | done, success, external inbox kind |
+| `--green` | done, success |
 | `--red` | errors, danger, high priority (`--stderr-text` for stderr) |
 | `--on-accent` | ink on a solid accent fill |
 | `--border`, `--border-bright`, `--hairline` | faint edge on opaque layers, hover edge, row divider |
@@ -105,7 +105,7 @@ smallest first:
 | --- | --- |
 | 10.5px mono, letter-spacing 1.2px | `.live-meta`: a notice turn's label (the speaker/clock line went in naru task 2310) |
 | 0.68-0.75rem | table headers, chips, nav meta, hints (`.cc-hint` is 0.8rem) |
-| 0.8-0.85rem | badges, `.inbox-origin` (600), table cells (`.cc-table` 0.82rem), nav items |
+| 0.8-0.85rem | badges, table cells (`.cc-table` 0.82rem), nav items |
 | 0.9-0.95rem | buttons (500), inputs |
 | 14px / 1.55 | chat bubbles (`.live-turn`) |
 | 1rem | `h2` (600, 1.25) |
@@ -127,7 +127,7 @@ with `1rem`; sections inside a page with `2.5rem` (`.project-settings`).
 
 ## Card, table, panel
 
-- **Card** (`.card-list li`, `.inbox-item`): `--surface` fill, `--r-md`,
+- **Card** (`.card-list li`): `--surface` fill, `--r-md`,
   `1px solid transparent`, padding `0.5rem 0.75rem`. Hover turns the border
   `--border-bright` and adds a faint cyan glow. A state is an edge, not a
   recolour: unread is a 3px `--cyan` left border (padding reduced by 2px so
@@ -158,11 +158,11 @@ It is never red: red is an error.
 Agent and user text is free text: assume long lines, bare URLs and many lines.
 
 - Wrap: `overflow-wrap: anywhere` on every container that renders it
-  (`.inbox-body`, `.live-turn`), and `min-width: 0` on the flex child holding
+  (`.live-turn`), and `min-width: 0` on the flex child holding
   it, or a bare URL widens the row.
 - Keep line breaks: `white-space: pre-wrap` for previews and bubbles.
-- Clamp, don't cut in JS: `.inbox-preview` is `-webkit-line-clamp: 3` (plus
-  `line-clamp`) with `overflow: hidden`; a click expands it.
+- Clamp, don't cut in JS: use `-webkit-line-clamp` (plus `line-clamp`) with
+  `overflow: hidden`; a click expands it.
 - One-line names (nav items, branch names, project names) use
   `overflow: hidden; text-overflow: ellipsis; white-space: nowrap` on a
   `flex: 1; min-width: 0` element. Never truncate the only copy of the
@@ -178,7 +178,7 @@ Agent and user text is free text: assume long lines, bare URLs and many lines.
 variables and a theme switcher (opens from disk). It links
 `../frontend/src/index.css` and `themes.css` directly, so tokens and themes
 never drift; only the few component rules it demonstrates (card, panel, table,
-empty, inbox preview, chip, badge) are copied from `App.css` into its own
+empty, chip, badge) are copied from `App.css` into its own
 `<style>`, so re-check those after changing them.
 
 ## Motion

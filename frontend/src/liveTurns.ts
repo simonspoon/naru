@@ -10,7 +10,8 @@ import type { LiveTurn } from './types/LiveTurn'
  * historically shipped wrong in a `.tsx` — so they live here, next to a test,
  * and `LiveView.tsx` only performs them.
  *
- * The run this feeds is the inbox's read-all rule (`inboxQueue.ts`) with one
+ * The run this feeds is the old web inbox's read-all rule (`inboxQueue.ts`,
+ * removed with that view in naru task 3185) with one
  * difference: the queue is not a snapshot. A live conversation keeps arriving,
  * so the next item is always chosen from what is on hand *now*, minus what the
  * page has already taken in hand (`handled`) — which is what keeps a turn that

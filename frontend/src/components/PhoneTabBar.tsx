@@ -1,6 +1,7 @@
 /**
  * Phone-tier bottom navigation (mesa task 556, docs/mobile.md "Planned:
- * phone-first navigation"). Four slots — Board, Inbox, Agents, More —
+ * phone-first navigation"). Three slots — Board, Agents, More (the Inbox
+ * slot is gone since naru task 3185: the inbox is agent-only) —
  * replacing the two collapsed sidebar rails, which are the only reason the
  * desktop shell still spends horizontal space on nav at 390px.
  *
@@ -19,16 +20,12 @@
  */
 export function PhoneTabBar({
   activeProjectId,
-  inboxActive,
-  unread,
   navOpen,
   agentsOpen,
   onNavOpenChange,
   onAgentsOpenChange,
 }: {
   activeProjectId: number | null
-  inboxActive: boolean
-  unread: number
   navOpen: boolean
   agentsOpen: boolean
   onNavOpenChange: (open: boolean) => void
@@ -46,7 +43,7 @@ export function PhoneTabBar({
     <nav className="phone-tabbar" aria-label="Primary">
       {activeProjectId !== null ? (
         <a
-          className={`phone-tab${!drawerOpen && !inboxActive ? ' active' : ''}`}
+          className={`phone-tab${!drawerOpen ? ' active' : ''}`}
           href={`#/projects/${activeProjectId}`}
           // Fires even when the hash is unchanged (already on that project),
           // which `Sidebar`'s hashchange self-close would miss — and the
@@ -69,14 +66,6 @@ export function PhoneTabBar({
           Projects
         </button>
       )}
-      <a
-        className={`phone-tab${!drawerOpen && inboxActive ? ' active' : ''}`}
-        href="#/inbox"
-        onClick={closeDrawers}
-      >
-        Inbox
-        {unread > 0 && <span className="inbox-badge">{unread}</span>}
-      </a>
       <button
         type="button"
         className={`phone-tab${agentsOpen ? ' active' : ''}`}

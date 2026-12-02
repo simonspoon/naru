@@ -24,7 +24,7 @@ export type PanelRow = {
   glyph: string
   /** Showing now (`isVisible`): the row's green dot. */
   open: boolean
-  /** A badge: the Inbox's unread count, or the Terminal's open instances. */
+  /** A badge: the Terminal's open instances. */
   count?: number
   /** A plugin page with no dock panel: the row follows this address instead
    *  of revealing a panel. */
@@ -39,7 +39,7 @@ export type PanelGroup = { name: string; rows: PanelRow[] }
 /** Each group's base panels, in listed order. An id in none of them goes to
  *  `Plugins`, so a panel added to `PANEL_IDS` is never dropped. */
 const GROUPS: Record<string, BasePanelId[]> = {
-  Work: ['inbox', 'projects'],
+  Work: ['projects'],
   Agents: ['agents', 'terminal', 'watcher', 'workflows', 'workflows-all', 'chat'],
   Knowledge: ['kb', 'library', 'board', 'ambient'],
   System: ['system', 'mark', 'mic', 'audio', 'settings'],
@@ -52,7 +52,6 @@ const PLUGIN_GLYPH = '⬡'
 export function panelsList(
   state: DockState,
   plugins: readonly PluginPanelInfo[],
-  unread: number,
   pages: readonly PluginPageRow[] = [],
 ): PanelGroup[] {
   const by = new Map<string, PanelRow[]>(GROUP_ORDER.map((g) => [g, []]))
@@ -65,7 +64,6 @@ export function panelsList(
       glyph: RAIL_GLYPH[e.id],
       open: e.open,
     }
-    if (e.id === 'inbox' && unread > 0) row.count = unread
     if (e.id === 'terminal') {
       const n = panelInstances(state, 'terminal').length
       if (n >= 2) row.count = n
@@ -109,7 +107,6 @@ export function filterPanels(groups: readonly PanelGroup[], query: string): Pane
  *  there (Chat, Whiteboard, Mark, Mic, Audio, per-project Workflows) is left
  *  out, and the Agents panel is the tab bar's own slot. */
 const PHONE_ROUTES: Partial<Record<BasePanelId, string>> = {
-  inbox: '#/inbox',
   projects: '#/projects',
   terminal: '#/terminal',
   watcher: '#/agent-watcher',

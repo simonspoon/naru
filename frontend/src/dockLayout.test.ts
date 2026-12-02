@@ -105,7 +105,6 @@ describe('presets', () => {
       expect(groupOf(s, 'workflows')).toBeNull()
       expect(groupOf(s, 'watcher')).toBeNull()
       expect(groupOf(s, 'audio')).toBeNull()
-      expect(groupOf(s, 'inbox')).toBeNull()
       expect(groupOf(s, 'ambient')).toBeNull()
       expect(groupOf(s, 'kb')).toBeNull()
       expect(groupOf(s, 'workflows-all')).toBeNull()
@@ -123,17 +122,13 @@ describe('presets', () => {
   })
 })
 
-describe('inbox panel (naru task 3035)', () => {
-  it('is a built-in panel titled Inbox, in the panels menu', () => {
-    expect(PANEL_IDS).toContain('inbox')
-    expect(panelLabel('inbox')).toBe('Inbox')
-    expect(panelEntries(talk()).find((e) => e.id === 'inbox')).toMatchObject({ label: 'Inbox', where: 'closed' })
-  })
-  it('is revealed by #/inbox and both sub-views', () => {
-    expect(panelVerb('/inbox')).toBe('inbox')
-    expect(panelVerb('/inbox/read')).toBe('inbox')
-    expect(panelVerb('/inbox/archived')).toBe('inbox')
-    expect(panelVerb('/inbox/other')).toBeNull()
+describe('panel verbs', () => {
+  it('has no Inbox panel and no #/inbox verbs (naru task 3185)', () => {
+    expect(PANEL_IDS as readonly string[]).not.toContain('inbox')
+    expect(panelEntries(talk()).map((e) => e.label)).not.toContain('Inbox')
+    expect(panelVerb('/inbox')).toBeNull()
+    expect(panelVerb('/inbox/read')).toBeNull()
+    expect(panelVerb('/inbox/archived')).toBeNull()
   })
   it('keeps the older verbs and leaves pages alone', () => {
     expect(panelVerb('/terminal')).toBe('terminal')
@@ -401,6 +396,22 @@ describe('panel list and the retired nav zone (naru task 3173)', () => {
     consistent(b)
     expect(JSON.stringify(b)).not.toContain('orb')
   })
+  it('a saved layout holding the retired Inbox panel loads without it (naru task 3185)', () => {
+    const raw = JSON.parse(JSON.stringify(talk()))
+    // Its own group, a tab beside Main (in front), and a remembered spot.
+    raw.groups['g-inbox'] = { tabs: ['inbox'], active: 'inbox' }
+    raw.tree.children.push({ ratio: 1, node: { kind: 'leaf', id: 'g-inbox' } })
+    raw.groups['g-main'].tabs.push('inbox')
+    raw.groups['g-main'].active = 'inbox'
+    raw.lastSpot = { ...raw.lastSpot, inbox: { anchor: 'main', edge: 'center' }, chat: { anchor: 'inbox', edge: 'left' } }
+    const s = parseState(raw)!
+    expect(s).not.toBeNull()
+    consistent(s)
+    expect(JSON.stringify(s)).not.toContain('inbox')
+    expect(s.groups['g-inbox']).toBeUndefined()
+    expect(s.groups['g-main'].active).toBe('main')
+    expect(isVisible(s, 'main')).toBe(true)
+  })
   it('a layout saved with the Diagrams panel keeps it as Workflows, wherever it sat', () => {
     const grouped = dropPanel(talk(), 'workflows', 'g-board', 'top')
     const legacy = (state: DockState) =>
@@ -502,10 +513,10 @@ describe('closePanel / revealPanel', () => {
   })
   it("a never-docked panel with no lastSpot joins Main's group, in front (naru task 3175)", () => {
     for (const p of Object.values(PRESETS)) {
-      const s = revealPanel(p.make(), 'inbox')
+      const s = revealPanel(p.make(), 'ambient')
       consistent(s)
-      expect(isVisible(s, 'inbox')).toBe(true)
-      expect(groupOf(s, 'inbox')).toBe(groupOf(s, 'main'))
+      expect(isVisible(s, 'ambient')).toBe(true)
+      expect(groupOf(s, 'ambient')).toBe(groupOf(s, 'main'))
       // No new column: the centre holds the same groups as before.
       expect(Object.keys(s.groups).sort()).toEqual(Object.keys(p.make().groups).sort())
     }

@@ -53,7 +53,7 @@ The code is the source of truth. These are the invariants you must not break:
   rendering. The subject is the side-effect-free modules the components import
   (`agentAlarm`, `ambientLog`, `agentCard`, `agentChat`, `agentChild`, `agentProject`, `agentRow`, `agentSidebarWidth`, `agentOrbit`, `artifactDraft`, `audioDraft`, `boardTheme`, `boardView`, `ccOrigin`, `ccScorecard`, `ccTab`, `clipboardFiles`, `doneToast`, `dockLayout`,
   `editorInput`, `editorStatus`, `fileCsv`, `fileDirty`, `fileFind`, `fileHtml`, `fileImage`, `fileMedia`,
-  `fileSearch`, `fileTabs`, `filesWatch`, `gitRepos`, `filesTreeWidth`, `inboxArchive`, `inboxFilter`, `inboxKind`, `inboxOrigin`, `inboxQueue`, `inboxRead`,
+  `fileSearch`, `fileTabs`, `filesWatch`, `gitRepos`, `filesTreeWidth`,
   `keyboardScope`, `keymap`, `keymapDraft`,
   `lastView`, `layout`, `libraryBuiltinUpdate`, `libraryBundle`, `libraryDraft`, `libraryHistory`, `libraryImport`, `libraryModel`, `libraryOverride`, `librarySkillFiles`, `librarySync`, `listenDraft`, `liveAudio`, `liveBand`, `liveBoard`, `liveBoardImages`, `liveBoardKeys`, `liveBoardWidth`, `liveBoardZoom`, `liveCancel`, `liveCaption`, `liveCapture`, `liveComposerReveal`, `liveContext`, `liveDevices`, `liveDrain`, `liveHead`, `liveInk`, `liveIndicator`, `liveInterrupt`, `liveLayout`, `liveMark`, `liveMicControl`, `liveOrb`, `livePastedImage`, `livePausePhrase`, `livePromptDraft`,
   `liveRecognition`, `liveReplay`,

@@ -1356,13 +1356,7 @@ export function listWorkflowLog(
   return request(`/api/workflow-log${qs ? `?${qs}` : ''}`)
 }
 
-// ---- inbox (global update requests) ----
-
-/** Inbox items, newest first. With `project`, only items assigned there. */
-export function listInbox(project?: number): Promise<InboxItem[]> {
-  const qs = project !== undefined ? `?project=${project}` : ''
-  return request(`/api/inbox${qs}`)
-}
+// ---- inbox (global update requests; no web view since naru task 3185) ----
 
 export function getInboxItem(id: number): Promise<InboxItem> {
   return request(`/api/inbox/${id}`)
@@ -1387,45 +1381,6 @@ export interface InboxCreate {
 
 export function createInboxItem(body: InboxCreate): Promise<InboxItem> {
   return request('/api/inbox', jsonInit('POST', body))
-}
-
-/**
- * Assign an item to a project: converts it into a todo task there and removes
- * it from the inbox. Resolves to the created task.
- */
-export function assignInboxItem(id: number, projectId: number): Promise<Task> {
-  return request(`/api/inbox/${id}`, jsonInit('PATCH', { project_id: projectId }))
-}
-
-/**
- * Mark an item read (mesa task 831), stamping `read_at` the first time. The
- * route is idempotent, so the page may send it without knowing whether it
- * already has; the resolved item carries the stamp.
- */
-export function markInboxItemRead(id: number): Promise<InboxItem> {
-  return request(`/api/inbox/${id}/read`, jsonInit('POST', {}))
-}
-
-/**
- * Archive an item, or put it back (mesa task 845). Unlike the read mark this
- * toggles, so the direction is the body; the resolved item carries the new
- * `archived_at`.
- */
-export function setInboxItemArchived(
-  id: number,
-  archived: boolean,
-): Promise<InboxItem> {
-  return request(`/api/inbox/${id}/archive`, jsonInit('POST', { archived }))
-}
-
-/**
- * Spoken-audio URL for one inbox item (mesa task 815) — used directly as an
- * `<audio src>`, never fetched as JSON. The route synthesises the item's body
- * with `kokoro-rs` on the server and answers `audio/wav`; synthesis runs on
- * every request, so treat the URL as a play action rather than a cheap read.
- */
-export function inboxSpeakUrl(id: number): string {
-  return `/api/inbox/${id}/speak`
 }
 
 /**
@@ -1455,11 +1410,6 @@ export async function fetchSpeech(
   if (!res.ok) throw await apiErrorFrom(res)
   if (res.body === null) throw new ApiError('http_error', 'no audio', 200)
   return res.body
-}
-
-/** Returns the destroyed item. */
-export function deleteInboxItem(id: number): Promise<InboxItem> {
-  return request(`/api/inbox/${id}`, jsonDelete())
 }
 
 // ---- live (the spoken conversation, mesa task 855) ----

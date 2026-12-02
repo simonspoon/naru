@@ -98,8 +98,8 @@ not handed — and "Speech, reused rather than rebuilt" (below) for audio-out's:
   Naru's.
 - **Naru → person is speech.** A Naru turn is synthesised by the naru-audio
   daemon and streamed back to the browser, through the same `speech::start`
-  and the same browser-side player the Inbox's play button uses
-  (`docs/inbox.md`). This half is server to browser, synthesised on demand,
+  and the same browser-side player the Inbox's play button used
+  (`docs/inbox.md`; that button went in naru task 3185). This half is server to browser, synthesised on demand,
   nothing retained. What is no longer true is that it is the *only*
   direction audio moves in this feature — person → Naru is audio reaching the
   server too now, on `POST /api/live/transcribe` (`docs/listen.md`), so
@@ -2732,7 +2732,7 @@ sensitive mic may produce an empty transcription, which is dropped.
 Three values, and they are all one idea: **what the person is looking at.**
 
 `navigate`'s target is one of the app's own hash routes — `#/`, `#/live`,
-`#/inbox`, `#/cc` (redirects to the plugin at `#/p/cc-dashboard`), `#/library`, `#/library/scripts`, `#/library/workflows`, `#/settings`, `#/terminal`, `#/projects/<id>`
+`#/cc` (redirects to the plugin at `#/p/cc-dashboard`), `#/library`, `#/library/scripts`, `#/library/workflows`, `#/settings`, `#/terminal`, `#/projects/<id>`
 and that project's `tasks/<id>`, `workflows`, `git`, `files`, `terminal`,
 `dashboard` and `settings`. The list is in `AGENT_PROMPT` so the agent knows
 what it may say; the *rule* Naru enforces is only the `#/` shape, since the
@@ -2752,7 +2752,8 @@ closed list, and the cost of the list is exactly the one the doc-comment on the
 type names: a new page means adding a value, deliberately, in the same commit.
 Ten values today — the eight `ProjectTab` values in `frontend/src/lastView.ts`
 plus the two global pages that have something in focus (the inbox and the
-scripts page).
+scripts page; since naru task 3185 the web UI has no inbox page, so nothing
+publishes the inbox kind, which stays in the closed list).
 
 `collapse-sidebars` and `expand-sidebars` (mesa task 859) fold the app's two
 side panels — the left nav and the agents sidebar — away and back. They are the
@@ -3242,7 +3243,7 @@ decoded audio has actually sounded (`docs/inbox.md`). The hub reaches
 that machinery through one small hoist made for this feature:
 `playSpeechStream` now takes a **URL** rather than an inbox item id
 (`speechStream.ts`, with `fetchSpeech(url, signal)` in `api.ts`), so the inbox
-passes `inboxSpeakUrl(id)` and Live passes `liveSpeakUrl(id)`. That is the only
+passed `inboxSpeakUrl(id)` (removed with the web Inbox, naru task 3185) and Live passes `liveSpeakUrl(id)`. That is the only
 change to the inbox's speech path.
 
 The decoded path also **holds before it plays** (mesa task 1146). Measured on

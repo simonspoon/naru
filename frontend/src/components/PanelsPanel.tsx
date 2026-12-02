@@ -19,7 +19,6 @@ export function PanelsPanel({
   state,
   plugins,
   pages = [],
-  unread,
   focused,
   focusSeq,
   onReveal,
@@ -29,7 +28,6 @@ export function PanelsPanel({
   plugins: readonly PluginPanelInfo[]
   /** Plugin pages with no dock panel: each row follows its address. */
   pages?: readonly PluginPageRow[]
-  unread: number
   /** The panel in the dock group that last took focus, or null. */
   focused: PanelId | null
   /** Bumps to focus the filter (the shortcut, a reveal of this panel). */
@@ -42,9 +40,9 @@ export function PanelsPanel({
   const input = useRef<HTMLInputElement>(null)
   const root = useRef<HTMLDivElement>(null)
   const groups = useMemo(() => {
-    const all = panelsList(state, plugins, unread, pages)
+    const all = panelsList(state, plugins, pages)
     return filterPanels(phone ? phoneRows(all, pluginHref) : all, query)
-  }, [state, plugins, pages, unread, query, phone])
+  }, [state, plugins, pages, query, phone])
   const open = (r: PanelRow) => {
     const to = phone ? phoneRoute(r, pluginHref) : (r.href ?? null)
     if (phone && to !== null) phone.onNavigate(to)

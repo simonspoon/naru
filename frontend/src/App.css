@@ -222,25 +222,8 @@ header {
   font-size: 0.75rem;
 }
 
-/* Header-right, nav hidden (naru task 2805): the Inbox link with its unread
-   badge, and the "Go to ⌘K" hint that opens the palette. */
-.header-inbox {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-  min-height: 2.2rem;
-  padding: 0 0.5rem;
-  color: var(--text);
-  font-size: 0.95rem;
-  font-weight: 650;
-  text-decoration: none;
-}
-
-.header-inbox:hover,
-.header-inbox.active {
-  color: var(--cyan);
-}
-
+/* Header-right, nav hidden (naru task 2805): the "Go to ⌘K" hint that opens
+   the palette. */
 .header-hint {
   display: inline-flex;
   align-items: center;
@@ -306,204 +289,6 @@ header {
   color: var(--cyan);
 }
 
-.inbox-badge {
-  flex: none;
-  min-width: 1.4em;
-  padding: 0 0.35em;
-  border-radius: 0.7em;
-  background: var(--cyan);
-  color: var(--on-accent);
-  font-size: 0.7rem;
-  font-weight: 700;
-  text-align: center;
-  text-shadow: none;
-}
-
-/* Inbox page: each item shows its body, who sent it, and triage controls. */
-
-/* The item's first line: the project and task it came from (mesa task 847).
-   Quiet and small — it says what the item is about, while the body below is
-   what it says. */
-.inbox-origin {
-  font-size: 0.8rem;
-  font-weight: 600;
-  color: var(--muted);
-  margin-bottom: 0.15rem;
-  overflow-wrap: anywhere;
-}
-
-.inbox-item {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-}
-
-/* Unread (mesa task 831): an accent down the left edge and a heavier preview,
-   so the queue reads as a queue. An item becomes read by being held open for a
-   few seconds or by being heard — never by the list simply rendering it — so
-   this marker is safe to make loud.
-   The card's own edges do not move: the wider border eats into the padding
-   (1px + 0.75rem of content inset either way), so a read and an unread row
-   line up down the list. */
-.inbox-item.unread {
-  border-left: 3px solid var(--cyan);
-  padding-left: calc(0.75rem - 2px);
-}
-
-.inbox-item.unread .inbox-preview {
-  font-weight: 600;
-}
-
-.inbox-unread {
-  color: var(--cyan);
-}
-
-/* What an item is FOR, as a tint (mesa task 846). The inbox mixes two things
-   with two different readers — a task summary an agent wrote for a person, and
-   a change request `serve --watch-inbox` triages — and the tint is what tells
-   them apart while scrolling. Deliberately quiet: the loud markers on this row
-   are unread (the cyan edge) and playback, and a wash that competed with them
-   would make the queue harder to read, not easier.
-   The tint is layered OVER `--panel` rather than replacing it, so the card
-   keeps its own surface under the colour, and it is `.inbox-item.inbox-kind-*`
-   so it outranks `.card-list li`'s flat background. The word is in the meta
-   line as well — a colour is not something every reader gets. */
-.inbox-item.inbox-kind-change-request {
-  background: linear-gradient(var(--violet-dim), var(--violet-dim)),
-    var(--panel);
-}
-
-.inbox-item.inbox-kind-alert {
-  background: linear-gradient(
-      rgba(var(--amber-rgb), 0.08),
-      rgba(var(--amber-rgb), 0.08)
-    ),
-    var(--panel);
-}
-
-.inbox-item.inbox-kind-question {
-  background: linear-gradient(
-      rgba(var(--cyan-rgb), 0.08),
-      rgba(var(--cyan-rgb), 0.08)
-    ),
-    var(--panel);
-}
-
-.inbox-item.inbox-kind-external {
-  background: linear-gradient(
-      rgba(var(--green-rgb), 0.08),
-      rgba(var(--green-rgb), 0.08)
-    ),
-    var(--panel);
-}
-
-/* The same colours in the meta line, at full strength: the tint says it at
-   a glance, this says it in words. */
-.inbox-kind-change-request .inbox-kind {
-  color: var(--violet);
-}
-
-.inbox-kind-alert .inbox-kind {
-  color: var(--amber);
-}
-
-.inbox-kind-question .inbox-kind {
-  color: var(--cyan);
-}
-
-.inbox-kind-external .inbox-kind {
-  color: var(--green);
-}
-
-/* Inbox bodies are free text from agents and frequently carry a bare URL,
-   which has no break opportunity at all — measured 726px wide inside a 340px
-   column at 390x844, scrolling `main` sideways to 751px (mesa task 562). Same
-   rule, for the same reason, as `.description` / `.frame-title` / `.frame-body`,
-   which are the other markdown-rendering containers. */
-.inbox-body {
-  overflow-wrap: anywhere;
-}
-
-.inbox-body > :first-child {
-  margin-top: 0;
-}
-
-.inbox-body > :last-child {
-  margin-bottom: 0;
-}
-
-/* An item's collapsed shape: disclosure, preview + meta, playback (task 828).
-   The middle column is the only one that grows, and it must be allowed to
-   shrink below its content — a bare URL in the preview would otherwise widen
-   the row, the same `min-width: auto` trap as `.inbox-actions label`. */
-.inbox-item-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 0.5rem;
-}
-
-.inbox-item-main {
-  flex: 1 1 auto;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-}
-
-.inbox-disclosure {
-  flex: none;
-  padding: 0 0.35rem;
-  line-height: 1.4;
-}
-
-/* A few lines of the raw body. Clamped in CSS rather than cut in JS so the
-   preview follows the column width, and `pre-wrap` keeps the item's own line
-   breaks — the first lines are what an agent puts the summary in. */
-.inbox-preview {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-  line-clamp: 3;
-  overflow: hidden;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  cursor: pointer;
-}
-
-/* Playback sits at the right edge of the row, never shrinking: the preview is
-   what gives way when the row is narrow. */
-/* "Read all aloud" (mesa task 853): the New view's own transport, above the
-   list rather than on a row, since the run belongs to the queue and not to any
-   one item. The glyph sits beside the words for the same reason the row's
-   buttons carry one — it says which way the press goes at a glance. */
-.inbox-readall {
-  margin: 0 0 1rem;
-}
-
-.inbox-readall button {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-}
-
-.inbox-playback {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 0.25rem;
-}
-
-.inbox-playback button {
-  min-width: 2rem;
-  padding: 0.25rem 0.4rem;
-  line-height: 1.4;
-  /* The glyph is an svg now: centre it in the button rather than letting it sit
-     on the text baseline. */
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
 /* Drawn transport glyphs: sized off the button's own text so they stay in
    proportion with the rest of the row, and coloured by `currentColor` so the
    button's cyan, hover and disabled states carry straight through. */
@@ -511,30 +296,6 @@ header {
   width: 0.85em;
   height: 0.85em;
   display: block;
-}
-
-.inbox-actions {
-  display: flex;
-  align-items: center;
-  gap: 1rem;
-  flex-wrap: wrap;
-}
-
-/* A <select>'s intrinsic width is its widest <option>, so the assign control
-   was as wide as the longest project name — 424px in a 340px row at 390x844,
-   putting the control itself off-screen (mesa task 562). `flex-wrap` above
-   can move the label to its own line but cannot shrink it: as a flex item it
-   keeps the default `min-width: auto`, i.e. never below its content's
-   min-content width. Unsetting that is what lets `max-width` on the select
-   actually bind, and both halves are required — either alone is inert.
-   Unscoped rather than phone-tier, because the overflow is a function of the
-   longest project name, not of the viewport. */
-.inbox-actions label {
-  min-width: 0;
-}
-
-.inbox-actions select {
-  max-width: 100%;
 }
 
 /* Live drop feedback (mesa task 669). One drag now expresses two operations,
@@ -9886,10 +9647,9 @@ body.live-panel-ratio-resizing .live-panel-divider {
     padding: 0.5rem 0.75rem;
   }
 
-  /* The hint and the Inbox link are desktop furniture: the tab bar has the
-     Inbox badge, and the palette is not a thumb gesture (naru task 2805). */
-  .header-hint,
-  .header-inbox {
+  /* The hint is desktop furniture: the palette is not a thumb gesture (naru
+     task 2805). */
+  .header-hint {
     display: none;
   }
 

@@ -16,7 +16,6 @@ corner cluster (below). Frontend-only: no CLI, API or Rust surface.
 | `watcher` | `AgentWatcherView`, titled "Running Tasks" (formerly "Agent watcher"; the id stays `watcher`, so a saved layout holding it loads unchanged, naru task 3181): the running jobs; polls only while the panel is visible; starts closed in every preset |
 | `system` | `SystemView`, titled "System": the host's CPU/memory/GPU sparklines and disk bar, split out of Running Tasks (naru task 3181, [`agent-watcher.md`](agent-watcher.md) "System panel"); polls only while the panel is visible; starts closed in every preset; `#/system` reveals it (the phone tier's page) |
 | `projects` | `ProjectsPanel`: the project tree with task counts (naru task 2808, [`projects-panel.md`](projects-panel.md)); starts closed in every preset |
-| `inbox` | `InboxView` with its New / Read / Archived tabs switching in place (naru task 3035, "Inbox panel" below); mounted only while visible; starts closed in every preset |
 | `ambient` | `AmbientView`: what the ambient listener heard (naru task 3036, "Ambient panel" below); mounted only while visible; starts closed in every preset |
 | `kb` | `KbView`, titled "Knowledge base": the open note is the panel's own state (naru task 3037, "Knowledge base panel" below); mounted only while visible; starts closed in every preset |
 | `workflows-all` | `WorkflowsOverview`, titled "All workflows": every workflow across all projects (naru task 3038, "All workflows panel" below); mounted only while visible; starts closed in every preset |
@@ -140,10 +139,10 @@ only navigation, and `Cmd/Ctrl+B` (`dock-left`) folds and unfolds the left zone.
   left zone (`make` in `dockLayout.ts`, one helper so none can drift): a
   column split with the Mark group above the Panels group (ratios 1 : 2.7),
   `zones.left` 360px, not folded. The sidebar's items live there: Panels lists
-  every dock panel (Inbox with its unread badge, Projects, Terminal, Agent
+  every dock panel (Projects, Terminal, Agent
   watcher, Workflows, Library, Knowledge base, Settings, each plugin).
 - **Moved to the header**: the version (`.brand-version`), the **Listening**
-  badge (`AmbientBadge`, always while docked), the Inbox link, and the active
+  badge (`AmbientBadge`, always while docked), and the active
   project's git summary (`HeaderGit`: branch, `±N` dirty, ahead/behind; mono, hidden
   below 1280px, the text also in its title). The Projects panel has a
   **+ New project** button; the palette keeps its **New project** command and
@@ -197,7 +196,7 @@ Groups, in order, with an empty group's heading omitted:
 
 | Group | Rows |
 |---|---|
-| Work | Inbox, Projects, Dashboard |
+| Work | Projects, Dashboard |
 | Agents | Agents, Terminal, Running Tasks (`watcher`), Workflows, All workflows, Chat |
 | Knowledge | Knowledge base, Library, Whiteboard (`board`), Ambient |
 | System | System, Mark, Mic, Audio, Settings |
@@ -208,8 +207,7 @@ labelled by its manifest title), shown in Work only while that plugin is
 installed.
 
 Each row is a button: icon, label (ellipsised), a badge and a green dot when
-the panel is showing (`isVisible`). Badges: the Inbox's unread count when > 0,
-the Terminal's open-instance count when 2 or more. A click calls `reveal`:
+the panel is showing (`isVisible`). Badge: the Terminal's open-instance count when 2 or more. A click calls `reveal`:
 it opens a closed panel or brings an open one forward, never closes. The row
 of the **focused** panel is a cyan-bordered pill with `aria-current`. The dock
 has no focus state of its own, so `App` keeps view-state (not in the saved
@@ -346,19 +344,14 @@ tabs keeps the canvas. It does not touch the address. Workflow routes
 elsewhere (a project's Workflows view, the Library) still open the builder
 where they did. The phone tier has no dock and keeps the routes.
 
-## Inbox panel (naru task 3035)
+## Inbox panel (removed, naru task 3185)
 
-The global Inbox is the first core page with sub-routes to become a built-in
-panel. On the dock tiers `#/inbox`, `#/inbox/read` and `#/inbox/archived` are
-panel verbs (`panelVerb` in `dockLayout.ts`): each reveals the `inbox` panel on
-the sub-view it names (`inboxFilterFromPath`) and the hash goes back to where
-the person was, so the Panels row, the header Inbox link, the Go to
-palette's Inbox entry and `naru live navigate '#/inbox'` all open the panel.
-Inside it the tabs switch the view in App state (`InboxView`'s `onFilter`)
-instead of moving the address; links that leave the inbox (a project, a task)
-still navigate main. The panel is mounted only while visible, so a hidden one
-neither polls nor publishes its live context. The phone tier, with no dock,
-keeps the page. Library and Settings follow this shape.
+The `inbox` panel (naru task 3035) is gone with the rest of the web Inbox: the
+inbox is an agent-only pipe (`docs/inbox.md`). It is no longer in `BasePanelId`
+/ `PANEL_IDS`, so a saved layout that still holds it loads with the panel
+dropped by `parseState`, like the retired `orb`; the `#/inbox`, `#/inbox/read`
+and `#/inbox/archived` verbs are not panel verbs any more, so the route is
+unknown like any other.
 
 ## Ambient panel (naru task 3036)
 
@@ -614,9 +607,9 @@ a group's front tab, and every opener goes through the dock.
 - A board push reveals the board panel.
 - `navigate` reveals the main panel; so does any route change. `#/live`
   reveals the chat panel.
-- `#/terminal`, `#/agent-watcher`, `#/projects`, `#/inbox[/read|/archived]`,
+- `#/terminal`, `#/agent-watcher`, `#/projects`,
   `#/ambient`, `#/kb[/<note path>]`, `#/workflows`, `#/library[/…]` (with `#/scripts[/runs/<id>]`) and `#/settings[/<tab>]` are verbs like `#/live`: each reveals its panel (terminal / watcher /
-  projects / ambient / workflows-all, inbox on the named sub-view, kb on the named note, library on the named tab or run, or settings on the named tab) and the hash goes back to where the
+  projects / ambient / workflows-all, kb on the named note, library on the named tab or run, or settings on the named tab) and the hash goes back to where the
   person was.
 - `collapse-sidebars` folds the left zone and closes the agents panel (remembering
   its spot); `expand-sidebars` unfolds the zone and reveals agents.

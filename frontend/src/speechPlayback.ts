@@ -1,5 +1,6 @@
 /**
- * The decisions behind the inbox's read-aloud player: where a rewind press
+ * The decisions behind the read-aloud player (the web inbox's until naru task
+ * 3185, Naru live's now): where a rewind press
  * lands (mesa task 827), what a failed play leaves to try (mesa task 829),
  * when a scheduled buffer has to give up its place (mesa task 830), and when
  * decoded audio has been held long enough to start (mesa task 1146).

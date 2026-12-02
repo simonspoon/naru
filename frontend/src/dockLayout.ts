@@ -36,7 +36,7 @@ import { PLUGIN_ID } from './pluginRoute'
 import { projectTabLabel } from './projectTabs'
 import type { KeymapAction } from './keymap'
 
-export type BasePanelId = 'main' | 'chat' | 'board' | 'agents' | 'terminal' | 'workflows' | 'watcher' | 'audio' | 'projects' | 'inbox' | 'ambient' | 'kb' | 'workflows-all' | 'library' | 'settings' | 'mic' | 'mark' | 'panels' | 'system'
+export type BasePanelId = 'main' | 'chat' | 'board' | 'agents' | 'terminal' | 'workflows' | 'watcher' | 'audio' | 'projects' | 'ambient' | 'kb' | 'workflows-all' | 'library' | 'settings' | 'mic' | 'mark' | 'panels' | 'system'
 
 /** One agent's detail opened from the Agents panel's card list (naru task
  *  2313): `agent:<pane id>`, the pane id being the one `AgentSidebar` mints
@@ -91,7 +91,7 @@ export type InstancePanelId = `${MultiInstancePanel}:${number}`
 
 export type PanelId = BasePanelId | AgentPanelId | CustomPanelId | PluginPanelId | InstancePanelId | ProjectPanelId | WorkflowPanelId
 
-export const PANEL_IDS: readonly BasePanelId[] = ['main', 'chat', 'board', 'agents', 'terminal', 'workflows', 'watcher', 'audio', 'projects', 'inbox', 'ambient', 'kb', 'workflows-all', 'library', 'settings', 'mic', 'mark', 'panels', 'system']
+export const PANEL_IDS: readonly BasePanelId[] = ['main', 'chat', 'board', 'agents', 'terminal', 'workflows', 'watcher', 'audio', 'projects', 'ambient', 'kb', 'workflows-all', 'library', 'settings', 'mic', 'mark', 'panels', 'system']
 
 const LABELS: Record<BasePanelId, string> = {
   main: 'Main',
@@ -103,7 +103,6 @@ const LABELS: Record<BasePanelId, string> = {
   watcher: 'Running Tasks',
   audio: 'Audio',
   projects: 'Projects',
-  inbox: 'Inbox',
   ambient: 'Ambient',
   kb: 'Knowledge base',
   'workflows-all': 'All workflows',
@@ -116,9 +115,9 @@ const LABELS: Record<BasePanelId, string> = {
 }
 
 /** Hashes that reveal a dock panel on the dock tiers and then put the hash
- *  back (docs/dock.md "Live behaviours"): the panel is not a page there. The
- *  Inbox's three sub-views each reveal the Inbox panel (naru task 3035), on
- *  the sub-view the hash names (`inboxFilterFromPath`). `#/ambient` reveals
+ *  back (docs/dock.md "Live behaviours"): the panel is not a page there.
+ *  (The Inbox panel and its `#/inbox` verbs are gone since naru task 3185:
+ *  the inbox is an agent-only pipe.) `#/ambient` reveals
  *  the Ambient panel (naru task 3036). `#/kb` and every `#/kb/<note path>`
  *  reveal the Knowledge base panel (naru task 3037), on the note the hash
  *  names (`kbPathFromRoute`). `#/workflows` reveals the All workflows panel
@@ -133,9 +132,6 @@ const PANEL_VERBS: Record<string, BasePanelId> = {
   '/agent-watcher': 'watcher',
   '/system': 'system',
   '/projects': 'projects',
-  '/inbox': 'inbox',
-  '/inbox/read': 'inbox',
-  '/inbox/archived': 'inbox',
   '/ambient': 'ambient',
   '/workflows': 'workflows-all',
 }
@@ -570,8 +566,6 @@ export const RAIL_GLYPH: Record<BasePanelId, string> = {
   watcher: '◔',
   audio: '♪',
   projects: '☰',
-  // Never drawn: the rail's ✉ Inbox link stands for this panel (naru task 3035).
-  inbox: '✉',
   ambient: '≋',
   kb: '❖',
   'workflows-all': '◈',
