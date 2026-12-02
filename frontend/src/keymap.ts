@@ -34,6 +34,7 @@ export type KeymapAction =
   | 'dock-right'
   | 'dock-bottom'
   | 'dock-fold-all'
+  | 'dock-panels'
 
 export interface KeymapActionSpec {
   id: KeymapAction
@@ -133,6 +134,15 @@ export const ACTIONS: KeymapActionSpec[] = [
     label: 'Dock: fold all zones',
     blurb: 'Folds every open zone for full-screen content; again to bring them back',
     defaults: ['Mod+j'],
+  },
+  // Cmd/Ctrl+P is Print in a browser; the window listener preventDefaults it
+  // like Mod+b/Mod+j. The Files tab's own Go-to-file claims it first while it
+  // can (its listener runs earlier and preventDefaults).
+  {
+    id: 'dock-panels',
+    label: 'Dock: Panels panel',
+    blurb: 'Opens the Panels panel, or brings it forward, with the filter ready',
+    defaults: ['Mod+p'],
   },
 ]
 

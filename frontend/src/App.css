@@ -13091,6 +13091,156 @@ body.dock-resizing .dock-body {
   background: var(--violet);
 }
 
+/* The Panels dock panel (naru task 3172, docs/dock.md "Panels panel"): a
+   filter over grouped rows. A state is an edge: the focused row wears the cyan
+   left edge, an open panel a green dot. Theme tokens only. */
+.dock-host-panels {
+  background: var(--panel);
+}
+
+.dock-host > .panels-panel {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.panels-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.6rem 0.6rem 0.75rem;
+  color: var(--text-h);
+}
+
+.panels-filter {
+  position: relative;
+  flex: none;
+}
+
+.panels-filter input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0.4rem 2rem 0.4rem 0.6rem;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  background: var(--surface-field);
+  box-shadow: var(--ring);
+  color: var(--text-h);
+  font: 0.9rem var(--font-sans);
+}
+
+.panels-filter input:focus {
+  outline: none;
+  box-shadow: var(--ring-focus);
+}
+
+.panels-hint {
+  position: absolute;
+  right: 0.5rem;
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 0 0.35rem;
+  border-radius: 4px;
+  box-shadow: var(--ring);
+  color: var(--muted);
+  font: 0.7rem var(--font-mono);
+  pointer-events: none;
+}
+
+.panels-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.panels-heading {
+  margin: 0.7rem 0 0.2rem;
+  padding: 0 0.6rem;
+  color: var(--muted);
+  font: 0.66rem var(--font-mono);
+  letter-spacing: 1.2px;
+  text-transform: uppercase;
+  font-weight: normal;
+}
+
+.panels-group:first-child .panels-heading {
+  margin-top: 0.2rem;
+}
+
+.panels-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0.35rem 0.6rem;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-h);
+  font: 0.9rem var(--font-sans);
+  text-align: left;
+  cursor: pointer;
+}
+
+.panels-row:hover {
+  background: var(--surface-hover);
+}
+
+.panels-row:focus-visible {
+  outline: none;
+  box-shadow: var(--ring-focus);
+}
+
+/* The focused panel's row: a filled, cyan-bordered pill, as in the mockup. */
+.panels-row.focused {
+  background: rgba(var(--cyan-rgb), 0.12);
+  border-color: var(--cyan);
+}
+
+.panels-glyph {
+  flex: none;
+  width: 1.3rem;
+  text-align: center;
+  color: var(--cyan);
+}
+
+.panels-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.panels-badge {
+  flex: none;
+  min-width: 1.4em;
+  padding: 0 0.35em;
+  border-radius: 0.7em;
+  background: var(--cyan);
+  color: var(--on-accent);
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-align: center;
+}
+
+.panels-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: transparent;
+}
+
+.panels-dot.open {
+  background: var(--green);
+}
+
+.panels-empty {
+  margin: 1rem 0.6rem;
+}
+
 /* The collapse handle and the orb, pinned above the nav's scrolling (naru task
    1805). Sticky inside .sidebar's scroll box; the negative margins undo its
    padding so it starts at the box edge (sticky `top` is measured from inside

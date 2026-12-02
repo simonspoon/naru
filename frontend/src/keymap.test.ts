@@ -63,6 +63,7 @@ describe('the shipped keymap', () => {
       'dock-right': ['Mod+Shift+b'],
       'dock-bottom': ['Mod+`'],
       'dock-fold-all': ['Mod+j'],
+      'dock-panels': ['Mod+p'],
     })
   })
 

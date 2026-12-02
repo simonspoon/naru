@@ -26,6 +26,7 @@ import {
   openCustomPanel,
   openProjectPanel,
   openWorkflowPanel,
+  groupOf,
   panelInstances,
   panelVerb,
   pluginPanelId,
@@ -61,12 +62,14 @@ import { LibraryView } from './pages/LibraryView'
 import { KbView } from './pages/KbView'
 import { AmbientView } from './pages/AmbientView'
 import { MicPanel } from './components/MicPanel'
+import { PanelsPanel } from './components/PanelsPanel'
 import { TemplatesView } from './pages/TemplatesView'
 import { isKbPath, kbPathFromRoute } from './kbFilter'
 import { splitHashQuery } from './ccOrigin'
 import { CC_PLUGIN_ID, ccRedirectHash, landingHash } from './ccRedirect'
 import { LiveSessionBoardsPage } from './pages/LiveSessionBoardsPage'
 import { usePlugins } from './pluginStore'
+import { dockPanelEntries } from './plugins'
 import { parsePluginRoute } from './pluginRoute'
 import { LiveHub, type LiveDock } from './components/LiveHub'
 import { ProjectTasksPage } from './pages/ProjectTasksPage'
@@ -367,6 +370,7 @@ function App() {
   const ambientVisible = isVisible(dock.state, 'ambient', navOff)
   const micVisible = isVisible(dock.state, 'mic', navOff)
   const markVisible = isVisible(dock.state, 'mark', navOff)
+  const panelsVisible = isVisible(dock.state, 'panels', navOff)
   const kbVisible = isVisible(dock.state, 'kb', navOff)
   const workflowsAllVisible = isVisible(dock.state, 'workflows-all', navOff)
   const workflowsVisible = isVisible(dock.state, 'workflows', navOff)
@@ -476,6 +480,74 @@ function App() {
   )
   const openDashboard = useCallback(() => reveal(pluginPanelId(CC_PLUGIN_ID)), [reveal])
   const openMark = useCallback(() => reveal('mark'), [reveal])
+  // The Panels panel (naru task 3172): its rows, the dock group that last took
+  // focus (view-state, never saved in the layout) and a counter that sends
+  // focus to its filter box.
+  const { list: pluginList } = usePlugins()
+  const pluginPanelInfos = useMemo(() => (pluginList === null ? [] : dockPanelEntries(pluginList)), [pluginList])
+  const [focusedGroup, setFocusedGroup] = useState<string | null>(null)
+  const [panelsFocusSeq, setPanelsFocusSeq] = useState(0)
+  const openPanels = useCallback(() => {
+    reveal('panels')
+    setPanelsFocusSeq((n) => n + 1)
+  }, [reveal])
+  const revealedRef = useRef<PanelId | null>(null)
+  const focusedPanel = focusedGroup === null ? null : (dock.state.groups[focusedGroup]?.active ?? null)
+  const noteFocus = useCallback((e: Event) => {
+    // A click into a framed panel (a plugin page) reaches the parent only as
+    // the window's blur, with the frame now the active element.
+    const t = e.type === 'blur' ? document.activeElement : e.target
+    const el = t instanceof Element ? t : null
+    if (el === null || el.closest('.dock-host-panels')) return
+    const g = el.closest('[data-group]')?.getAttribute('data-group') ?? null
+    if (g !== null && dockStateRef.current.groups[g]?.active !== 'panels') setFocusedGroup(g)
+  }, [])
+  // A row click makes the revealed panel the focused one once the layout holds it.
+  const revealFromPanels = useCallback(
+    (id: PanelId) => {
+      // Already the front tab: the reveal changes no state, so mark it now.
+      const g = groupOf(dockStateRef.current, id)
+      if (g !== null && dockStateRef.current.groups[g].active === id) setFocusedGroup(g)
+      else revealedRef.current = id
+      reveal(id)
+    },
+    [reveal],
+  )
+  // Native listeners, not React props: panel bodies are portalled from App,
+  // so their synthetic events never bubble through `.dock-area`.
+  // A callback ref (React 19 cleanup), so the listeners follow the element
+  // itself, which mounts later than App's first effects.
+  const dockAreaRef = useCallback(
+    (el: HTMLDivElement | null) => {
+      if (el === null) return
+      el.addEventListener('focusin', noteFocus, true)
+      el.addEventListener('pointerdown', noteFocus, true)
+      window.addEventListener('blur', noteFocus)
+      return () => {
+        el.removeEventListener('focusin', noteFocus, true)
+        el.removeEventListener('pointerdown', noteFocus, true)
+        window.removeEventListener('blur', noteFocus)
+      }
+    },
+    [noteFocus],
+  )
+  useEffect(() => {
+    const id = revealedRef.current
+    if (id === null) return
+    revealedRef.current = null
+    const g = groupOf(dock.state, id)
+    if (g !== null) setFocusedGroup(g)
+  }, [dock.state])
+  useEffect(() => {
+    if (!docked) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || !matchesShortcut('dock-panels', e, keymap)) return
+      e.preventDefault()
+      openPanels()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [docked, keymap, openPanels])
   const liveDock = useMemo<LiveDock | null>(
     () =>
       docked ? { chatVisible, boardVisible, orbPanelShown, markVisible, reveal, hide, setBoardFrozen } : null,
@@ -973,7 +1045,7 @@ function App() {
         />
         )}
         {docked ? (
-          <div className="dock-area">
+          <div className="dock-area" ref={dockAreaRef}>
             <DockLayout state={dock.state} update={dock.update} locked={locked} />
           </div>
         ) : (
@@ -1123,6 +1195,22 @@ function App() {
         {/* Mounted only while shown (naru task 3078): a hidden Mic panel holds
             no microphone stream. */}
         {docked && createPortal(micVisible ? <MicPanel /> : null, hostFor('mic'))}
+        {/* Mounted only while shown (naru task 3172). */}
+        {docked &&
+          createPortal(
+            panelsVisible ? (
+              <PanelsPanel
+                state={dock.state}
+                navCollapsed={navOff}
+                plugins={pluginPanelInfos}
+                unread={unread}
+                focused={focusedPanel}
+                focusSeq={panelsFocusSeq}
+                onReveal={revealFromPanels}
+              />
+            ) : null,
+            hostFor('panels'),
+          )}
         {/* Mounted only while shown (naru task 3037); the open note is the
             panel's own state, so reading notes never moves the app's address. */}
         {docked &&
@@ -1198,6 +1286,7 @@ function App() {
           onNewProject={openNewProject}
           onOpenDashboard={docked ? openDashboard : null}
           onOpenMark={docked ? openMark : null}
+          onOpenPanels={docked ? openPanels : null}
         />
       )}
       {/* Hosted here, not in the sidebar, so "New project" works with the

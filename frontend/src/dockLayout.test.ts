@@ -206,6 +206,24 @@ describe('mark panel (naru task 3171)', () => {
   })
 })
 
+describe('panels panel (naru task 3172)', () => {
+  it('is a built-in panel titled Panels, closed in every preset', () => {
+    expect(PANEL_IDS).toContain('panels')
+    expect(isPanelId('panels')).toBe(true)
+    expect(panelLabel('panels')).toBe('Panels')
+    for (const p of Object.values(PRESETS)) expect(groupOf(p.make(), 'panels')).toBeNull()
+  })
+  it('opens somewhere consistent when revealed, and a saved layout from before loads without it', () => {
+    for (const p of Object.values(PRESETS)) {
+      const s = revealPanel(p.make(), 'panels')
+      consistent(s)
+      expect(groupOf(s, 'panels')).not.toBeNull()
+    }
+    const s = parseState(JSON.parse(JSON.stringify(PRESETS.talk.make())))
+    expect(groupOf(s!, 'panels')).toBeNull()
+  })
+})
+
 describe('ambient panel (naru task 3036)', () => {
   it('is a built-in panel titled Ambient, in the panels menu', () => {
     expect(PANEL_IDS).toContain('ambient')

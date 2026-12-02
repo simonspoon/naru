@@ -82,6 +82,7 @@ function buildEntries(
   onNewProject: () => void,
   onOpenDashboard: (() => void) | null,
   onOpenMark: (() => void) | null,
+  onOpenPanels: (() => void) | null,
 ): { panels: Entry[]; projects: Entry[]; commands: Entry[]; subviews: Entry[] } {
   const panel = (id: string, label: string, hash: () => string, keywords?: string): Entry => ({
     id,
@@ -109,6 +110,9 @@ function buildEntries(
     // Docked tiers only (naru task 3171): the phone tier has no dock to hold it.
     ...(onOpenMark
       ? [{ id: 'mark', label: 'Mark', keywords: 'orb naru live voice', tag: 'PANEL', run: onOpenMark } as Entry]
+      : []),
+    ...(onOpenPanels
+      ? [{ id: 'panels', label: 'Panels', keywords: 'list all panels filter', tag: 'PANEL', run: onOpenPanels } as Entry]
       : []),
   ]
   const hiddenIds = effectivelyArchivedIds(projects)
@@ -234,6 +238,7 @@ export function CommandPalette({
   onNewProject,
   onOpenDashboard,
   onOpenMark,
+  onOpenPanels,
 }: {
   onClose: () => void
   projects: Project[]
@@ -246,6 +251,8 @@ export function CommandPalette({
   onOpenDashboard: (() => void) | null
   // Null on the phone tier: the Mark panel exists only in the dock.
   onOpenMark: (() => void) | null
+  // Null on the phone tier: the Panels panel exists only in the dock.
+  onOpenPanels: (() => void) | null
 }) {
   const keymap = useKeymap()
   const [query, setQuery] = useState('')
@@ -258,8 +265,8 @@ export function CommandPalette({
   const [opener] = useState(() => document.activeElement)
 
   const entries = useMemo(
-    () => buildEntries(projects, statuses, { hidden: navHidden, toggle: onToggleNav }, onNewProject, onOpenDashboard, onOpenMark),
-    [projects, statuses, navHidden, onToggleNav, onNewProject, onOpenDashboard, onOpenMark],
+    () => buildEntries(projects, statuses, { hidden: navHidden, toggle: onToggleNav }, onNewProject, onOpenDashboard, onOpenMark, onOpenPanels),
+    [projects, statuses, navHidden, onToggleNav, onNewProject, onOpenDashboard, onOpenMark, onOpenPanels],
   )
   const rows = useMemo((): Row[] => {
     if (drill) {

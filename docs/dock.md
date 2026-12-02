@@ -25,6 +25,7 @@ or Rust surface.
 | `workflow:<id>` | `WorkflowBuilderView` for one workflow, opened from either Workflows panel (naru task 3091, "Workflow tabs" below); transient |
 | `mic` | `MicPanel`, titled "Mic": the microphone, its level and the page's input gain (naru task 3078, "Mic panel" below); mounted only while visible; starts closed in every preset; in a preset's own arrangement it first opens directly above Chat (a layout saved before it existed, or one without Chat, opens it on the right) |
 | `mark` | `OrbPanel`, titled "Mark": the animated mark with its live state and skin, a second instance of the nav orb's view (naru task 3171, "Mark panel" below); mounted only while visible; starts closed in every preset; a first reveal opens it on the right |
+| `panels` | `PanelsPanel`, titled "Panels": every panel in one grouped, filterable list (naru task 3172, "Panels panel" below); mounted only while visible; starts closed in every preset; a first reveal opens it on the right |
 | `audio` | `AudioAdminPanel` (naru task 2676): naru-audio's own admin page (`<daemon>/admin`) in an iframe; Naru rebuilds none of it. Starts closed in every preset; reopen it from the `⋯` menu. See "Audio panel" below |
 
 The nav's live orb is **not** a panel (naru task 1798; it was one, `orb`, from mesa
@@ -206,6 +207,59 @@ retired.
 
 No default keyboard shortcut: Cmd+M is macOS minimize and cannot be reliably
 captured; none was assigned.
+
+## Panels panel (naru task 3172)
+
+A base panel `panels` (label "Panels", rail glyph ☷): one list of every dock
+panel, so the old sidebar's link list has a dockable successor. `PanelsPanel`
+is portalled into `hostFor('panels')` by `App` only while the panel is visible.
+The model is `panelsList.ts` (pure, unit-tested): built from `PANEL_IDS`
+(`panelEntries`) plus the installed plugins' panels (`dockPanelEntries`), never
+a hand copy of the sidebar, so a panel added to `PANEL_IDS` appears here
+unchanged (an id no group names lands in "Plugins": none is ever dropped).
+`panels` itself is not listed.
+
+Groups, in order, with an empty group's heading omitted:
+
+| Group | Rows |
+|---|---|
+| Work | Inbox, Projects, **Tasks**, Dashboard |
+| Agents | Agents, Terminal, Agent watcher, Workflows, All workflows, Chat |
+| Knowledge | Knowledge base, Library, Whiteboard (`board`), Ambient |
+| System | Mark, Mic, Audio, Settings |
+| Plugins | every plugin panel but the dashboard |
+
+The mapping decisions: no `tasks` base panel exists, so **Tasks is the `main`
+panel** (the task views the project tabs use), listed under that name and
+revealed as `main`. **Dashboard is the CC plugin's panel** (`plugin:cc-dashboard`,
+labelled by its manifest title), shown in Work only while that plugin is
+installed.
+
+Each row is a button: icon, label (ellipsised), a badge and a green dot when
+the panel is showing (`isVisible`). Badges: the Inbox's unread count when > 0,
+the Terminal's open-instance count when 2 or more. A click calls `reveal`:
+it opens a closed panel or brings an open one forward, never closes. The row
+of the **focused** panel is a cyan-bordered pill with `aria-current`. The dock
+has no focus state of its own, so `App` keeps view-state (not in the saved
+layout): the group that last took `focusin` or a pointer down inside the dock
+area, ignoring the Panels panel itself, and a row click moves it to the group
+now holding the revealed panel; the row is that group's active tab.
+
+The "Filter panels" box narrows rows by label (case-insensitive substring) and
+drops a heading left with none; an empty result reads "No panels match "x"".
+Esc clears it, Enter opens the first visible row, `/` focuses it while the
+panel is visible and not typing elsewhere (`shouldIgnoreShortcut`).
+
+Shortcut: `dock-panels`, default **Cmd/Ctrl+P**, rebindable
+(`keymap.ts` / `config::KEYMAP_ACTIONS`, `docs/keyboard.md`). It reveals the
+panel and focuses its filter, on the docked tiers. The keymap layer already
+`preventDefault`s browser chords (Mod+b, Mod+j), so Print is suppressed the
+same way. The Files tab's own Cmd/Ctrl+P (Go to file) keeps the chord while it
+can claim it: its `document` listener runs first and prevents default, and this
+one stands down on `defaultPrevented`; where the Files tab lets the chord
+pass, Cmd/Ctrl+P opens Panels. There is also a "Panels" PANEL row in
+the command palette (docked tiers only). Saved layouts from before load
+unchanged, with no Panels panel; the phone tier has none.
 
 ## Agent tabs (naru task 2313)
 

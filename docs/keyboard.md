@@ -22,6 +22,7 @@ page's.
 | `Cmd/Ctrl+Shift+B` | `dock-right` | docked tiers | Same for the right zone |
 | `Cmd/Ctrl+`` ` `` | `dock-bottom` | docked tiers | Same for the bottom zone (Ctrl on a Mac; Cmd+` is the system's) |
 | `Cmd/Ctrl+J` | `dock-fold-all` | docked tiers | Folds every open zone for full-screen content; again to reopen exactly those |
+| `Cmd/Ctrl+P` | `dock-panels` | docked tiers | Opens the Panels panel (or brings it forward) with its filter focused (naru task 3172, `docs/dock.md` "Panels panel"). The Files tab's Go to file below claims the same chord first while it can; everywhere else it replaces Print |
 | `Escape` | `live-cancel` | live conversation, joined | Drops what the microphone heard and has not sent, and mutes it; again to resume its own mute (task 1354, `docs/live.md`) — any other Escape owner wins |
 | `Cmd/Ctrl+F` | — | Files tab, focused pane, findable file | Opens find-in-file, selecting the remembered query (task 809) |
 | `Cmd/Ctrl+Shift+F` | — | Files tab | Opens the project-wide search panel in place of the tree, selecting the remembered query (task 813) |
@@ -80,10 +81,10 @@ inline — the palette in `App.tsx`, the spatial nav's `KEY_DIRECTION`, the `a`
 shortcut in `ProjectTasksPage`, the listen chord's `isListenChord` — so there
 was nowhere to *state* what Naru binds and nothing to rebind.
 
-- **Twelve actions**, exactly the six global `window` keydown listeners:
+- **Thirteen actions**, exactly the seven global `window` keydown listeners:
   `command-palette`, the four `focus-*` directions, `create-task`,
   `live-listen`, `live-cancel` (task 1354) and the dock's four zone actions
-  `dock-left`, `dock-right`, `dock-bottom`, `dock-fold-all` (naru task 3131). Component-local bindings stay hard-coded — the Files tab's
+  `dock-left`, `dock-right`, `dock-bottom`, `dock-fold-all` (naru task 3131) and `dock-panels` (naru task 3172). Component-local bindings stay hard-coded — the Files tab's
   chords, the code editor's Cmd/Ctrl+S and a modal's Escape belong to one panel
   while it is on screen, which is a different thing from a binding the whole
   app answers to. Rebinding those would be rebinding a form.

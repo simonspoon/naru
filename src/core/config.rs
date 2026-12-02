@@ -4744,6 +4744,7 @@ pub const KEYMAP_ACTIONS: &[(&str, &[&str])] = &[
     ("dock-right", &["Mod+Shift+b"]),
     ("dock-bottom", &["Mod+`"]),
     ("dock-fold-all", &["Mod+j"]),
+    ("dock-panels", &["Mod+p"]),
 ];
 
 /// The most chords one action may be bound to. A **sanity bound, not a
@@ -9219,6 +9220,7 @@ mod tests {
         assert_eq!(keymap_default("dock-right"), Some(&["Mod+Shift+b"][..]));
         assert_eq!(keymap_default("dock-bottom"), Some(&["Mod+`"][..]));
         assert_eq!(keymap_default("dock-fold-all"), Some(&["Mod+j"][..]));
+        assert_eq!(keymap_default("dock-panels"), Some(&["Mod+p"][..]));
         assert_eq!(keymap_default("nope"), None);
         // What mesa ships must itself pass the rule it enforces on a save.
         let shipped: HashMap<String, Vec<String>> = KEYMAP_ACTIONS
