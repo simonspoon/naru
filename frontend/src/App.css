@@ -168,16 +168,21 @@ header {
   flex: none;
 }
 
+/* The wrapper shrinks with the header but keeps a floor; the chip is bounded
+   by it so a long name ellipsizes instead of painting over the dock bar
+   (naru task 3167). */
 .project-switcher {
   position: relative;
-  min-width: 0;
+  min-width: 4.5rem;
+  max-width: 24rem;
 }
 
 .project-switcher-chip {
   display: inline-flex;
   align-items: center;
   gap: 0.6rem;
-  max-width: 24rem;
+  max-width: 100%;
+  overflow: hidden;
   min-height: 2.2rem;
   padding: 0 0.7rem;
   border: 1.5px solid var(--cyan);
