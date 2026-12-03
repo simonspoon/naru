@@ -803,7 +803,7 @@ function App() {
   } else if (rootMatch) {
     page = <Landing revealProjects={docked ? revealProjects : null} />
   } else if (liveBoardsMatch) {
-    page = <LiveSessionBoardsPage liveSessionId={Number(liveBoardsMatch[1])} />
+    page = <LiveSessionBoardsPage key={Number(liveBoardsMatch[1])} liveSessionId={Number(liveBoardsMatch[1])} />
   } else if (pageRoute) {
     // Every project view, in place inside the project page frame (the phone
     // tier's page; on the dock tiers a project route opens its own tab,
