@@ -256,6 +256,13 @@ run 0 "$MESA" task list --parent "$T3"
 [ "$(jqs '.[0].parent_id')" = "$T3" ] || fail "list --parent: wrong task"
 ok "task list --parent filter"
 
+run 0 "$MESA" task list --parent "$T1"
+[ "$(jqs length)" = "0" ] || fail "list --parent childless: expected []"
+run 1 "$MESA" task list --parent 999999
+[ "$(jqe .error.code)" = "not_found" ] || fail "list --parent missing: error.code"
+jqe .error.message | grep -q "not found" || fail "list --parent missing: message"
+ok "task list --parent: childless is [], missing parent is not_found"
+
 run 0 "$MESA" task list --status todo
 [ "$(jqs length)" = "5" ] || fail "list --status todo: expected 5"
 ok "task list --status filter"

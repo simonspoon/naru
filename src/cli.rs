@@ -7813,6 +7813,10 @@ fn run_task(cmd: TaskCmd) -> Result<()> {
             if let Some(bound) = &updated_since {
                 Store::check_updated_since(bound)?;
             }
+            // A missing parent id is a typo, not "no subtasks".
+            if let Some(p) = parent {
+                store.get_task(p)?;
+            }
             let project = resolve_project_opt(&store, project.as_deref())?;
             // One cutoff for the whole call, not one per row: the clock must
             // not move underneath the filter.
