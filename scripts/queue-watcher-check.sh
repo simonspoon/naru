@@ -1335,7 +1335,7 @@ done
 sleep 0.6  # several more passes: nothing may repeat
 [ "$("$MESA" task show "$SW_OLD" | jq -r .status)" = todo ] || fail "the stale claim was not swept"
 "$MESA" task show "$SW_OLD" | jq -e '.owner == null and .claimed_at == null and (.notes | length) == 1' >/dev/null || fail "swept task: claim or note wrong"
-[ "$("$MESA" ask list | jq --argjson t "$SW_OLD" '[.[] | select(.task_id == $t)] | length')" = 1 ] || fail "exactly one ask row for the swept task"
+[ "$("$MESA" ask list --all | jq --argjson t "$SW_OLD" '[.[] | select(.task_id == $t)] | length')" = 1 ] || fail "exactly one ask row for the swept task"
 [ "$("$MESA" task show "$SW_NEW" | jq -r .status)" = in_progress ] || fail "a fresh claim was swept"
 ok "a stale claim with no live agent goes back to todo with a note and one ask row, once; a fresh claim stays"
 kill "$SERVER_PID" 2>/dev/null; wait "$SERVER_PID" 2>/dev/null || true; SERVER_PID=""

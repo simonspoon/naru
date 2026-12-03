@@ -763,11 +763,26 @@ struct AskArgs {
 #[derive(Subcommand)]
 enum AskCmd {
     /// List queued questions and notices, oldest first
+    ///
+    /// Without --status or --all only open rows (open questions and open
+    /// notices) are listed, and a stderr note counts the answered/expired ones
+    /// hidden.
+    #[command(after_help = "\
+EXAMPLES
+  naru ask list                                    # open questions and open notices
+  naru ask list --all                              # every row, open and closed
+  naru ask list --status answered                  # closed only (answered or expired)
+  naru ask list --status open                      # open questions only
+  naru ask list --kind notice --unread --mark-read # the unread reports, now read")]
     List {
         /// Only `open`, `answered` or `expired` ones (`open` alone means open
-        /// questions; add `--kind notice` for notices)
+        /// questions; add `--kind notice` for notices). Without it (and
+        /// without --all) only open rows are listed
         #[arg(long)]
         status: Option<String>,
+        /// Include answered and expired rows too (the default lists open rows only)
+        #[arg(long, conflicts_with = "status")]
+        all: bool,
         /// Only `question` or `notice` rows
         #[arg(long)]
         kind: Option<String>,
@@ -6981,11 +6996,24 @@ fn run_ask(args: AskArgs) -> Result<()> {
         }
         Some(AskCmd::List {
             status,
+            all,
             kind,
             unread,
             mark_read,
         }) => {
-            let rows = store.list_questions(status.as_deref(), kind.as_deref(), unread)?;
+            let mut rows = store.list_questions(status.as_deref(), kind.as_deref(), unread)?;
+            // naru task 3202: no --status and no --all lists open rows only;
+            // closed ones are nearly all of an old queue and are counted on stderr.
+            if status.is_none() && !all {
+                let before = rows.len();
+                rows.retain(|q| q.status == "open");
+                let hidden = before - rows.len();
+                if hidden > 0 {
+                    eprintln!(
+                        "note: {hidden} answered/expired rows hidden; pass --status answered|expired or --all to include them"
+                    );
+                }
+            }
             if mark_read {
                 let ids: Vec<i64> = rows.iter().map(|q| q.id).collect();
                 store.mark_questions_read(&ids)?;
@@ -13631,6 +13659,9 @@ mod tests {
             (Some(3), "why not?".to_string())
         );
         assert!(Cli::try_parse_from(["naru", "ask", "list", "--status", "open"]).is_ok());
+        // naru task 3202: --all restores closed rows and conflicts with --status.
+        assert!(Cli::try_parse_from(["naru", "ask", "list", "--all"]).is_ok());
+        assert!(Cli::try_parse_from(["naru", "ask", "list", "--all", "--status", "open"]).is_err());
         assert!(Cli::try_parse_from(["naru", "ask", "answer", "3", "yes", "do"]).is_ok());
         assert!(Cli::try_parse_from(["naru", "ask", "answer", "3"]).is_err());
     }

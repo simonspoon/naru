@@ -55,14 +55,14 @@ ok "no live session existed, so no notice was written"
 run 0 "$NARU" ask list --status open
 [ "$(echo "$OUT" | jq length)" = 1 ] || fail "list --status open"
 
-BEFORE=$("$NARU" ask list | jq length)
+BEFORE=$("$NARU" ask list --all | jq length)
 for bad in "--task 5" "--choise a" "--quiet" "--task=5"; do
   # shellcheck disable=SC2086
   run 1 "$NARU" ask "which port?" $bad
   echo "$ERR" | jq -e --arg f "${bad%% *}" '.error.code == "validation" and (.error.message | contains($f) and contains("nothing was queued"))' >/dev/null ||
     fail "trailing '$bad' error shape: $ERR"
 done
-[ "$("$NARU" ask list | jq length)" = "$BEFORE" ] || fail "a refused ask still queued a row"
+[ "$("$NARU" ask list --all | jq length)" = "$BEFORE" ] || fail "a refused ask still queued a row"
 run 0 "$NARU" ask --notice --task "$TASK" "re-run the check"
 [ "$(echo "$OUT" | jq -r .body)" = "re-run the check" ] || fail "hyphenated body"
 [ "$(echo "$OUT" | jq -r .task_id)" = "$TASK" ] || fail "flags before the text"
@@ -72,7 +72,7 @@ run 0 "$NARU" ask --notice drop -- --force
 [ "$(echo "$OUT" | jq -r .body)" = "drop -- --force" ] || fail "mid-text -- body"
 # those notices must not count in the notice checks below
 run 0 "$NARU" ask list --kind notice --unread --mark-read
-run 0 "$NARU" ask list --kind notice
+run 0 "$NARU" ask list --kind notice --all
 echo "$OUT" | jq -e 'length == 3 and all(.[]; .status == "expired" and .answer == "closed: notice read")' >/dev/null ||
   fail "read notices not closed"
 ok "flags inside the text are refused and queue nothing; -- keeps them as words"
@@ -119,18 +119,33 @@ run 0 "$NARU" ask list --kind notice --unread --mark-read
 [ "$(echo "$OUT" | jq length)" = 2 ] || fail "wanted 2 unread notices"
 run 0 "$NARU" ask list --kind notice --unread
 [ "$(echo "$OUT" | jq length)" = 0 ] || fail "notices still unread after --mark-read"
-run 0 "$NARU" ask list --kind notice
+run 0 "$NARU" ask list --kind notice --all
 echo "$OUT" | jq -e 'all(.[]; .read_at != null)' >/dev/null || fail "read_at not stamped"
 echo "$OUT" | jq -e 'length == 5 and all(.[]; .status == "expired" and .answer == "closed: notice read")' >/dev/null ||
   fail "read notices not closed"
-run 0 "$NARU" ask list --kind question
-echo "$OUT" | jq -e 'all(.[]; .kind=="question")' >/dev/null || fail "kind filter"
-NID=$("$NARU" ask list --kind notice | jq -r '.[0].id')
+run 0 "$NARU" ask list --kind question --all
+echo "$OUT" | jq -e 'length > 0 and all(.[]; .kind=="question")' >/dev/null || fail "kind filter"
+NID=$("$NARU" ask list --kind notice --all | jq -r '.[0].id')
 run 1 "$NARU" ask answer "$NID" nope
 echo "$ERR" | grep -q conflict || fail "answering a notice must be conflict"
 run 1 "$NARU" ask list --kind bogus
 echo "$ERR" | grep -q validation || fail "bad kind must be validation"
 ok "notice rows: no question notice turn, batched read, kind filter"
+# naru task 3202: no --status and no --all lists open rows only, and stderr
+# counts the answered/expired rows hidden; --all conflicts with --status.
+ALL_N=$("$NARU" ask list --all | jq length)
+CLOSED_N=$("$NARU" ask list --all | jq '[.[] | select(.status != "open")] | length')
+[ "$CLOSED_N" -gt 0 ] || fail "fixture: wanted closed rows by now"
+run 0 "$NARU" ask list
+echo "$OUT" | jq -e --argjson n "$((ALL_N - CLOSED_N))" 'length == $n and all(.[]; .status == "open")' >/dev/null ||
+  fail "bare ask list must list exactly the open rows: $OUT"
+[ "$ERR" = "note: $CLOSED_N answered/expired rows hidden; pass --status answered|expired or --all to include them" ] ||
+  fail "bare ask list hint: $ERR"
+run 0 "$NARU" ask list --all
+[ -z "$ERR" ] || fail "ask list --all printed a note: $ERR"
+run 2 "$NARU" ask list --all --status open
+echo "$ERR" | jq -e '.error.code == "usage"' >/dev/null || fail "--all with --status: $ERR"
+ok "bare ask list: open rows only with a stderr hint; --all every row; --all conflicts with --status"
 run 0 "$NARU" ask --notice --task "$TASK" "first report"
 OLD=$(echo "$OUT" | jq -r .id)
 run 0 "$NARU" ask --notice --task "$TASK" "second report"

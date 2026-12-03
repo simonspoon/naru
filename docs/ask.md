@@ -40,8 +40,15 @@ queues a question instead of guessing or stalling.
   still open the same way. No TTL: an unread, unsuperseded notice stays open.
   A task's newer notice replaces any older one on it, whatever its source (a
   task-loop report and a stale-claim sweep replace each other).
-- `naru ask list [--status open|answered|expired] [--kind question|notice] [--unread]
-  [--mark-read]` / `ask show <id>` read the queue. `--status open` with no
+- `naru ask list [--status open|answered|expired | --all] [--kind question|notice] [--unread]
+  [--mark-read]` / `ask show <id>` read the queue. Without `--status` or
+  `--all` (naru task 3202) it lists only open rows — open questions and open
+  notices — and prints one stderr line counting the answered/expired rows it
+  hid (`note: N answered/expired rows hidden; pass --status answered|expired or
+  --all to include them`, only when N > 0): on an old queue the closed rows are
+  nearly all of it. `--all` lists every row and conflicts with `--status`
+  (`usage`). An agent reading a task's past answers (the `execute-naru-task`
+  skill, the `supervisor` built-in) passes `--all`. `--status open` with no
   `--kind` lists open **questions** only — a notice is never answered, so it
   would stay open forever; add `--kind notice` to see those (naru task 2651,
   whose migration also reclassified the pre-`--notice` loop reports stored as
@@ -67,7 +74,7 @@ queues a question instead of guessing or stalling.
   the `execute-naru-task` skill and the `supervisor` built-in carry the rule
   instead. An agent whose question goes unanswered parks its task in `backlog`
   with a note starting `FIRST: get an answer to ask <id>: <question>`. The
-  next agent on that task checks `ask list` for the task's rows before any
+  next agent on that task checks `ask list --all` for the task's rows before any
   other work: it acts on an `answered` one first, and puts an `open` one to
   the person again with `naru notify`, never a second `ask`.
 - `naru ask --choice <label> [--choice …] <text…>` (naru task 2700, flags

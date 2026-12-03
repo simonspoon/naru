@@ -461,11 +461,11 @@ kill -0 "$SERVER_PID" 2>/dev/null || fail "serve died on a bad question line"
 ok "Q6: an out-of-range index, unknown id, malformed data, a mismatched message and an empty reply change nothing"
 
 # ---- Q7. validation sends nothing ----
-N3=$(notify_count) COUNT=$("$NARU" ask list | jq length)
+N3=$(notify_count) COUNT=$("$NARU" ask list --all | jq length)
 expect_err validation "$NARU" ask --choice a --choice b --choice c --choice d --choice e --choice f --choice g --choice h --choice i "Nine?"
 expect_err validation "$NARU" ask --choice a --choice "  " "Empty choice?"
 expect_err validation "$NARU" ask --choice only "One choice?"
-[ "$(notify_count)" = "$N3" ] && [ "$("$NARU" ask list | jq length)" = "$COUNT" ] || fail "an invalid ask sent or stored something"
+[ "$(notify_count)" = "$N3" ] && [ "$("$NARU" ask list --all | jq length)" = "$COUNT" ] || fail "an invalid ask sent or stored something"
 ok "Q7: more than 8 choices, an empty choice and a single choice are validation errors and nothing is stored or sent"
 stop_serve
 
