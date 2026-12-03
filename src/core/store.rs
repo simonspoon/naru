@@ -15463,6 +15463,29 @@ const FANOUT_MIGRATION: usize = 111;
 /// doing that.
 const JOIN_INPUTS_MIGRATION: usize = 112;
 
+/// The `MIGRATIONS` index that adds `inbox.question_id` (naru task 3118).
+///
+/// Task 3118's branch built this migration at index 117, the slot task 3117
+/// took on main, so a db that branch build migrated (the dev db,
+/// `~/.naru-dev/naru.db`) sat at `user_version` 118 with the column already
+/// there, and every later open failed with "duplicate column name:
+/// question_id". When the column is already present, the migration runs
+/// without its trailing [`INBOX_QUESTION_ALTER`] (naru task 3195); its
+/// `UPDATE`s are no-ops on a second run.
+const INBOX_QUESTION_MIGRATION: usize = 118;
+
+/// The final statement of [`INBOX_QUESTION_MIGRATION`].
+const INBOX_QUESTION_ALTER: &str = "ALTER TABLE inbox ADD COLUMN question_id";
+
+fn inbox_has_question_id(conn: &Connection) -> Result<bool> {
+    let n: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('inbox') WHERE name = 'question_id'",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(n > 0)
+}
+
 /// One exec output that still breaks the one-edge rule
 /// ([`Store::workflow_fanout_violations`]).
 #[derive(Debug, Clone, PartialEq)]
@@ -15640,6 +15663,12 @@ fn migrate(conn: &Connection) -> Result<()> {
     let run = || -> Result<()> {
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         for (i, sql) in MIGRATIONS.iter().enumerate().skip(version as usize) {
+            let mut sql = *sql;
+            if i == INBOX_QUESTION_MIGRATION && inbox_has_question_id(conn)? {
+                sql = sql
+                    .split_once(INBOX_QUESTION_ALTER)
+                    .map_or(sql, |(head, _)| head);
+            }
             conn.execute_batch(sql)?;
             if i == BOARD_INDEX_MIGRATION {
                 backfill_board_index(conn)?;
@@ -19959,6 +19988,55 @@ mod tests {
         // reopening an already-migrated db must not fail
         let store = Store::open(&path).unwrap();
         assert!(store.list_projects().unwrap().is_empty());
+    }
+
+    /// Naru task 3195: the `question_id` migration is a no-op on a db that
+    /// already has the column but not the `user_version` recording it.
+    #[test]
+    fn inbox_question_migration_tolerates_an_existing_column() {
+        let sql = MIGRATIONS[INBOX_QUESTION_MIGRATION];
+        let (_, tail) = sql
+            .split_once(INBOX_QUESTION_ALTER)
+            .expect("the migration still adds question_id");
+        assert_eq!(
+            tail.matches(';').count(),
+            1,
+            "the ALTER must stay the migration's last statement"
+        );
+        let has_col = |s: &Store| inbox_has_question_id(&s.conn).unwrap();
+        let version = |s: &Store| -> i64 {
+            s.conn
+                .query_row("PRAGMA user_version", [], |r| r.get(0))
+                .unwrap()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("q.db");
+        {
+            // Fresh db: the column is there.
+            let store = Store::open(&path).unwrap();
+            assert!(has_col(&store));
+            // The dev db's state: column present, migration unrecorded.
+            store
+                .conn
+                .pragma_update(None, "user_version", INBOX_QUESTION_MIGRATION as i64)
+                .unwrap();
+        }
+        // Migrating it, then migrating again, both succeed.
+        for _ in 0..2 {
+            let store = Store::open(&path).unwrap();
+            assert!(has_col(&store));
+            assert_eq!(version(&store), MIGRATIONS.len() as i64);
+        }
+        // Running the migration itself twice in a row is a no-op too.
+        let store = Store::open(&path).unwrap();
+        for _ in 0..2 {
+            store
+                .conn
+                .pragma_update(None, "user_version", INBOX_QUESTION_MIGRATION as i64)
+                .unwrap();
+            migrate(&store.conn).unwrap();
+        }
+        assert!(has_col(&store));
     }
 
     #[test]
