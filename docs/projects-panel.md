@@ -43,9 +43,8 @@ and puts the hash back; on the phone tier it is a page).
 A **+ New project** button beside the filter opens the same create form as the
 palette's command (naru task 3173). Gaps against the removed sidebar tree, not
 built: no drag to **reorder or re-parent** (a project's `sort_order` and parent
-are still editable from its Settings tab and `naru project update`), no per-row
-**git line** (the header shows the active project's branch), and no one-click
-**restore** on an archived row (restore from the project's own Settings tab).
+are still editable from its Settings tab and `naru project update`) and no per-row
+**git line** (the header shows the active project's branch).
 
 ## Sections, filter, archived
 
@@ -57,7 +56,9 @@ are still editable from its Settings tab and `naru project update`), no per-row
   their ancestors for context, all expanded, own counts.
 - **Show archived** (the footer switch, with "N hidden" while off): archived
   projects and anything under one are left out unless it is on; then they are
-  listed in place, muted and italic.
+  listed in place, muted and italic. A row whose own project is archived has
+  an **Unarchive** button (naru task 3208) that restores it and refetches the
+  project list; a failure shows above the tree.
 
 Pins, collapsed parents and the switch are per browser (localStorage keys
 `naru-projects-panel-pinned`, `-collapsed`, `-archived`), like the recents.

@@ -792,7 +792,15 @@ function App() {
   } else if (pluginMatch) {
     page = <PluginPage id={pluginMatch.id} rest={pluginMatch.rest} />
   } else if (projectsPanelMatch && !docked) {
-    page = <ProjectsPanel active projects={allProjects ?? []} activeProjectId={null} onNewProject={openNewProject} />
+    page = (
+      <ProjectsPanel
+        active
+        projects={allProjects ?? []}
+        activeProjectId={null}
+        onNewProject={openNewProject}
+        onProjectsChanged={() => setNavVersion((v) => v + 1)}
+      />
+    )
   } else if (agentWatcherMatch && !docked) {
     // Global full-page timeline of every running agent: no project frame.
     page = <AgentWatcherView />
@@ -1131,6 +1139,7 @@ function App() {
               projects={allProjects ?? []}
               activeProjectId={activeProjectId}
               onNewProject={openNewProject}
+              onProjectsChanged={() => setNavVersion((v) => v + 1)}
             />,
             hostFor('projects'),
           )}

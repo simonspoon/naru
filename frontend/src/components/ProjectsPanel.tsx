@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { getProjectCounts, getProjectsAhead } from '../api'
+import { getProjectCounts, getProjectsAhead, unarchiveProject } from '../api'
 import { projectHref } from '../lastView'
 import {
   countsById,
@@ -30,6 +30,7 @@ export function ProjectsPanel({
   projects,
   activeProjectId,
   onNewProject,
+  onProjectsChanged,
 }: {
   active: boolean
   /** Every project, archived included (App's one poll). */
@@ -37,6 +38,8 @@ export function ProjectsPanel({
   activeProjectId: number | null
   /** Opens App's New project form (naru task 3173: it was the sidebar's). */
   onNewProject?: () => void
+  /** Refetches App's project list, after an Unarchive (naru task 3208). */
+  onProjectsChanged: () => void
 }) {
   // Kept here, outside the polling body, so hiding the panel keeps the text.
   const [filter, setFilter] = useState('')
@@ -46,6 +49,7 @@ export function ProjectsPanel({
       projects={projects}
       activeProjectId={activeProjectId}
       onNewProject={onNewProject}
+      onProjectsChanged={onProjectsChanged}
       filter={filter}
       setFilter={setFilter}
     />
@@ -63,12 +67,14 @@ function ProjectsPanelBody({
   projects,
   activeProjectId,
   onNewProject,
+  onProjectsChanged,
   filter,
   setFilter,
 }: {
   projects: Project[]
   activeProjectId: number | null
   onNewProject?: () => void
+  onProjectsChanged: () => void
   filter: string
   setFilter: (v: string) => void
 }) {
@@ -81,6 +87,7 @@ function ProjectsPanelBody({
   const [collapsed, setCollapsed] = useState(loadPanelCollapsed)
   const [showArchived, setShowArchived] = useState(loadShowArchived)
   const [pinned, setPinned] = useState(loadPinned)
+  const [unarchiveError, setUnarchiveError] = useState<string | null>(null)
   // The open project is the newest recent one; App records it in an effect
   // that runs after this render, so it is put first here rather than read.
   const recent = useMemo(
@@ -207,6 +214,12 @@ function ProjectsPanelBody({
       onFocus={() => setFocusKey(key)}
       onToggle={() => setOpen(row.project.id, row.collapsed)}
       onPin={() => setPinned(togglePinned(pinned, row.project.id))}
+      onUnarchive={() => {
+        setUnarchiveError(null)
+        unarchiveProject(row.project.id)
+          .then(onProjectsChanged)
+          .catch((e: unknown) => setUnarchiveError(e instanceof Error ? e.message : String(e)))
+      }}
     />
   )
 
@@ -239,6 +252,7 @@ function ProjectsPanelBody({
         </button>
       </div>
       {error !== null && <p className="projects-panel-error">Counts unavailable: {error}</p>}
+      {unarchiveError !== null && <p className="projects-panel-error">Unarchive failed: {unarchiveError}</p>}
       <div className="projects-panel-legend" aria-hidden="true">
         <span className="projects-panel-legend-name" />
         <span className="pp-b">Back</span>
@@ -298,6 +312,7 @@ function Row({
   onFocus,
   onToggle,
   onPin,
+  onUnarchive,
 }: {
   dataKey: string
   row: PanelRow<Project>
@@ -312,6 +327,7 @@ function Row({
   onFocus: () => void
   onToggle: () => void
   onPin: () => void
+  onUnarchive: () => void
 }) {
   const { project, counts } = row
   const caret = inTree && row.parent
@@ -425,6 +441,20 @@ function Row({
       >
         {row.pinned ? '★' : '☆'}
       </button>
+      {project.archived && (
+        <button
+          type="button"
+          className="projects-panel-unarchive"
+          tabIndex={-1}
+          title="Unarchive"
+          onClick={(e) => {
+            e.stopPropagation()
+            onUnarchive()
+          }}
+        >
+          Unarchive
+        </button>
+      )}
       <span className="projects-panel-counts" aria-hidden="true">
         {n(counts.backlog, 'pp-b', 'backlog')}
         {n(counts.todo, 'pp-q', 'queued')}
