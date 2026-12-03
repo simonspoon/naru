@@ -5840,8 +5840,9 @@ async fn list_task_notes(
 async fn add_task_note(
     State(state): State<AppState>,
     Path(id): Path<i64>,
-    Json(input): Json<TaskNoteNew>,
+    input: Result<Json<TaskNoteNew>, JsonRejection>,
 ) -> ApiResult<Response> {
+    let Json(input) = input?;
     let mut store = state.store.lock().unwrap();
     let note = store.add_task_note(id, &input.body, None)?;
     Ok((StatusCode::CREATED, Json(note)).into_response())
@@ -6789,8 +6790,9 @@ async fn decide_workflow_gate(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Path(id): Path<i64>,
-    Json(body): Json<DecideGateBody>,
+    body: Result<Json<DecideGateBody>, JsonRejection>,
 ) -> ApiResult<Response> {
+    let Json(body) = body?;
     require_agent_access(&state, &addr, &headers)?;
     let status = match body.decision.as_str() {
         "approved" => WorkflowGateStatus::Approved,
@@ -13421,8 +13423,9 @@ async fn update_project_files_content(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Path(id): Path<i64>,
-    Json(body): Json<FilesContentUpdate>,
+    body: Result<Json<FilesContentUpdate>, JsonRejection>,
 ) -> ApiResult<Response> {
+    let Json(body) = body?;
     require_agent_access(&state, &addr, &headers)?;
     let not_found = || ApiError {
         status: StatusCode::NOT_FOUND,
@@ -13492,8 +13495,9 @@ async fn create_project_file(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Path(id): Path<i64>,
-    Json(body): Json<FilesContentCreate>,
+    body: Result<Json<FilesContentCreate>, JsonRejection>,
 ) -> ApiResult<Response> {
+    let Json(body) = body?;
     require_agent_access(&state, &addr, &headers)?;
     let not_found = || ApiError {
         status: StatusCode::NOT_FOUND,
@@ -13684,8 +13688,9 @@ async fn rename_project_file_entry(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Path(id): Path<i64>,
-    Json(body): Json<FilesEntryRename>,
+    body: Result<Json<FilesEntryRename>, JsonRejection>,
 ) -> ApiResult<Response> {
+    let Json(body) = body?;
     require_agent_access(&state, &addr, &headers)?;
     let not_found = || ApiError {
         status: StatusCode::NOT_FOUND,
@@ -13799,8 +13804,9 @@ async fn create_project_dir(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Path(id): Path<i64>,
-    Json(body): Json<FilesDirCreate>,
+    body: Result<Json<FilesDirCreate>, JsonRejection>,
 ) -> ApiResult<Response> {
+    let Json(body) = body?;
     require_agent_access(&state, &addr, &headers)?;
     let not_found = || ApiError {
         status: StatusCode::NOT_FOUND,
@@ -13866,8 +13872,9 @@ async fn move_project_file_entry(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Path(id): Path<i64>,
-    Json(body): Json<FilesEntryMove>,
+    body: Result<Json<FilesEntryMove>, JsonRejection>,
 ) -> ApiResult<Response> {
+    let Json(body) = body?;
     require_agent_access(&state, &addr, &headers)?;
     let not_found = || ApiError {
         status: StatusCode::NOT_FOUND,
@@ -14013,8 +14020,9 @@ async fn create_fs_dir(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    Json(body): Json<FsDirCreate>,
+    body: Result<Json<FsDirCreate>, JsonRejection>,
 ) -> ApiResult<Response> {
+    let Json(body) = body?;
     require_agent_access(&state, &addr, &headers)?;
     let parent = body.path.clone();
     let name = body.name.clone();
@@ -14386,8 +14394,9 @@ async fn update_config(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    Json(body): Json<ConfigUpdate>,
+    body: Result<Json<ConfigUpdate>, JsonRejection>,
 ) -> ApiResult<Response> {
+    let Json(body) = body?;
     require_agent_access(&state, &addr, &headers)?;
     // A template may name a library prompt (`{prompt:<name>}`, mesa task 1138),
     // and library names are known at save time — so an unknown one is refused
@@ -14448,8 +14457,9 @@ async fn update_config_pricing(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    Json(body): Json<PricingUpdate>,
+    body: Result<Json<PricingUpdate>, JsonRejection>,
 ) -> ApiResult<Response> {
+    let Json(body) = body?;
     require_agent_access(&state, &addr, &headers)?;
     config::save_pricing(&body.pricing).map_err(|e| match e {
         config::SaveError::Validation(message) => ApiError {
@@ -14530,8 +14540,9 @@ async fn update_config_watchers(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    Json(body): Json<WatchersUpdate>,
+    body: Result<Json<WatchersUpdate>, JsonRejection>,
 ) -> ApiResult<Response> {
+    let Json(body) = body?;
     require_agent_access(&state, &addr, &headers)?;
     let mut updates = HashMap::new();
     if let Some(value) = body.queue_concurrency {
@@ -14650,8 +14661,9 @@ async fn update_config_serve(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    Json(body): Json<ServeUpdate>,
+    body: Result<Json<ServeUpdate>, JsonRejection>,
 ) -> ApiResult<Response> {
+    let Json(body) = body?;
     require_agent_access(&state, &addr, &headers)?;
     let mut updates = HashMap::new();
     for (key, value) in [
@@ -14736,8 +14748,9 @@ async fn update_config_guard(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    Json(body): Json<GuardUpdate>,
+    body: Result<Json<GuardUpdate>, JsonRejection>,
 ) -> ApiResult<Response> {
+    let Json(body) = body?;
     require_agent_access(&state, &addr, &headers)?;
     let mut updates = HashMap::new();
     for (key, value) in [
@@ -14809,8 +14822,9 @@ async fn update_config_keymap(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    Json(body): Json<HashMap<String, Option<serde_json::Value>>>,
+    body: Result<Json<HashMap<String, Option<serde_json::Value>>>, JsonRejection>,
 ) -> ApiResult<Response> {
+    let Json(body) = body?;
     require_agent_access(&state, &addr, &headers)?;
     config::save_keymap(&body).map_err(|e| match e {
         config::SaveError::Validation(message) => ApiError {
@@ -14864,8 +14878,9 @@ async fn update_config_ambient(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    Json(body): Json<AmbientUpdate>,
+    body: Result<Json<AmbientUpdate>, JsonRejection>,
 ) -> ApiResult<Response> {
+    let Json(body) = body?;
     require_agent_access(&state, &addr, &headers)?;
     config::save_ambient(&body.wake_words).map_err(|e| match e {
         config::SaveError::Validation(message) => ApiError {
@@ -14974,8 +14989,9 @@ async fn update_config_speech(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    Json(body): Json<SpeechUpdate>,
+    body: Result<Json<SpeechUpdate>, JsonRejection>,
 ) -> ApiResult<Response> {
+    let Json(body) = body?;
     require_agent_access(&state, &addr, &headers)?;
     let mut updates = HashMap::new();
     if let Some(value) = body.voice {
@@ -15802,8 +15818,9 @@ async fn update_config_live(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    Json(body): Json<LiveUpdate>,
+    body: Result<Json<LiveUpdate>, JsonRejection>,
 ) -> ApiResult<Response> {
+    let Json(body) = body?;
     require_agent_access(&state, &addr, &headers)?;
     let mut updates = HashMap::new();
     if let Some(value) = body.auto_send_ms {
@@ -15884,8 +15901,9 @@ async fn update_config_listen(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    Json(body): Json<ListenUpdate>,
+    body: Result<Json<ListenUpdate>, JsonRejection>,
 ) -> ApiResult<Response> {
+    let Json(body) = body?;
     require_agent_access(&state, &addr, &headers)?;
     let mut updates = HashMap::new();
     if let Some(value) = body.model {
@@ -15948,8 +15966,9 @@ async fn update_config_audio(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    Json(body): Json<AudioUpdate>,
+    body: Result<Json<AudioUpdate>, JsonRejection>,
 ) -> ApiResult<Response> {
+    let Json(body) = body?;
     require_agent_access(&state, &addr, &headers)?;
     let mut updates = HashMap::new();
     if let Some(value) = body.url {
@@ -15985,8 +16004,9 @@ async fn test_config_audio(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    Json(body): Json<AudioTest>,
+    body: Result<Json<AudioTest>, JsonRejection>,
 ) -> ApiResult<Response> {
+    let Json(body) = body?;
     require_agent_access(&state, &addr, &headers)?;
     let result = blocking(move || {
         let url = config::resolve_audio_test_url(body.url.as_deref())?;
@@ -16083,8 +16103,9 @@ async fn create_theme(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    Json(body): Json<ThemeCreate>,
+    body: Result<Json<ThemeCreate>, JsonRejection>,
 ) -> ApiResult<Response> {
+    let Json(body) = body?;
     require_agent_access(&state, &addr, &headers)?;
     let mut store = theme_store(&state);
     let theme = crate::core::theme::create_from(&mut store, &body.from, body.name.as_deref())?;
@@ -16120,8 +16141,9 @@ async fn update_theme(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Path(id): Path<String>,
-    Json(body): Json<ThemeUpdate>,
+    body: Result<Json<ThemeUpdate>, JsonRejection>,
 ) -> ApiResult<Response> {
+    let Json(body) = body?;
     require_agent_access(&state, &addr, &headers)?;
     let s = body.slots.unwrap_or_default();
     let patch = crate::core::CustomThemeSlotsPatch {
@@ -16164,8 +16186,9 @@ async fn preview_theme(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    Json(body): Json<ThemePreviewBody>,
+    body: Result<Json<ThemePreviewBody>, JsonRejection>,
 ) -> ApiResult<Response> {
+    let Json(body) = body?;
     require_agent_access(&state, &addr, &headers)?;
     Ok(Json(crate::core::theme::preview(&body.slots)?).into_response())
 }
@@ -16214,8 +16237,9 @@ async fn create_mark_skin(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    Json(body): Json<MarkSkinCreate>,
+    body: Result<Json<MarkSkinCreate>, JsonRejection>,
 ) -> ApiResult<Response> {
+    let Json(body) = body?;
     require_agent_access(&state, &addr, &headers)?;
     let mut store = theme_store(&state);
     let skin = store.create_mark_skin(&body.name, &body.body)?;
@@ -16326,8 +16350,9 @@ async fn update_config_appearance(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    Json(body): Json<AppearanceUpdate>,
+    body: Result<Json<AppearanceUpdate>, JsonRejection>,
 ) -> ApiResult<Response> {
+    let Json(body) = body?;
     require_agent_access(&state, &addr, &headers)?;
     let mut updates = HashMap::new();
     if let Some(value) = body.theme {
@@ -18770,10 +18795,10 @@ mod tests {
             ConnectInfo(loopback()),
             loopback_agent_headers(),
             Path(id),
-            Json(FilesContentUpdate {
+            Ok(Json(FilesContentUpdate {
                 path: "main.rs".to_string(),
                 content: "fn main() { edited(); }\n".to_string(),
-            }),
+            })),
         )
         .await
         .unwrap();
@@ -18800,10 +18825,10 @@ mod tests {
             ConnectInfo(lan_peer()),
             loopback_agent_headers(),
             Path(id),
-            Json(FilesContentUpdate {
+            Ok(Json(FilesContentUpdate {
                 path: "a.txt".to_string(),
                 content: "pwned".to_string(),
-            }),
+            })),
         )
         .await;
         assert!(resp.unwrap_err().status.is_client_error());
@@ -18834,10 +18859,10 @@ mod tests {
                 ConnectInfo(loopback()),
                 loopback_agent_headers(),
                 Path(id),
-                Json(FilesContentUpdate {
+                Ok(Json(FilesContentUpdate {
                     path: bad_path.to_string(),
                     content: "x".to_string(),
-                }),
+                })),
             )
             .await;
             let err = resp.unwrap_err();
@@ -18858,10 +18883,10 @@ mod tests {
             ConnectInfo(loopback()),
             loopback_agent_headers(),
             Path(id),
-            Json(FilesContentUpdate {
+            Ok(Json(FilesContentUpdate {
                 path: "a.txt".to_string(),
                 content: "x".to_string(),
-            }),
+            })),
         )
         .await;
         assert_eq!(resp.unwrap_err().status, StatusCode::NOT_FOUND);
@@ -18882,9 +18907,9 @@ mod tests {
             ConnectInfo(loopback()),
             loopback_agent_headers(),
             Path(id),
-            Json(FilesContentCreate {
+            Ok(Json(FilesContentCreate {
                 path: "src/new.rs".to_string(),
-            }),
+            })),
         )
         .await
         .unwrap();
@@ -18927,9 +18952,9 @@ mod tests {
             ConnectInfo(loopback()),
             loopback_agent_headers(),
             Path(id),
-            Json(FilesContentCreate {
+            Ok(Json(FilesContentCreate {
                 path: "src/new.rs".to_string(),
-            }),
+            })),
         )
         .await
         .unwrap();
@@ -18983,9 +19008,9 @@ mod tests {
                 ConnectInfo(loopback()),
                 loopback_agent_headers(),
                 Path(id),
-                Json(FilesContentCreate {
+                Ok(Json(FilesContentCreate {
                     path: bad_path.to_string(),
-                }),
+                })),
             )
             .await
             .unwrap_err();
@@ -19012,9 +19037,9 @@ mod tests {
             ConnectInfo(lan_peer()),
             loopback_agent_headers(),
             Path(id),
-            Json(FilesContentCreate {
+            Ok(Json(FilesContentCreate {
                 path: "pwned.sh".to_string(),
-            }),
+            })),
         )
         .await;
         assert!(resp.unwrap_err().status.is_client_error());
@@ -19033,9 +19058,9 @@ mod tests {
             ConnectInfo(loopback()),
             loopback_agent_headers(),
             Path(id),
-            Json(FilesContentCreate {
+            Ok(Json(FilesContentCreate {
                 path: "a.txt".to_string(),
-            }),
+            })),
         )
         .await;
         assert_eq!(resp.unwrap_err().status, StatusCode::NOT_FOUND);
@@ -19231,10 +19256,10 @@ mod tests {
             ConnectInfo(peer),
             loopback_agent_headers(),
             Path(id),
-            Json(FilesEntryMove {
+            Ok(Json(FilesEntryMove {
                 path: path.to_string(),
                 dir: dir.to_string(),
-            }),
+            })),
         )
         .await
     }
@@ -19250,9 +19275,9 @@ mod tests {
             ConnectInfo(peer),
             loopback_agent_headers(),
             Path(id),
-            Json(FilesDirCreate {
+            Ok(Json(FilesDirCreate {
                 path: path.to_string(),
-            }),
+            })),
         )
         .await
     }
@@ -19520,10 +19545,10 @@ mod tests {
             ConnectInfo(loopback()),
             loopback_agent_headers(),
             Path(id),
-            Json(FilesEntryRename {
+            Ok(Json(FilesEntryRename {
                 path: "src/old.rs".to_string(),
                 name: "new.rs".to_string(),
-            }),
+            })),
         )
         .await
         .unwrap();
@@ -19553,10 +19578,10 @@ mod tests {
             ConnectInfo(loopback()),
             loopback_agent_headers(),
             Path(id),
-            Json(FilesEntryRename {
+            Ok(Json(FilesEntryRename {
                 path: "old".to_string(),
                 name: "new".to_string(),
-            }),
+            })),
         )
         .await
         .unwrap();
@@ -19632,10 +19657,10 @@ mod tests {
                 ConnectInfo(loopback()),
                 loopback_agent_headers(),
                 Path(id),
-                Json(FilesEntryRename {
+                Ok(Json(FilesEntryRename {
                     path: path.to_string(),
                     name: name.to_string(),
-                }),
+                })),
             )
             .await
             .unwrap_err();
@@ -19667,10 +19692,10 @@ mod tests {
             ConnectInfo(lan_peer()),
             loopback_agent_headers(),
             Path(id),
-            Json(FilesEntryRename {
+            Ok(Json(FilesEntryRename {
                 path: "a.txt".to_string(),
                 name: "pwned.sh".to_string(),
-            }),
+            })),
         )
         .await;
         assert!(resp.unwrap_err().status.is_client_error());
@@ -19689,10 +19714,10 @@ mod tests {
             ConnectInfo(loopback()),
             loopback_agent_headers(),
             Path(id),
-            Json(FilesEntryRename {
+            Ok(Json(FilesEntryRename {
                 path: "a.txt".to_string(),
                 name: "b.txt".to_string(),
-            }),
+            })),
         )
         .await;
         assert_eq!(resp.unwrap_err().status, StatusCode::NOT_FOUND);
@@ -19788,10 +19813,10 @@ mod tests {
             ConnectInfo(loopback()),
             loopback_agent_headers(),
             Path(id),
-            Json(FilesEntryRename {
+            Ok(Json(FilesEntryRename {
                 path: "src/old.rs".to_string(),
                 name: "new.rs".to_string(),
-            }),
+            })),
         )
         .await
         .unwrap();
@@ -20158,9 +20183,9 @@ mod tests {
                         State($state.clone()),
                         ConnectInfo($peer),
                         $headers.clone(),
-                        Json(ConfigUpdate {
+                        Ok(Json(ConfigUpdate {
                             commands: HashMap::new(),
-                        }),
+                        })),
                     )
                     .await
                     .is_ok(),
@@ -20171,9 +20196,9 @@ mod tests {
                         State($state.clone()),
                         ConnectInfo($peer),
                         $headers.clone(),
-                        Json(PricingUpdate {
+                        Ok(Json(PricingUpdate {
                             pricing: HashMap::new(),
-                        }),
+                        })),
                     )
                     .await
                     .is_ok(),
@@ -20184,12 +20209,12 @@ mod tests {
                         State($state.clone()),
                         ConnectInfo($peer),
                         $headers.clone(),
-                        Json(WatchersUpdate {
+                        Ok(Json(WatchersUpdate {
                             queue_concurrency: None,
                             retro_interval_hours: None,
                             stall_minutes: None,
                             model_router: None,
-                        }),
+                        })),
                     )
                     .await
                     .is_ok(),
@@ -20200,7 +20225,7 @@ mod tests {
                         State($state.clone()),
                         ConnectInfo($peer),
                         $headers.clone(),
-                        Json(GuardUpdate {
+                        Ok(Json(GuardUpdate {
                             cost_usd: None,
                             total_tokens: None,
                             cache_read_share: None,
@@ -20208,7 +20233,7 @@ mod tests {
                             repeat_count: None,
                             context_tokens: None,
                             action: None,
-                        }),
+                        })),
                     )
                     .await
                     .is_ok(),
@@ -20219,11 +20244,11 @@ mod tests {
                         State($state.clone()),
                         ConnectInfo($peer),
                         $headers.clone(),
-                        Json(SpeechUpdate {
+                        Ok(Json(SpeechUpdate {
                             voice: None,
                             model: None,
                             speed: None,
-                        }),
+                        })),
                     )
                     .await
                     .is_ok(),
@@ -20234,11 +20259,11 @@ mod tests {
                         State($state.clone()),
                         ConnectInfo($peer),
                         $headers.clone(),
-                        Json(LiveUpdate {
+                        Ok(Json(LiveUpdate {
                             auto_send_ms: None,
                             handoff_tokens: None,
                             fragment_grace_ms: None,
-                        }),
+                        })),
                     )
                     .await
                     .is_ok(),
@@ -20249,11 +20274,11 @@ mod tests {
                         State($state.clone()),
                         ConnectInfo($peer),
                         $headers.clone(),
-                        Json(ListenUpdate {
+                        Ok(Json(ListenUpdate {
                             model: None,
                             engine: None,
                             vocabulary: None,
-                        }),
+                        })),
                     )
                     .await
                     .is_ok(),
@@ -20264,7 +20289,7 @@ mod tests {
                         State($state.clone()),
                         ConnectInfo($peer),
                         $headers.clone(),
-                        Json(AudioUpdate { url: None }),
+                        Ok(Json(AudioUpdate { url: None })),
                     )
                     .await
                     .is_ok(),
@@ -20275,11 +20300,11 @@ mod tests {
                         State($state.clone()),
                         ConnectInfo($peer),
                         $headers.clone(),
-                        Json(AppearanceUpdate {
+                        Ok(Json(AppearanceUpdate {
                             theme: None,
                             mark_skin: None,
                             nav_mark: None,
-                        }),
+                        })),
                     )
                     .await
                     .is_ok(),
@@ -20290,7 +20315,7 @@ mod tests {
                         State($state.clone()),
                         ConnectInfo($peer),
                         $headers.clone(),
-                        Json(HashMap::new()),
+                        Ok(Json(HashMap::new())),
                     )
                     .await
                     .is_ok(),
@@ -20436,10 +20461,10 @@ mod tests {
             State(state.clone()),
             ConnectInfo(loopback()),
             loopback_agent_headers(),
-            Json(FsDirCreate {
+            Ok(Json(FsDirCreate {
                 path: root.clone(),
                 name: "  new proj  ".to_string(),
-            }),
+            })),
         )
         .await
         .unwrap();
@@ -20494,10 +20519,10 @@ mod tests {
                 State(state.clone()),
                 ConnectInfo(loopback()),
                 loopback_agent_headers(),
-                Json(FsDirCreate {
+                Ok(Json(FsDirCreate {
                     path,
                     name: name.to_string(),
-                }),
+                })),
             )
             .await
             .unwrap_err();
@@ -20520,10 +20545,10 @@ mod tests {
                 State(state),
                 ConnectInfo(lan_peer()),
                 headers,
-                Json(FsDirCreate {
+                Ok(Json(FsDirCreate {
                     path,
                     name: name.to_string(),
-                }),
+                })),
             )
             .await
         };
@@ -25923,6 +25948,44 @@ echo "backgrounded · deadbeef (idle — send a prompt to start)"
         assert!(resp.starts_with("HTTP/1.1 200"), "{resp}");
     }
 
+    /// naru task 3198: a malformed JSON body on a handler that once took a
+    /// bare `Json<T>` (task notes, themes) is a 422 `validation` error in the
+    /// JSON envelope, not axum's plain text.
+    #[tokio::test]
+    async fn malformed_body_is_422_validation_json() {
+        let (_dir, state) = test_state();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                router(state).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
+        let post = |path: &'static str| async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let req = format!(
+                "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:0\r\nContent-Type: application/json\r\nContent-Length: 4\r\nConnection: close\r\n\r\n{{bad"
+            );
+            stream.write_all(req.as_bytes()).await.unwrap();
+            let mut resp = Vec::new();
+            stream.read_to_end(&mut resp).await.unwrap();
+            String::from_utf8_lossy(&resp).into_owned()
+        };
+        for path in ["/api/tasks/1/notes", "/api/themes"] {
+            let resp = post(path).await;
+            assert!(resp.starts_with("HTTP/1.1 422"), "{path}: {resp}");
+            assert!(
+                resp.to_ascii_lowercase()
+                    .contains("content-type: application/json"),
+                "{path}: {resp}"
+            );
+            assert!(resp.contains("\"code\":\"validation\""), "{path}: {resp}");
+        }
+    }
+
     /// The SPA fixture for naru task 2827: a hash-named bundle with its
     /// `.gz` sibling, as the frontend build writes them, plus index.html.
     #[derive(rust_embed::RustEmbed, Clone)]
@@ -28854,9 +28917,9 @@ echo "backgrounded · deadbeef (idle — send a prompt to start)"
                 State(state.clone()),
                 ConnectInfo(loopback()),
                 loopback_agent_headers(),
-                Json(AmbientUpdate {
+                Ok(Json(AmbientUpdate {
                     wake_words: words.iter().map(|w| w.to_string()).collect(),
-                }),
+                })),
             )
         };
         let body = |resp: Response| async move {
@@ -29520,10 +29583,10 @@ echo "backgrounded · deadbeef (idle — send a prompt to start)"
             State(state.clone()),
             ConnectInfo(loopback()),
             h(),
-            Json(ThemeCreate {
+            Ok(Json(ThemeCreate {
                 from: "crimson".into(),
                 name: None,
-            }),
+            })),
         )
         .await
         .unwrap();
@@ -29536,13 +29599,13 @@ echo "backgrounded · deadbeef (idle — send a prompt to start)"
             ConnectInfo(loopback()),
             h(),
             Path(id.clone()),
-            Json(ThemeUpdate {
+            Ok(Json(ThemeUpdate {
                 name: None,
                 slots: Some(ThemeSlotsPatch {
                     accent: Some("#00ff00".into()),
                     ..Default::default()
                 }),
-            }),
+            })),
         )
         .await
         .unwrap();
@@ -29553,10 +29616,10 @@ echo "backgrounded · deadbeef (idle — send a prompt to start)"
             ConnectInfo(loopback()),
             h(),
             Path("crimson".into()),
-            Json(ThemeUpdate {
+            Ok(Json(ThemeUpdate {
                 name: Some("x".into()),
                 slots: None,
-            }),
+            })),
         )
         .await
         .unwrap_err();
@@ -29568,11 +29631,11 @@ echo "backgrounded · deadbeef (idle — send a prompt to start)"
                 State(state.clone()),
                 ConnectInfo(loopback()),
                 h(),
-                Json(AppearanceUpdate {
+                Ok(Json(AppearanceUpdate {
                     theme: Some(Some(theme.to_string())),
                     mark_skin: None,
                     nav_mark: None,
-                }),
+                })),
             )
         };
         let ok = json_body(put(&id).await.unwrap()).await;
@@ -29618,10 +29681,10 @@ echo "backgrounded · deadbeef (idle — send a prompt to start)"
                 State(state.clone()),
                 ConnectInfo(loopback()),
                 h(),
-                Json(MarkSkinCreate {
+                Ok(Json(MarkSkinCreate {
                     name: name.into(),
                     body,
-                }),
+                })),
             )
         };
 
@@ -29701,11 +29764,11 @@ echo "backgrounded · deadbeef (idle — send a prompt to start)"
                 State(state.clone()),
                 ConnectInfo(loopback()),
                 h(),
-                Json(AppearanceUpdate {
+                Ok(Json(AppearanceUpdate {
                     theme: None,
                     mark_skin: Some(Some(skin.to_string())),
                     nav_mark: None,
-                }),
+                })),
             )
         };
         assert_eq!(
@@ -29755,7 +29818,7 @@ echo "backgrounded · deadbeef (idle — send a prompt to start)"
             State(state.clone()),
             ConnectInfo(loopback()),
             loopback_agent_headers(),
-            Json(ThemePreviewBody { slots }),
+            Ok(Json(ThemePreviewBody { slots })),
         )
         .await
         .unwrap();

@@ -440,6 +440,14 @@ api 400 GET "/api/tasks?status=bogus"
 [ "$(jqb .error.code)" = "validation" ] || fail "GET bad query string: error.code"
 ok "GET /api/tasks?status=bogus: 400 validation JSON, not plain text (task 3197)"
 
+# Every JSON-body handler maps a malformed body into the envelope, including
+# the ones that once took a bare Json<T> (task 3198).
+for route in "PUT /api/config" "POST /api/themes" "POST /api/tasks/$T1/notes"; do
+  api 422 ${route% *} "${route#* }" '{bad'
+  [ "$(jqb .error.code)" = "validation" ] || fail "$route malformed body: error.code ($BODY)"
+done
+ok "malformed JSON body on config/themes/notes: 422 validation JSON, not plain text (task 3198)"
+
 # ---- list ---- (TaskSummary, not Task: no description)
 api 200 GET "/api/tasks?project=$PROJ"
 [ "$(jqb type)" = "array" ] || fail "GET /api/tasks: bare array"

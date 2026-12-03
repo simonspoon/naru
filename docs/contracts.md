@@ -147,7 +147,10 @@ The code is the source of truth. These are the invariants you must not break:
   in the same envelope (the local `Path` extractor in `src/api.rs`), never
   axum's plain-text rejection. Likewise a query string that does not
   deserialize (`/api/tasks?status=bogus`) is 400 `validation` in the envelope
-  (the local `Query` extractor in `src/api.rs`).
+  (the local `Query` extractor in `src/api.rs`). A JSON request body that
+  does not parse or deserialize is 422 `validation` in the envelope on every
+  route (`Result<Json<T>, JsonRejection>` through `From<JsonRejection> for
+  ApiError`), never axum's plain-text rejection.
 - **Every CLI project argument takes an id or a name** (task/workflow
   create+list, task next, inbox list/assign, `project update` and its
   `--parent`): a non-numeric value resolves via
