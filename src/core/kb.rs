@@ -103,7 +103,7 @@ const SOURCE_MAX: usize = 200;
 pub const SESSIONS_MAX: usize = 20;
 
 pub const ASK_SCHEMA: &str = r#"{"type":"object","additionalProperties":false,"required":["answer","sources"],"properties":{"answer":{"type":"string"},"sources":{"type":"array","items":{"type":"string"}}}}"#;
-pub const ADD_SCHEMA: &str = r#"{"type":"object","additionalProperties":false,"required":["ops"],"properties":{"ops":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["op","topic","slug","title","tags","claims","old","src","dst","type"],"properties":{"op":{"type":"string","enum":["create","append","skip","supersede","link"]},"topic":{"type":"string"},"slug":{"type":"string"},"title":{"type":"string"},"tags":{"type":"array","items":{"type":"string"}},"claims":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["text","about","ctx","kind","ev"],"properties":{"text":{"type":"string"},"about":{"type":"string"},"ctx":{"type":"object","required":["project","session","platform","machine"],"properties":{"project":{"type":"array","items":{"type":"string"}},"session":{"type":"array","items":{"type":"string"}},"platform":{"type":"array","items":{"type":"string"}},"machine":{"type":"array","items":{"type":"string"}}}},"kind":{"type":"string"},"ev":{"type":"string"}}}},"old":{"type":"string"},"src":{"type":"string"},"dst":{"type":"string"},"type":{"type":"string"}}}}}}"#;
+pub const ADD_SCHEMA: &str = r#"{"type":"object","additionalProperties":false,"required":["ops"],"properties":{"ops":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["op","topic","slug","title","tags","claims"],"properties":{"op":{"type":"string","enum":["create","append","skip","supersede","link"]},"topic":{"type":"string"},"slug":{"type":"string"},"title":{"type":"string"},"tags":{"type":"array","items":{"type":"string"}},"claims":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["text","about","ctx","kind","ev"],"properties":{"text":{"type":"string"},"about":{"type":"string"},"ctx":{"type":"object","required":["project","session","platform","machine"],"properties":{"project":{"type":"array","items":{"type":"string"}},"session":{"type":"array","items":{"type":"string"}},"platform":{"type":"array","items":{"type":"string"}},"machine":{"type":"array","items":{"type":"string"}}}},"kind":{"type":"string"},"ev":{"type":"string"}}}},"old":{"type":"string"},"src":{"type":"string"},"dst":{"type":"string"},"type":{"type":"string"}}}}}}"#;
 
 /// What both ask prompts say about claims (naru task 3045): how to read the
 /// qualifiers a claim line carries and what to do with conflicts and age.
@@ -11913,6 +11913,60 @@ A free paragraph before the claims.
             );
         }
         out
+    }
+
+    /// `old`, `src`, `dst` and `type` stay offered but not required: haiku
+    /// omits them on a create and StructuredOutput refused it (naru task 3203).
+    #[test]
+    fn add_schema_requires_only_the_common_op_fields() {
+        let s: Value = serde_json::from_str(ADD_SCHEMA).unwrap();
+        let item = &s["properties"]["ops"]["items"];
+        assert_eq!(
+            item["required"],
+            json!(["op", "topic", "slug", "title", "tags", "claims"])
+        );
+        for k in ["old", "src", "dst", "type"] {
+            assert_eq!(item["properties"][k], json!({"type": "string"}), "{k}");
+        }
+    }
+
+    #[test]
+    fn a_create_without_the_op_specific_fields_is_written() {
+        let mut bare = claim_op(
+            "create",
+            "agents",
+            "a",
+            json!([claim(
+                "The daemon answers on port 7870.",
+                "sendmessage#port"
+            )]),
+        );
+        for k in ["old", "src", "dst", "type"] {
+            bare.as_object_mut().unwrap().remove(k);
+        }
+        let full = claim_op(
+            "create",
+            "agents",
+            "a",
+            json!([claim(
+                "The daemon answers on port 7870.",
+                "sendmessage#port"
+            )]),
+        );
+        let mut notes = Vec::new();
+        for op in [bare, full] {
+            let (_d, root) = vocab_kb(&[("sendmessage", "tool", &[])]);
+            let r = apply_ops(&root, &ops(json!([op])), "t", None, None).unwrap();
+            assert!(r["failed"].as_array().unwrap().is_empty(), "{r}");
+            assert_eq!(r["applied"].as_array().unwrap().len(), 1, "{r}");
+            let c: Vec<String> = all_claims(&root)
+                .into_iter()
+                .map(|(p, c)| format!("{p} {}", c.text))
+                .collect();
+            notes.push(c);
+        }
+        assert_eq!(notes[0].len(), 1);
+        assert_eq!(notes[0], notes[1]);
     }
 
     #[test]

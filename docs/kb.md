@@ -58,7 +58,9 @@ file under a listed topic and to name a new one only when none fits (naru task
 inventing topics). Since naru task 3044 the prompt also carries the nearest
 subjects and an entity shortlist, and the answer is claims (Claims, below):
 `{ops: [{op, topic, slug, title, tags, claims, old, src, dst, type}]}` (`op`
-is `create`, `append`, `skip`, `supersede` or `link`), at most 5 per call. **The model never touches a file.** For every op Naru:
+is `create`, `append`, `skip`, `supersede` or `link`; `old`, `src`, `dst` and
+`type` are offered but not required, since only a supersede or link uses them,
+naru task 3203), at most 5 per call. **The model never touches a file.** For every op Naru:
 
 - checks `topic`/`slug` against the pattern, builds the path itself, refuses a
   symlink at `topics/`, the topic folder or the note, and checks the canonical
