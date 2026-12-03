@@ -206,11 +206,11 @@ run 1 "$MESA" task update "$TLONG" --description ""
 run 0 "$MESA" task delete "$TLONG"
 ok "task name: first line cut to 50 chars, derived on read, never emptiable"
 
-# validation: unknown project
+# not_found: unknown project id (the shared resolver, task 3192)
 run 1 "$MESA" task create --project 9999 --description "orphan"
-[ "$(jqe .error.code)" = "validation" ] || fail "unknown project: error.code"
+[ "$(jqe .error.code)" = "not_found" ] || fail "unknown project: error.code"
 jqe .error.message | grep -q 9999 || fail "unknown project: message names the id"
-ok "create with unknown project: exit 1, code=validation"
+ok "create with unknown project: exit 1, code=not_found"
 
 # ---- list (filtered) ----
 run 0 "$MESA" task list --project "$P"
@@ -262,6 +262,14 @@ run 1 "$MESA" task list --parent 999999
 [ "$(jqe .error.code)" = "not_found" ] || fail "list --parent missing: error.code"
 jqe .error.message | grep -q "not found" || fail "list --parent missing: message"
 ok "task list --parent: childless is [], missing parent is not_found"
+
+run 1 "$MESA" task list --project 99999999
+[ "$(jqe .error.code)" = "not_found" ] || fail "list --project missing: error.code"
+jqe .error.message | grep -q "project 99999999 not found" || fail "list --project missing: message"
+run 1 "$MESA" task next --project 99999999
+[ "$(jqe .error.code)" = "not_found" ] || fail "next --project missing: error.code"
+jqe .error.message | grep -q "project 99999999 not found" || fail "next --project missing: message"
+ok "task list/next --project <missing numeric id> is not_found"
 
 run 0 "$MESA" task list --status todo
 [ "$(jqs length)" = "5" ] || fail "list --status todo: expected 5"
@@ -1353,10 +1361,10 @@ run 1 "$MESA" project update "$SP" --parent "$SP"
 run 1 "$MESA" project update "$SP" --parent "$SG"
 [ "$(jqe .error.code)" = "cycle" ] || fail "deep cycle: error.code must be cycle"
 run 1 "$MESA" project update "$SP" --parent 999999
-[ "$(jqe .error.code)" = "validation" ] || fail "unknown parent id: error.code"
+[ "$(jqe .error.code)" = "not_found" ] || fail "unknown parent id: error.code"
 run 1 "$MESA" project create "Orphan" --no-git --parent "no such project"
 [ "$(jqe .error.code)" = "not_found" ] || fail "unknown parent name: error.code"
-ok "project --parent: cycle/validation/not_found, exit 1"
+ok "project --parent: cycle/not_found, exit 1"
 
 # `parent_id` is bounded, so --quiet keeps it (only free text is dropped).
 run 0 "$MESA" project show "$SC" --quiet

@@ -817,16 +817,16 @@ ok "turn text is capped at 8192 chars: 8192 accepted, 8193 validation"
 
 run 0 "$MESA" live stop >/dev/null
 
-# An unknown project is validation (the `assign_inbox_item` shape), not
-# not_found — and it must leave no session behind.
+# An unknown project id is not_found (the CLI's shared resolver, task 3192)
+# — and it must leave no session behind.
 run 1 "$MESA" live start --project 999999 --no-agent
-[ "$(jqe .error.code)" = "validation" ] || fail "live start with an unknown project id: error.code"
+[ "$(jqe .error.code)" = "not_found" ] || fail "live start with an unknown project id: error.code"
 run 1 "$MESA" live start --project "No such project" --no-agent
 [ "$(jqe .error.code)" = "not_found" ] ||
   fail "live start with an unknown project NAME: the resolver's not_found"
 run 0 "$MESA" live status
 [ "$STDOUT" = "null" ] || fail "a refused start must not leave a session behind"
-ok "live start: an unknown project id is validation, an unknown name is not_found, neither starts a session"
+ok "live start: an unknown project id or name is not_found, neither starts a session"
 
 # =====================================================================
 # 4. The spawn: project resolution, the live-agent argv, and a failed spawn

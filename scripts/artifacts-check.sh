@@ -134,8 +134,8 @@ run 1 "$MESA" artifact create "$P" badtype --body x --content-type text/plain
 ok "CLI artifact create with a content-type outside the three-value allowlist: exit 1, code=validation"
 
 run 1 "$MESA" artifact create 999999 orphan --body x
-[ "$(jqe .error.code)" = "validation" ] || fail "CLI create unknown project: error.code"
-ok "CLI artifact create with an unknown project: exit 1, code=validation"
+[ "$(jqe .error.code)" = "not_found" ] || fail "CLI create unknown project: error.code"
+ok "CLI artifact create with an unknown project: exit 1, code=not_found"
 
 run 1 "$MESA" artifact create "$P" badtask --body x --task 999999
 [ "$(jqe .error.code)" = "validation" ] || fail "CLI create unknown task: error.code"

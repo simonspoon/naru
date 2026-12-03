@@ -5928,7 +5928,9 @@ fn canonical_dir(path: &Path) -> Result<String> {
 /// Anything non-numeric is looked up by name (case-insensitive exact match).
 fn resolve_project(store: &Store, arg: &str) -> Result<i64> {
     match arg.parse::<i64>() {
-        Ok(id) => Ok(id),
+        // A missing numeric id is a typo, not "an empty project"; get_project
+        // does not hide archived projects, so those still resolve.
+        Ok(id) => Ok(store.get_project(id)?.id),
         Err(_) => Ok(store.find_project_by_name(arg)?.id),
     }
 }
@@ -8700,9 +8702,9 @@ fn run_live(cmd: LiveCmd) -> Result<()> {
             quiet,
         } => {
             let project_id = resolve_project_opt(&store, project.or(project_pos).as_deref())?;
-            // `start_live_session` is what judges the project id (an unknown
-            // one is `validation`), so it runs before anything reads the
-            // project — and every failure AFTER it goes through
+            // `resolve_project_opt` already refused an unknown project id
+            // (`not_found`); `start_live_session` runs before anything reads
+            // the project — and every failure AFTER it goes through
             // `bind_live_agent_or_end`, which ends the session again.
             let session = store.start_live_session(project_id)?;
             let session = if no_agent {

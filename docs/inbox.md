@@ -36,8 +36,8 @@ never triaged, and 315 archived summaries with no reason.
   It is stored in `project_id`, which `inbox list --project` filters on, and
   triage starts from it (the inbox watcher's "origin project" is the
   pre-routed project, else the task's). An unknown project is `validation`
-  (an unknown project *name* on the CLI is `not_found`, from the shared
-  resolver). Pre-routing is not assignment: the item stays in the inbox until
+  on the API; on the CLI an unknown project id or name is `not_found`, from
+  the shared resolver. Pre-routing is not assignment: the item stays in the inbox until
   it is triaged or archived.
   Two more fields ride back on every read — `task_name` and `project_name`:
   the task's name (through the one `types::task_name`) and the pre-routed
@@ -203,8 +203,8 @@ never triaged, and 315 archived summaries with no reason.
   <id> <project>` (project required) converts the item into a backlog task in that
   project, **archives the item** as `converted-to-task` with `converted_task_id`
   pointing at it, and **prints the created task**; assigning to a project id that
-  does not exist is `validation` (an unknown project *name* is `not_found`, from
-  the shared resolver), and assigning an item that has already been converted is
+  does not exist is `validation` on the API (on the CLI an unknown project id or
+  name is `not_found`, from the shared resolver), and assigning an item that has already been converted is
   `conflict` naming the task it became. `read <id>` marks the item read (idempotent — a second
   call echoes the item unchanged). `archive <id> [--reason <why>] [--outcome <outcome>]` sets the
   item aside and `archive <id> --undo` puts it back, clearing both the reason
