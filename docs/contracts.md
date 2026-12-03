@@ -143,6 +143,9 @@ The code is the source of truth. These are the invariants you must not break:
   conversation's browser reported may have moved or closed) and `notify` (the `vox` binary may be missing or not set up with `vox init`).
   Over HTTP an `/api` path no route matches is 404 `not_found` in the same
   error envelope (`api_not_found` in `src/api.rs`), never the SPA's index.html.
+  A path parameter that does not parse (`/api/tasks/abc`) is 400 `validation`
+  in the same envelope (the local `Path` extractor in `src/api.rs`), never
+  axum's plain-text rejection; query-string rejections stay axum's plain 400.
 - **Every CLI project argument takes an id or a name** (task/workflow
   create+list, task next, inbox list/assign, `project update` and its
   `--parent`): a non-numeric value resolves via

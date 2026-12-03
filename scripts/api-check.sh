@@ -432,6 +432,10 @@ api 404 GET "/api/no-such-route"
 [ "$(jqb .error.code)" = "not_found" ] || fail "GET unknown /api path: error.code"
 ok "GET unknown /api path: 404 not_found JSON, not the SPA (task 3193)"
 
+api 400 GET "/api/tasks/abc"
+[ "$(jqb .error.code)" = "validation" ] || fail "GET non-numeric task id: error.code"
+ok "GET /api/tasks/abc: 400 validation JSON, not plain text (task 3194)"
+
 # ---- list ---- (TaskSummary, not Task: no description)
 api 200 GET "/api/tasks?project=$PROJ"
 [ "$(jqb type)" = "array" ] || fail "GET /api/tasks: bare array"

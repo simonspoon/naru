@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use axum::body::Body;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts, Query, Request, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -5294,6 +5294,39 @@ impl From<JsonRejection> for ApiError {
             status: StatusCode::UNPROCESSABLE_ENTITY,
             code: "validation",
             message: rej.body_text(),
+        }
+    }
+}
+
+/// `axum::extract::Path` whose rejection (a non-numeric or out-of-range id)
+/// is a 400 `validation` error in the contract envelope instead of axum's
+/// plain-text body; a route-wiring rejection keeps axum's 500 (code
+/// `conflict`, as `Error::Db`). Same name and tuple shape, so every handler's
+/// `Path(id): Path<i64>` pattern is unchanged (naru task 3194).
+struct Path<T>(T);
+
+impl<T, S> FromRequestParts<S> for Path<T>
+where
+    T: serde::de::DeserializeOwned + Send,
+    S: Send + Sync,
+{
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        state: &S,
+    ) -> std::result::Result<Self, Self::Rejection> {
+        match axum::extract::Path::<T>::from_request_parts(parts, state).await {
+            Ok(axum::extract::Path(v)) => Ok(Path(v)),
+            Err(rej) => Err(ApiError {
+                status: rej.status(),
+                code: if rej.status().is_client_error() {
+                    "validation"
+                } else {
+                    "conflict"
+                },
+                message: rej.body_text(),
+            }),
         }
     }
 }
@@ -25766,6 +25799,47 @@ echo "backgrounded · deadbeef (idle — send a prompt to start)"
                 .contains("content-type: application/json"),
             "{resp}"
         );
+    }
+
+    /// naru task 3194: a path parameter that does not parse (`/api/tasks/abc`)
+    /// is a 400 `validation` error in the JSON envelope, not axum's plain
+    /// text; a valid id still answers and an unknown one stays 404.
+    #[tokio::test]
+    async fn malformed_path_id_is_400_validation_json() {
+        let (_dir, state) = test_state();
+        let id = inbox_origin(&state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                router(state).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
+        let get = |path: String| async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let req =
+                format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:0\r\nConnection: close\r\n\r\n");
+            stream.write_all(req.as_bytes()).await.unwrap();
+            let mut resp = Vec::new();
+            stream.read_to_end(&mut resp).await.unwrap();
+            String::from_utf8_lossy(&resp).into_owned()
+        };
+        let resp = get("/api/tasks/abc".into()).await;
+        assert!(resp.starts_with("HTTP/1.1 400"), "{resp}");
+        assert!(
+            resp.to_ascii_lowercase()
+                .contains("content-type: application/json"),
+            "{resp}"
+        );
+        assert!(resp.contains("\"code\":\"validation\""), "{resp}");
+        let resp = get(format!("/api/tasks/{id}")).await;
+        assert!(resp.starts_with("HTTP/1.1 200"), "{resp}");
+        let resp = get("/api/tasks/999999999".into()).await;
+        assert!(resp.starts_with("HTTP/1.1 404"), "{resp}");
+        assert!(resp.contains("\"code\":\"not_found\""), "{resp}");
     }
 
     /// The SPA fixture for naru task 2827: a hash-named bundle with its
