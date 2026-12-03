@@ -145,7 +145,9 @@ The code is the source of truth. These are the invariants you must not break:
   error envelope (`api_not_found` in `src/api.rs`), never the SPA's index.html.
   A path parameter that does not parse (`/api/tasks/abc`) is 400 `validation`
   in the same envelope (the local `Path` extractor in `src/api.rs`), never
-  axum's plain-text rejection; query-string rejections stay axum's plain 400.
+  axum's plain-text rejection. Likewise a query string that does not
+  deserialize (`/api/tasks?status=bogus`) is 400 `validation` in the envelope
+  (the local `Query` extractor in `src/api.rs`).
 - **Every CLI project argument takes an id or a name** (task/workflow
   create+list, task next, inbox list/assign, `project update` and its
   `--parent`): a non-numeric value resolves via

@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use axum::body::Body;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts, Query, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts, Request, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -5325,6 +5325,35 @@ where
                 } else {
                     "conflict"
                 },
+                message: rej.body_text(),
+            }),
+        }
+    }
+}
+
+/// `axum::extract::Query` whose rejection (a query string that does not
+/// deserialize, e.g. `?status=bogus`) is a 400 `validation` error in the
+/// contract envelope instead of axum's plain-text body. Same name and tuple
+/// shape, so every handler's `Query(q): Query<X>` pattern is unchanged (naru
+/// task 3197).
+struct Query<T>(T);
+
+impl<T, S> FromRequestParts<S> for Query<T>
+where
+    T: serde::de::DeserializeOwned,
+    S: Send + Sync,
+{
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        state: &S,
+    ) -> std::result::Result<Self, Self::Rejection> {
+        match axum::extract::Query::<T>::from_request_parts(parts, state).await {
+            Ok(axum::extract::Query(v)) => Ok(Query(v)),
+            Err(rej) => Err(ApiError {
+                status: rej.status(),
+                code: "validation",
                 message: rej.body_text(),
             }),
         }
@@ -17614,7 +17643,11 @@ mod tests {
 
         let branches = |uri: &str| {
             let state = state.clone();
-            let q = Query::<GitViewQuery>::try_from_uri(&uri.parse().unwrap()).unwrap();
+            let q = Query(
+                axum::extract::Query::<GitViewQuery>::try_from_uri(&uri.parse().unwrap())
+                    .unwrap()
+                    .0,
+            );
             async move { get_project_git_branches(State(state), Path(id), q).await }
         };
         let b = json_body(branches("/x").await.unwrap()).await;
@@ -17688,7 +17721,11 @@ mod tests {
         // `?branch=` on the log: listed names only, full refname to git.
         let log = |uri: &str| {
             let state = state.clone();
-            let q = Query::<GitLogQuery>::try_from_uri(&uri.parse().unwrap()).unwrap();
+            let q = Query(
+                axum::extract::Query::<GitLogQuery>::try_from_uri(&uri.parse().unwrap())
+                    .unwrap()
+                    .0,
+            );
             async move { get_project_git_log(State(state), Path(id), q).await }
         };
         let l = json_body(log("/x?branch=feat%2Fx").await.unwrap()).await;
@@ -17861,16 +17898,22 @@ mod tests {
 
         // A non-numeric skip never reaches the handler: the extractor says 400.
         let bad: axum::http::Uri = "/x?skip=abc".parse().unwrap();
-        let rej = Query::<GitLogQuery>::try_from_uri(&bad).err().unwrap();
+        let rej = axum::extract::Query::<GitLogQuery>::try_from_uri(&bad)
+            .err()
+            .unwrap();
         assert_eq!(rej.status(), StatusCode::BAD_REQUEST);
         let neg: axum::http::Uri = "/x?skip=-1".parse().unwrap();
-        assert!(Query::<GitLogQuery>::try_from_uri(&neg).is_err());
+        assert!(axum::extract::Query::<GitLogQuery>::try_from_uri(&neg).is_err());
 
         // Naru task 2736: search filters ride the same route; a bad date or
         // path is 422 before git runs, a blank one is no filter.
         let search = |uri: &str| {
             let state = state.clone();
-            let q = Query::<GitLogQuery>::try_from_uri(&uri.parse().unwrap()).unwrap();
+            let q = Query(
+                axum::extract::Query::<GitLogQuery>::try_from_uri(&uri.parse().unwrap())
+                    .unwrap()
+                    .0,
+            );
             async move { get_project_git_log(State(state), Path(id), q).await }
         };
         let hit = json_body(search("/x?q=C10").await.unwrap()).await;
@@ -25842,6 +25885,44 @@ echo "backgrounded · deadbeef (idle — send a prompt to start)"
         assert!(resp.contains("\"code\":\"not_found\""), "{resp}");
     }
 
+    /// naru task 3197: a query string that does not deserialize
+    /// (`/api/tasks?status=bogus`) is a 400 `validation` error in the JSON
+    /// envelope, not axum's plain text; a valid one still answers 200.
+    #[tokio::test]
+    async fn malformed_query_is_400_validation_json() {
+        let (_dir, state) = test_state();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                router(state).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
+        let get = |path: &'static str| async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let req =
+                format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:0\r\nConnection: close\r\n\r\n");
+            stream.write_all(req.as_bytes()).await.unwrap();
+            let mut resp = Vec::new();
+            stream.read_to_end(&mut resp).await.unwrap();
+            String::from_utf8_lossy(&resp).into_owned()
+        };
+        let resp = get("/api/tasks?status=bogus").await;
+        assert!(resp.starts_with("HTTP/1.1 400"), "{resp}");
+        assert!(
+            resp.to_ascii_lowercase()
+                .contains("content-type: application/json"),
+            "{resp}"
+        );
+        assert!(resp.contains("\"code\":\"validation\""), "{resp}");
+        assert!(resp.contains("status"), "{resp}");
+        let resp = get("/api/tasks?status=todo").await;
+        assert!(resp.starts_with("HTTP/1.1 200"), "{resp}");
+    }
+
     /// The SPA fixture for naru task 2827: a hash-named bundle with its
     /// `.gz` sibling, as the frontend build writes them, plus index.html.
     #[derive(rust_embed::RustEmbed, Clone)]
@@ -26089,7 +26170,7 @@ echo "backgrounded · deadbeef (idle — send a prompt to start)"
     #[test]
     fn transcribe_status_query_reads_fresh() {
         let parse = |uri: &str| {
-            Query::<TranscribeStatusQuery>::try_from_uri(&uri.parse().unwrap())
+            axum::extract::Query::<TranscribeStatusQuery>::try_from_uri(&uri.parse().unwrap())
                 .unwrap()
                 .0
                 .fresh
@@ -30174,7 +30255,11 @@ echo "backgrounded · deadbeef (idle — send a prompt to start)"
     }
 
     async fn commit_info_get(state: &AppState, id: i64, uri: &str) -> ApiResult<serde_json::Value> {
-        let q = Query::<GitViewQuery>::try_from_uri(&uri.parse().unwrap()).unwrap();
+        let q = Query(
+            axum::extract::Query::<GitViewQuery>::try_from_uri(&uri.parse().unwrap())
+                .unwrap()
+                .0,
+        );
         let resp = get_project_git_commit_info(State(state.clone()), Path(id), q).await?;
         Ok(json_body(resp).await)
     }
@@ -30192,7 +30277,11 @@ echo "backgrounded · deadbeef (idle — send a prompt to start)"
             ["A. new.txt", "?? loose.txt"]
         );
         let log = |state: AppState| async move {
-            let q = Query::<GitLogQuery>::try_from_uri(&"/x".parse().unwrap()).unwrap();
+            let q = Query(
+                axum::extract::Query::<GitLogQuery>::try_from_uri(&"/x".parse().unwrap())
+                    .unwrap()
+                    .0,
+            );
             json_body(
                 get_project_git_log(State(state), Path(id), q)
                     .await
@@ -30896,7 +30985,11 @@ echo "backgrounded · deadbeef (idle — send a prompt to start)"
             Some(w) => format!("/x?worktree={}", w.replace('/', "%2F")),
             None => "/x".to_string(),
         };
-        let q = Query::<GitViewQuery>::try_from_uri(&uri.parse().unwrap()).unwrap();
+        let q = Query(
+            axum::extract::Query::<GitViewQuery>::try_from_uri(&uri.parse().unwrap())
+                .unwrap()
+                .0,
+        );
         let v = json_body(
             get_project_git_branches(State(state.clone()), Path(id), q)
                 .await
@@ -30913,7 +31006,11 @@ echo "backgrounded · deadbeef (idle — send a prompt to start)"
     }
 
     async fn ref_stashes(state: &AppState, id: i64) -> Vec<serde_json::Value> {
-        let q = Query::<GitRepoQuery>::try_from_uri(&"/x".parse().unwrap()).unwrap();
+        let q = Query(
+            axum::extract::Query::<GitRepoQuery>::try_from_uri(&"/x".parse().unwrap())
+                .unwrap()
+                .0,
+        );
         json_body(
             get_project_git_stashes(State(state.clone()), Path(id), q)
                 .await
@@ -31862,7 +31959,11 @@ echo "backgrounded · deadbeef (idle — send a prompt to start)"
     ) -> serde_json::Value {
         let side = staged.map(|s| format!("&staged={s}")).unwrap_or_default();
         let uri = format!("/x?path={path}&worktree={}{side}", wt.replace('/', "%2F"));
-        let q = Query::<GitDiffQuery>::try_from_uri(&uri.parse().unwrap()).unwrap();
+        let q = Query(
+            axum::extract::Query::<GitDiffQuery>::try_from_uri(&uri.parse().unwrap())
+                .unwrap()
+                .0,
+        );
         let resp = get_project_git_diff(State(state.clone()), Path(id), q)
             .await
             .unwrap();
@@ -32264,7 +32365,11 @@ echo "backgrounded · deadbeef (idle — send a prompt to start)"
                 wt.replace('/', "%2F")
             );
             async move {
-                let q = Query::<GitDiffQuery>::try_from_uri(&uri.parse().unwrap()).unwrap();
+                let q = Query(
+                    axum::extract::Query::<GitDiffQuery>::try_from_uri(&uri.parse().unwrap())
+                        .unwrap()
+                        .0,
+                );
                 let resp = get_project_git_diff(State(state), Path(id), q)
                     .await
                     .unwrap();
@@ -32280,8 +32385,9 @@ echo "backgrounded · deadbeef (idle — send a prompt to start)"
             both.contains("-base") && both.contains("+worktree"),
             "{both}"
         );
-        let bad =
-            Query::<GitDiffQuery>::try_from_uri(&"/x?path=a&staged=notabool".parse().unwrap());
+        let bad = axum::extract::Query::<GitDiffQuery>::try_from_uri(
+            &"/x?path=a&staged=notabool".parse().unwrap(),
+        );
         assert_eq!(bad.err().unwrap().status(), StatusCode::BAD_REQUEST);
     }
 

@@ -436,6 +436,10 @@ api 400 GET "/api/tasks/abc"
 [ "$(jqb .error.code)" = "validation" ] || fail "GET non-numeric task id: error.code"
 ok "GET /api/tasks/abc: 400 validation JSON, not plain text (task 3194)"
 
+api 400 GET "/api/tasks?status=bogus"
+[ "$(jqb .error.code)" = "validation" ] || fail "GET bad query string: error.code"
+ok "GET /api/tasks?status=bogus: 400 validation JSON, not plain text (task 3197)"
+
 # ---- list ---- (TaskSummary, not Task: no description)
 api 200 GET "/api/tasks?project=$PROJ"
 [ "$(jqb type)" = "array" ] || fail "GET /api/tasks: bare array"
