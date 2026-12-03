@@ -127,7 +127,10 @@ case "$tool" in
     # command substitution (even inside quotes), ANSI-C quote, unbalanced
     # quote, assignment of a mention, a mention outside quotes, or a glob,
     # $ or backslash in any other segment (a decoy mention must not wave an obfuscated run
-    # through) keeps the deny; so does a missing python3.
+    # through) keeps the deny; so does a missing python3. The one redirect
+    # exception (naru task 3204): an unquoted redirect starting a word whose
+    # target is exactly /dev/null (>, >>, 1>, 2>, 1>>, 2>>, &>) or an fd dup
+    # (2>&1, >&2, 1>&2) counts as absent; it can neither run nor write a file.
     # One unquoted form also lifts (naru task 2709): install.sh named as a
     # plain path argument of a pure reader (cat less more head tail grep rg
     # ls wc diff touch, find without -exec/-ok/-delete/-fprint) or of git
@@ -152,6 +155,7 @@ UREAD = set("cat less more head tail grep egrep fgrep rg ls wc diff touch find".
 UGIT = set("add commit diff log show status".split())
 OK = DATA | UREAD | {"cd", "pwd", "true"}
 FIND_BAN = set("-exec -execdir -ok -okdir -delete -rm -fprint -fprint0 -fprintf -fls".split())
+RD = re.compile(r"(?:(?:[12]?>>?|&>)[ \t]*/dev/null|[12]?>&[12])(?=[ \t\n;&|]|$)")
 def loose_ok(s):
     u = " ".join(x[1] for x in s)
     if "cargo install" in u or "com.naru." in u or re.search(r"[*?\[\]$\\#]", u): return False
@@ -183,6 +187,7 @@ while i < len(cmd):
         if c == q: q = ""
         elif q == "\"" and c == "\\" and i + 1 < len(cmd): i += 1; raw += cmd[i]; val += cmd[i]
         else: val += c
+    elif not w and RD.match(cmd, i): i = RD.match(cmd, i).end(); bare += " "; continue
     elif c in "\x27\"": q, raw, w = c, raw + c, True
     elif c == "\\": raw += cmd[i:i+2]; unq += cmd[i:i+2]; val += cmd[i+1:i+2]; bare += cmd[i:i+2]; w = True; i += 1
     elif c in " \t": flush(); bare += c
@@ -478,6 +483,42 @@ mod tests {
             ("grep -n \"install.sh\" docs/dev-env.md", false),
             ("cargo test && git commit -m \"task 1: install.sh\"", false),
             ("git commit -m 'launchctl kickstart com.naru.serve'", false),
+            // an unquoted /dev/null redirect or fd dup is not a deny (task 3204)
+            (
+                "naru task note 1 \"cargo install done\" --quiet >/dev/null",
+                false,
+            ),
+            (
+                "git commit -m \"launchctl kickstart com.naru.serve\" 2>&1",
+                false,
+            ),
+            (
+                "naru task note 1 \"scripts/install.sh ok\" > /dev/null 2>&1",
+                false,
+            ),
+            ("echo \"com.naru.serve\" 2>/dev/null", false),
+            (
+                "launchctl kickstart -k gui/501/com.naru.serve >/dev/null 2>&1",
+                true,
+            ),
+            (
+                "naru task note 1 \"x\" >/dev/null; cargo install --path .",
+                true,
+            ),
+            ("echo \"cargo install\" > /tmp/x", true),
+            ("echo \"cargo install\" >/dev/nullx", true),
+            ("echo \"cargo install\" >/dev/null2", true),
+            ("echo \"install.sh\" | sh", true),
+            ("cat <<EOF >/dev/null\nscripts/install.sh\nEOF", true),
+            (
+                "echo \"install.sh\" >/dev/null;launchctl kickstart com.naru.serve",
+                true,
+            ),
+            ("echo \"install.sh\" >/dev/null)", true),
+            ("echo \"install.sh\" >&3", true),
+            ("echo \"install.sh\" >& /tmp/x", true),
+            ("echo \"install.sh\" >|/dev/null", true),
+            ("echo \"install.sh\">/dev/null", true),
         ];
         for (cmd, want) in cases {
             match denies(cmd, &[]) {

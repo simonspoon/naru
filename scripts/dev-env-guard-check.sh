@@ -55,6 +55,9 @@ deny "an install from a subagent" "$(bash_in 'cargo install --path .' implemente
 
 deny "a quoted install.sh run as the command" "$(bash_in '"scripts/install.sh"')"
 deny "a quoted install.sh piped into a shell" "$(bash_in 'echo "scripts/install.sh" | bash')"
+# naru task 3204: a /dev/null redirect or fd dup on a text-only command is not a deny
+allow "a task note mentioning cargo install sent to /dev/null" "$(bash_in 'naru task note 1 "cargo install done" --quiet >/dev/null 2>&1')"
+deny "a text-only command redirected to /dev/nullx" "$(bash_in 'echo "cargo install" >/dev/nullx')"
 allow "a commit message mentioning install.sh" "$(bash_in 'git commit -m "fix the scripts/install.sh guard"')"
 # naru task 2709: readers and git staging/inspection may name it unquoted
 allow "cat of install.sh" "$(bash_in 'cat scripts/install.sh')"
