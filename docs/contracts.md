@@ -41,7 +41,7 @@ The code is the source of truth. These are the invariants you must not break:
   `cargo test` performs the export; `build.sh` fails if the result is dirty.
   Edit the Rust type, re-run, commit the regenerated `.ts`.
 - **The frontend is embedded at compile time** via rust-embed (`frontend/dist`,
-  `Assets` in `src/api.rs`), served at `/` with SPA fallback. Release builds need
+  `Assets` in `src/api.rs`), served at `/` with SPA fallback for non-`/api` paths only. Release builds need
   `frontend/dist` to exist before the Rust compile (build.sh orders this); debug
   builds read the folder from disk at runtime. The Vite build writes a `.gz`
   sibling beside each text file, served with `Content-Encoding: gzip` to a
@@ -141,6 +141,8 @@ The code is the source of truth. These are the invariants you must not break:
   (likewise) and `live look` (the
   `loki` binary may be missing, this may not be a Mac, or the window the
   conversation's browser reported may have moved or closed) and `notify` (the `vox` binary may be missing or not set up with `vox init`).
+  Over HTTP an `/api` path no route matches is 404 `not_found` in the same
+  error envelope (`api_not_found` in `src/api.rs`), never the SPA's index.html.
 - **Every CLI project argument takes an id or a name** (task/workflow
   create+list, task next, inbox list/assign, `project update` and its
   `--parent`): a non-numeric value resolves via

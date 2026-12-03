@@ -13,7 +13,8 @@
 //!   body ids, 409 cycle. Error bodies use the CLI shape:
 //!   `{"error": {"code": "...", "message": "..."}}`.
 //! - The built frontend (`frontend/dist`, embedded at compile time) is served
-//!   at `/`, with SPA fallback to `index.html` (spec Requirement 9).
+//!   at `/`, with SPA fallback to `index.html` (spec Requirement 9) for
+//!   non-`/api` paths; an unmatched `/api` path is a 404 `not_found`.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
@@ -29,7 +30,7 @@ use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, patch, post, put};
+use axum::routing::{any, delete, get, patch, post, put};
 use axum::{Json, Router};
 use base64::Engine;
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
@@ -5125,10 +5126,22 @@ fn router(state: AppState) -> Router {
             "/api/config/keymap",
             get(get_config_keymap).put(update_config_keymap),
         )
+        // An /api path with no route is a 404 in the error envelope, not the
+        // SPA's index.html (naru task 3193). The wildcard has the lowest
+        // priority, so every route above (and its 405 for a wrong method)
+        // still wins.
+        .route("/api", any(api_not_found))
+        .route("/api/", any(api_not_found))
+        .route("/api/{*rest}", any(api_not_found))
         // Everything outside /api is the embedded SPA.
         .fallback_service(spa_service::<Assets>())
         .layer(middleware::from_fn_with_state(state.clone(), guard))
         .with_state(state)
+}
+
+/// The catch-all for an /api path no route matched.
+async fn api_not_found(method: Method, uri: axum::http::Uri) -> ApiError {
+    Error::NotFound(format!("no API route {method} {}", uri.path())).into()
 }
 
 /// The embedded SPA: unknown paths fall back to index.html with 200 so
@@ -25695,6 +25708,64 @@ echo "backgrounded · deadbeef (idle — send a prompt to start)"
         let mut resp = Vec::new();
         stream.read_to_end(&mut resp).await.unwrap();
         String::from_utf8_lossy(&resp).into_owned()
+    }
+
+    /// naru task 3193: an /api path no route matches is a 404 in the error
+    /// envelope (GET and a guarded POST alike), never the SPA's index.html;
+    /// a real route still answers, a wrong method on it keeps its 405, and a
+    /// non-/api path still reaches the SPA fallback.
+    #[tokio::test]
+    async fn unknown_api_path_is_404_not_found_json() {
+        let (_dir, state) = test_state();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                router(state).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
+        let send = |method: &'static str, path: &'static str| async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let req = format!(
+                "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:0\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+            );
+            stream.write_all(req.as_bytes()).await.unwrap();
+            let mut resp = Vec::new();
+            stream.read_to_end(&mut resp).await.unwrap();
+            String::from_utf8_lossy(&resp).into_owned()
+        };
+        for (method, path) in [
+            ("GET", "/api/no-such-route"),
+            ("POST", "/api/no/such/route"),
+        ] {
+            let resp = send(method, path).await;
+            assert!(resp.starts_with("HTTP/1.1 404"), "{method} {path}: {resp}");
+            assert!(
+                resp.to_ascii_lowercase()
+                    .contains("content-type: application/json"),
+                "{resp}"
+            );
+            assert!(resp.contains("\"code\":\"not_found\""), "{resp}");
+            assert!(
+                resp.contains(&format!("no API route {method} {path}")),
+                "{resp}"
+            );
+        }
+        let resp = send("GET", "/api/projects").await;
+        assert!(resp.starts_with("HTTP/1.1 200"), "{resp}");
+        let resp = send("DELETE", "/api/projects").await;
+        assert!(resp.starts_with("HTTP/1.1 405"), "{resp}");
+        let resp = send("GET", "/some/deep/link").await;
+        assert!(!resp.contains("no API route"), "{resp}");
+        assert!(
+            !resp
+                .to_ascii_lowercase()
+                .contains("content-type: application/json"),
+            "{resp}"
+        );
     }
 
     /// The SPA fixture for naru task 2827: a hash-named bundle with its

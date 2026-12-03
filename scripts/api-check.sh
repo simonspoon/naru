@@ -428,6 +428,10 @@ api 404 GET "/api/tasks/999999"
 [ "$(jqb .error.code)" = "not_found" ] || fail "GET unknown task: error.code"
 ok "GET /api/tasks/{id} unknown id: 404 not_found"
 
+api 404 GET "/api/no-such-route"
+[ "$(jqb .error.code)" = "not_found" ] || fail "GET unknown /api path: error.code"
+ok "GET unknown /api path: 404 not_found JSON, not the SPA (task 3193)"
+
 # ---- list ---- (TaskSummary, not Task: no description)
 api 200 GET "/api/tasks?project=$PROJ"
 [ "$(jqb type)" = "array" ] || fail "GET /api/tasks: bare array"
@@ -1300,16 +1304,16 @@ done
 [ "$CC_UP" = "1" ] || fail "the cc-dashboard plugin did not reach running (log: $(cat "$TMP/ccserve.log"))"
 ok "a serve with its own home starts the bundled cc-dashboard plugin (running)"
 
-# The removed routes answer exactly what an unknown /api path answers (status
-# and body), whatever that is (the SPA fallback or a 404).
+# The removed routes answer what an unknown /api path answers: the same status
+# and error code (a 404 not_found since task 3193; its message names the path).
 raw GET "/api/definitely-not-a-route"
 UNK_STATUS=$STATUS
-UNK_BODY=$BODY
+UNK_CODE=$(jq -r .error.code <<<"$BODY")
 for route in /api/cc /api/cc/scorecard /api/cc/live /api/cc/sessions/s \
   /api/cc/sessions/s/graph /api/cc/sessions/s/nodes/n/text /api/cc/assignments \
   /api/projects/1/cc; do
   raw GET "$route"
-  { [ "$STATUS" = "$UNK_STATUS" ] && [ "$BODY" = "$UNK_BODY" ]; } ||
+  { [ "$STATUS" = "$UNK_STATUS" ] && [ "$(jq -r .error.code <<<"$BODY")" = "$UNK_CODE" ]; } ||
     fail "GET $route should be gone (answer like an unknown api path, $UNK_STATUS), got $STATUS"
 done
 raw PUT "/api/definitely-not-a-route" -H 'Content-Type: application/json' -d '{}'
