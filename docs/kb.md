@@ -788,7 +788,9 @@ only**. Naru then drops every cited source that is not one of the notes
 actually shown to the model. Outcomes:
 
 - an empty kb, no keyword hit, or a model that says the notes do not answer:
-  `{"answer": "", "sources": []}`, exit 0 (the first two make no model call);
+  `{"answer": "", "sources": []}`, exit 0 (the first two make no model call),
+  plus one line on stderr saying no note answers it (naru task 3211; the CLI
+  only, stdout unchanged, the API and the lookup hook print nothing);
 - an answer with at least one real source: `{"answer", "sources": [{"path",
   "title", "updated", "first_seen", "last_seen"}]}`: `updated` is the note's
   front-matter `updated`, `first_seen` / `last_seen` the oldest and newest row

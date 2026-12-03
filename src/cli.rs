@@ -9305,6 +9305,11 @@ fn run_kb(cmd: KbCmd) -> Result<()> {
                 )
             })?;
             print_json(&answer);
+            if answer.answer.is_empty() {
+                eprintln!(
+                    "naru kb ask: no note in the knowledge base answers this; try different words, or naru kb list to browse"
+                );
+            }
         }
         KbCmd::List {
             topic,

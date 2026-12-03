@@ -161,11 +161,14 @@ STUB
 chmod +x "$STUB_DIR/claude"
 export MESA_CLAUDE_BIN="$STUB_DIR/claude"
 stage() { printf '%s' "$2" > "$STUB_DIR/$1.json"; } # stage <key> <json>
+NO_MATCH_HINT='naru kb ask: no note in the knowledge base answers this; try different words, or naru kb list to browse'
 
 # ---- an empty kb: ask is an empty answer, exit 0, no model call ----
 
 run 0 "$MESA" kb ask what is the cat named
 [ "$(jqs .answer)" = "" ] && [ "$(jqs '.sources | length')" = "0" ] || fail "empty kb ask: $STDOUT"
+[ "$STDOUT" = '{"answer":"","sources":[]}' ] || fail "empty kb ask stdout shape: $STDOUT"
+[ "$STDERR" = "$NO_MATCH_HINT" ] || fail "an empty answer says so on stderr: $STDERR"
 [ ! -s "$P_LOG" ] || fail "an empty kb must not call the model"
 run 0 "$MESA" kb list
 [ "$STDOUT" = "[]" ] || fail "empty kb list: $STDOUT"
@@ -231,6 +234,7 @@ ok "add: queued, note + INDEX.md + log.jsonl line, spool removed, show/--quiet/l
 stage ask '{"answer":"Miso.","sources":["../../etc/passwd","/etc/passwd","topics/pets/nope.md","topics/pets/cat.md","INDEX.md"]}'
 run 0 "$MESA" kb ask What is the cat named?
 [ "$(jqs .answer)" = "Miso." ] || fail "ask answer: $STDOUT"
+[ -z "$STDERR" ] || fail "an answered ask prints no hint: $STDERR"
 [ "$(jqs '.sources | length')" = "1" ] && [ "$(jqs '.sources[0].path')" = "topics/pets/cat.md" ] && [ "$(jqs '.sources[0].title')" = "The cat" ] ||
   fail "ask must keep only the real source: $STDOUT"
 INDEXED=$(jq -r '.[].path' <<<"$("$MESA" kb list)")
@@ -247,8 +251,10 @@ run 1 "$MESA" kb ask What is the cat named?
 stage ask '{"answer":"","sources":["topics/pets/cat.md"]}'
 run 0 "$MESA" kb ask What is the cat named?
 [ "$(jqs .answer)" = "" ] && [ "$(jqs '.sources | length')" = "0" ] || fail "'not in the notes' is an empty answer: $STDOUT"
+[ "$STDERR" = "$NO_MATCH_HINT" ] || fail "'not in the notes' says so on stderr: $STDERR"
 run 0 "$MESA" kb ask tax return deadline
 [ "$(jqs .answer)" = "" ] || fail "a question with no keyword hit: $STDOUT"
+[ "$STDERR" = "$NO_MATCH_HINT" ] || fail "a question with no keyword hit says so on stderr: $STDERR"
 touch "$STUB_DIR/fail"
 run 1 "$MESA" kb ask What is the cat named?
 [ "$(errcode)" = "unavailable" ] || fail "a failed call is unavailable: $STDERR"
