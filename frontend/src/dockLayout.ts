@@ -572,7 +572,7 @@ export const RAIL_GLYPH: Record<BasePanelId, string> = {
   mic: '◉',
   mark: '✺',
   panels: '☷',
-  system: '▁▃',
+  system: '▃',
 }
 
 /** The keymap action that folds each zone (naru task 3131). */
