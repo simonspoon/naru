@@ -432,6 +432,12 @@ api 404 GET "/api/no-such-route"
 [ "$(jqb .error.code)" = "not_found" ] || fail "GET unknown /api path: error.code"
 ok "GET unknown /api path: 404 not_found JSON, not the SPA (task 3193)"
 
+api 405 DELETE "/api/projects"
+[ "$(jqb .error.code)" = "validation" ] || fail "DELETE wrong method: error.code ($BODY)"
+[[ "$(jqb .error.message)" == *"method DELETE is not allowed on /api/projects"* ]] ||
+  fail "DELETE wrong method: error.message ($BODY)"
+ok "DELETE /api/projects wrong method: 405 validation JSON naming the method (task 3200)"
+
 api 400 GET "/api/tasks/abc"
 [ "$(jqb .error.code)" = "validation" ] || fail "GET non-numeric task id: error.code"
 ok "GET /api/tasks/abc: 400 validation JSON, not plain text (task 3194)"

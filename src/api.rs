@@ -5240,7 +5240,22 @@ async fn guard(State(state): State<AppState>, req: Request, next: Next) -> Respo
             .into_response();
         }
     }
-    next.run(req).await
+    let path = req.uri().path().to_owned();
+    let method = req.method().clone();
+    let response = next.run(req).await;
+    // A wrong method on a real /api route (naru task 3200): axum's bare 405
+    // becomes the error envelope. axum sets `Allow` on the route's future,
+    // outside this layer, so the allowed methods are not visible here; the
+    // `Allow` header still reaches the client unchanged.
+    if response.status() == StatusCode::METHOD_NOT_ALLOWED && path.starts_with("/api/") {
+        return ApiError {
+            status: StatusCode::METHOD_NOT_ALLOWED,
+            code: "validation",
+            message: format!("method {method} is not allowed on {path}"),
+        }
+        .into_response();
+    }
+    response
 }
 
 // ---- errors ----
@@ -25867,6 +25882,50 @@ echo "backgrounded · deadbeef (idle — send a prompt to start)"
                 .contains("content-type: application/json"),
             "{resp}"
         );
+    }
+
+    /// naru task 3200: a wrong method on a real /api route is a 405 in the
+    /// error envelope (`validation`, message naming method, path and allowed
+    /// methods) with the `Allow` header kept; the 404 catch-all and a non-/api
+    /// path are unchanged.
+    #[tokio::test]
+    async fn wrong_method_on_api_route_is_405_json() {
+        let (_dir, state) = test_state();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                router(state).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
+        let send = |method: &'static str, path: &'static str| async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let req = format!(
+                "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:0\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+            );
+            stream.write_all(req.as_bytes()).await.unwrap();
+            let mut resp = Vec::new();
+            stream.read_to_end(&mut resp).await.unwrap();
+            String::from_utf8_lossy(&resp).into_owned()
+        };
+        let resp = send("DELETE", "/api/projects").await;
+        assert!(resp.starts_with("HTTP/1.1 405"), "{resp}");
+        let lower = resp.to_ascii_lowercase();
+        assert!(lower.contains("allow: get"), "{resp}");
+        assert!(lower.contains("content-type: application/json"), "{resp}");
+        assert!(resp.contains("\"code\":\"validation\""), "{resp}");
+        assert!(
+            resp.contains("method DELETE is not allowed on /api/projects"),
+            "{resp}"
+        );
+        let resp = send("DELETE", "/api/no-such-route").await;
+        assert!(resp.starts_with("HTTP/1.1 404"), "{resp}");
+        assert!(resp.contains("\"code\":\"not_found\""), "{resp}");
+        let resp = send("DELETE", "/some/deep/link").await;
+        assert!(!resp.contains("\"error\""), "{resp}");
     }
 
     /// naru task 3194: a path parameter that does not parse (`/api/tasks/abc`)
