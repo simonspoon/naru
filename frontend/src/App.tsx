@@ -775,7 +775,7 @@ function App() {
     // The phone tier's page; the dock tiers show the Workflows panel (naru task 3038, 3190).
     page = <WorkflowsOverview />
   } else if (globalWorkflowMatch) {
-    page = <WorkflowBuilderView projectId={null} workflowId={Number(globalWorkflowMatch[1])} />
+    page = <WorkflowBuilderView key={Number(globalWorkflowMatch[1])} projectId={null} workflowId={Number(globalWorkflowMatch[1])} />
   } else if (libraryRoute && !docked) {
     // Three tabs: Claude Code items (synced against .claude), Scripts and a
     // read-only workflow list. Global: no project frame. The phone tier's
