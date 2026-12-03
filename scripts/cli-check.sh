@@ -1064,8 +1064,8 @@ run 0 "$MESA" inbox get "$IQ" --quiet
 [ "$(jqs .id)" = "$IQ" ] || fail "inbox get --quiet: id"
 ok "inbox get --quiet: same shape as show"
 
-# add: --quiet must precede the message (everything after `add` that is not a
-# leading flag is swallowed as the body by trailing_var_arg).
+# add: --quiet before the message (a final standalone one is also the flag;
+# any other flag after the text is swallowed as the body by trailing_var_arg).
 run 0 "$MESA" inbox add --task "$TIQ" --quiet --author agent-q "$BODY"
 printf '%s' "$STDOUT" >"$TMP/iquiet.json"
 IQ2=$(jqs .id)

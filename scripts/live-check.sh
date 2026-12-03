@@ -136,7 +136,7 @@
 #  14. live memory v2 (mesa task 1147): the `mesa live memory` notebook CLI
 #      round trip (list/show/add/replace/delete/touch) with the `--quiet` key
 #      set (drops `body` alone; `list --quiet`/`search --quiet` are usage
-#      errors; `--quiet` typed after the text lands in the body, and after
+#      errors; `--quiet` typed mid-text lands in the body, and after
 #      search words is a word), `touch`
 #      with no live session being not_found, every guard — the empty body,
 #      the 600-char entry bound, and past the 1000-word budget an add or
@@ -3232,10 +3232,10 @@ A2=$(jqs .id)
 run 0 "$MESA" live memory add A note that mentions --quiet in passing.
 A3=$(jqs .id)
 [ "$(jqs .body)" = "A note that mentions --quiet in passing." ] ||
-  fail "live memory add: --quiet typed after the text must land in the body"
+  fail "live memory add: --quiet typed mid-text must land in the body"
 run 0 "$MESA" live memory get "$A2"
 [ "$(jqs .body)" = "Task 42 holds the roadmap decisions." ] || fail "get is an alias for show"
-ok "live memory add/show/get: full record by default; --quiet drops \`body\` alone and must come before the text"
+ok "live memory add/show/get: full record by default; --quiet drops \`body\` alone; mid-text it is text"
 
 run 1 "$MESA" live memory touch "$A1"
 [ "$(jqe .error.code)" = "not_found" ] || fail "touch with no live session: not_found"

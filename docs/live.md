@@ -1461,9 +1461,11 @@ read whenever.
   `--all`, which is the archive's view of the notebook. Ignores `--quiet`
   (accepted no-op), like every other `list`.
 - **`show <ID>`** (alias `get`) — one entry, retired or not.
-- **`add <TEXT>…`** — trailing var-args exactly like `live say`, so
-  `--quiet` must come **before** the text or it lands in the bullet.
-- **`replace <ID> <TEXT>…`** — same var-arg rule.
+- **`add <TEXT>…`** — trailing var-args like `live say`, so flags come
+  **before** the text, except that a final standalone `--quiet` is read as the
+  flag (`--` before the text keeps it as words); one mid-text lands in the bullet.
+- **`replace <ID> <TEXT>…`** — trailing var-args: `--quiet` must come
+  **before** the text or it lands in the bullet.
 - **`delete <ID>`** — echoes the retired record (the delete-echo safety
   floor, since there is no confirmation prompt).
 - **`touch <ID>`** — stamps the live session as the entry's last use.
@@ -1478,7 +1480,7 @@ read whenever.
   `search` that is not a leading flag is a word. Ignores a leading `--quiet`.
 - **`merge --ids <ID,ID,…> <TEXT>…`**, **`restore <ID>`** and **`dream`**
   (mesa task 1152) — the dream pass's verbs, "Dreaming" below. `--ids` and
-  `--quiet` come **before** the text, the `add` rule; `dream` ignores
+  `--quiet` come **before** the text, the `replace` rule; `dream` ignores
   `--quiet` like `search`.
 - **`--quiet` on `show`/`add`/`replace`/`delete`/`touch`/`keep`/`merge`/`restore`
   drops `body`** — the one unbounded field (`QUIET_DROP_LIVE_NOTEBOOK`, with

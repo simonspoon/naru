@@ -1857,7 +1857,7 @@ enum InboxCmd {
     /// an external message. Type the message after `add` (quoting is
     /// optional; multiple words are joined). `--task` (the task it is about)
     /// and `--project` (pre-routes it) are optional. Put every flag before the
-    /// message text.
+    /// message text; only a trailing `--quiet` is still read as the flag.
     #[command(after_help = "\
 EXAMPLES
   naru inbox add \"the board should sort by priority\"
@@ -1895,8 +1895,9 @@ EXAMPLES
         kind: InboxKind,
         /// Print the item without its `body` instead of in full
         ///
-        /// Must come BEFORE the message text: everything after `add` that is
-        /// not a leading flag is swallowed as the body.
+        /// Goes before the message text or as its last word (put `--` before
+        /// the text to keep a final `--quiet` as words); any other flag after
+        /// the text is swallowed as the body.
         #[arg(long)]
         quiet: bool,
     },
@@ -3617,8 +3618,8 @@ enum KbCmd {
     /// is asynchronous: the notes appear when the job finishes; its report is
     /// in `logs/kb.log`). A job that cannot start is `unavailable`. Every
     /// note it writes records `--session` (default `CLAUDE_CODE_SESSION_ID`
-    /// when set) in its `sessions` list. Put `--source`, `--session` and
-    /// `--quiet` BEFORE the words.
+    /// when set) in its `sessions` list. Put `--source` and `--session` BEFORE
+    /// the words; `--quiet` may also be their last word.
     #[command(after_help = "\
 EXAMPLES
   naru kb add --source standup the deploy key rotates on the first of the month
@@ -3642,6 +3643,9 @@ EXAMPLES
         #[arg(long)]
         session: Option<String>,
         /// Accepted for consistency; the output has no body to drop
+        ///
+        /// Goes before the words or as their last word (put `--` before the
+        /// words to keep a final `--quiet` as text).
         #[arg(long)]
         quiet: bool,
     },
@@ -4837,8 +4841,8 @@ EXAMPLES
     /// One bullet: a preference, a working norm, the reason behind a decision,
     /// a pointer to a task id — something the person said outright. Never
     /// task status, never a guess about the person. Type the text after `add`
-    /// (quoting is optional; words are joined) — put --quiet BEFORE it,
-    /// exactly as `live say` requires. Never refused or trimmed for the
+    /// (quoting is optional; words are joined) — put --category BEFORE it;
+    /// --quiet goes before it or as its last word. Never refused or trimmed for the
     /// notebook's 1000-word budget: the dream pass between conversations
     /// keeps it.
     #[command(after_help = "\
@@ -4860,8 +4864,9 @@ EXAMPLES
         category: Option<String>,
         /// Print the record without its `body` instead of in full
         ///
-        /// Must come BEFORE the text: everything after `add` that is not a
-        /// leading flag is swallowed as the entry.
+        /// Goes before the text or as its last word (put `--` before the text
+        /// to keep a final `--quiet` as words); any other flag after the text
+        /// is swallowed as the entry.
         #[arg(long)]
         quiet: bool,
     },
@@ -6951,6 +6956,14 @@ fn note_trailing_quiet(
     (text, quiet)
 }
 
+/// `note_trailing_quiet` for the other trailing-text adds (`inbox add`, `kb add`,
+/// `live memory add`), reading the `--` escape from argv as `task note` does.
+fn add_trailing_quiet(text: Vec<String>, quiet: bool) -> (Vec<String>, bool) {
+    let in_text = text.iter().filter(|w| *w == "--").count();
+    let escaped = std::env::args_os().filter(|a| a == "--").count() > in_text;
+    note_trailing_quiet(text, quiet, escaped)
+}
+
 fn run_ask(args: AskArgs) -> Result<()> {
     let mut store = Store::open_default()?;
     match args.cmd {
@@ -8498,6 +8511,7 @@ fn run_inbox(cmd: InboxCmd) -> Result<()> {
             kind,
             quiet,
         } => {
+            let (body, quiet) = add_trailing_quiet(body, quiet);
             let project = resolve_project_opt(&store, project.as_deref())?;
             let item = store.create_inbox_item(
                 author.as_deref(),
@@ -9228,8 +9242,9 @@ fn run_kb(cmd: KbCmd) -> Result<()> {
             stdin,
             source,
             session,
-            quiet: _,
+            quiet,
         } => {
+            let (text, _) = add_trailing_quiet(text, quiet);
             let given =
                 usize::from(!text.is_empty()) + usize::from(file.is_some()) + usize::from(stdin);
             if given != 1 {
@@ -9737,6 +9752,7 @@ fn run_live_memory(store: &mut Store, cmd: LiveMemoryCmd) -> Result<()> {
             category,
             quiet,
         } => {
+            let (text, quiet) = add_trailing_quiet(text, quiet);
             // Validate first, so a bad category writes nothing.
             if let Some(c) = &category {
                 live::validate_category(c)?;
@@ -13806,6 +13822,61 @@ mod tests {
         );
         let argv = ["naru", "task", "note", "3", "--", "a", "--quiet"];
         assert_eq!(note(&argv, true), ("a --quiet".to_string(), false));
+    }
+
+    #[test]
+    fn adds_take_a_trailing_quiet_as_the_flag() {
+        // The same rule as `task note`, for `inbox add`, `kb add` and
+        // `live memory add`: only a standalone final `--quiet` is the flag.
+        let add = |argv: &[&str]| {
+            let (text, quiet) = match Cli::try_parse_from(argv).unwrap().command {
+                Command::Inbox(InboxCmd::Add { body, quiet, .. }) => (body, quiet),
+                Command::Kb(KbCmd::Add { text, quiet, .. }) => (text, quiet),
+                Command::Live(LiveCmd::Memory(LiveMemoryCmd::Add { text, quiet, .. })) => {
+                    (text, quiet)
+                }
+                _ => panic!("not an add"),
+            };
+            let (text, quiet) = note_trailing_quiet(text, quiet, false);
+            (text.join(" "), quiet)
+        };
+        for cmd in [
+            &["inbox", "add"][..],
+            &["kb", "add"],
+            &["live", "memory", "add"],
+        ] {
+            let argv = |words: &[&'static str]| {
+                let mut v = vec!["naru"];
+                v.extend_from_slice(cmd);
+                v.extend_from_slice(words);
+                v
+            };
+            assert_eq!(
+                add(&argv(&["hello world", "--quiet"])),
+                ("hello world".to_string(), true),
+                "{cmd:?}"
+            );
+            assert_eq!(
+                add(&argv(&["hello", "world", "--quiet"])),
+                ("hello world".to_string(), true),
+                "{cmd:?}"
+            );
+            assert_eq!(
+                add(&argv(&["say", "--quiet", "here"])),
+                ("say --quiet here".to_string(), false),
+                "{cmd:?}"
+            );
+            assert_eq!(
+                add(&argv(&["ends", "--quiet=1"])),
+                ("ends --quiet=1".to_string(), false),
+                "{cmd:?}"
+            );
+            assert_eq!(
+                add(&argv(&["--quiet", "plain"])),
+                ("plain".to_string(), true),
+                "{cmd:?}"
+            );
+        }
     }
 
     #[test]
