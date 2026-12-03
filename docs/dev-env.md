@@ -28,7 +28,7 @@ So: no `scripts/install.sh`, no `cargo install`, no `launchctl` on a
 `NARU_KB_DIR`, `NARU_HOOKS_FILE` and `NARU_ATTACHMENTS_DIR` (all under
 `~/.naru-dev`) and `NARU_AUDIO_URL=http://127.0.0.1:7871`, and runs
 `serve --port 7771` with every watcher off, in the foreground. It refuses port
-7777. Before serving it opens the dev db once (`project list`) and, if that fails, prints the error and the `NARU_DEV_DIR=$(mktemp -d)` workaround and exits 1: migrations are positional, so a branch binary can migrate the shared db past main (naru task 3160). It takes no arguments: `-h`/`--help` prints usage and exits 0, anything
+7777. Before serving it opens the dev db once (`project list`) and, if that fails, prints the error and the `NARU_DEV_DIR=$(mktemp -d)` workaround and exits 1: migrations are positional, so a branch binary can migrate the shared db past main (naru task 3160). If something already listens on the port it checks it first (naru task 3199): this repo's `target/release/naru serve` started before the binary's mtime is stale, so it kills it, waits for the port and starts; one started after it prints `already running current build (pid N)` and exits 0; any other process exits 1 naming its pid and is never killed. It takes no arguments: `-h`/`--help` prints usage and exits 0, anything
 else prints usage and exits 2 — neither starts a server (naru task 2275). The binary
 id of the CLI is `com.naru.cli`: `scripts/install.sh`, `scripts/self-deploy.sh` and the
 release workflow's macOS builds (`.github/workflows/release.yml`, so GitHub and Homebrew
