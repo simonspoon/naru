@@ -211,7 +211,7 @@ CLI (JSON out, `--quiet` accepted and ignored except on `list`, where it cuts
 each row to `job_id`, `name`, `agent`, `status`, `finished_at` — naru task
 3227; `show` keeps the full row): `naru run start --model M [--cwd D]
 [--name L] [--agent A] [--idle-timeout S] <prompt>`, `send <job> <message>
-[--interrupt]`, `show <job> [--events] [--main] [--tail N]`, `list`, `stop <job>`, `interrupt <job>`, `wait <job> [--deadline S] [--silence S]`, `reconcile`. Every job view carries
+[--interrupt]`, `show <job> [--events] [--main] [--tail N]`, `list [--status S,...] [--limit N]` (status any of running|idle|finished|failed|stopped; --limit ≥1 keeps the N newest matches; naru task 3231), `stop <job>`, `interrupt <job>`, `wait <job> [--deadline S] [--silence S]`, `reconcile`. Every job view carries
 derived `runner_alive` and `pending_messages`.
 
 API, every route `require_agent_access` (reads included — a run executes an

@@ -90,7 +90,8 @@ The code is the source of truth. These are the invariants you must not break:
   `script list` (drops each row's `body` and `description`) and `workflow list`
   (each row cut to `id`, `project_id`, `name`, `trigger`, `enabled`,
   `last_run_status`, `next_run_at`), naru task 3226, plus `run list` (each row
-  cut to `job_id`, `name`, `agent`, `status`, `finished_at`) and `library list`
+  cut to `job_id`, `name`, `agent`, `status`, `finished_at`, applied after
+  `--status`/`--limit`, naru task 3231) and `library list`
   (drops each row's `body`, `synced_body`, `builtin_body`, `files`), naru task
   3227, plus `project list` (each row cut to `id`, `name`, `local_path`,
   `parent_id`, `archived`), naru task 3228, plus `cc sessions` (each row cut to

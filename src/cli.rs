@@ -561,12 +561,26 @@ EXAMPLES
         main: bool,
     },
     /// List every run, newest first
+    #[command(after_help = "\
+EXAMPLES
+  naru run list --limit 10                         # the 10 newest runs
+  naru run list --status running,idle --quiet      # live runs, compact rows
+  naru run list --status failed --limit 3          # the 3 newest failures")]
     List {
         /// Print each run as a compact row (job_id, name, agent, status,
         /// finished_at), dropping `last_result`, `cwd`, `session_id` and the
         /// rest; `run show <job>` prints the full row
         #[arg(long)]
         quiet: bool,
+        /// Only runs with this status: running|idle|finished|failed|stopped;
+        /// comma-separated and/or repeated to match any of several
+        #[arg(long, value_parser = parse_run_status, value_delimiter = ',', action = clap::ArgAction::Append)]
+        status: Vec<crate::core::runner::RunStatus>,
+        /// Keep only the N newest of the matching runs, at least 1; --status
+        /// applies first, then --limit, then --quiet
+        #[arg(long, value_name = "N",
+            value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
+        limit: Option<usize>,
     },
     /// Ask a run's runner to stop; a dead runner's run is closed here
     Stop {
@@ -5698,6 +5712,26 @@ fn parse_status(s: &str) -> std::result::Result<Status, String> {
     })
 }
 
+fn parse_run_status(s: &str) -> std::result::Result<crate::core::runner::RunStatus, String> {
+    serde_json::from_value(json!(s))
+        .map_err(|_| format!("'{s}' is not one of running|idle|finished|failed|stopped"))
+}
+
+/// `run list --status/--limit` (naru task 3231): keep the rows whose status is
+/// one of `statuses` (all when empty), then the first `limit` of them (the
+/// list is newest first).
+fn filter_runs(
+    runs: Vec<Value>,
+    statuses: &[crate::core::runner::RunStatus],
+    limit: Option<usize>,
+) -> Vec<Value> {
+    let wanted: Vec<Value> = statuses.iter().map(|s| json!(s)).collect();
+    runs.into_iter()
+        .filter(|r| wanted.is_empty() || wanted.contains(&r["status"]))
+        .take(limit.unwrap_or(usize::MAX))
+        .collect()
+}
+
 fn parse_priority(s: &str) -> std::result::Result<Priority, String> {
     Priority::parse(s).ok_or_else(|| format!("'{s}' is not one of low|medium|high"))
 }
@@ -6918,8 +6952,12 @@ fn run_runs(cmd: RunCmd) -> Result<()> {
             let n = (events || main || tail.is_some()).then(|| tail.unwrap_or(100));
             print_json(&runner::show(&job, n, main)?)
         }
-        RunCmd::List { quiet } => {
-            let runs = runner::list()?;
+        RunCmd::List {
+            quiet,
+            status,
+            limit,
+        } => {
+            let runs = filter_runs(runner::list()?, &status, limit);
             if quiet {
                 print_json(&quiet_all(&runs, QUIET_DROP_RUN_LIST));
             } else {
@@ -13109,6 +13147,55 @@ mod tests {
             );
         }
         assert!(Cli::try_parse_from(["naru", "run", "list", "--quiet"]).is_ok());
+    }
+
+    #[test]
+    fn run_list_filters_status_and_limit() {
+        use crate::core::runner::RunStatus::{Failed, Finished, Running};
+        // Newest first, as `runner::list` returns them.
+        let runs: Vec<Value> = [
+            ("j5", "running"),
+            ("j4", "finished"),
+            ("j3", "running"),
+            ("j2", "failed"),
+            ("j1", "running"),
+        ]
+        .iter()
+        .map(|(id, st)| json!({"job_id": id, "status": st}))
+        .collect();
+        let ids = |rows: Vec<Value>| -> Vec<String> {
+            rows.iter()
+                .map(|r| r["job_id"].as_str().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(ids(filter_runs(runs.clone(), &[], None)).len(), 5);
+        assert_eq!(ids(filter_runs(runs.clone(), &[], Some(2))), ["j5", "j4"]);
+        assert_eq!(
+            ids(filter_runs(runs.clone(), &[Running], None)),
+            ["j5", "j3", "j1"]
+        );
+        assert_eq!(
+            ids(filter_runs(runs.clone(), &[Finished, Failed], None)),
+            ["j4", "j2"]
+        );
+        assert_eq!(
+            ids(filter_runs(runs.clone(), &[Running], Some(2))),
+            ["j5", "j3"]
+        );
+
+        let parse = |args: &[&str]| {
+            let mut v = vec!["naru", "run", "list"];
+            v.extend_from_slice(args);
+            Cli::try_parse_from(v)
+        };
+        assert!(parse(&["--status", "running,idle", "--status", "stopped"]).is_ok());
+        assert!(parse(&["--limit", "1", "--quiet"]).is_ok());
+        assert!(parse(&["--limit", "0"]).is_err());
+        let err = parse(&["--status", "done"]).err().unwrap();
+        assert!(
+            err.to_string()
+                .contains("running|idle|finished|failed|stopped")
+        );
     }
 
     #[test]
