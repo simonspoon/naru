@@ -561,7 +561,13 @@ EXAMPLES
         main: bool,
     },
     /// List every run, newest first
-    List,
+    List {
+        /// Print each run as a compact row (job_id, name, agent, status,
+        /// finished_at), dropping `last_result`, `cwd`, `session_id` and the
+        /// rest; `run show <job>` prints the full row
+        #[arg(long)]
+        quiet: bool,
+    },
     /// Ask a run's runner to stop; a dead runner's run is closed here
     Stop {
         /// The run id
@@ -3198,6 +3204,10 @@ EXAMPLES
         /// Only items of this kind
         #[arg(long, value_parser = parse_library_kind)]
         kind: Option<LibraryKind>,
+        /// Print each item without `body`, `synced_body`, `builtin_body` and
+        /// `files`; `library show` prints the full item
+        #[arg(long)]
+        quiet: bool,
     },
     /// Print one library item as a full JSON object (includes body)
     ///
@@ -6112,6 +6122,27 @@ const QUIET_DROP_ARTIFACT: &[&str] = &["body"];
 /// flag beside it stays. A skill's sibling `files` (mesa task 1604) are
 /// unbounded bodies too, and go.
 const QUIET_DROP_LIBRARY: &[&str] = &["body", "synced_body", "builtin_body", "files"];
+/// Keys dropped from each `run list --quiet` row (naru task 3227): a row keeps
+/// only job_id, name, agent, status and finished_at. `last_result` is
+/// unbounded, and even `cwd`/`session_id` add up over thousands of runs.
+const QUIET_DROP_RUN_LIST: &[&str] = &[
+    "session_id",
+    "cwd",
+    "model",
+    "runner_pid",
+    "claude_pid",
+    "claude_started",
+    "started_at",
+    "updated_at",
+    "last_result",
+    "last_subtype",
+    "last_is_error",
+    "resumes",
+    "idle_timeout_secs",
+    "template",
+    "runner_alive",
+    "pending_messages",
+];
 /// Keys dropped from a `LiveTurn` under `--quiet`: the spoken body, capped at
 /// 8 KiB by `Store` but unbounded as far as a caller reading a JSON line is
 /// concerned. Everything else on a turn is an id, a fixed word, a timestamp or
@@ -6847,7 +6878,14 @@ fn run_runs(cmd: RunCmd) -> Result<()> {
             let n = (events || main || tail.is_some()).then(|| tail.unwrap_or(100));
             print_json(&runner::show(&job, n, main)?)
         }
-        RunCmd::List => print_json(&runner::list()?),
+        RunCmd::List { quiet } => {
+            let runs = runner::list()?;
+            if quiet {
+                print_json(&quiet_all(&runs, QUIET_DROP_RUN_LIST));
+            } else {
+                print_json(&runs);
+            }
+        }
         RunCmd::Stop { job } => print_json(&runner::stop(&job)?),
         RunCmd::Interrupt { job } => print_json(&runner::interrupt(&job)?),
         RunCmd::Wait {
@@ -11617,13 +11655,18 @@ fn run_library_cmd(cmd: LibraryCmd) -> Result<()> {
             project_pos,
             project,
             kind,
+            quiet,
         } => {
             let project = resolve_project_opt(&store, project.or(project_pos).as_deref())?;
             let mut items = library::effective_items(&store, project)?;
             if let Some(kind) = kind {
                 items.retain(|i| i.kind == kind);
             }
-            print_json(&items);
+            if quiet {
+                print_json(&quiet_all(&items, QUIET_DROP_LIBRARY));
+            } else {
+                print_json(&items);
+            }
         }
         LibraryCmd::Show { item, quiet } => {
             print_library_item(&resolve_library(&store, &item)?, quiet)
@@ -12871,6 +12914,68 @@ mod tests {
             &[
                 "naru", "inbox", "list", "--open", "--kind", "question", "--limit", "2", "--quiet",
             ],
+        ] {
+            assert!(Cli::try_parse_from(args).is_ok(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn run_list_quiet_is_compact() {
+        let job = crate::core::runner::Job {
+            job_id: "j1".into(),
+            session_id: "s".into(),
+            cwd: "/tmp".into(),
+            model: "haiku".into(),
+            agent: Some("a".into()),
+            name: "n".into(),
+            status: crate::core::runner::RunStatus::Finished,
+            runner_pid: Some(1),
+            claude_pid: Some(2),
+            claude_started: true,
+            started_at: 1,
+            updated_at: 2,
+            finished_at: Some(3),
+            last_result: Some("x".repeat(4096)),
+            last_subtype: Some("success".into()),
+            last_is_error: Some(false),
+            resumes: 0,
+            idle_timeout_secs: 60,
+            template: Some("t".into()),
+        };
+        // The row `runner::list` prints: the job plus its two view-only keys.
+        let mut row = serde_json::to_value(&job).unwrap();
+        row["runner_alive"] = json!(false);
+        row["pending_messages"] = json!(0);
+        let rows = quiet_all(&[row.clone(), row], QUIET_DROP_RUN_LIST);
+        assert_eq!(rows.len(), 2);
+        for row in &rows {
+            assert_eq!(
+                sorted_owned(value_keys(row)),
+                sorted(&["job_id", "name", "agent", "status", "finished_at"]),
+                "Job gained/lost a field: decide whether it belongs in the \
+                 run list --quiet shape before updating QUIET_DROP_RUN_LIST",
+            );
+        }
+        assert!(Cli::try_parse_from(["naru", "run", "list", "--quiet"]).is_ok());
+    }
+
+    #[test]
+    fn library_list_quiet_drops_bodies_per_row() {
+        let items = vec![sample_library_item(), sample_library_item()];
+        let rows = quiet_all(&items, QUIET_DROP_LIBRARY);
+        assert_eq!(rows.len(), 2);
+        for row in &rows {
+            for key in QUIET_DROP_LIBRARY {
+                assert!(row.get(*key).is_none(), "{key} survived");
+            }
+            assert_eq!(
+                sorted_owned(value_keys(row)),
+                minus(&keys(&sample_library_item()), QUIET_DROP_LIBRARY),
+            );
+        }
+        for args in [
+            &["naru", "library", "list", "--quiet"][..],
+            &["naru", "library", "list", "p", "--kind", "agent", "--quiet"],
         ] {
             assert!(Cli::try_parse_from(args).is_ok(), "{args:?}");
         }

@@ -207,7 +207,9 @@ caller cannot choose one. A resume reloads `job.json` and so keeps it. The
 
 ## Surfaces
 
-CLI (JSON out, `--quiet` accepted and ignored): `naru run start --model M [--cwd D]
+CLI (JSON out, `--quiet` accepted and ignored except on `list`, where it cuts
+each row to `job_id`, `name`, `agent`, `status`, `finished_at` — naru task
+3227; `show` keeps the full row): `naru run start --model M [--cwd D]
 [--name L] [--agent A] [--idle-timeout S] <prompt>`, `send <job> <message>
 [--interrupt]`, `show <job> [--events] [--main] [--tail N]`, `list`, `stop <job>`, `interrupt <job>`, `wait <job> [--deadline S] [--silence S]`, `reconcile`. Every job view carries
 derived `runner_alive` and `pending_messages`.

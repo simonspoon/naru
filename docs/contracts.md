@@ -89,8 +89,11 @@ The code is the source of truth. These are the invariants you must not break:
   drops each row's `body`), `live`, `memory`, `theme` and `mark`, plus
   `script list` (drops each row's `body` and `description`) and `workflow list`
   (each row cut to `id`, `project_id`, `name`, `trigger`, `enabled`,
-  `last_run_status`, `next_run_at`), naru task 3226 — and on nothing else; on
-  every other command (`list` other than `inbox`/`script`/`workflow list`, `turns`, `deps`,
+  `last_run_status`, `next_run_at`), naru task 3226, plus `run list` (each row
+  cut to `job_id`, `name`, `agent`, `status`, `finished_at`) and `library list`
+  (drops each row's `body`, `synced_body`, `builtin_body`, `files`), naru task
+  3227 — and on nothing else; on every other command (`list` other than
+  `inbox`/`script`/`workflow`/`run`/`library list`, `turns`, `deps`,
   `events`, `types`, `next`, `resolve`, `execute`, `attachment`, `cc`, `alarm`,
   `backup`, `serve`, `memory`'s `list`/`search`/`context`/`dream`/`import`…) it is
   **accepted and ignored** (mesa task 1513, `cli.rs::parse_args`: clap's

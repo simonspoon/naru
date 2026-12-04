@@ -15,7 +15,8 @@
 #      (duplicate name -> conflict, unknown id/name -> not_found);
 #   2. the --quiet contract: accepted on create/update/delete/show/get,
 #      dropping exactly body+synced_body+builtin_body and keeping name;
-#      rejected (exit 2, empty stdout) on list, versions and both sync subcommands; `update`
+#      `list --quiet` drops the same bodies from every row (naru task 3227);
+#      accepted and ignored on versions and both sync subcommands; `update`
 #      with no field flag is exit 2 usage with empty stdout;
 #   3. the name rule — ../evil, a/b, .., ., and an empty name are each
 #      `validation` on both surfaces, the traversal chokepoint a synced row
@@ -278,6 +279,16 @@ run 0 "$MESA" library list
   fail "CLI list: an unshadowed built-in must report builtin:true"
 ok "CLI library list: bare array including every unshadowed built-in (id:null, builtin:true)"
 
+PLAIN=$("$MESA" library list)
+run 0 "$MESA" library list --quiet
+[ "$(jqs type)" = "array" ] || fail "CLI list --quiet: bare array"
+[ "$(jqs 'length')" = "$(jq length <<<"$PLAIN")" ] || fail "CLI list --quiet: same row count as the plain list"
+[ "$(jqs '[.[] | has("body") or has("synced_body") or has("builtin_body") or has("files")] | any')" = "false" ] ||
+  fail "CLI list --quiet: rows must drop every body field, got $STDOUT"
+[ "$(jqs '[.[] | has("name") and has("kind") and has("scope")] | all')" = "true" ] ||
+  fail "CLI list --quiet: rows keep name/kind/scope"
+ok "CLI library list --quiet: drops body/synced_body/builtin_body/files per row (naru task 3227)"
+
 run 0 "$MESA" library list --kind prompt
 [ "$(jqs 'all(.kind == "prompt")')" = "true" ] || fail "CLI list --kind: not all prompt, got $STDOUT"
 [ "$(jqs 'map(select(.name=="cli-note")) | length')" = "1" ] || fail "CLI list --kind: missing cli-note"
@@ -392,12 +403,12 @@ run 1 "$MESA" library show "$QID"
 [ "$(jqe .error.code)" = "not_found" ] || fail "quiet delete: the record is actually gone"
 ok "--quiet on library delete: drops exactly body+synced_body+builtin_body and the record is gone"
 
-for SUBCMD in "list" "versions $LIB_REVIEWER" "sync status"; do
+for SUBCMD in "versions $LIB_REVIEWER" "sync status"; do
   PLAIN=$("$MESA" library $SUBCMD)
   run 0 "$MESA" library $SUBCMD --quiet
   [ "$STDOUT" = "$PLAIN" ] || fail "--quiet on $SUBCMD: output must equal the plain output"
 done
-ok "--quiet on list/versions/sync status: accepted and ignored (mesa task 1513), output identical"
+ok "--quiet on versions/sync status: accepted and ignored (mesa task 1513), output identical"
 
 # ================= 3. the name rule =================
 # The traversal chokepoint every synced path depends on: no /, no \, no ..,
