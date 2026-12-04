@@ -1371,8 +1371,9 @@ EXAMPLES
         /// Include done and cancelled tasks too (the default lists open tasks only)
         #[arg(long, conflicts_with = "status")]
         all: bool,
-        /// Only tasks carrying this tag (alias --tags; still a single tag)
-        #[arg(long, alias = "tags")]
+        /// Only tasks carrying this tag (alias --tags): exactly one tag, trimmed;
+        /// blank or comma-separated is a usage error
+        #[arg(long, alias = "tags", value_parser = parse_list_tag)]
         tag: Option<String>,
         /// Only subtasks of this parent task id
         #[arg(long)]
@@ -5966,6 +5967,18 @@ fn parse_tags(values: Vec<String>) -> Vec<String> {
         }
     }
     out
+}
+
+/// `task list --tag`: one tag, trimmed; blank or a comma list is a usage error.
+fn parse_list_tag(s: &str) -> std::result::Result<String, String> {
+    let t = s.trim();
+    if t.is_empty() {
+        Err("--tag must not be empty".into())
+    } else if t.contains(',') {
+        Err(format!("--tag takes a single tag; got {t:?}"))
+    } else {
+        Ok(t.to_string())
+    }
 }
 
 /// `--description ""` clears the field.
@@ -14388,6 +14401,27 @@ mod tests {
         assert_eq!(c(&["--tag", "a", "--tags", "a"]), v(&["a"]));
         assert_eq!(c(&["--tags", "a,b"]), v(&["a", "b"]));
         assert_eq!(c(&[]), None);
+    }
+
+    #[test]
+    fn task_list_tag_is_trimmed_and_single() {
+        let tag = |a: &[&str]| {
+            let argv = [&["naru", "task", "list"], a].concat();
+            Cli::try_parse_from(argv).map(|c| match c.command {
+                Command::Task(TaskCmd::List { tag, .. }) => tag,
+                _ => panic!("not task list"),
+            })
+        };
+        assert_eq!(tag(&["--tag", " x "]).unwrap(), Some("x".to_string()));
+        assert_eq!(tag(&[]).unwrap(), None);
+        for bad in [
+            ["--tag", ""],
+            ["--tag", "  "],
+            ["--tags", "a,b"],
+            ["--tag", "a,b"],
+        ] {
+            assert_eq!(tag(&bad).unwrap_err().kind(), ErrorKind::ValueValidation);
+        }
     }
 
     #[test]
