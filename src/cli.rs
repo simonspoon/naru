@@ -5370,18 +5370,18 @@ EXAMPLES
   naru cc summary --window 7d
   naru cc summary --window cc-5h  # the open 5-hour subscription window")]
     Summary {
-        /// Time window: 7d | 30d | 90d | all | <n>d (n >= 1; anything else
-        /// falls back to 30d), or cc-5h | cc-7d for the currently-open Claude
-        /// Code subscription window (needs the live usage endpoint)
-        #[arg(long, default_value = "30d")]
+        /// Time window: 7d | 30d | 90d | all | <n>d (n >= 1), or cc-5h | cc-7d
+        /// for the currently-open Claude Code subscription window (needs the
+        /// live usage endpoint); anything else is a usage error
+        #[arg(long, default_value = "30d", value_parser = parse_cc_window)]
         window: String,
     },
     /// Print per-session rows as a bare JSON array, newest first
     Sessions {
-        /// Time window: 7d | 30d | 90d | all | <n>d (n >= 1; anything else
-        /// falls back to 30d), or cc-5h | cc-7d for the currently-open Claude
-        /// Code subscription window (needs the live usage endpoint)
-        #[arg(long, default_value = "30d")]
+        /// Time window: 7d | 30d | 90d | all | <n>d (n >= 1), or cc-5h | cc-7d
+        /// for the currently-open Claude Code subscription window (needs the
+        /// live usage endpoint); anything else is a usage error
+        #[arg(long, default_value = "30d", value_parser = parse_cc_window)]
         window: String,
         /// Cap the number of rows
         #[arg(long)]
@@ -5496,10 +5496,10 @@ EXAMPLES
   naru cc errors <session-id>     # one session (same as --session)
   naru cc errors --cli            # only failed naru/mesa commands")]
     Errors {
-        /// Time window: 7d | 30d | 90d | all | <n>d (n >= 1; anything else
-        /// falls back to 30d), or cc-5h | cc-7d for the currently-open Claude
-        /// Code subscription window (needs the live usage endpoint)
-        #[arg(long, default_value = "30d")]
+        /// Time window: 7d | 30d | 90d | all | <n>d (n >= 1), or cc-5h | cc-7d
+        /// for the currently-open Claude Code subscription window (needs the
+        /// live usage endpoint); anything else is a usage error
+        #[arg(long, default_value = "30d", value_parser = parse_cc_window)]
         window: String,
         /// Only failures from this Claude Code session; every session when
         /// absent
@@ -5514,10 +5514,10 @@ EXAMPLES
     },
     /// Print per-skill usage as a bare JSON array, highest token use first
     Skills {
-        /// Time window: 7d | 30d | 90d | all | <n>d (n >= 1; anything else
-        /// falls back to 30d), or cc-5h | cc-7d for the currently-open Claude
-        /// Code subscription window (needs the live usage endpoint)
-        #[arg(long, default_value = "30d")]
+        /// Time window: 7d | 30d | 90d | all | <n>d (n >= 1), or cc-5h | cc-7d
+        /// for the currently-open Claude Code subscription window (needs the
+        /// live usage endpoint); anything else is a usage error
+        #[arg(long, default_value = "30d", value_parser = parse_cc_window)]
         window: String,
     },
     /// Print the model scorecard: subagent runs grouped by (agent, model)
@@ -5745,6 +5745,28 @@ fn filter_runs(
 
 fn parse_priority(s: &str) -> std::result::Result<Priority, String> {
     Priority::parse(s).ok_or_else(|| format!("'{s}' is not one of low|medium|high"))
+}
+
+/// `--window` on the `cc` verbs: 7d | 30d | 90d | all | <n>d (n >= 1) |
+/// cc-5h | cc-7d, case-insensitive. The core still falls back to 30d for
+/// anything else; the CLI refuses instead. `<n>` is capped at 1,000,000 days
+/// so the core's i64 cutoff arithmetic can never overflow.
+fn parse_cc_window(s: &str) -> std::result::Result<String, String> {
+    let days = s.strip_suffix(['d', 'D']).unwrap_or("");
+    let ok = s.eq_ignore_ascii_case("all")
+        || crate::core::cc::is_usage_window(s)
+        || (!days.is_empty()
+            && days.bytes().all(|b| b.is_ascii_digit())
+            && days
+                .parse::<u64>()
+                .is_ok_and(|n| (1..=1_000_000).contains(&n)));
+    if ok {
+        Ok(s.to_string())
+    } else {
+        Err(format!(
+            "'{s}' is not one of 7d|30d|90d|all|<n>d (1 <= n <= 1000000)|cc-5h|cc-7d"
+        ))
+    }
 }
 
 fn parse_inbox_kind(s: &str) -> std::result::Result<InboxKind, String> {
@@ -12110,6 +12132,31 @@ mod tests {
     };
     use crate::core::{DiffStat, GitCommit, LiveContext, LiveContextKind, LiveWindow};
     use crate::core::{RetroFinding, RetroFix, RetroRun, RetroStatus};
+
+    /// `cc --window` accepts the core's forms and refuses everything the core
+    /// would silently read as 30d.
+    #[test]
+    fn cc_window_parser_rejects_unknown_values() {
+        for ok in [
+            "7d", "30d", "90d", "all", "ALL", "12d", "1000000d", "cc-5h", "CC-7D",
+        ] {
+            assert_eq!(parse_cc_window(ok).as_deref(), Ok(ok), "{ok}");
+        }
+        for bad in [
+            "bogus",
+            "0d",
+            "-3d",
+            "+3d",
+            "d",
+            "7days",
+            "7",
+            "",
+            "1000001d",
+            "99999999999999999999d",
+        ] {
+            assert!(parse_cc_window(bad).is_err(), "{bad} should be refused");
+        }
+    }
 
     /// `--help` examples name the binary `naru`, not its old name.
     #[test]
