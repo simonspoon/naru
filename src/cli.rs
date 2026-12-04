@@ -1052,6 +1052,12 @@ instead of detecting it.")]
         /// Include archived projects in the result
         #[arg(long)]
         include_archived: bool,
+        /// Print each project as a compact row (id, name, local_path,
+        /// parent_id, archived), dropping `description`, `root_commit`,
+        /// `previous_paths` and the rest; `project show <id>` prints the full
+        /// record
+        #[arg(long)]
+        quiet: bool,
     },
     /// Resolve the project bound to a repo's root commit; prints the full project
     ///
@@ -6074,6 +6080,17 @@ fn print_tasks(tasks: &[Task], quiet: bool) {
 
 /// Keys dropped from a `Project` under `--quiet`.
 const QUIET_DROP_PROJECT: &[&str] = &["description"];
+/// Keys dropped from each `project list --quiet` row (naru task 3228): a row
+/// keeps only id, name, local_path, parent_id and archived — enough to find a
+/// project's id. `project show` prints the full record.
+const QUIET_DROP_PROJECT_LIST: &[&str] = &[
+    "description",
+    "root_commit",
+    "sort_order",
+    "shared_notebook",
+    "previous_paths",
+    "run_profile",
+];
 /// Keys dropped from a `Workflow` under `--quiet`.
 const QUIET_DROP_WORKFLOW: &[&str] = &["description"];
 /// Keys dropped from a `WorkflowNode` under `--quiet`: the per-kind config,
@@ -7513,11 +7530,19 @@ fn run_project(cmd: ProjectCmd) -> Result<()> {
                 quiet,
             );
         }
-        ProjectCmd::List { include_archived } => {
-            if include_archived {
-                print_json(&store.list_projects_all()?);
+        ProjectCmd::List {
+            include_archived,
+            quiet,
+        } => {
+            let projects = if include_archived {
+                store.list_projects_all()?
             } else {
-                print_json(&store.list_projects()?);
+                store.list_projects()?
+            };
+            if quiet {
+                print_json(&quiet_all(&projects, QUIET_DROP_PROJECT_LIST));
+            } else {
+                print_json(&projects);
             }
         }
         ProjectCmd::Resolve { path } => {
@@ -12916,6 +12941,40 @@ mod tests {
             ],
         ] {
             assert!(Cli::try_parse_from(args).is_ok(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn project_list_quiet_is_compact() {
+        let projects = vec![sample_project(), sample_project()];
+        let rows = quiet_all(&projects, QUIET_DROP_PROJECT_LIST);
+        assert_eq!(rows.len(), 2);
+        for row in &rows {
+            assert_eq!(
+                sorted_owned(value_keys(row)),
+                sorted(&["id", "name", "local_path", "parent_id", "archived"]),
+                "Project gained/lost a field: decide whether it belongs in the \
+                 project list --quiet shape before updating QUIET_DROP_PROJECT_LIST",
+            );
+        }
+        for (args, archived) in [
+            (&["naru", "project", "list", "--quiet"][..], false),
+            (
+                &["naru", "project", "list", "--include-archived", "--quiet"],
+                true,
+            ),
+        ] {
+            let cli = Cli::try_parse_from(args).unwrap();
+            assert!(
+                matches!(
+                    cli.command,
+                    Command::Project(ProjectCmd::List {
+                        include_archived,
+                        quiet: true,
+                    }) if include_archived == archived
+                ),
+                "{args:?}"
+            );
         }
     }
 

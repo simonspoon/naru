@@ -991,11 +991,22 @@ ok "project update --quiet with no field flag: exit 2, empty stdout, code=usage"
 run 2 "$MESA" project show "$PJQ4" -q
 ok "project show -q: exit 2 (no short alias)"
 
-# --quiet outside the 6 subcommands in scope is an accepted no-op (mesa task 1513)
-WITHOUT=$("$MESA" project list)
-run 0 "$MESA" project list --quiet
-[ "$STDOUT" = "$WITHOUT" ] || fail "project list --quiet: output differs from without it"
-ok "project list --quiet: accepted, output identical (no-op)"
+# --quiet outside the subcommands in scope is an accepted no-op (mesa task 1513)
+WITHOUT=$("$MESA" task list)
+run 0 "$MESA" task list --quiet
+[ "$STDOUT" = "$WITHOUT" ] || fail "task list --quiet: output differs from without it"
+ok "task list --quiet: accepted, output identical (no-op)"
+
+# project list --quiet cuts each row to five keys (naru task 3228)
+for ARCH in "" --include-archived; do
+  WITHOUT=$("$MESA" project list $ARCH)
+  run 0 "$MESA" project list $ARCH --quiet
+  [ "$(jqs 'length')" = "$(jq -r length <<<"$WITHOUT")" ] || fail "project list $ARCH --quiet: row count differs"
+  [ "$(jqs '[.[].id]')" = "$(jq -r '[.[].id]' <<<"$WITHOUT")" ] || fail "project list $ARCH --quiet: order differs"
+  [ "$(jqs '[.[] | keys | join(",")] | unique | join(";")')" = "archived,id,local_path,name,parent_id" ] \
+    || fail "project list $ARCH --quiet: row keys"
+done
+ok "project list --quiet (with/without --include-archived): same rows, keys id,name,local_path,parent_id,archived"
 
 # every one of the 6 advertises the flag in --help
 for SUB in create show update delete archive unarchive; do
@@ -1298,11 +1309,11 @@ run 0 "$MESA" inbox delete "$IQT2"
 run 2 "$MESA" inbox show "$IQ" -q
 ok "inbox show -q: exit 2 (no short alias)"
 
-# --quiet outside the 5 subcommands in scope is an accepted no-op (mesa task 1513)
+# inbox list --quiet drops each row's body, nothing else (naru task 3225)
 WITHOUT=$("$MESA" inbox list)
 run 0 "$MESA" inbox list --quiet
-[ "$STDOUT" = "$WITHOUT" ] || fail "inbox list --quiet: output differs from without it"
-ok "inbox list --quiet: accepted, output identical (no-op)"
+[ "$(jq -S -c . <<<"$STDOUT")" = "$(jq -S -c 'map(del(.body))' <<<"$WITHOUT")" ] || fail "inbox list --quiet: expected rows minus body"
+ok "inbox list --quiet: each row without body"
 
 # every one of the 5 advertises the flag in --help
 for SUB in add show assign read delete; do
