@@ -5371,6 +5371,11 @@ EXAMPLES
         /// Cap the number of rows
         #[arg(long)]
         limit: Option<usize>,
+        /// Print each session as a compact row (session_id, start,
+        /// duration_minutes, models, total_tokens, est_cost_usd, project),
+        /// applied after --limit; `cc session <id>` prints the detail
+        #[arg(long)]
+        quiet: bool,
     },
     /// Print one session's aggregate detail as one JSON object
     ///
@@ -6090,6 +6095,23 @@ const QUIET_DROP_PROJECT_LIST: &[&str] = &[
     "shared_notebook",
     "previous_paths",
     "run_profile",
+];
+/// Keys dropped from each `cc sessions --quiet` row (naru task 3229): a row
+/// keeps only session_id, start, duration_minutes, models, total_tokens,
+/// est_cost_usd and project. `cc session <id>` prints the detail.
+const QUIET_DROP_CC_SESSION_LIST: &[&str] = &[
+    "end",
+    "messages",
+    "tokens",
+    "tool_calls",
+    "agent_runs",
+    "cwd",
+    "git_branch",
+    "entrypoint",
+    "main_agent",
+    "used_subagent",
+    "live_session_id",
+    "live_board_count",
 ];
 /// Keys dropped from a `Workflow` under `--quiet`.
 const QUIET_DROP_WORKFLOW: &[&str] = &["description"];
@@ -8371,14 +8393,22 @@ fn run_cc(cmd: CcCmd) -> Result<()> {
             crate::core::cc::sync(&mut store, false)?;
             print_json(&cc_collect(&store, &window)?)
         }
-        CcCmd::Sessions { window, limit } => {
+        CcCmd::Sessions {
+            window,
+            limit,
+            quiet,
+        } => {
             let mut store = Store::open_default()?;
             crate::core::cc::sync(&mut store, false)?;
             let mut rows = cc_collect(&store, &window)?.sessions;
             if let Some(n) = limit {
                 rows.truncate(n);
             }
-            print_json(&rows);
+            if quiet {
+                print_json(&quiet_all(&rows, QUIET_DROP_CC_SESSION_LIST));
+            } else {
+                print_json(&rows);
+            }
         }
         CcCmd::Session { session_id } => {
             let mut store = Store::open_default()?;
@@ -12941,6 +12971,65 @@ mod tests {
             ],
         ] {
             assert!(Cli::try_parse_from(args).is_ok(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn cc_sessions_quiet_is_compact() {
+        let row = crate::core::CcSessionRow {
+            session_id: "s".into(),
+            start: "2026-12-04T00:00:00Z".into(),
+            end: "2026-12-04T01:00:00Z".into(),
+            duration_minutes: 60.0,
+            models: vec!["claude-sonnet-5-5".into()],
+            messages: 3,
+            tokens: Default::default(),
+            total_tokens: 10,
+            est_cost_usd: 0.5,
+            tool_calls: 2,
+            agent_runs: 1,
+            cwd: Some("/tmp/x".into()),
+            project: Some("x".into()),
+            git_branch: Some("main".into()),
+            entrypoint: Some("cli".into()),
+            main_agent: None,
+            used_subagent: true,
+            live_session_id: Some(1),
+            live_board_count: Some(0),
+        };
+        let rows = quiet_all(&[row.clone(), row], QUIET_DROP_CC_SESSION_LIST);
+        assert_eq!(rows.len(), 2);
+        for row in &rows {
+            assert_eq!(
+                sorted_owned(value_keys(row)),
+                sorted(&[
+                    "session_id",
+                    "start",
+                    "duration_minutes",
+                    "models",
+                    "total_tokens",
+                    "est_cost_usd",
+                    "project",
+                ]),
+                "CcSessionRow gained/lost a field: decide whether it belongs in the \
+                 cc sessions --quiet shape before updating QUIET_DROP_CC_SESSION_LIST",
+            );
+        }
+        for (args, want_limit) in [
+            (&["naru", "cc", "sessions", "--quiet"][..], None),
+            (
+                &["naru", "cc", "sessions", "--limit", "5", "--quiet"],
+                Some(5),
+            ),
+        ] {
+            let cli = Cli::try_parse_from(args).unwrap();
+            assert!(
+                matches!(
+                    cli.command,
+                    Command::Cc(CcCmd::Sessions { limit, quiet: true, .. }) if limit == want_limit
+                ),
+                "{args:?}"
+            );
         }
     }
 
