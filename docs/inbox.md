@@ -195,7 +195,9 @@ never triaged, and 315 archived summaries with no reason.
   destroyed the request and only the task remained).
 - `list` returns items newest first; `--project N`/`?project=` keeps the items
   pre-routed to that project. The CLI also takes `--open` (not archived) and
-  `--kind <kind>` (naru task 3118), applied to the same listing.
+  `--kind <kind>` (naru task 3118), applied to the same listing. `--quiet` (naru
+  task 3225) prints each row minus its `body`, the `inbox show --quiet` projection;
+  without it the output is unchanged.
 - CLI: `naru inbox {add,list,show,assign,read,archive,delete}`. `add <text…>` takes the
   free-text message as a trailing positional (quoting optional; words joined);
   `--task <id>` (the task it is about), `--project <id|name>` (pre-route),

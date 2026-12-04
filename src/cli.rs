@@ -1919,6 +1919,9 @@ EXAMPLES
         #[arg(long, value_name = "N",
             value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
         limit: Option<usize>,
+        /// Print each item without its `body` instead of in full
+        #[arg(long)]
+        quiet: bool,
     },
     /// Print one inbox item as a full JSON object
     #[command(visible_alias = "get")]
@@ -8535,6 +8538,7 @@ fn run_inbox(cmd: InboxCmd) -> Result<()> {
             open,
             kind,
             limit,
+            quiet,
         } => {
             let mut items =
                 store.list_inbox_items(resolve_project_opt(&store, project.as_deref())?)?;
@@ -8543,7 +8547,11 @@ fn run_inbox(cmd: InboxCmd) -> Result<()> {
             if let Some(n) = limit {
                 items.truncate(n);
             }
-            print_json(&items)
+            if quiet {
+                print_json(&quiet_all(&items, QUIET_DROP_INBOX_ITEM));
+            } else {
+                print_json(&items);
+            }
         }
         InboxCmd::Show { id, quiet } => print_inbox_item(&store.get_inbox_item(id)?, quiet),
         InboxCmd::Assign { id, project, quiet } => {
@@ -12803,6 +12811,35 @@ mod tests {
             ))),
             minus(&full, QUIET_DROP_INBOX_ITEM),
         );
+    }
+
+    #[test]
+    fn inbox_list_quiet_drops_body_per_row() {
+        let items = vec![sample_inbox_item(), sample_inbox_item()];
+        let full = serde_json::to_value(&items).unwrap();
+        assert!(
+            full.as_array()
+                .unwrap()
+                .iter()
+                .all(|r| r.get("body").is_some())
+        );
+        let rows = quiet_all(&items, QUIET_DROP_INBOX_ITEM);
+        assert_eq!(rows.len(), 2);
+        for row in &rows {
+            assert!(row.get("body").is_none());
+            assert_eq!(
+                sorted_owned(value_keys(row)),
+                minus(&keys(&sample_inbox_item()), QUIET_DROP_INBOX_ITEM),
+            );
+        }
+        for args in [
+            &["naru", "inbox", "list", "--quiet"][..],
+            &[
+                "naru", "inbox", "list", "--open", "--kind", "question", "--limit", "2", "--quiet",
+            ],
+        ] {
+            assert!(Cli::try_parse_from(args).is_ok(), "{args:?}");
+        }
     }
 
     #[test]
