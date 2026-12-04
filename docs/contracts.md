@@ -237,6 +237,10 @@ The code is the source of truth. These are the invariants you must not break:
   identity, so unlike the other free-text bodies it has no clear: `mesa task
   update --description ""` and `PATCH {"description": null}` are both
   `validation` (exit 1 / 422), not an erasure.
+- A project's `name` may not be empty or whitespace-only, on create or on
+  update (`naru project create ""`, `project update --name "  "`,
+  `POST /api/projects` / `PATCH` with a blank name): `validation` (exit 1 /
+  422), nothing written (task 3233). A non-blank name is stored as given.
 - A subtask shares its parent's project.
 - Dependency self-edges and cycles are rejected (`cycle`).
 - A task may carry a **claim** (`owner` + `claimed_at`) — `docs/claims.md`. The

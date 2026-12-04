@@ -4185,6 +4185,10 @@ impl Store {
         local_path: Option<&str>,
         parent_id: Option<i64>,
     ) -> Result<Project> {
+        // Task 3233: a blank name leaves the project unaddressable by name.
+        if name.trim().is_empty() {
+            return Err(Error::Validation("project name must not be empty".into()));
+        }
         if let Some(hash) = root_commit {
             self.ensure_commit_free(hash, None)?;
         }
@@ -4354,6 +4358,9 @@ impl Store {
         // patch overwrites it (task 1262).
         let old_local_path = project.local_path.clone();
         if let Some(name) = &patch.name {
+            if name.trim().is_empty() {
+                return Err(Error::Validation("project name must not be empty".into()));
+            }
             project.name = name.clone();
         }
         if let Some(description) = &patch.description {
@@ -20976,6 +20983,32 @@ mod tests {
                 .create_inbox_item(None, "x", InboxKind::Alert, None, None)
                 .is_ok()
         );
+    }
+
+    /// Task 3233: a blank or whitespace-only project name is a `validation`
+    /// error on create and on update, and nothing is written.
+    #[test]
+    fn project_blank_name_is_validation_error() {
+        let (mut store, _dir) = temp_store();
+        let before = store.list_projects().unwrap().len();
+        for name in ["", "  ", "\t"] {
+            let err = store
+                .create_project(name, None, None, None, None)
+                .unwrap_err();
+            assert!(matches!(err, Error::Validation(_)));
+            assert!(err.to_string().contains("project name must not be empty"));
+        }
+        assert_eq!(store.list_projects().unwrap().len(), before);
+        let p = store
+            .create_project("real", None, None, None, None)
+            .unwrap();
+        let patch = ProjectPatch {
+            name: Some("  ".into()),
+            ..Default::default()
+        };
+        let err = store.update_project(p.id, &patch).unwrap_err();
+        assert!(matches!(err, Error::Validation(_)));
+        assert_eq!(store.get_project(p.id).unwrap().name, "real");
     }
 
     /// Task 847: the task's name and project are **derived on every read**, so
