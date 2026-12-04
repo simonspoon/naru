@@ -458,7 +458,7 @@ is never tuned to reproduce them.
 
 ## Telemetry (naru task 2687)
 
-`naru cc router [--since D] [--until D]` prints one row per decision line in
+`naru cc router [--since D] [--until D] [--limit N] [--quiet]` prints one row per decision line in
 the log, joined to the session it started and to how its task went, so
 quality, cost and time per model can be watched over time. Derived on every
 read from the log and the cc tables (`core::cc::router`), nothing stored, no
@@ -467,7 +467,13 @@ parked, since, until}`; `joined / decisions` is the join coverage,
 `escalations` counts rows with source `escalation` and `parked` the log's
 `parked` lines (retries spent, no session) in the window (naru task 2692).
 `since`/`until` bound the **decision** time and parse exactly as `cc
-scorecard`'s.
+scorecard`'s. `--limit N` (at least 1) keeps only the N newest rows after
+`since`/`until`, still oldest first; `decisions`, `joined`, `escalations` and
+`parked` count the whole window, before the limit, so `decisions` can exceed
+the row count. `--quiet` cuts each row to `{task_id, decided_at, model,
+reason, source, attempt, outcome, session_id, est_cost_usd}`
+(`QUIET_DROP_CC_ROUTER_ROW` in `src/cli.rs`); the totals are unchanged.
+Without either flag the output is unchanged (naru task 3232).
 
 - **The join.** A decision line carries no session id: it is logged before
   the spawn, and Claude Code does not store the `--name`. So a decision for

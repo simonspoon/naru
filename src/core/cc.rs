@@ -4091,12 +4091,12 @@ const ROUTER_JOIN_SLACK_SECS: i64 = 5;
 #[derive(Debug, Clone, Serialize)]
 pub struct RouterReport {
     pub rows: Vec<RouterRow>,
-    /// Decisions in the window (= rows).
+    /// Decisions in the window (= rows without `--limit`; counted before it).
     pub decisions: usize,
-    /// Rows joined to a cc session.
+    /// Decisions in the window joined to a cc session (before `--limit`).
     pub joined: usize,
-    /// Rows whose source is `escalation` (naru task 2692): retries one level
-    /// up, not rubric picks.
+    /// Decisions in the window whose source is `escalation` (naru task 2692;
+    /// before `--limit`): retries one level up, not rubric picks.
     pub escalations: usize,
     /// `parked` lines in the window: retries spent, no session started.
     pub parked: usize,
@@ -4174,12 +4174,15 @@ pub struct RouterRow {
 /// first prompt links to T ([`Store::cc_task_links`]) and that starts in
 /// `[t - 5 s, t + ROUTER_JOIN_WINDOW_SECS)` and before T's next decision; its
 /// outcome is T's first outcome line in the same span. `since`/`until` bound
-/// the decision time, as the scorecard's bound a run's start.
+/// the decision time, as the scorecard's bound a run's start. `limit` keeps
+/// only the newest N rows (still oldest first); the totals count the whole
+/// window, before it.
 pub fn router(
     store: &Store,
     lines: &[serde_json::Value],
     since: Option<&str>,
     until: Option<&str>,
+    limit: Option<usize>,
 ) -> Result<RouterReport> {
     let since_ts = since
         .map(|s| parse_scorecard_bound("since", s))
@@ -4360,8 +4363,12 @@ pub fn router(
         .filter_map(line_at)
         .filter(|&t| since_ts.is_none_or(|s| t >= s) && until_ts.is_none_or(|u| t < u))
         .count();
+    let decisions = rows.len();
+    if let Some(n) = limit {
+        rows.drain(..decisions.saturating_sub(n));
+    }
     Ok(RouterReport {
-        decisions: rows.len(),
+        decisions,
         joined,
         escalations,
         parked,
@@ -8852,7 +8859,7 @@ pub(crate) mod tests {
             json!({"kind":"outcome","time":at(1500),"task_id":a,"outcome":"done","status":"done","detail":"session sa2 ended"}),
             json!("not an object"),
         ];
-        let r = router(&store, &lines, None, None).unwrap();
+        let r = router(&store, &lines, None, None, None).unwrap();
         assert_eq!((r.decisions, r.joined), (3, 2));
         let (a1, b1, a2) = (&r.rows[0], &r.rows[1], &r.rows[2]);
 
@@ -8894,10 +8901,19 @@ pub(crate) mod tests {
 
         // `since` bounds the decision time and does not shift the join.
         let since = format!("{}Z", at(900).replace(' ', "T"));
-        let r = router(&store, &lines, Some(&since), None).unwrap();
+        let r = router(&store, &lines, Some(&since), None, None).unwrap();
         assert_eq!((r.decisions, r.joined), (1, 1));
         assert_eq!(r.rows[0].session_id.as_deref(), Some("sa2"));
-        assert!(router(&store, &lines, Some("2026-09-01T00:00:00+01:00"), None).is_err());
+        assert!(
+            router(
+                &store,
+                &lines,
+                Some("2026-09-01T00:00:00+01:00"),
+                None,
+                None
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -8924,7 +8940,7 @@ pub(crate) mod tests {
             json!({"kind":"outcome","time":at(70),"task_id":2,"outcome":"failed"}),
             dec(80, 2, "opus", "escalation", 2, false),
         ];
-        let r = router(&store, &lines, None, None).unwrap();
+        let r = router(&store, &lines, None, None, None).unwrap();
         assert_eq!((r.decisions, r.escalations, r.parked), (6, 2, 1));
         let got: Vec<_> = r
             .rows
@@ -8947,7 +8963,7 @@ pub(crate) mod tests {
         assert_eq!(r.rows[4].outcome.as_deref(), Some("failed"));
         // `since` bounds the parked count too.
         let since = format!("{}Z", at(45).replace(' ', "T"));
-        let r = router(&store, &lines, Some(&since), None).unwrap();
+        let r = router(&store, &lines, Some(&since), None, None).unwrap();
         assert_eq!((r.decisions, r.escalations, r.parked), (3, 1, 0));
     }
 
@@ -8969,7 +8985,7 @@ pub(crate) mod tests {
             dec(40, 2, "sonnet", "haiku", 1),
             dec(50, 2, "sonnet", "reused", 1),
         ];
-        let r = router(&store, &lines, None, None).unwrap();
+        let r = router(&store, &lines, None, None, None).unwrap();
         let got: Vec<_> = r
             .rows
             .iter()
@@ -8984,6 +9000,38 @@ pub(crate) mod tests {
                 (2, false, false),
                 (2, false, false)
             ]
+        );
+    }
+
+    #[test]
+    fn router_limit_keeps_the_newest_rows_and_counts_the_whole_window() {
+        use serde_json::json;
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(&tmp.path().join("naru.db")).unwrap();
+        let at = |d: i64| fmt_store_ts(1_700_000_000 + d);
+        let dec = |d: i64, task: i64, source: &str| {
+            json!({"kind":"decision","time":at(d),"task_id":task,"project_id":1,"model":"sonnet",
+                "reason":"r","source":source,"attempt":1})
+        };
+        let lines = vec![
+            dec(0, 1, "escalation"),
+            dec(10, 2, "haiku"),
+            dec(20, 3, "haiku"),
+            dec(30, 4, "haiku"),
+        ];
+        let all = router(&store, &lines, None, None, None).unwrap();
+        let r = router(&store, &lines, None, None, Some(2)).unwrap();
+        let tasks: Vec<_> = r.rows.iter().map(|r| r.task_id).collect();
+        assert_eq!(tasks, vec![3, 4]);
+        // Totals count the whole window, before the limit.
+        assert_eq!((r.decisions, r.escalations), (4, 1));
+        assert_eq!((all.decisions, all.escalations), (4, 1));
+        // No limit (or one past the row count) leaves the report unchanged.
+        let full = serde_json::to_string(&all).unwrap();
+        assert_eq!(all.rows.len(), 4);
+        assert_eq!(
+            serde_json::to_string(&router(&store, &lines, None, None, Some(9)).unwrap()).unwrap(),
+            full
         );
     }
 

@@ -5616,7 +5616,8 @@ EXAMPLES
     #[command(after_help = "\
 EXAMPLES
   naru cc router
-  naru cc router --since 2026-11-10")]
+  naru cc router --since 2026-11-10
+  naru cc router --limit 5 --quiet   # the 5 newest decisions, compact rows")]
     Router {
         /// Only decisions made on/after this (YYYY-MM-DD or a full timestamp, UTC)
         #[arg(long, value_name = "DATE")]
@@ -5624,6 +5625,16 @@ EXAMPLES
         /// Only decisions made before this (YYYY-MM-DD or a full timestamp, UTC)
         #[arg(long, value_name = "DATE")]
         until: Option<String>,
+        /// Keep only the N newest rows (after --since/--until); the totals
+        /// still count the whole window
+        #[arg(long, value_name = "N",
+            value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
+        limit: Option<usize>,
+        /// Print each row compact (task_id, decided_at, model, reason, source,
+        /// attempt, outcome, session_id, est_cost_usd), without the session and
+        /// task detail
+        #[arg(long)]
+        quiet: bool,
     },
     /// Ingest new transcript lines into the Naru store and print a report
     ///
@@ -6147,6 +6158,36 @@ const QUIET_DROP_CC_SESSION_LIST: &[&str] = &[
     "used_subagent",
     "live_session_id",
     "live_board_count",
+];
+/// Keys dropped from each `cc router --quiet` row (naru task 3232): a row
+/// keeps only task_id, decided_at, model, reason, source, attempt, outcome,
+/// session_id and est_cost_usd.
+const QUIET_DROP_CC_ROUTER_ROW: &[&str] = &[
+    "project_id",
+    "router_latency_ms",
+    "costly",
+    "experiment",
+    "rubric_model",
+    "escalated",
+    "after_experiment",
+    "hinted",
+    "outcome_status",
+    "outcome_detail",
+    "start",
+    "end",
+    "duration_minutes",
+    "tokens",
+    "total_tokens",
+    "models_used",
+    "agent_runs",
+    "task_done",
+    "task_requeued",
+    "requeues",
+    "landed_first_try",
+    "reopened",
+    "follow_up_tasks",
+    "review_rounds",
+    "verifier_verdict",
 ];
 /// Keys dropped from a `Workflow` under `--quiet`.
 const QUIET_DROP_WORKFLOW: &[&str] = &["description"];
@@ -8570,15 +8611,28 @@ fn run_cc(cmd: CcCmd) -> Result<()> {
             let pid = resolve_project_opt(&store, project.as_deref())?;
             print_json(&store.cc_assignments(pid)?)
         }
-        CcCmd::Router { since, until } => {
+        CcCmd::Router {
+            since,
+            until,
+            limit,
+            quiet,
+        } => {
             let mut store = Store::open_default()?;
             crate::core::cc::sync(&mut store, false)?;
-            print_json(&crate::core::cc::router(
+            let report = crate::core::cc::router(
                 &store,
                 &crate::core::model_router::read_log(),
                 since.as_deref(),
                 until.as_deref(),
-            )?)
+                limit,
+            )?;
+            if quiet {
+                let mut v = serde_json::to_value(&report).expect("json serialize");
+                v["rows"] = json!(quiet_all(&report.rows, QUIET_DROP_CC_ROUTER_ROW));
+                print_json(&v);
+            } else {
+                print_json(&report);
+            }
         }
         CcCmd::Sync { rebuild } => {
             let mut store = Store::open_default()?;
@@ -13073,6 +13127,83 @@ mod tests {
                 "{args:?}"
             );
         }
+    }
+
+    #[test]
+    fn cc_router_quiet_is_compact() {
+        let row = crate::core::cc::RouterRow {
+            task_id: 1,
+            project_id: Some(2),
+            decided_at: "2026-12-04 00:00:00".into(),
+            model: Some("sonnet".into()),
+            reason: Some("r".into()),
+            source: Some("haiku".into()),
+            router_latency_ms: Some(10),
+            costly: false,
+            experiment: Some(false),
+            rubric_model: Some("opus".into()),
+            attempt: 1,
+            escalated: false,
+            after_experiment: false,
+            hinted: false,
+            outcome: Some("done".into()),
+            outcome_status: Some("done".into()),
+            outcome_detail: Some("d".into()),
+            session_id: Some("s".into()),
+            start: Some("2026-12-04T00:00:00Z".into()),
+            end: Some("2026-12-04T01:00:00Z".into()),
+            duration_minutes: Some(60.0),
+            tokens: Some(Default::default()),
+            total_tokens: Some(10),
+            est_cost_usd: Some(0.5),
+            models_used: Some(vec!["claude-sonnet-5-5".into()]),
+            agent_runs: Some(1),
+            task_done: Some(true),
+            task_requeued: Some(false),
+            requeues: Some(0),
+            landed_first_try: Some(true),
+            reopened: Some(false),
+            follow_up_tasks: Some(vec![]),
+            review_rounds: None,
+            verifier_verdict: None,
+        };
+        let rows = quiet_all(&[row.clone(), row], QUIET_DROP_CC_ROUTER_ROW);
+        assert_eq!(rows.len(), 2);
+        for row in &rows {
+            assert_eq!(
+                sorted_owned(value_keys(row)),
+                sorted(&[
+                    "task_id",
+                    "decided_at",
+                    "model",
+                    "reason",
+                    "source",
+                    "attempt",
+                    "outcome",
+                    "session_id",
+                    "est_cost_usd",
+                ]),
+                "RouterRow gained/lost a field: decide whether it belongs in the \
+                 cc router --quiet shape before updating QUIET_DROP_CC_ROUTER_ROW",
+            );
+        }
+        for (args, want_limit) in [
+            (&["naru", "cc", "router", "--quiet"][..], None),
+            (
+                &["naru", "cc", "router", "--limit", "5", "--quiet"],
+                Some(5),
+            ),
+        ] {
+            let cli = Cli::try_parse_from(args).unwrap();
+            assert!(
+                matches!(
+                    cli.command,
+                    Command::Cc(CcCmd::Router { limit, quiet: true, .. }) if limit == want_limit
+                ),
+                "{args:?}"
+            );
+        }
+        assert!(Cli::try_parse_from(["naru", "cc", "router", "--limit", "0"]).is_err());
     }
 
     #[test]
