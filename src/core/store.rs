@@ -5528,7 +5528,24 @@ impl Store {
                 10 => b == b' ',
                 13 | 16 => b == b':',
                 _ => b.is_ascii_digit(),
-            });
+            })
+            && {
+                // The shape is all digits where it matters, so each field parses.
+                let n = |r: std::ops::Range<usize>| bound[r].parse::<u32>().unwrap();
+                let (y, mo, d) = (n(0..4), n(5..7), n(8..10));
+                let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+                let days = match mo {
+                    2 if leap => 29,
+                    2 => 28,
+                    4 | 6 | 9 | 11 => 30,
+                    _ => 31,
+                };
+                (1..=12).contains(&mo)
+                    && (1..=days).contains(&d)
+                    && n(11..13) <= 23
+                    && n(14..16) <= 59
+                    && n(17..19) <= 59
+            };
         if ok {
             Ok(())
         } else {
@@ -17881,7 +17898,18 @@ mod tests {
     #[test]
     fn updated_since_accepts_only_naru_timestamp_text() {
         assert!(Store::check_updated_since("2026-01-31 08:30:00").is_ok());
+        assert!(Store::check_updated_since("2024-02-29 23:59:59").is_ok());
+        assert!(Store::check_updated_since("2000-02-29 00:00:00").is_ok());
         for bad in [
+            "2026-13-45 99:99:99",
+            "2026-02-30 00:00:00",
+            "2026-00-10 00:00:00",
+            "2026-01-31 24:00:00",
+            "2026-01-31 08:60:00",
+            "2025-02-29 00:00:00",
+            "1900-02-29 00:00:00",
+            "2026-01-00 00:00:00",
+            "2026-01-31 08:30:60",
             "",
             "2026-01-31",
             "2026-01-31T08:30:00",
