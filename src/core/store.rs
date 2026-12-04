@@ -2808,6 +2808,11 @@ fn validate_script_args(args: &[ScriptArg]) -> Result<()> {
                 }
             }
         }
+        // A default every run would reject is refused here, not at run time.
+        if let Some(default) = &arg.default {
+            super::scripts::check_value(arg, default)
+                .map_err(|e| Error::Validation(format!("invalid default: {e}")))?;
+        }
     }
     Ok(())
 }
@@ -27742,6 +27747,50 @@ mod tests {
                 "{kind:?} was allowed to carry choices"
             );
         }
+    }
+
+    #[test]
+    fn script_arg_defaults_must_pass_their_kind_on_create_and_update() {
+        let (mut store, _dir) = temp_store();
+        let with_default = |name: &str, kind, default: &str, choices: Option<Vec<String>>| {
+            let mut a = script_arg(name, kind);
+            a.default = Some(default.into());
+            a.choices = choices;
+            a
+        };
+        let bad = [
+            with_default("c", ScriptArgKind::Number, "zzz", None),
+            with_default("b", ScriptArgKind::Bool, "maybe", None),
+            with_default("m", ScriptArgKind::Choice, "z", Some(vec!["a".into()])),
+        ];
+        for arg in &bad {
+            let err = store
+                .create_script(None, "s", None, "true", std::slice::from_ref(arg))
+                .unwrap_err();
+            assert!(
+                matches!(&err, Error::Validation(m) if m.contains(&format!("{:?}", arg.name))),
+                "{err:?}"
+            );
+        }
+        assert!(store.list_scripts(None).unwrap().is_empty());
+        let good = vec![
+            with_default("c", ScriptArgKind::Number, "-1.5", None),
+            with_default("b", ScriptArgKind::Bool, "true", None),
+            with_default("m", ScriptArgKind::Choice, "a", Some(vec!["a".into()])),
+            with_default("t", ScriptArgKind::Text, "anything", None),
+        ];
+        let s = store.create_script(None, "s", None, "true", &good).unwrap();
+        for arg in &bad {
+            let patch = ScriptPatch {
+                args: Some(vec![arg.clone()]),
+                ..Default::default()
+            };
+            assert!(matches!(
+                store.update_script(s.id, patch),
+                Err(Error::Validation(_))
+            ));
+        }
+        assert_eq!(store.get_script(s.id).unwrap().args, good);
     }
 
     #[test]

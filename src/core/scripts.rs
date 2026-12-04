@@ -66,18 +66,56 @@ pub fn env_var_names(args: &[ScriptArg]) -> Vec<String> {
         .collect()
 }
 
+/// The kind check one value must pass, shared by the run path
+/// ([`validate_values`]) and the declaration path (`Store` checks a declared
+/// default with it, so a default no run could accept is never stored):
+/// a `Number` must parse as `f64`, a `Bool` must be the literal `"true"` or
+/// `"false"`, a `Choice` must be one of its choices. `Text` takes anything.
+pub fn check_value(arg: &ScriptArg, value: &str) -> Result<(), String> {
+    match arg.kind {
+        ScriptArgKind::Number => {
+            if value.trim().parse::<f64>().is_err() {
+                return Err(format!(
+                    "argument {:?} must be a number, got {value:?}",
+                    arg.name
+                ));
+            }
+        }
+        ScriptArgKind::Bool => {
+            if value != "true" && value != "false" {
+                return Err(format!(
+                    "argument {:?} must be true or false, got {value:?}",
+                    arg.name
+                ));
+            }
+        }
+        ScriptArgKind::Choice => {
+            let ok = arg
+                .choices
+                .as_ref()
+                .is_some_and(|c| c.iter().any(|c| c == value));
+            if !ok {
+                return Err(format!(
+                    "argument {:?} must be one of {}, got {value:?}",
+                    arg.name,
+                    arg.choices.clone().unwrap_or_default().join(", ")
+                ));
+            }
+        }
+        ScriptArgKind::Text => {}
+    }
+    Ok(())
+}
+
 /// Checks a supplied value map against the declared arguments and returns the
 /// resolved values, keyed by arg name. Pure: the CLI and the API both call it,
 /// so they cannot diverge on what a valid call is.
 ///
-/// Four ways to fail, and only four: a required argument with neither a value
-/// nor a default; a key that is not declared; a `Number` whose value is not an
-/// `f64`; a `Choice` whose value is not one of its choices. Defaults fill in
-/// for an absent optional argument; an optional argument with no default is
-/// simply absent from the result, which is what makes it *unset* on the child
-/// rather than empty. A `Bool` value is by convention the literal `"true"` or
-/// `"false"` — the form only ever emits those, and the shell reads whatever
-/// arrives as a string either way.
+/// Three ways to fail, and only three: a required argument with neither a
+/// value nor a default; a key that is not declared; a value that fails its
+/// kind's [`check_value`]. Defaults fill in for an absent optional argument;
+/// an optional argument with no default is simply absent from the result,
+/// which is what makes it *unset* on the child rather than empty.
 pub fn validate_values(
     args: &[ScriptArg],
     values: &BTreeMap<String, String>,
@@ -97,30 +135,7 @@ pub fn validate_values(
             }
             None => continue,
         };
-        match arg.kind {
-            ScriptArgKind::Number => {
-                if value.trim().parse::<f64>().is_err() {
-                    return Err(format!(
-                        "argument {:?} must be a number, got {value:?}",
-                        arg.name
-                    ));
-                }
-            }
-            ScriptArgKind::Choice => {
-                let ok = arg
-                    .choices
-                    .as_ref()
-                    .is_some_and(|c| c.iter().any(|c| c == value));
-                if !ok {
-                    return Err(format!(
-                        "argument {:?} must be one of {}, got {value:?}",
-                        arg.name,
-                        arg.choices.clone().unwrap_or_default().join(", ")
-                    ));
-                }
-            }
-            ScriptArgKind::Text | ScriptArgKind::Bool => {}
-        }
+        check_value(arg, value)?;
         resolved.insert(arg.name.clone(), value.to_string());
     }
     Ok(resolved)
@@ -495,6 +510,21 @@ mod tests {
         // A float and a negative are both numbers; the value stays a string.
         let ok = validate_values(&args, &values(&[("count", "-1.5")])).unwrap();
         assert_eq!(ok.get("count").map(String::as_str), Some("-1.5"));
+    }
+
+    #[test]
+    fn validate_values_accepts_only_true_or_false_for_a_bool() {
+        let args = vec![arg("b", ScriptArgKind::Bool, true)];
+        for ok in ["true", "false"] {
+            assert!(
+                validate_values(&args, &values(&[("b", ok)])).is_ok(),
+                "{ok}"
+            );
+        }
+        for bad in ["banana", "maybe", "TRUE", "1", ""] {
+            let err = validate_values(&args, &values(&[("b", bad)])).unwrap_err();
+            assert!(err.contains("must be true or false"), "{bad}: {err}");
+        }
     }
 
     #[test]

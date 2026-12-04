@@ -120,8 +120,9 @@ function envKey(name: string): string {
 
 /**
  * The error this argument row would earn on its own, ignoring its neighbours:
- * the name rule above plus the choices rule — `choice` needs a non-empty list
- * and no other kind may carry one.
+ * the name rule above, the choices rule — `choice` needs a non-empty list
+ * and no other kind may carry one — and the default rule: a default must pass
+ * its kind's value check ([`valueError`]), as it would on every run.
  */
 export function argError(arg: ArgDraft): string | null {
   const nameError = argNameError(arg.name)
@@ -132,6 +133,10 @@ export function argError(arg: ArgDraft): string | null {
   }
   if (arg.kind !== 'choice' && choices.length > 0) {
     return `argument "${arg.name}" is a ${arg.kind} and may not carry choices`
+  }
+  if (arg.default !== '') {
+    const defaultError = valueError(argFrom(arg), arg.default)
+    if (defaultError !== null) return `invalid default: ${defaultError}`
   }
   return null
 }
@@ -286,8 +291,8 @@ function parsesAsF64(raw: string): boolean {
  * unset from empty). So a blank is an error only for a required argument that
  * has no default to fall back on.
  *
- * `bool` is deliberately unchecked, matching the Rust arm: the checkbox is
- * the only thing that produces the value and it produces nothing else.
+ * A `bool` must be the literal `"true"` or `"false"`, matching the Rust arm
+ * (`core/scripts.rs::check_value`).
  */
 export function valueError(arg: ScriptArg, raw: string): string | null {
   if (raw === '') {
@@ -297,6 +302,9 @@ export function valueError(arg: ScriptArg, raw: string): string | null {
   }
   if (arg.kind === 'number' && !parsesAsF64(raw)) {
     return `"${arg.name}" must be a number`
+  }
+  if (arg.kind === 'bool' && raw !== 'true' && raw !== 'false') {
+    return `"${arg.name}" must be true or false`
   }
   if (arg.kind === 'choice' && !(arg.choices ?? []).includes(raw)) {
     return `"${arg.name}" must be one of ${(arg.choices ?? []).join(', ')}`

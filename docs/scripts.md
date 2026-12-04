@@ -27,10 +27,13 @@ that outlives the connection that started it. Three shapes, one executor.
   suffix**: `^[A-Za-z_][A-Za-z0-9_-]*$`, ≤64 chars, unique within the script
   case-insensitively (upper-casing and `-`→`_` make `a-b` and `A_B` the same
   variable, so both cannot coexist). `choice` requires a non-empty `choices`
-  list and every other kind must leave it unset. A `bool` value is by
-  convention the literal string `"true"`/`"false"` — every value crossing into
-  the shell is a string, so `number`/`bool` describe the control and the check,
-  never a parsed Rust type.
+  list and every other kind must leave it unset. A `bool` value must be the
+  literal string `"true"` or `"false"` — every value crossing into the shell is
+  a string, so `number`/`bool` describe the control and the check, never a
+  parsed Rust type. One per-kind check (`scripts::check_value`) runs on every
+  run value and on every declared `default` at create/update, so a default no
+  run could accept (`c:number=zzz`, `b:bool=maybe`, a choice off its list) is a
+  `validation` error naming the argument, never a stored record.
 - **`name` is required, non-empty and unique** (case-insensitively): it is a
   CLI selector, so two scripts differing only in case would be unresolvable —
   a duplicate is `conflict`. `body` is required and non-empty, and is stored

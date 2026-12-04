@@ -125,6 +125,20 @@ describe('argError', () => {
   })
 })
 
+describe('argError default', () => {
+  it('refuses a default its kind would reject on every run', () => {
+    expect(argError(draftArg('c', 'number', { default: 'zzz' }))).toMatch(/invalid default/)
+    expect(argError(draftArg('b', 'bool', { default: 'maybe' }))).toMatch(/invalid default/)
+    expect(argError(draftArg('m', 'choice', { default: 'z' }))).toMatch(/invalid default/)
+  })
+
+  it('allows a valid or blank default', () => {
+    expect(argError(draftArg('c', 'number', { default: '-1.5' }))).toBeNull()
+    expect(argError(draftArg('b', 'bool', { default: 'true' }))).toBeNull()
+    expect(argError(draftArg('b', 'bool', { default: '' }))).toBeNull()
+  })
+})
+
 describe('argsError', () => {
   it('rejects two names that would become the same env var', () => {
     // `-`→`_` and upper-casing collapse these onto NARU_ARG_A_B.
@@ -261,8 +275,10 @@ describe('valueError', () => {
     expect(valueError(arg('t', 'text'), '')).toBeNull()
   })
 
-  it('leaves a bool unchecked, matching the Rust arm', () => {
-    expect(valueError(arg('dry', 'bool'), 'anything')).toBeNull()
+  it('accepts only true or false for a bool, matching the Rust arm', () => {
+    expect(valueError(arg('dry', 'bool'), 'true')).toBeNull()
+    expect(valueError(arg('dry', 'bool'), 'false')).toBeNull()
+    expect(valueError(arg('dry', 'bool'), 'banana')).toMatch(/true or false/)
   })
 
   it('does not reject a blank number — a blank is "not supplied"', () => {
