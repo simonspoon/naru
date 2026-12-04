@@ -423,11 +423,13 @@ run 1 "$MESA" script show "$QID"
 [ "$(jqe .error.code)" = "not_found" ] || fail "quiet delete: the record is actually gone"
 ok "--quiet on script delete: drops exactly body+description and the record is gone"
 
-# quiet output is JSON with the same keys — never byte-identical ordering games
+# list --quiet drops body+description per row; the plain list keeps them
 PLAIN=$("$MESA" script list)
+[ "$(jq '[.[] | has("body")] | all' <<<"$PLAIN")" = "true" ] || fail "plain script list must keep body"
 run 0 "$MESA" script list --quiet
-[ "$STDOUT" = "$PLAIN" ] || fail "--quiet on list: output must equal the plain list"
-ok "--quiet on script list: accepted and ignored (mesa task 1513)"
+[ "$(jqs '[.[] | has("body") or has("description")] | any')" = "false" ] || fail "--quiet on list: rows must drop body+description: $STDOUT"
+[ "$(jqs length)" = "$(jq length <<<"$PLAIN")" ] || fail "--quiet on list: same row count as the plain list"
+ok "--quiet on script list: drops body+description per row (naru task 3226)"
 
 run 0 "$MESA" script run echoer --set target=x --quiet
 ok "--quiet on script run: accepted and ignored (mesa task 1513)"

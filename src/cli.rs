@@ -2103,6 +2103,9 @@ EXAMPLES
         /// Only scripts bound to this project (id or name); flag form of [PROJECT]
         #[arg(long, conflicts_with = "project_pos")]
         project: Option<String>,
+        /// Print each script without its `body` and `description`
+        #[arg(long)]
+        quiet: bool,
     },
     /// Print one script as a full JSON object (includes body)
     #[command(visible_alias = "get")]
@@ -2445,6 +2448,10 @@ EXAMPLES
         /// Only workflows bound to this project (id or name); flag form of [PROJECT]
         #[arg(long, conflicts_with = "project_pos")]
         project: Option<String>,
+        /// Print each workflow as a compact row (id, project_id, name, trigger,
+        /// enabled, last_run_status, next_run_at)
+        #[arg(long)]
+        quiet: bool,
     },
     /// Print a workflow's full contents: {workflow, nodes, edges}
     #[command(visible_alias = "get")]
@@ -6062,6 +6069,21 @@ const QUIET_DROP_WORKFLOW: &[&str] = &["description"];
 /// Keys dropped from a `WorkflowNode` under `--quiet`: the per-kind config,
 /// which can hold a whole prompt or shell command, and the derived pins.
 const QUIET_DROP_WORKFLOW_NODE: &[&str] = &["config", "pins"];
+/// Keys dropped from each `workflow list --quiet` row (naru task 3226): a row
+/// keeps only id, project_id, name, trigger, enabled, last_run_status and
+/// next_run_at.
+const QUIET_DROP_WORKFLOW_LIST: &[&str] = &[
+    "description",
+    "trigger_phrase",
+    "created_at",
+    "updated_at",
+    "last_run_at",
+    "last_failure_at",
+    "trigger_events",
+    "types",
+    "builtin",
+    "builtin_updated",
+];
 /// A `WorkflowEdge` has no unbounded field: quiet output equals full output.
 const QUIET_DROP_WORKFLOW_EDGE: &[&str] = &[];
 /// Keys dropped from a `WorkflowGate` under `--quiet`: the node's free-text
@@ -10730,9 +10752,15 @@ fn run_script_cmd(cmd: ScriptCmd) -> Result<()> {
         ScriptCmd::List {
             project_pos,
             project,
+            quiet,
         } => {
             let project = resolve_project_opt(&store, project.or(project_pos).as_deref())?;
-            print_json(&store.list_scripts(project)?);
+            let scripts = store.list_scripts(project)?;
+            if quiet {
+                print_json(&quiet_all(&scripts, QUIET_DROP_SCRIPT));
+            } else {
+                print_json(&scripts);
+            }
         }
         ScriptCmd::Show { script, quiet } => print_script(&resolve_script(&store, &script)?, quiet),
         ScriptCmd::Update {
@@ -10998,9 +11026,15 @@ fn run_workflow_cmd(cmd: WorkflowCmd) -> Result<()> {
         WorkflowCmd::List {
             project_pos,
             project,
+            quiet,
         } => {
             let project = resolve_project_opt(&store, project.or(project_pos).as_deref())?;
-            print_json(&store.list_workflows(project)?);
+            let workflows = store.list_workflows(project)?;
+            if quiet {
+                print_json(&quiet_all(&workflows, QUIET_DROP_WORKFLOW_LIST));
+            } else {
+                print_json(&workflows);
+            }
         }
         WorkflowCmd::Show { workflow, quiet } => {
             let id = resolve_workflow(&store, &workflow)?.id;
@@ -12837,6 +12871,53 @@ mod tests {
             &[
                 "naru", "inbox", "list", "--open", "--kind", "question", "--limit", "2", "--quiet",
             ],
+        ] {
+            assert!(Cli::try_parse_from(args).is_ok(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn script_list_quiet_drops_body_per_row() {
+        let scripts = vec![sample_script(), sample_script()];
+        let rows = quiet_all(&scripts, QUIET_DROP_SCRIPT);
+        assert_eq!(rows.len(), 2);
+        for row in &rows {
+            assert!(row.get("body").is_none() && row.get("description").is_none());
+            assert_eq!(
+                sorted_owned(value_keys(row)),
+                minus(&keys(&sample_script()), QUIET_DROP_SCRIPT),
+            );
+        }
+        for args in [
+            &["naru", "script", "list", "--quiet"][..],
+            &["naru", "script", "list", "--project", "p", "--quiet"],
+        ] {
+            assert!(Cli::try_parse_from(args).is_ok(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn workflow_list_quiet_is_compact() {
+        let workflows = vec![sample_workflow(), sample_workflow()];
+        let rows = quiet_all(&workflows, QUIET_DROP_WORKFLOW_LIST);
+        assert_eq!(rows.len(), 2);
+        for row in &rows {
+            assert_eq!(
+                sorted_owned(value_keys(row)),
+                sorted(&[
+                    "id",
+                    "project_id",
+                    "name",
+                    "trigger",
+                    "enabled",
+                    "last_run_status",
+                    "next_run_at",
+                ]),
+            );
+        }
+        for args in [
+            &["naru", "workflow", "list", "--quiet"][..],
+            &["naru", "workflow", "list", "p", "--quiet"],
         ] {
             assert!(Cli::try_parse_from(args).is_ok(), "{args:?}");
         }

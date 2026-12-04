@@ -996,7 +996,10 @@ refused (`usage`): it is the watcher's alone, since a hand-made run claiming it
 would count against a schedule's interval.
 
 `--quiet` is accepted on every mutation and on `show`/`get`/`run-show`, and
-drops the unbounded free text: a workflow drops `description`; a node drops
+drops the unbounded free text: a workflow drops `description`; `workflow list
+--quiet` (naru task 3226) prints each row as `{id, project_id, name, trigger,
+enabled, last_run_status, next_run_at}` (`QUIET_DROP_WORKFLOW_LIST`), the plain
+list unchanged; a node drops
 `config`; a run drops `steps` and `input`; an edge has nothing to drop (quiet
 == full). `show`/`delete` keep the `{workflow, nodes, edges}` key set and
 compact their members. Quiet payloads that drop a key are alphabetical (`jq`,

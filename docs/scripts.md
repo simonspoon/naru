@@ -203,8 +203,9 @@ that outlives the connection that started it. Three shapes, one executor.
   not starting).
 - `--quiet` is accepted on `create`/`update`/`delete`/`show`/`get` and drops
   exactly `body` and `description` (`QUIET_DROP_SCRIPT`, fed through the shared
-  key-removal `quiet()` helper — never a hand-written second projection). It is
-  rejected as an unknown argument on `list` and `run`, exit 2. On `update` it
+  key-removal `quiet()` helper — never a hand-written second projection). On
+  `list` (naru task 3226) it drops the same two keys from each row; without it
+  the list is unchanged. On `run` it is accepted and ignored. On `update` it
   sits **outside** the field `ArgGroup`, so `--quiet` alone is still the "no
   field given" usage error rather than a legal call that does nothing.
 - API — all seven routes under the global `guard` middleware (Host allowlist +

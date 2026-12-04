@@ -211,6 +211,13 @@ run 0 "$NARU" workflow get "gate demo" --quiet
   fail "show --quiet drops description: $STDOUT"
 ok "workflow show/get: {workflow, nodes, edges}; --quiet drops the description"
 
+run 0 "$NARU" workflow list --quiet
+[ "$(jqs '[.[] | keys | join(",")] | unique | join(";")')" = "enabled,id,last_run_status,name,next_run_at,project_id,trigger" ] \
+  || fail "workflow list --quiet: compact rows: $STDOUT"
+run 0 "$NARU" workflow list
+[ "$(jqs '[.[] | has("description")] | all')" = "true" ] || fail "plain workflow list keeps description"
+ok "workflow list --quiet: compact rows (naru task 3226); plain list unchanged"
+
 # ================= nodes and edges =================
 
 run 0 "$NARU" workflow node create "$W" trigger Start

@@ -86,8 +86,11 @@ The code is the source of truth. These are the invariants you must not break:
   long form only (no `-q`, no env var, no config key, never default-on), accepted
   on every mutation and `show`/`get`/`status` across `task`, `project`,
   `workflow` (+ `node`, `edge`), `inbox` (and `inbox list`, naru task 3225, which
-  drops each row's `body`), `live`, `memory`, `theme` and `mark` — and on
-  nothing else; on every other command (`list` other than `inbox list`, `turns`, `deps`,
+  drops each row's `body`), `live`, `memory`, `theme` and `mark`, plus
+  `script list` (drops each row's `body` and `description`) and `workflow list`
+  (each row cut to `id`, `project_id`, `name`, `trigger`, `enabled`,
+  `last_run_status`, `next_run_at`), naru task 3226 — and on nothing else; on
+  every other command (`list` other than `inbox`/`script`/`workflow list`, `turns`, `deps`,
   `events`, `types`, `next`, `resolve`, `execute`, `attachment`, `cc`, `alarm`,
   `backup`, `serve`, `memory`'s `list`/`search`/`context`/`dream`/`import`…) it is
   **accepted and ignored** (mesa task 1513, `cli.rs::parse_args`: clap's
