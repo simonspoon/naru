@@ -4561,7 +4561,7 @@ EXAMPLES
 /// with none live each is `not_found` naming `mesa live start`.
 #[derive(Subcommand)]
 enum LiveBoardCmd {
-    /// Show the person a picture; prints the created board
+    /// Show the person a picture; prints the created board without its body
     ///
     /// Exactly one source, and the source decides the kind: a text BODY typed
     /// after `push` (markdown, or `--kind html`), `--file` (kind from the
@@ -4676,9 +4676,10 @@ EXAMPLES
         /// BEFORE the body text, like --quiet.
         #[arg(long, value_name = "N")]
         lease: Option<i64>,
-        /// Print the board without its `body` instead of in full
+        /// Accepted for uniformity: push never echoes the board's `body`
         ///
-        /// Must come BEFORE the body text.
+        /// The caller just supplied it, so the printed board is always the
+        /// body-less record. Must come BEFORE the body text.
         #[arg(long)]
         quiet: bool,
     },
@@ -10396,7 +10397,7 @@ fn run_live_board(store: &mut Store, cmd: LiveBoardCmd) -> Result<()> {
             title,
             say,
             lease,
-            quiet,
+            quiet: _,
         } => {
             if let Some(lease) = lease {
                 store.check_live_lease(session.id, lease)?;
@@ -10447,7 +10448,9 @@ fn run_live_board(store: &mut Store, cmd: LiveBoardCmd) -> Result<()> {
                 if let Some(say) = say {
                     store.add_live_turn(session.id, LiveRole::Naru, &say, None, None)?;
                 }
-                print_live_board(&board, quiet);
+                // Never the body (naru task 3230): the caller just supplied
+                // it, and an image or clip body is megabytes of base64.
+                print_live_board(&board, true);
                 return Ok(());
             }
             // Exactly one source — clap's required ArgGroup has already
@@ -10521,7 +10524,8 @@ fn run_live_board(store: &mut Store, cmd: LiveBoardCmd) -> Result<()> {
             if let Some(say) = say {
                 store.add_live_turn(session.id, LiveRole::Naru, &say, None, None)?;
             }
-            print_live_board(&board, quiet);
+            // Never the body, `--quiet` or not (naru task 3230).
+            print_live_board(&board, true);
         }
         LiveBoardCmd::Clear { quiet: _ } => {
             // The echo is bodiless already — a board summary has nothing

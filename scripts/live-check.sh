@@ -2499,7 +2499,10 @@ printf '<h1>Mockup</h1>\n' > "$TMP/mockup.html"
 run 0 "$MESA" live board push --kind html --file "$TMP/mockup.html" --say "Here is the mockup."
 B_HTML=$(jqs .id)
 [ "$(jqs .kind)" = "html" ] || fail "board push --kind html"
-[ "$(jqs .body)" = "<h1>Mockup</h1>" ] || fail "board push --file: the file IS the body"
+jq -e 'has("body") | not' <<<"$STDOUT" >/dev/null ||
+  fail "board push never echoes the body, even without --quiet (naru task 3230)"
+[ "$("$MESA" live board show "$B_HTML" | jq -r .body)" = "<h1>Mockup</h1>" ] ||
+  fail "board push --file: the file IS the body"
 # --say adds an ordinary mesa turn beside the board, exactly like navigate --say.
 [ "$("$MESA" live turns | jq -r '.[-1].text')" = "Here is the mockup." ] ||
   fail "board push --say must speak a mesa turn alongside the board"
@@ -2521,7 +2524,10 @@ B_IMG=$(jqs .id)
 [ "$(jqs .kind)" = "image" ] || fail "board push --image: kind"
 [ "$(jqs .content_type)" = "image/png" ] ||
   fail "board push --image: the content_type comes from the extension allowlist"
+jq -e 'has("body") | not' <<<"$STDOUT" >/dev/null ||
+  fail "board push --image never echoes the base64 body (naru task 3230)"
 SHOT_BYTES=$(wc -c < "$TMP/shot.png" | tr -d ' ')
+run 0 "$MESA" live board show "$B_IMG"
 [ "$(jqs .body | base64 --decode | wc -c | tr -d ' ')" = "$SHOT_BYTES" ] ||
   fail "board push --image: the body is base64 of the file's own bytes"
 # The allowlist decides, not a sniff: a non-image extension never becomes a board.
@@ -2540,6 +2546,7 @@ DIA=$("$MESA" workflow create "Board flow" | jq -r .id)
 run 0 "$MESA" live board push --workflow "$DIA" --title "The flow"
 B_SVG=$(jqs .id)
 [ "$(jqs .kind)" = "diagram" ] || fail "board push --workflow: kind"
+run 0 "$MESA" live board show "$B_SVG"
 grep -q '<svg' <<<"$(jqs .body)" || fail "board push --workflow: the body must be SVG markup"
 grep -q '>Start</text>' <<<"$(jqs .body)" || fail "board push --workflow: a node title must be drawn"
 grep -q '<script>' <<<"$(jqs .body)" &&

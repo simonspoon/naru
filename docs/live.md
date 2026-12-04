@@ -2449,7 +2449,7 @@ the group (with none live, `not_found` naming `mesa live start`).
 
 | Command | Args | Prints |
 | --- | --- | --- |
-| `live board push [BODY]…` | exactly one source: a trailing var-arg text body, `--file <PATH>`, `--image <PATH>`, `--audio <PATH>` (repeatable, with `--label <TEXT>` per clip) or `--workflow <ID\|NAME>`; plus `--template table\|cards\|flow` (the body or `--file` is JSON; conflicts with `--image`/`--workflow`/`--kind`), `--kind markdown\|html` (text bodies only), `--title <TEXT>`, `--say <TEXT>`, `--quiet` | the created `LiveBoard` |
+| `live board push [BODY]…` | exactly one source: a trailing var-arg text body, `--file <PATH>`, `--image <PATH>`, `--audio <PATH>` (repeatable, with `--label <TEXT>` per clip) or `--workflow <ID\|NAME>`; plus `--template table\|cards\|flow` (the body or `--file` is JSON; conflicts with `--image`/`--workflow`/`--kind`), `--kind markdown\|html` (text bodies only), `--title <TEXT>`, `--say <TEXT>`, `--quiet` | the created `LiveBoard` without `body` |
 | `live board show [ID]` (alias `get`) | `--quiet`; without an ID, the board that is showing | one `LiveBoard` |
 | `live board list` | `--limit <N>` (clamped to 1..=20) | a bare array of bodiless summaries, oldest first |
 | `live board clear` | `--quiet` | the summaries it destroyed |
@@ -2463,8 +2463,7 @@ the group (with none live, `not_found` naming `mesa live start`).
   markdown).
 - **Put every flag before the body** — `push`'s body is a trailing var arg,
   exactly like `live say`'s message, so `mesa live board push 'hello' --quiet`
-  pushes a board whose body ends in `--quiet` rather than printing a compact
-  one. Same trap, same rule, and it is sharper here only in that the result is
+  pushes a board whose body ends in `--quiet`. Same trap, same rule, and it is sharper here only in that the result is
   visible rather than audible.
 - **`--say` speaks a sentence alongside the picture**, exactly as
   `navigate --say` speaks one as the page changes — an ordinary `naru` turn,
@@ -2472,7 +2471,10 @@ the group (with none live, `not_found` naming `mesa live start`).
   sentence is.
 - **`--quiet` drops `body`**, the one unbounded field
   (`QUIET_DROP_LIVE_BOARD`), with the usual key-parity `#[test]` forcing a
-  decision on the next field a board gains. `list` ignores `--quiet` like every
+  decision on the next field a board gains. `push` never echoes `body`, with
+  or without `--quiet` (naru task 3230): the caller just supplied it, and an
+  image or clip board's body is its base64 bytes; read it back with
+  `board show <ID>`. `list` ignores `--quiet` like every
   other `list`; `clear` accepts it and changes nothing, since a
   board summary has nothing unbounded to drop.
 - **`clear` echoes the boards it destroyed** — the delete-echo safety floor
