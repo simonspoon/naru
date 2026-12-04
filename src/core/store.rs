@@ -8771,6 +8771,9 @@ impl Store {
         task_id: Option<i64>,
         project_id: Option<i64>,
     ) -> Result<InboxItem> {
+        if body.trim().is_empty() {
+            return Err(Error::Validation("inbox body must not be empty".into()));
+        }
         if let Some(task_id) = task_id {
             let task_exists: bool = self.conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM tasks WHERE id = ?1)",
@@ -20950,6 +20953,29 @@ mod tests {
         assert!(matches!(err, Error::Validation(_)));
         assert!(err.to_string().contains("999"));
         assert!(store.list_inbox_items(None).unwrap().is_empty());
+    }
+
+    /// Task 3223: an empty or whitespace-only body is a `validation` error,
+    /// for every kind, and nothing is written (no item, no queued ask).
+    #[test]
+    fn create_inbox_item_empty_body_is_validation_error() {
+        let (mut store, _dir) = temp_store();
+        for body in ["", "   ", "\n\t "] {
+            for kind in [InboxKind::ChangeRequest, InboxKind::Question] {
+                let err = store
+                    .create_inbox_item(None, body, kind, None, None)
+                    .unwrap_err();
+                assert!(matches!(err, Error::Validation(_)));
+                assert!(err.to_string().contains("inbox body must not be empty"));
+            }
+        }
+        assert!(store.list_inbox_items(None).unwrap().is_empty());
+        assert!(store.list_questions(None, None, false).unwrap().is_empty());
+        assert!(
+            store
+                .create_inbox_item(None, "x", InboxKind::Alert, None, None)
+                .is_ok()
+        );
     }
 
     /// Task 847: the task's name and project are **derived on every read**, so
