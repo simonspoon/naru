@@ -1556,7 +1556,7 @@ EXAMPLES
         /// as it; failing that the close is refused (`validation`) unless
         /// this reason is given, e.g. "config only, no code change". Outside
         /// the `fields` group, like `--force`.
-        #[arg(long, value_name = "REASON", conflicts_with = "artifact", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        #[arg(long, value_name = "REASON", conflicts_with = "artifact")]
         no_artifact: Option<String>,
     },
     /// Delete a task AND all its subtasks (no confirmation)
@@ -7677,7 +7677,15 @@ fn close_artifact(
         Some(given) => given.is_some(),
         None => task.artifact.is_some(),
     };
-    if has_artifact || no_artifact.is_some() {
+    if let Some(reason) = no_artifact {
+        if reason.trim().is_empty() {
+            return Err(Error::Validation(
+                "--no-artifact needs a reason, e.g. \"config only, no code change\"".into(),
+            ));
+        }
+        return Ok(None);
+    }
+    if has_artifact {
         return Ok(None);
     }
     let since = task.claimed_at.as_deref().unwrap_or(&task.created_at);
@@ -8070,7 +8078,7 @@ fn run_task(cmd: TaskCmd) -> Result<()> {
             {
                 store.add_task_note(
                     id,
-                    &format!("Closed with no artifact: {reason}"),
+                    &format!("Closed with no artifact: {}", reason.trim()),
                     std::env::var("CLAUDE_CODE_SESSION_ID").ok().as_deref(),
                 )?;
             }
@@ -14220,6 +14228,22 @@ mod tests {
             ..close_patch()
         };
         assert!(close_artifact(&store, &stored, &cleared, None).is_err());
+    }
+
+    #[test]
+    fn close_artifact_refuses_a_blank_reason() {
+        let (_dir, store, task) = close_artifact_fixture(false);
+        for blank in ["", "   ", "\t\n"] {
+            let err = close_artifact(&store, &task, &close_patch(), Some(blank)).unwrap_err();
+            assert!(
+                matches!(&err, Error::Validation(m) if m.contains("--no-artifact needs a reason")),
+                "{blank:?}: {err:?}"
+            );
+        }
+        assert_eq!(
+            close_artifact(&store, &task, &close_patch(), Some(" plan only ")).unwrap(),
+            None
+        );
     }
 
     #[test]

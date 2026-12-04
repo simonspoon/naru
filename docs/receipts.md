@@ -165,7 +165,8 @@ commit since the claim (since creation if never claimed) whose message cites
 `task <id>` (`task 2401:`, `task #2401`; not `task 24010`), and records its
 short sha as the artifact. None found, or no `local_path`, is a `validation`
 error unless `--no-artifact "<reason>"` is given; the reason becomes a task
-note `Closed with no artifact: <reason>`. `--no-artifact` conflicts with
+note `Closed with no artifact: <reason>` (trimmed). A blank or
+whitespace-only reason is a `validation` error on a close. `--no-artifact` conflicts with
 `--artifact`. CLI only, deterministic, no model call — the API and web UI
 close as before. `cli.rs::close_artifact`, `git::commit_citing_task`;
 tests `cli::tests::close_artifact_*`, and `scripts/cli-check.sh`.
