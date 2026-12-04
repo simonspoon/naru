@@ -18,6 +18,11 @@ and puts the hash back; on the phone tier it is a page).
   **↑N** pill: N commits on its default branch not on `origin/<branch>` (what
   still needs pushing / deploying; naru task 3186). Zero, no repo or no
   origin show nothing.
+- Between the id and the **↑N** pill, for a live (not archived) project whose `local_path` is a git
+  checkout, its **branch** (muted mono, cut with an ellipsis past 9rem) and an
+  amber **±N** when N paths are changed, untracked or conflicted (naru task
+  3174), as the header chip shows for the open project. No checkout, no row
+  text.
 - **Long names** wrap to two lines (then an ellipsis); the indent is 0.9rem a
   level and the narrow count columns 2.1rem, so the name keeps its room. A name
   still clipped shows in full in a tooltip (`projects-panel-tip`, fixed so the
@@ -43,8 +48,8 @@ and puts the hash back; on the phone tier it is a page).
 A **+ New project** button beside the filter opens the same create form as the
 palette's command (naru task 3173). Gaps against the removed sidebar tree, not
 built: no drag to **reorder or re-parent** (a project's `sort_order` and parent
-are still editable from its Settings tab and `naru project update`) and no per-row
-**git line** (the header shows the active project's branch).
+are still editable from its Settings tab and `naru project update`). The
+per-row git line came back in naru task 3174 (see A row).
 
 ## Sections, filter, archived
 
@@ -92,3 +97,9 @@ fetch: Naru never fetches. Projects with no repo, no origin or no such branch
 are left out. The git calls run on up to eight threads, uncached; the panel
 asks each time it opens (a hidden panel is unmounted), when the window
 regains focus, and on its **↻** button beside the filter, never on a timer.
+
+Separately from **↑N**, the branch and **±N** come from `GET /api/git-status` (`ProjectGitStatus`),
+which App already polls every 10 s for the header chip and the status dots;
+the panel takes App's rows as a prop and makes no request of its own. The
+server caches each folder's `git status` for a short TTL, so the row adds no
+git calls. A failed poll keeps the last rows (`useFetch`).

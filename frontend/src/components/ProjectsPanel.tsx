@@ -15,6 +15,8 @@ import {
 } from '../projectsPanel'
 import { loadRecent } from '../recentProjects'
 import type { Project } from '../types/Project'
+import type { GitStatus } from '../types/GitStatus'
+import type { ProjectGitStatus } from '../types/ProjectGitStatus'
 import type { ProjectAhead } from '../types/ProjectAhead'
 import { useFetch } from '../useFetch'
 
@@ -29,6 +31,7 @@ export function ProjectsPanel({
   active,
   projects,
   activeProjectId,
+  git,
   onNewProject,
   onProjectsChanged,
 }: {
@@ -36,6 +39,8 @@ export function ProjectsPanel({
   /** Every project, archived included (App's one poll). */
   projects: Project[]
   activeProjectId: number | null
+  /** Each project's working-tree git status (App's one `/api/git-status` poll). */
+  git: ProjectGitStatus[] | null
   /** Opens App's New project form (naru task 3173: it was the sidebar's). */
   onNewProject?: () => void
   /** Refetches App's project list, after an Unarchive (naru task 3208). */
@@ -48,6 +53,7 @@ export function ProjectsPanel({
     <ProjectsPanelBody
       projects={projects}
       activeProjectId={activeProjectId}
+      git={git}
       onNewProject={onNewProject}
       onProjectsChanged={onProjectsChanged}
       filter={filter}
@@ -66,6 +72,7 @@ type Keyed = { key: string; row: PanelRow<Project>; inTree: boolean }
 function ProjectsPanelBody({
   projects,
   activeProjectId,
+  git,
   onNewProject,
   onProjectsChanged,
   filter,
@@ -73,6 +80,7 @@ function ProjectsPanelBody({
 }: {
   projects: Project[]
   activeProjectId: number | null
+  git: ProjectGitStatus[] | null
   onNewProject?: () => void
   onProjectsChanged: () => void
   filter: string
@@ -84,6 +92,7 @@ function ProjectsPanelBody({
   // window focus and the refresh button, never on a timer (naru task 3186).
   const { data: aheadRows, refetch: refetchAhead } = useFetch(getProjectsAhead, 'projects-panel-ahead')
   const ahead = useMemo(() => new Map((aheadRows ?? []).map((r) => [r.project_id, r])), [aheadRows])
+  const gitById = useMemo(() => new Map((git ?? []).map((r) => [r.project_id, r.git])), [git])
   const [collapsed, setCollapsed] = useState(loadPanelCollapsed)
   const [showArchived, setShowArchived] = useState(loadShowArchived)
   const [pinned, setPinned] = useState(loadPinned)
@@ -211,6 +220,7 @@ function ProjectsPanelBody({
       tabbable={key === tabKey}
       loaded={data !== null}
       ahead={ahead.get(row.project.id)}
+      git={gitById.get(row.project.id)}
       onFocus={() => setFocusKey(key)}
       onToggle={() => setOpen(row.project.id, row.collapsed)}
       onPin={() => setPinned(togglePinned(pinned, row.project.id))}
@@ -309,6 +319,7 @@ function Row({
   tabbable,
   loaded,
   ahead,
+  git,
   onFocus,
   onToggle,
   onPin,
@@ -324,6 +335,8 @@ function Row({
   loaded: boolean
   /** Commits ahead of origin; absent with no repo or no origin. */
   ahead: ProjectAhead | undefined
+  /** Branch and dirty count of the project's checkout; absent with no repo. */
+  git: GitStatus | undefined
   onFocus: () => void
   onToggle: () => void
   onPin: () => void
@@ -345,7 +358,12 @@ function Row({
     ahead && aheadN > 0
       ? `${aheadN} commit${aheadN === 1 ? '' : 's'} on ${ahead.branch} not on origin/${ahead.branch}`
       : ''
-  const named = `${project.name} (#${project.id})${aheadText ? `, ${aheadText}` : ''}`
+  // Branch and dirty marker, like the header chip, on live projects only.
+  const branch = project.archived ? undefined : git
+  const gitText = branch
+    ? `on ${branch.branch}${branch.dirty > 0 ? `, ${branch.dirty} changed file${branch.dirty === 1 ? '' : 's'}` : ''}`
+    : ''
+  const named = `${project.name} (#${project.id})${gitText ? `, ${gitText}` : ''}${aheadText ? `, ${aheadText}` : ''}`
   const label = !loaded
     ? named
     : `${named}: ${counts.backlog} backlog, ${counts.todo} queued, ${counts.in_progress} running, ${counts.done} done${row.rolledUp ? ', including sub-projects' : ''}${row.needsYou ? ', needs you' : ''}`
@@ -410,6 +428,12 @@ function Row({
       <span className="projects-panel-id" aria-hidden="true" title={`Project id ${project.id}`}>
         #{project.id}
       </span>
+      {branch && (
+        <span className="projects-panel-git" aria-hidden="true" title={gitText}>
+          <span className="projects-panel-git-branch">{branch.branch}</span>
+          {branch.dirty > 0 && <span className="projects-panel-git-dirty">±{branch.dirty}</span>}
+        </span>
+      )}
       {aheadText && (
         <span className="projects-panel-ahead" aria-hidden="true" title={aheadText}>
           ↑{aheadN}

@@ -16026,6 +16026,25 @@ button.projects-panel-caret:hover {
   font-size: 0.8rem;
   color: var(--muted);
 }
+.projects-panel-git {
+  display: inline-flex;
+  gap: 0.35em;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 9rem;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+.projects-panel-git-branch {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.projects-panel-git-dirty {
+  flex: none;
+  color: var(--amber);
+}
 .projects-panel-ahead {
   flex: none;
   font-family: var(--font-mono);

@@ -797,6 +797,7 @@ function App() {
         active
         projects={allProjects ?? []}
         activeProjectId={null}
+        git={statusGit}
         onNewProject={openNewProject}
         onProjectsChanged={() => setNavVersion((v) => v + 1)}
       />
@@ -1138,6 +1139,7 @@ function App() {
               active={projectsVisible}
               projects={allProjects ?? []}
               activeProjectId={activeProjectId}
+              git={statusGit}
               onNewProject={openNewProject}
               onProjectsChanged={() => setNavVersion((v) => v + 1)}
             />,
