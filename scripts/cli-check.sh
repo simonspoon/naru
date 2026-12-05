@@ -266,6 +266,15 @@ run 0 "$MESA" task search '%' --project "$P"
 [ "$(jqs length)" = "0" ] || fail "search: % must be literal"
 ok "task search: AND words, case-insensitive, --status/--project, literal %"
 
+[ "$("$MESA" task search ship --project "$P" | jq length)" -ge 2 ] || fail "search ship: fixture needs 2+ hits"
+run 0 "$MESA" task search ship --project "$P" --limit 1
+[ "$(jqs length)" = "1" ] || fail "search --limit 1: expected 1"
+SRCH_MAX=$("$MESA" task search ship --project "$P" | jq '[.[].id] | max')
+[ "$(jqs '.[0].id')" = "$SRCH_MAX" ] || fail "search --limit: must keep the highest id"
+run 2 "$MESA" task search design --limit 0
+[ "$(jqe .error.code)" = "usage" ] || fail "search --limit 0: usage error"
+ok "task search --limit: newest N by id, 0 is a usage error"
+
 for blank in "" "   "; do
   run 2 "$MESA" task search "$blank"
   [ "$(jqe .error.code)" = "usage" ] || fail "search '$blank': usage error"

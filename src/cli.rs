@@ -1406,7 +1406,8 @@ EXAMPLES
     #[command(after_help = "\
 EXAMPLES
   naru task search login redirect
-  naru task search login --status todo --status in_progress --project naru")]
+  naru task search login --status todo --status in_progress --project naru
+  naru task search login --limit 10   # the 10 highest-id matches")]
     Search {
         /// Words that must all appear in the description
         #[arg(value_name = "WORDS", required = true, num_args = 1..)]
@@ -1417,6 +1418,11 @@ EXAMPLES
         /// Only tasks with this status (repeatable): backlog|todo|in_progress|done|cancelled (`queued`/`q` = todo)
         #[arg(long, value_parser = parse_status)]
         status: Vec<Status>,
+        /// Keep only the N newest (highest id) of the matching tasks, at least
+        /// 1; filters apply first and the kept rows stay in the usual order
+        #[arg(long, value_name = "N",
+            value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
+        limit: Option<usize>,
     },
     /// Print the next actionable task (todo, shown as queued, + unblocked) as a full JSON object
     ///
@@ -6138,6 +6144,18 @@ fn compact(t: &Task) -> serde_json::Value {
     })
 }
 
+/// `task list`/`task search --limit N`: keep the N highest ids, leaving the
+/// kept rows in their existing order; no limit keeps everything.
+fn keep_highest_ids(tasks: &mut Vec<&Task>, limit: Option<usize>) {
+    if let Some(n) = limit {
+        let mut ids: Vec<i64> = tasks.iter().map(|t| t.id).collect();
+        ids.sort_unstable_by(|a, b| b.cmp(a));
+        if let Some(&floor) = ids.get(n - 1) {
+            tasks.retain(|t| t.id >= floor);
+        }
+    }
+}
+
 /// A `task list`/`task search` row: [`compact`] minus `acceptance`, whose
 /// per-row text made a big project's list hundreds of KB (naru task 3183),
 /// and minus the `title` alias, a byte-for-byte copy of `name` (naru task
@@ -8224,13 +8242,7 @@ fn run_task(cmd: TaskCmd) -> Result<()> {
                     );
                 }
             }
-            if let Some(n) = limit {
-                let mut ids: Vec<i64> = tasks.iter().map(|t| t.id).collect();
-                ids.sort_unstable_by(|a, b| b.cmp(a));
-                if let Some(&floor) = ids.get(n - 1) {
-                    tasks.retain(|t| t.id >= floor);
-                }
-            }
+            keep_highest_ids(&mut tasks, limit);
             let tasks: Vec<_> = tasks.into_iter().map(list_row).collect();
             print_json(&tasks);
         }
@@ -8238,17 +8250,17 @@ fn run_task(cmd: TaskCmd) -> Result<()> {
             words,
             project,
             status,
+            limit,
         } => {
             if words.iter().any(|w| w.trim().is_empty()) {
                 print_error("usage", "search words must not be blank");
                 std::process::exit(2);
             }
             let project = resolve_project_opt(&store, project.as_deref())?;
-            let tasks: Vec<_> = store
-                .search_tasks(&words, project, &status)?
-                .iter()
-                .map(list_row)
-                .collect();
+            let rows = store.search_tasks(&words, project, &status)?;
+            let mut tasks: Vec<&Task> = rows.iter().collect();
+            keep_highest_ids(&mut tasks, limit);
+            let tasks: Vec<_> = tasks.into_iter().map(list_row).collect();
             print_json(&tasks);
         }
         TaskCmd::Next {
@@ -14624,6 +14636,44 @@ mod tests {
         assert!(Cli::try_parse_from(["naru", "ask", "list", "--all", "--status", "open"]).is_err());
         assert!(Cli::try_parse_from(["naru", "ask", "answer", "3", "yes", "do"]).is_ok());
         assert!(Cli::try_parse_from(["naru", "ask", "answer", "3"]).is_err());
+    }
+
+    #[test]
+    fn search_limit_keeps_the_highest_ids_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("test.db")).unwrap();
+        let p = store.create_project("p", None, None, None, None).unwrap();
+        let ids: Vec<i64> = (0..4)
+            .map(|i| {
+                let d = format!("needle {i}");
+                let t = store.create_task(p.id, &d, Priority::Medium, &[], None, None, None, None);
+                t.unwrap().id
+            })
+            .collect();
+        // Reorder so the search's sort_order differs from id order.
+        let first = store.get_task(ids[0]).unwrap().sort_order;
+        let patch = TaskPatch {
+            sort_order: Some(first - 1.0),
+            ..Default::default()
+        };
+        store.update_task(ids[3], &patch).unwrap();
+        let words = ["needle".to_string()];
+        let rows = store.search_tasks(&words, Some(p.id), &[]).unwrap();
+        let order: Vec<i64> = rows.iter().map(|t| t.id).collect();
+        assert_eq!(order[0], ids[3]);
+        let kept = |limit| {
+            let mut tasks: Vec<&Task> = rows.iter().collect();
+            keep_highest_ids(&mut tasks, limit);
+            tasks.iter().map(|t| t.id).collect::<Vec<i64>>()
+        };
+        let want: Vec<i64> = order.iter().copied().filter(|&id| id >= ids[2]).collect();
+        assert_eq!(want.len(), 2);
+        assert_eq!(kept(Some(2)), want);
+        assert_eq!(kept(Some(10)), order);
+        assert_eq!(kept(None), order);
+        assert!(Cli::try_parse_from(["naru", "task", "search", "x", "--limit", "2"]).is_ok());
+        assert!(Cli::try_parse_from(["naru", "task", "search", "x", "--limit", "0"]).is_err());
+        assert!(Cli::try_parse_from(["naru", "task", "search", "x", "--limit", "y"]).is_err());
     }
 
     #[test]
