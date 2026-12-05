@@ -99,9 +99,10 @@ The code is the source of truth. These are the invariants you must not break:
   `est_cost_usd`, `project`, after `--limit`), naru task 3229, plus `cc router`
   (each row cut to `task_id`, `decided_at`, `model`, `reason`, `source`,
   `attempt`, `outcome`, `session_id`, `est_cost_usd`, after `--limit`; the
-  totals stay), naru task 3232 — and on nothing
+  totals stay), naru task 3232, plus `ask list` (drops each row's `body` and
+  `answer`), naru task 3238 — and on nothing
   else; on every other command (`list` other than `inbox`/`script`/`workflow`/
-  `run`/`library`/`project list`, `turns`, `deps`,
+  `run`/`library`/`project`/`ask list`, `turns`, `deps`,
   `events`, `types`, `next`, `resolve`, `execute`, `attachment`, `cc` other than
   `cc sessions`/`cc router`, `alarm`,
   `backup`, `serve`, `memory`'s `list`/`search`/`context`/`dream`/`import`…) it is

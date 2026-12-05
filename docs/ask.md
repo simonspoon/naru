@@ -85,6 +85,7 @@ queues a question instead of guessing or stalling.
   read as `choices` (always an array). They are a convenience for the phone: the
   answer is still free text, and the web UI and `ask answer` ignore them.
 - `--quiet` drops `body` (and `answer` on show/answer); `choices` stays (bounded).
+  `ask list --quiet` drops `body` and `answer` from each row (naru task 3238).
 - Body and answer are non-blank, at most 8 KiB. CLI only, no HTTP route, no
   frontend; `AgentQuestion` is not ts-exported.
 

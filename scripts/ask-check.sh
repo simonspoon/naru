@@ -3,7 +3,7 @@
 #
 #   * ask <text> -> open question with task/session; list/show/answer; a second
 #     answer is `conflict`; unknown id `not_found`; empty text `validation`;
-#   * --quiet drops body (and answer on show/answer);
+#   * --quiet drops body (and answer on show/answer/list);
 #   * with no live session a bare `ask` exits 0 and writes no notice; with a
 #     live session it writes exactly one `question` notice turn (deduped);
 #   * closing a task expires its open questions (naru task 2661);
@@ -81,6 +81,9 @@ echo "$OUT" | jq -e 'has("body")|not' >/dev/null || fail "show --quiet kept body
 echo "$OUT" | jq -e 'has("answer")|not' >/dev/null || fail "show --quiet kept answer"
 run 0 "$NARU" ask --quiet --task "$TASK" "second"
 echo "$OUT" | jq -e 'has("body")|not' >/dev/null || fail "ask --quiet kept body"
+run 0 "$NARU" ask list --all --quiet
+echo "$OUT" | jq -e 'length > 0 and (map(has("body") or has("answer")) | any | not)' >/dev/null ||
+  fail "list --quiet kept body/answer"
 ok "list, show, --quiet key sets"
 
 run 0 "$NARU" ask answer "$Q" drop it

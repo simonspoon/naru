@@ -812,6 +812,9 @@ EXAMPLES
         /// Stamp the rows listed as read (the first read is kept)
         #[arg(long)]
         mark_read: bool,
+        /// Drop each row's `body` and `answer`
+        #[arg(long)]
+        quiet: bool,
     },
     /// Show one question with its answer
     Show {
@@ -7224,6 +7227,7 @@ fn run_ask(args: AskArgs) -> Result<()> {
             kind,
             unread,
             mark_read,
+            quiet,
         }) => {
             let mut rows = store.list_questions(status.as_deref(), kind.as_deref(), unread)?;
             // naru task 3202: no --status and no --all lists open rows only;
@@ -7242,7 +7246,11 @@ fn run_ask(args: AskArgs) -> Result<()> {
                 let ids: Vec<i64> = rows.iter().map(|q| q.id).collect();
                 store.mark_questions_read(&ids)?;
             }
-            print_json(&rows);
+            if quiet {
+                print_json(&quiet_all(&rows, QUIET_DROP_QUESTION));
+            } else {
+                print_json(&rows);
+            }
         }
         Some(AskCmd::Show { id, quiet }) => {
             print_record(&store.get_question(id)?, quiet, QUIET_DROP_QUESTION);
@@ -14323,6 +14331,44 @@ mod tests {
             sorted_owned(value_keys(&quiet(&q, QUIET_DROP_QUESTION))),
             minus(&full, QUIET_DROP_QUESTION),
         );
+    }
+
+    #[test]
+    fn ask_list_quiet_drops_body_and_answer_per_row() {
+        let q = |id, status: &str, answer: Option<&str>| crate::core::AgentQuestion {
+            id,
+            task_id: None,
+            session: None,
+            body: "b".into(),
+            status: status.into(),
+            answer: answer.map(Into::into),
+            created_at: "t".into(),
+            answered_at: None,
+            kind: "question".into(),
+            read_at: None,
+            choices: vec!["yes".into()],
+        };
+        let rows = vec![q(1, "open", None), q(2, "answered", Some("yes"))];
+        let quiet_rows = quiet_all(&rows, QUIET_DROP_QUESTION);
+        assert_eq!(quiet_rows.len(), 2);
+        for row in &quiet_rows {
+            assert!(row.get("body").is_none() && row.get("answer").is_none());
+            for key in ["id", "status", "choices"] {
+                assert!(row.get(key).is_some(), "{key} missing: {row}");
+            }
+        }
+        for args in [
+            &["naru", "ask", "list", "--quiet"][..],
+            &["naru", "ask", "list", "--all", "--mark-read", "--quiet"],
+        ] {
+            let Command::Ask(a) = Cli::try_parse_from(args).unwrap().command else {
+                panic!("not ask")
+            };
+            assert!(
+                matches!(a.cmd, Some(AskCmd::List { quiet: true, .. })),
+                "{args:?}"
+            );
+        }
     }
 
     #[test]
