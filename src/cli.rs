@@ -8225,6 +8225,10 @@ fn run_task(cmd: TaskCmd) -> Result<()> {
             project,
             status,
         } => {
+            if words.iter().any(|w| w.trim().is_empty()) {
+                print_error("usage", "search words must not be blank");
+                std::process::exit(2);
+            }
             let project = resolve_project_opt(&store, project.as_deref())?;
             let tasks: Vec<_> = store
                 .search_tasks(&words, project, &status)?

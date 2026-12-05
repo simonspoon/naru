@@ -266,6 +266,16 @@ run 0 "$MESA" task search '%' --project "$P"
 [ "$(jqs length)" = "0" ] || fail "search: % must be literal"
 ok "task search: AND words, case-insensitive, --status/--project, literal %"
 
+for blank in "" "   "; do
+  run 2 "$MESA" task search "$blank"
+  [ "$(jqe .error.code)" = "usage" ] || fail "search '$blank': usage error"
+  [ -z "$STDOUT" ] || fail "search '$blank': stdout must be empty"
+done
+run 2 "$MESA" task search "" design
+[ "$(jqe .error.code)" = "usage" ] || fail "search '' design: usage error"
+[ -z "$STDOUT" ] || fail "search '' design: stdout must be empty"
+ok "task search: a blank word is a usage error"
+
 run 0 "$MESA" task list --parent "$T3"
 [ "$(jqs length)" = "1" ] || fail "list --parent: expected 1"
 [ "$(jqs '.[0].parent_id')" = "$T3" ] || fail "list --parent: wrong task"
