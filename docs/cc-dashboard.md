@@ -890,7 +890,7 @@ comments — several entries are the bare `DELETE FROM cc_files;` cursor clear.
     HTML through) with every image refused; see `docs/agents.md`.
 - CLI: `mesa cc {summary,sessions,skills,session,graph,text,chat,sync}` (JSON only; `summary` prints the
   full dashboard object, `sessions`/`skills` print bare arrays; `--window`, plus
-  `--limit` and `--quiet` (compact rows, naru task 3229) on `sessions` and `--rebuild` on `sync`). Like every other handler
+  `--limit` (>= 1; 0 is a usage error) and `--quiet` (compact rows, naru task 3229) on `sessions` and `--rebuild` on `sync`). Like every other handler
   these open the database; only `cc live`, `cc usage` and `cc chat` stay
   store-less — and `cc chat`'s being so is load-bearing, not incidental (see
   *Session chat* above; `scripts/cc-check.sh` pins it with a fixture that is

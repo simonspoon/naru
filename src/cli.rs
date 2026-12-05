@@ -5384,8 +5384,9 @@ EXAMPLES
         /// live usage endpoint); anything else is a usage error
         #[arg(long, default_value = "30d", value_parser = parse_cc_window)]
         window: String,
-        /// Cap the number of rows
-        #[arg(long)]
+        /// Cap the number of rows (>= 1)
+        #[arg(long, value_name = "N",
+            value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
         limit: Option<usize>,
         /// Print each session as a compact row (session_id, start,
         /// duration_minutes, models, total_tokens, est_cost_usd, project),
@@ -13257,6 +13258,8 @@ mod tests {
             );
         }
         assert!(Cli::try_parse_from(["naru", "cc", "router", "--limit", "0"]).is_err());
+        assert!(Cli::try_parse_from(["naru", "cc", "sessions", "--limit", "0"]).is_err());
+        assert!(Cli::try_parse_from(["naru", "cc", "sessions", "--limit", "1"]).is_ok());
     }
 
     #[test]
