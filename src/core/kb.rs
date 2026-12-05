@@ -1047,7 +1047,7 @@ pub fn list(root: &Path, topic: Option<&str>, session: Option<&str>) -> Result<V
     let mut by_note = read_sightings(root)?;
     Ok(scan(root)?
         .into_iter()
-        .filter(|n| topic.is_none_or(|t| n.topic == t))
+        .filter(|n| topic.is_none_or(|t| n.topic.eq_ignore_ascii_case(t)))
         .filter(|n| session.is_none_or(|s| n.sessions.iter().any(|x| x == s)))
         .map(|info| {
             let rows = info
@@ -7629,6 +7629,8 @@ mod tests {
         let n = show(&root, "topics/rust/lifetimes.md").unwrap();
         assert_eq!(n.body, "Body one.\n\nMore.");
         let l = &list(&root, Some("rust"), None).unwrap()[0];
+        // the topic filter ignores case
+        assert_eq!(list(&root, Some("RUST"), None).unwrap().len(), 1);
         assert_eq!((l.info.title.as_str(), l.info.tags.len()), ("T / x", 3));
         // the index matches the files; the log has one line per write
         let index = fs::read_to_string(root.join("INDEX.md")).unwrap();

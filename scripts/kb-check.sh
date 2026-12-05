@@ -220,6 +220,14 @@ run 0 "$MESA" kb list --topic nope
 [ "$STDOUT" = "[]" ] || fail "list --topic nope: $STDOUT"
 run 0 "$MESA" kb list --topic pets --quiet
 [ "$(jqs length)" = "1" ] || fail "list --topic pets --quiet: $STDOUT"
+run 0 "$MESA" kb list --topic PETS --quiet
+[ "$(jqs length)" = "1" ] || fail "list --topic PETS --quiet (case-insensitive): $STDOUT"
+for blank in '' '  '; do
+  run 2 "$MESA" kb list --topic "$blank"
+  [ "$(errcode)" = "usage" ] || fail "list --topic '$blank': $STDERR"
+done
+run 2 "$MESA" kb list --session ''
+[ "$(errcode)" = "usage" ] || fail "list --session '': $STDERR"
 grep -q 'Miso is the cat' "$STUB_DIR/prompt-add" || fail "the raw text must reach the add prompt"
 grep -q -- '--model' "$STUB_DIR/flags-add" && grep -qx 'haiku' "$STUB_DIR/flags-add" || fail "add must use haiku: $(cat "$STUB_DIR/flags-add")"
 grep -qx -- '--tools' "$STUB_DIR/flags-add" || fail "add must be tool-less"

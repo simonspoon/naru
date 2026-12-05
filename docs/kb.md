@@ -1146,7 +1146,11 @@ Monday. The heuristic misses an agent that uses a fact without naming its note.
 
 `list` prints a bare array of `{path, id, topic, title, tags, updated,
 sessions, first_seen, last_seen, seen}`; `--session <id>` keeps only the notes
-whose `sessions` hold that id (with `--topic`, both must match). `--limit N`
+whose `sessions` hold that id (with `--topic`, both must match). On the CLI
+both filters are trimmed and a blank one is a `usage` error (exit 2; the API
+passes them through as-is); `--topic` matches case-insensitively (so does
+`GET /api/kb/notes?topic=`), `--session` exactly,
+and an unknown topic is still `[]`. `--limit N`
 (at least 1) applies the filters, keeps the N notes with the latest `updated`
 (a note with none counts as oldest; ties by path) and prints them newest first;
 without it the order is by path. `list --quiet` prints each row as `{path,

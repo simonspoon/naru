@@ -3720,11 +3720,11 @@ EXAMPLES
   naru kb list --limit 20 --quiet   # the 20 most recently updated notes, compact
   naru kb list --topic ops --quiet")]
     List {
-        /// Only this topic's notes
-        #[arg(long)]
+        /// Only this topic's notes (case-insensitive; trimmed; blank is a usage error)
+        #[arg(long, value_parser = parse_kb_filter)]
         topic: Option<String>,
-        /// Only the notes filed from this Claude Code session
-        #[arg(long)]
+        /// Only the notes filed from this Claude Code session (trimmed; blank is a usage error)
+        #[arg(long, value_parser = parse_kb_filter)]
         session: Option<String>,
         /// Keep only the N most recently updated notes (at least 1), newest first
         #[arg(long, value_name = "N",
@@ -6012,6 +6012,16 @@ fn parse_tags(values: Vec<String>) -> Vec<String> {
 /// `task list --tag`: one tag, trimmed; blank or a comma list is a usage error.
 fn parse_list_tag(s: &str) -> std::result::Result<String, String> {
     Store::check_list_tag(s).map_err(|e| format!("--{e}"))
+}
+
+/// `kb list --topic/--session`: trimmed; blank is a usage error.
+fn parse_kb_filter(s: &str) -> std::result::Result<String, String> {
+    let t = s.trim();
+    if t.is_empty() {
+        Err("must not be blank".into())
+    } else {
+        Ok(t.to_string())
+    }
 }
 
 /// `--description ""` clears the field.
@@ -14662,6 +14672,35 @@ mod tests {
             ["--tag", "a,b"],
         ] {
             assert_eq!(tag(&bad).unwrap_err().kind(), ErrorKind::ValueValidation);
+        }
+    }
+
+    #[test]
+    fn kb_list_filters_are_trimmed_and_non_blank() {
+        let filters = |a: &[&str]| {
+            let argv = [&["naru", "kb", "list"], a].concat();
+            Cli::try_parse_from(argv).map(|c| match c.command {
+                Command::Kb(KbCmd::List { topic, session, .. }) => (topic, session),
+                _ => panic!("not kb list"),
+            })
+        };
+        let some = |s: &str| Some(s.to_string());
+        assert_eq!(
+            filters(&["--topic", " Pets "]).unwrap(),
+            (some("Pets"), None)
+        );
+        assert_eq!(filters(&["--session", " s1 "]).unwrap(), (None, some("s1")));
+        assert_eq!(filters(&[]).unwrap(), (None, None));
+        for bad in [
+            ["--topic", ""],
+            ["--topic", "  "],
+            ["--session", ""],
+            ["--session", " "],
+        ] {
+            assert_eq!(
+                filters(&bad).unwrap_err().kind(),
+                ErrorKind::ValueValidation
+            );
         }
     }
 
