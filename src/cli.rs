@@ -5378,13 +5378,18 @@ EXAMPLES
   naru cc summary                 # last 30 days
   naru cc summary --window all    # everything
   naru cc summary --window 7d
-  naru cc summary --window cc-5h  # the open 5-hour subscription window")]
+  naru cc summary --window cc-5h  # the open 5-hour subscription window
+  naru cc summary --quiet         # without the per-session rows")]
     Summary {
         /// Time window: 7d | 30d | 90d | all | <n>d (n >= 1), or cc-5h | cc-7d
         /// for the currently-open Claude Code subscription window (needs the
         /// live usage endpoint); anything else is a usage error
         #[arg(long, default_value = "30d", value_parser = parse_cc_window)]
         window: String,
+        /// Omit the `sessions` array (every session row in the window); read
+        /// rows with `cc sessions`
+        #[arg(long)]
+        quiet: bool,
     },
     /// Print per-session rows as a bare JSON array, newest first
     Sessions {
@@ -6180,6 +6185,10 @@ const QUIET_DROP_PROJECT_LIST: &[&str] = &[
     "previous_paths",
     "run_profile",
 ];
+/// Keys dropped from `cc summary --quiet` (naru task 3242): the `sessions`
+/// array is every session row in the window (~19 MB on a large db); every
+/// other key is small. `cc sessions` reads the rows.
+const QUIET_DROP_CC_SUMMARY: &[&str] = &["sessions"];
 /// Keys dropped from each `cc sessions --quiet` row (naru task 3229): a row
 /// keeps only session_id, start, duration_minutes, models, total_tokens,
 /// est_cost_usd and project. `cc session <id>` prints the detail.
@@ -8526,10 +8535,18 @@ fn cc_errors(
 /// from the transcript file, which is why it alone can answer `unavailable`.
 fn run_cc(cmd: CcCmd) -> Result<()> {
     match cmd {
-        CcCmd::Summary { window } => {
+        CcCmd::Summary {
+            window,
+            quiet: is_quiet,
+        } => {
             let mut store = Store::open_default()?;
             crate::core::cc::sync(&mut store, false)?;
-            print_json(&cc_collect(&store, &window)?)
+            let dashboard = cc_collect(&store, &window)?;
+            if is_quiet {
+                print_json(&quiet(&dashboard, QUIET_DROP_CC_SUMMARY));
+            } else {
+                print_json(&dashboard);
+            }
         }
         CcCmd::Sessions {
             window,
@@ -13231,6 +13248,46 @@ mod tests {
                 "{args:?}"
             );
         }
+    }
+
+    #[test]
+    fn cc_summary_quiet_drops_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("t.db")).unwrap();
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        crate::core::cc_views::test_support::seed_session(&mut store, "s1", "/tmp/x", ts, 10);
+        let dash = crate::core::cc::collect(&store, "all").unwrap();
+        assert_eq!(dash.sessions.len(), 1);
+        let plain = serde_json::to_value(&dash).unwrap();
+        let q = quiet(&dash, QUIET_DROP_CC_SUMMARY);
+        assert_eq!(
+            sorted_owned(value_keys(&q)),
+            sorted(&[
+                "generated_at_unix",
+                "window",
+                "since",
+                "overview",
+                "daily",
+                "models",
+                "skills",
+                "agents",
+                "projects",
+                "tools",
+            ]),
+            "CcDashboard gained/lost a key: decide whether cc summary --quiet keeps it",
+        );
+        for (k, v) in q.as_object().unwrap() {
+            assert_eq!(&plain[k], v, "{k} changed under --quiet");
+        }
+        let cli =
+            Cli::try_parse_from(["naru", "cc", "summary", "--window", "all", "--quiet"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Cc(CcCmd::Summary { quiet: true, .. })
+        ));
     }
 
     #[test]

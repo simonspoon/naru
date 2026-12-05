@@ -889,7 +889,8 @@ comments — several entries are the bare `DELETE FROM cc_files;` cursor clear.
     chat view renders it as markdown (structure only — `Markdown` passes no raw
     HTML through) with every image refused; see `docs/agents.md`.
 - CLI: `mesa cc {summary,sessions,skills,session,graph,text,chat,sync}` (JSON only; `summary` prints the
-  full dashboard object, `sessions`/`skills` print bare arrays; `--window`, plus
+  full dashboard object (under `--quiet` minus its `sessions` array, every
+  session row in the window, naru task 3242), `sessions`/`skills` print bare arrays; `--window`, plus
   `--limit` (>= 1; 0 is a usage error) and `--quiet` (compact rows, naru task 3229) on `sessions` and `--rebuild` on `sync`). Like every other handler
   these open the database; only `cc live`, `cc usage` and `cc chat` stay
   store-less — and `cc chat`'s being so is load-bearing, not incidental (see

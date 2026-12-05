@@ -300,6 +300,17 @@ assert any(a["agent"]=="Explore" for a in d["agents"]), d["agents"]
 print("summary ok")
 ' || fail "summary shape/counts"
 
+# summary --quiet (naru task 3242): the same object minus the sessions array.
+QSUM=$("$BIN" cc summary --window all --quiet) || fail "cc summary --quiet exited nonzero"
+python3 -c '
+import json,sys
+d=json.loads(sys.argv[1]); q=json.loads(sys.argv[2])
+assert "sessions" not in q, "cc summary --quiet kept sessions"
+assert set(q)==set(d)-{"sessions"}, sorted(q)
+assert q["overview"]==d["overview"], (q["overview"], d["overview"])
+print("summary --quiet ok")
+' "$SUM" "$QSUM" || fail "summary --quiet shape"
+
 # sessions: bare array; per-row tool-call/subagent-run counts; --limit caps it.
 "$BIN" cc sessions --window all | python3 -c '
 import json,sys
@@ -314,8 +325,9 @@ assert r["agent_runs"]==1, r["agent_runs"]
 print("sessions ok")
 ' || fail "sessions shape"
 
-[ "$("$BIN" cc sessions --window all --limit 0 | python3 -c 'import json,sys;print(len(json.load(sys.stdin)))')" = "0" ] \
-  || fail "sessions --limit not honored"
+# --limit 0 is a usage error since naru task 3237 (range 1..).
+RC=0; "$BIN" cc sessions --window all --limit 0 >/dev/null 2>&1 || RC=$?
+[ "$RC" = "2" ] || fail "cc sessions --limit 0 expected exit 2, got $RC"
 
 # skills: bare array including the attributed skill.
 "$BIN" cc skills --window all | python3 -c '
