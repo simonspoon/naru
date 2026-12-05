@@ -1777,7 +1777,8 @@ fi
 # There is deliberately no HTTP route for any of this: capturing the person's
 # screen must not be reachable over a socket that `--lan` opens to the network.
 raw POST "/api/live/look" -H 'Content-Type: application/json' -d '{}'
-[ "$STATUS" = "405" ] || fail "POST /api/live/look must reach no handler at all, got $STATUS"
+[ "$STATUS" = "404" ] || fail "POST /api/live/look must not be a route: expected 404, got $STATUS"
+[ "$(jqb .error.code)" = "not_found" ] || fail "POST /api/live/look: error.code must be not_found"
 raw GET "/api/live/look"
 jq -e 'type == "object" and has("path")' <<<"$BODY" >/dev/null 2>&1 &&
   fail "GET /api/live/look answered a screenshot — this must not be reachable over HTTP"
