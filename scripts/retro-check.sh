@@ -292,6 +292,16 @@ run 0 "$MESA" retro fix list --finding "$F2"
 run 0 "$MESA" retro finding show "$F1"
 [ "$(jqs '.fixes | map(.id) | join(",")'),$(jqs .status),$(jqs .detector.source)" = "$FIX1,open,errors.by_command" ] ||
   fail "finding show carries its fix, status and detector: $STDOUT"
+# naru task 3241: a nested fix is a member, compacted like fix list --quiet.
+[ "$(jqs '.fixes | map(has("evidence")) | any')" = "true" ] || fail "plain finding show keeps each fix's evidence: $STDOUT"
+run 0 "$MESA" retro finding list
+[ "$(jqs '[.[].fixes[] | has("evidence")] | any')" = "true" ] || fail "plain finding list keeps each fix's evidence: $STDOUT"
+run 0 "$MESA" retro finding list --quiet
+[ "$(jqs '[.[].fixes[]] | length')" -ge 1 ] || fail "finding list --quiet still carries the fixes: $STDOUT"
+[ "$(jqs '[.[].fixes[] | has("evidence")] | any')" = "false" ] || fail "finding list --quiet drops each fix's evidence: $STDOUT"
+run 0 "$MESA" retro finding show "$F1" --quiet
+[ "$(jqs '.fixes | map(has("evidence")) | any')" = "false" ] || fail "finding show --quiet drops each fix's evidence: $STDOUT"
+[ "$(jqs '.fixes | map(.id) | join(",")')" = "$FIX1" ] || fail "finding show --quiet keeps the fix's id: $STDOUT"
 run 1 "$MESA" retro fix add --finding 9999 --kind task --ref "$TASK_A"
 [ "$(jqe .error.code)" = "validation" ] || fail "an unknown finding is validation: $STDERR"
 run 1 "$MESA" retro fix add --finding "$F1" --kind task --ref "$TASK_A" --landed-at now

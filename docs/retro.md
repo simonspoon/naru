@@ -412,7 +412,8 @@ shift alone could read as `verified`.
 
 `--quiet` is accepted on `run`, `status`, `finding record`, `finding link`,
 `finding show` and `finding list` (naru task 3240: each row). A quiet finding drops
-`summary` and `evidence`; a run and the status have nothing unbounded and pass
+`summary` and `evidence`, and each fix in its `fixes` drops its `evidence`
+(naru task 3241, as `fix list --quiet` does); a run and the status have nothing unbounded and pass
 through unchanged; `session_ids` is a bounded set of pointers and is **kept**
 under `--quiet`. Validation (`validation`, exit 1): fingerprint, subject, kind
 and (when given) session id non-empty and ≤ 200 characters, summary non-empty

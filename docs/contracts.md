@@ -101,8 +101,8 @@ The code is the source of truth. These are the invariants you must not break:
   `attempt`, `outcome`, `session_id`, `est_cost_usd`, after `--limit`; the
   totals stay), naru task 3232, plus `ask list` (drops each row's `body` and
   `answer`), naru task 3238, plus `retro finding list` (drops each row's
-  `summary` and `evidence`) and `retro fix list` (drops each row's `evidence`),
-  naru task 3240 — and on nothing
+  `summary` and `evidence`, and each nested fix's `evidence`, naru task 3241)
+  and `retro fix list` (drops each row's `evidence`), naru task 3240 — and on nothing
   else; on every other command (`list` other than `inbox`/`script`/`workflow`/
   `run`/`library`/`project`/`ask`/`retro finding`/`retro fix list`, `turns`, `deps`,
   `events`, `types`, `next`, `resolve`, `execute`, `attachment`, `cc` other than

@@ -31,8 +31,8 @@ use crate::core::{
     LibraryBuiltinAction, LibraryBundle, LibraryItem, LibraryKind, LibraryPatch, LibraryScope,
     LibrarySyncStatus, LiveAction, LiveBoard, LiveBoardKind, LiveNotebookEntry, LiveNotice,
     LiveResult, LiveRole, LiveSession, LiveStatus, LiveSummary, LiveTurn, NextResult, Priority,
-    Project, ProjectPatch, ReceiptPatch, Result, Script, ScriptArg, ScriptArgKind, ScriptPatch,
-    Status, Store, Task, TaskNote, TaskPatch, TaskReceipt, Workflow, WorkflowEdge,
+    Project, ProjectPatch, ReceiptPatch, Result, RetroFinding, Script, ScriptArg, ScriptArgKind,
+    ScriptPatch, Status, Store, Task, TaskNote, TaskPatch, TaskReceipt, Workflow, WorkflowEdge,
     WorkflowEdgeKind, WorkflowGateStatus, WorkflowNode, WorkflowNodeKind, WorkflowNodeNew,
     WorkflowNodePatch, WorkflowPatch, WorkflowRun, WorkflowTrigger, WorkflowType,
     WorkflowTypeField, WorkflowView, audio, board, cc, config, files, git, library, live, look,
@@ -4105,7 +4105,7 @@ EXAMPLES
         /// kept beside every other session a repeat of this fingerprint names
         #[arg(long, value_name = "SID")]
         session_id: Option<String>,
-        /// Print the finding minus its summary and evidence
+        /// Print the finding minus its summary and evidence, and each fix minus its evidence
         #[arg(long)]
         quiet: bool,
     },
@@ -4120,7 +4120,7 @@ EXAMPLES
         /// The inbox item id
         #[arg(long, value_name = "ID")]
         inbox_item: i64,
-        /// Print the finding minus its summary and evidence
+        /// Print the finding minus its summary and evidence, and each fix minus its evidence
         #[arg(long)]
         quiet: bool,
     },
@@ -4129,7 +4129,7 @@ EXAMPLES
         /// At most this many (clamped into 1..=500)
         #[arg(long, default_value_t = 50)]
         limit: i64,
-        /// Print each finding without its summary and evidence instead of in full
+        /// Print each finding without its summary and evidence, and each fix without its evidence, instead of in full
         #[arg(long)]
         quiet: bool,
     },
@@ -4138,7 +4138,7 @@ EXAMPLES
     Show {
         /// The finding id
         id: i64,
-        /// Print the finding minus its summary and evidence
+        /// Print the finding minus its summary and evidence, and each fix minus its evidence
         #[arg(long)]
         quiet: bool,
     },
@@ -6380,6 +6380,21 @@ const QUIET_DROP_RETRO_FINDING: &[&str] = &["summary", "evidence"];
 /// Keys dropped from a `RetroFix` under `--quiet` (naru task 3115): the
 /// check's evidence JSON, the one field that grows with the data.
 const QUIET_DROP_RETRO_FIX: &[&str] = &["evidence"];
+
+/// Quiet projection of a `RetroFinding` (naru task 3241): the finding minus
+/// [`QUIET_DROP_RETRO_FINDING`], and each nested fix minus
+/// [`QUIET_DROP_RETRO_FIX`] — a fix is a member, compacted like `fix list`.
+fn quiet_retro_finding(finding: &RetroFinding) -> serde_json::Value {
+    let mut value = quiet(finding, QUIET_DROP_RETRO_FINDING);
+    if let Some(fixes) = value.get_mut("fixes").and_then(|f| f.as_array_mut()) {
+        for fix in fixes.iter_mut().filter_map(|f| f.as_object_mut()) {
+            for key in QUIET_DROP_RETRO_FIX {
+                fix.remove(*key);
+            }
+        }
+    }
+    value
+}
 
 /// Print one project: the full record, or the record minus `description`.
 fn print_project(project: &Project, is_quiet: bool) {
@@ -9898,7 +9913,7 @@ fn run_retro_finding(store: &mut Store, cmd: RetroFindingCmd) -> Result<()> {
             )?;
             // A composite: the key structure stays, the member is compacted.
             let finding = if quiet {
-                self::quiet(&finding, QUIET_DROP_RETRO_FINDING)
+                quiet_retro_finding(&finding)
             } else {
                 serde_json::to_value(&finding).expect("json serialize")
             };
@@ -9910,22 +9925,27 @@ fn run_retro_finding(store: &mut Store, cmd: RetroFindingCmd) -> Result<()> {
             quiet,
         } => {
             let finding = store.link_retro_finding(id, inbox_item)?;
-            print_record(&finding, quiet, QUIET_DROP_RETRO_FINDING);
+            if quiet {
+                print_json(&quiet_retro_finding(&finding));
+            } else {
+                print_json(&finding);
+            }
         }
         RetroFindingCmd::List { limit, quiet } => {
             let rows = store.list_retro_findings(limit)?;
             if quiet {
-                print_json(&quiet_all(&rows, QUIET_DROP_RETRO_FINDING));
+                print_json(&rows.iter().map(quiet_retro_finding).collect::<Vec<_>>());
             } else {
                 print_json(&rows);
             }
         }
         RetroFindingCmd::Show { id, quiet } => {
-            print_record(
-                &store.get_retro_finding(id)?,
-                quiet,
-                QUIET_DROP_RETRO_FINDING,
-            );
+            let finding = store.get_retro_finding(id)?;
+            if quiet {
+                print_json(&quiet_retro_finding(&finding));
+            } else {
+                print_json(&finding);
+            }
         }
     }
     Ok(())
@@ -14077,26 +14097,38 @@ mod tests {
             "RetroFinding gained/lost a field: decide whether it belongs in \
              the --quiet shape before updating this list",
         );
+        let q = quiet_retro_finding(&sample_retro_finding());
         assert_eq!(
-            sorted_owned(value_keys(&quiet(
-                &sample_retro_finding(),
-                QUIET_DROP_RETRO_FINDING
-            ))),
+            sorted_owned(value_keys(&q)),
             minus(&full, QUIET_DROP_RETRO_FINDING),
         );
+        // Each nested fix is compacted like `fix list --quiet` (task 3241).
+        assert_quiet_fixes(&q);
+    }
+
+    fn assert_quiet_fixes(finding: &serde_json::Value) {
+        let fixes = finding["fixes"].as_array().expect("fixes array");
+        assert!(!fixes.is_empty());
+        for fix in fixes {
+            assert_eq!(
+                sorted_owned(value_keys(fix)),
+                minus(&keys(&sample_retro_fix()), QUIET_DROP_RETRO_FIX)
+            );
+        }
     }
 
     #[test]
     fn retro_finding_list_quiet_drops_summary_and_evidence_per_row() {
-        let rows = vec![sample_retro_finding(), sample_retro_finding()];
+        let rows = [sample_retro_finding(), sample_retro_finding()];
         let full = keys(&sample_retro_finding());
-        let quiet_rows = quiet_all(&rows, QUIET_DROP_RETRO_FINDING);
+        let quiet_rows: Vec<_> = rows.iter().map(quiet_retro_finding).collect();
         assert_eq!(quiet_rows.len(), 2);
         for row in &quiet_rows {
             assert_eq!(
                 sorted_owned(value_keys(row)),
                 minus(&full, QUIET_DROP_RETRO_FINDING)
             );
+            assert_quiet_fixes(row);
         }
         let cli = Cli::try_parse_from([
             "naru", "retro", "finding", "list", "--limit", "2", "--quiet",
