@@ -47,7 +47,8 @@ queues a question instead of guessing or stalling.
   hid (`note: N answered/expired rows hidden; pass --status answered|expired or
   --all to include them`, only when N > 0): on an old queue the closed rows are
   nearly all of it. `--all` lists every row and conflicts with `--status`
-  (`usage`). An agent reading a task's past answers (the `execute-naru-task`
+  (`usage`), and an unknown `--status` or `--kind` value is `usage` too
+  (exit 2). An agent reading a task's past answers (the `execute-naru-task`
   skill, the `supervisor` built-in) passes `--all`. `--status open` with no
   `--kind` lists open **questions** only — a notice is never answered, so it
   would stay open forever; add `--kind notice` to see those (naru task 2651,

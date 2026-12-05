@@ -798,13 +798,13 @@ EXAMPLES
         /// Only `open`, `answered` or `expired` ones (`open` alone means open
         /// questions; add `--kind notice` for notices). Without it (and
         /// without --all) only open rows are listed
-        #[arg(long)]
+        #[arg(long, value_parser = ["open", "answered", "expired"])]
         status: Option<String>,
         /// Include answered and expired rows too (the default lists open rows only)
         #[arg(long, conflicts_with = "status")]
         all: bool,
         /// Only `question` or `notice` rows
-        #[arg(long)]
+        #[arg(long, value_parser = ["question", "notice"])]
         kind: Option<String>,
         /// Only rows not yet marked read
         #[arg(long)]

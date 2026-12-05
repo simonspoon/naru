@@ -131,8 +131,10 @@ echo "$OUT" | jq -e 'length > 0 and all(.[]; .kind=="question")' >/dev/null || f
 NID=$("$NARU" ask list --kind notice --all | jq -r '.[0].id')
 run 1 "$NARU" ask answer "$NID" nope
 echo "$ERR" | grep -q conflict || fail "answering a notice must be conflict"
-run 1 "$NARU" ask list --kind bogus
-echo "$ERR" | grep -q validation || fail "bad kind must be validation"
+run 2 "$NARU" ask list --kind bogus
+echo "$ERR" | grep -q usage || fail "bad kind must be usage"
+run 2 "$NARU" ask list --status bogus
+echo "$ERR" | grep -q usage || fail "bad status must be usage"
 ok "notice rows: no question notice turn, batched read, kind filter"
 # naru task 3202: no --status and no --all lists open rows only, and stderr
 # counts the answered/expired rows hidden; --all conflicts with --status.
