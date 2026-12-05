@@ -3180,8 +3180,8 @@ run 0 "$MESA" live memory show "$NOTE_ID"
 PLAIN=$("$MESA" live memory list)
 run 0 "$MESA" live memory list --quiet
 [ "$STDOUT" = "$PLAIN" ] || fail "live memory list --quiet: output must equal the plain one"
-# `--quiet` BEFORE the words (after them it is a search word, the trailing
-# var-arg rule `say`/`add` share).
+# `--quiet` before the words is accepted and ignored (a final one: see the
+# search section below, where the words have hits).
 PLAIN=$("$MESA" live memory search pelican)
 run 0 "$MESA" live memory search --quiet pelican
 [ "$STDOUT" = "$PLAIN" ] || fail "live memory search --quiet: accepted and ignored"
@@ -3298,6 +3298,14 @@ run 0 "$MESA" live memory search pelican
   fail "search: the snippet brackets the match (got $(jqs 'map(select(.kind == "turn"))[0].snippet'))"
 run 0 "$MESA" live memory search --limit 1 pelican
 [ "$(jqs length)" = "1" ] || fail "search --limit caps the hits"
+# A final standalone `--quiet` is the ignored flag, not a word (naru task
+# 3245); `--` before the words keeps it a word, which then matches nothing.
+PLAIN=$("$MESA" live memory search pelican)
+[ "$PLAIN" != "[]" ] || fail "search pelican must have hits here"
+run 0 "$MESA" live memory search pelican --quiet
+[ "$STDOUT" = "$PLAIN" ] || fail "live memory search <words> --quiet: the final flag is ignored, not a word"
+run 0 "$MESA" live memory search -- pelican --quiet
+[ "$(jqs length)" = "0" ] || fail "live memory search -- <words> --quiet: kept as a word"
 run 0 "$MESA" live memory search pelican --limit 1
 [ "$(jqs length)" = "0" ] || fail "search: a flag typed after the words is a word (the trailing var-arg rule)"
 run 0 "$MESA" live memory search pelican zzzz-no-such-word

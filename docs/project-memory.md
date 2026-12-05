@@ -104,6 +104,9 @@ record minus `body`), refused by `list`,
 `search`, `context`, `dream` and `import`. Flags go **before** trailing text,
 except that on `add`, `replace` and `merge` a final standalone `--quiet` is
 read as the flag (`--` before the text keeps it as words; naru task 3244).
+`search` (and `live memory search`) likewise read a final standalone `--quiet`
+as the ignored flag rather than a search word; `--` keeps it a word, and a
+search left with no words is `usage` (exit 2; naru task 3245).
 
 `naru live memory move` files a live entry into a project's notebook: same
 row and id, `last_used_at` stamped, and — like an add — never refused for

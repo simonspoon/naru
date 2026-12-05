@@ -1477,7 +1477,9 @@ read whenever.
   project entry is `not_found`. CLI only — no HTTP route.
 - **`search <WORDS>… [--limit N]`** — a bare array of hits; `--limit` (and
   any other flag) must come **before** the words, since everything after
-  `search` that is not a leading flag is a word. Ignores a leading `--quiet`.
+  `search` that is not a leading flag is a word. Ignores a leading `--quiet`,
+  and a final standalone one too (`--` before the words keeps it a word; a
+  search left with no words is `usage`, exit 2; naru task 3245).
 - **`merge --ids <ID,ID,…> <TEXT>…`**, **`restore <ID>`** and **`dream`**
   (mesa task 1152) — the dream pass's verbs, "Dreaming" below. `--ids` comes
   **before** the text and `--quiet` follows the `add` rule; `dream` ignores

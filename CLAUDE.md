@@ -115,7 +115,7 @@ Full text: `docs/contracts.md`.
   `cli.rs::compact()`. It changes stdout only. On a `delete` it waives the echo.
   Trailing-var-args commands (`live say`) need `--quiet` **before**
   the text, or it becomes message text (spoken); `task note`, `inbox add`,
-  `kb add`, `live memory add/replace/merge` and `memory add/replace/merge` also
+  `kb add`, `live memory add/replace/merge/search` and `memory add/replace/merge/search` also
   take a final `--quiet`.
 - **Exit codes:** 0 success, 1 domain/runtime error, 2 usage error. Error codes:
   `not_found | validation | cycle | conflict | usage`, plus `unavailable` for

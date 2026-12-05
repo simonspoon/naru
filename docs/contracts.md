@@ -116,7 +116,8 @@ The code is the source of truth. These are the invariants you must not break:
   after the text as message text; `task note`, `inbox add`, `kb add`,
   `live memory add/replace/merge` and `memory add/replace/merge` read a final
   standalone `--quiet` as the flag (`--` before
-  the text keeps it as words). The quiet shape is the record minus
+  the text keeps it as words); `live memory search` and `memory search`
+  likewise ignore a final `--quiet` rather than search for it. The quiet shape is the record minus
   its unbounded free-text field(s), derived by removing named keys from the
   serialized record — never a hand-written second projection (`quiet()` in
   `src/cli.rs`, with a key-parity `#[test]` per record type so a new field on a

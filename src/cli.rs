@@ -5007,7 +5007,8 @@ EXAMPLES
     /// (`turn` | `summary` | `note`), the row it points at (`ref_id`), the
     /// session, and a snippet with the matches in brackets. Put --limit
     /// BEFORE the words: everything after `search` that is not a leading
-    /// flag is a search word.
+    /// flag is a search word, except a final standalone --quiet, read as
+    /// the (ignored) flag; `--` before the words keeps it a word.
     #[command(after_help = "\
 EXAMPLES
   naru live memory search hooks single mode
@@ -5237,7 +5238,9 @@ EXAMPLES
     /// Search a project's notebook, retired entries included, as a bare JSON array
     ///
     /// Every word must match; quotes and operators are searched for, never
-    /// parsed. Put --project and --limit BEFORE the words.
+    /// parsed. Put --project and --limit BEFORE the words; a final
+    /// standalone --quiet is read as the (ignored) flag, as on add, and
+    /// `--` before the words keeps it a word.
     Search {
         #[arg(long, value_name = "PROJECT")]
         project: Option<String>,
@@ -7228,6 +7231,18 @@ fn add_trailing_quiet(text: Vec<String>, quiet: bool) -> (Vec<String>, bool) {
     let in_text = text.iter().filter(|w| *w == "--").count();
     let escaped = std::env::args_os().filter(|a| a == "--").count() > in_text;
     note_trailing_quiet(text, quiet, escaped)
+}
+
+/// A memory search's words with a final standalone `--quiet` taken back off
+/// (`add_trailing_quiet`; search has no quiet projection, so the flag is a
+/// no-op); nothing left to search for is a usage error, as no words are.
+fn search_words(words: Vec<String>) -> Vec<String> {
+    let (words, _) = add_trailing_quiet(words, false);
+    if words.is_empty() {
+        print_error("usage", "give the words to search for");
+        std::process::exit(2);
+    }
+    words
 }
 
 fn run_ask(args: AskArgs) -> Result<()> {
@@ -10138,6 +10153,7 @@ fn run_live_memory(store: &mut Store, cmd: LiveMemoryCmd) -> Result<()> {
             print_notebook_entry(&store.keep_notebook_entry(id)?, quiet);
         }
         LiveMemoryCmd::Search { words, limit } => {
+            let words = search_words(words);
             print_json(&store.search_live_memory(&words.join(" "), limit)?);
         }
         LiveMemoryCmd::Merge { ids, text, quiet } => {
@@ -10226,6 +10242,7 @@ fn run_memory(cmd: MemoryCmd) -> Result<()> {
             words,
             limit,
         } => {
+            let words = search_words(words);
             let p = memory_project(store, project.as_deref())?;
             print_json(&store.search_memory_in(Some(p), &words.join(" "), limit)?);
         }
@@ -14800,6 +14817,49 @@ mod tests {
                 ("kept --quiet".to_string(), false),
                 "{cmd:?}"
             );
+        }
+    }
+
+    #[test]
+    fn searches_take_a_trailing_quiet_as_the_flag() {
+        // `memory search` / `live memory search`: a final standalone `--quiet`
+        // is the (ignored) flag, not a word every hit must contain.
+        let search = |argv: &[&str], escaped: bool| {
+            let words = match Cli::try_parse_from(argv).unwrap().command {
+                Command::Live(LiveCmd::Memory(LiveMemoryCmd::Search { words, .. }))
+                | Command::Memory(MemoryCmd::Search { words, .. }) => words,
+                _ => panic!("not a search"),
+            };
+            note_trailing_quiet(words, false, escaped).0.join(" ")
+        };
+        for cmd in [
+            &["live", "memory", "search"][..],
+            &["memory", "search", "--project", "p"],
+        ] {
+            let argv = |words: &[&'static str]| {
+                let mut v = vec!["naru"];
+                v.extend_from_slice(cmd);
+                v.extend_from_slice(words);
+                v
+            };
+            assert_eq!(
+                search(&argv(&["grep", "--quiet"]), false),
+                "grep",
+                "{cmd:?}"
+            );
+            assert_eq!(
+                search(&argv(&["a", "--quiet", "b"]), false),
+                "a --quiet b",
+                "{cmd:?}"
+            );
+            assert_eq!(
+                search(&argv(&["--", "grep", "--quiet"]), true),
+                "grep --quiet",
+                "{cmd:?}"
+            );
+            // The helper can strip to nothing; `search_words` guards that as
+            // usage (clap's `required` already refuses it from real argv).
+            assert_eq!(search(&argv(&["--", "--quiet"]), false), "", "{cmd:?}");
         }
     }
 

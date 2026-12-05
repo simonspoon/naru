@@ -143,6 +143,11 @@ run 0 "$NARU" memory show --project "$P" "$E2"
 [ "$(jqs .merged_into)" = "$EM" ] || fail "merge: sources point at the merged row"
 run 0 "$NARU" memory search --project "$P" clippy
 [ "$(jqs 'map(.ref_id) | join(",")')" = "$E1" ] || fail "memory search finds the project entry (got $STDOUT)"
+PLAIN=$STDOUT
+run 0 "$NARU" memory search --project "$P" clippy --quiet
+[ "$STDOUT" = "$PLAIN" ] || fail "memory search: a final --quiet is the ignored flag, not a word (got $STDOUT)"
+run 0 "$NARU" memory search --project "$P" -- clippy --quiet
+[ "$(jqs length)" = "0" ] || fail "memory search: -- keeps --quiet a search word (got $STDOUT)"
 run 0 "$NARU" memory search --project "$Q" clippy
 [ "$(jqs length)" = "0" ] || fail "another project's search sees nothing of this one"
 ok "memory replace/touch/delete/restore/merge/search on the project notebook"
