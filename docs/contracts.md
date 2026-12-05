@@ -243,6 +243,9 @@ The code is the source of truth. These are the invariants you must not break:
   422), nothing written (task 3233). A non-blank name is stored as given.
 - A subtask shares its parent's project.
 - Dependency self-edges and cycles are rejected (`cycle`).
+- `task list --tag X` / `GET /api/tasks?tag=X` share `Store::check_list_tag`:
+  the tag is trimmed, and blank or a comma list is rejected (CLI usage error,
+  exit 2; API 422 `validation`). Absent = no tag filter.
 - A task may carry a **claim** (`owner` + `claimed_at`) — `docs/claims.md`. The
   load-bearing asymmetry: `updated_at` moves on any write, `claimed_at` moves
   **only** on claim/renew. Never restamp `claimed_at` from an ordinary update.

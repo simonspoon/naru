@@ -5971,14 +5971,7 @@ fn parse_tags(values: Vec<String>) -> Vec<String> {
 
 /// `task list --tag`: one tag, trimmed; blank or a comma list is a usage error.
 fn parse_list_tag(s: &str) -> std::result::Result<String, String> {
-    let t = s.trim();
-    if t.is_empty() {
-        Err("--tag must not be empty".into())
-    } else if t.contains(',') {
-        Err(format!("--tag takes a single tag; got {t:?}"))
-    } else {
-        Ok(t.to_string())
-    }
+    Store::check_list_tag(s).map_err(|e| format!("--{e}"))
 }
 
 /// `--description ""` clears the field.

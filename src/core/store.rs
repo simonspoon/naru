@@ -5562,6 +5562,22 @@ impl Store {
         }
     }
 
+    /// Normalise a task-list tag filter (`task list --tag`, `GET
+    /// /api/tasks?tag=`): trimmed; blank, or a comma list, is `validation`.
+    /// Both surfaces call this so they cannot drift.
+    pub fn check_list_tag(tag: &str) -> Result<String> {
+        let t = tag.trim();
+        if t.is_empty() {
+            Err(Error::Validation("tag must not be empty".into()))
+        } else if t.contains(',') {
+            Err(Error::Validation(format!(
+                "tag takes a single tag; got {t:?}"
+            )))
+        } else {
+            Ok(t.to_string())
+        }
+    }
+
     /// One task's receipt, or `None` when it has never closed with a claim
     /// (no receipt was ever generated). `NotFound` only when the task itself
     /// doesn't exist — a task with no receipt yet is a normal, quiet answer.
@@ -17903,6 +17919,19 @@ mod tests {
                 [id],
             )
             .unwrap();
+    }
+
+    #[test]
+    fn list_tag_is_trimmed_and_single() {
+        assert_eq!(Store::check_list_tag(" x ").unwrap(), "x");
+        assert_eq!(Store::check_list_tag("size:small").unwrap(), "size:small");
+        for bad in ["", "   ", "a,b", " a,b "] {
+            assert_eq!(Store::check_list_tag(bad).unwrap_err().code(), "validation");
+        }
+        // The CLI prints these with a `--` prefix (`parse_list_tag`).
+        let msg = |t: &str| Store::check_list_tag(t).unwrap_err().to_string();
+        assert_eq!(msg(" "), "tag must not be empty");
+        assert_eq!(msg("a,b"), "tag takes a single tag; got \"a,b\"");
     }
 
     #[test]

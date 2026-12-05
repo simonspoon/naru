@@ -5691,11 +5691,12 @@ async fn list_tasks(
     if let Some(bound) = &q.updated_since {
         Store::check_updated_since(bound)?;
     }
+    let tag = q.tag.as_deref().map(Store::check_list_tag).transpose()?;
     let tasks: Vec<TaskSummary> = store
         .list_tasks(q.project)?
         .iter()
         .filter(|t| q.status.is_none_or(|s| t.status == s))
-        .filter(|t| q.tag.as_ref().is_none_or(|g| t.tags.iter().any(|x| x == g)))
+        .filter(|t| tag.as_ref().is_none_or(|g| t.tags.iter().any(|x| x == g)))
         .filter(|t| q.parent.is_none_or(|p| t.parent_id == Some(p)))
         .filter(|t| !q.unblocked || !t.blocked)
         .filter(|t| {
@@ -26005,6 +26006,77 @@ echo "backgrounded · deadbeef (idle — send a prompt to start)"
         assert!(resp.contains("status"), "{resp}");
         let resp = get("/api/tasks?status=todo").await;
         assert!(resp.starts_with("HTTP/1.1 200"), "{resp}");
+    }
+
+    /// naru task 3236: `?tag=` is trimmed like the CLI's `--tag`; a blank or
+    /// comma-list tag is a 422 `validation` error, not a silent [].
+    #[tokio::test]
+    async fn list_tasks_tag_is_trimmed_and_single() {
+        let (_dir, state) = test_state();
+        let tagged = {
+            let mut store = state.store.lock().unwrap();
+            let p = store.create_project("p", None, None, None, None).unwrap();
+            store
+                .create_task(p.id, "u", Priority::Medium, &[], None, None, None, None)
+                .unwrap();
+            store
+                .create_task(
+                    p.id,
+                    "t",
+                    Priority::Medium,
+                    &["size:small".to_string()],
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap()
+                .id
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                router(state).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
+        let get = |path: &'static str| async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let req =
+                format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:0\r\nConnection: close\r\n\r\n");
+            stream.write_all(req.as_bytes()).await.unwrap();
+            let mut resp = Vec::new();
+            stream.read_to_end(&mut resp).await.unwrap();
+            String::from_utf8_lossy(&resp).into_owned()
+        };
+        let ids = |resp: &str| -> Vec<i64> {
+            assert!(resp.starts_with("HTTP/1.1 200"), "{resp}");
+            let body = resp.split("\r\n\r\n").nth(1).unwrap();
+            let v: serde_json::Value = serde_json::from_str(body).unwrap();
+            v.as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["id"].as_i64().unwrap())
+                .collect()
+        };
+        assert_eq!(ids(&get("/api/tasks?tag=size:small").await), vec![tagged]);
+        assert_eq!(
+            ids(&get("/api/tasks?tag=%20size:small%20").await),
+            vec![tagged]
+        );
+        assert_eq!(ids(&get("/api/tasks").await).len(), 2);
+        for bad in [
+            "/api/tasks?tag=",
+            "/api/tasks?tag=%20%20",
+            "/api/tasks?tag=a,b",
+        ] {
+            let resp = get(bad).await;
+            assert!(resp.starts_with("HTTP/1.1 422"), "{bad}: {resp}");
+            assert!(resp.contains("\"code\":\"validation\""), "{resp}");
+        }
     }
 
     /// naru task 3198: a malformed JSON body on a handler that once took a
