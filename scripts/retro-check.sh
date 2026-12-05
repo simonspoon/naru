@@ -173,7 +173,7 @@ F2=$(jqs .finding.id)
   fail "no --session-id is an empty set, not a null: $STDOUT"
 ok "a second fingerprint is a new finding, recorded without a session id"
 
-# ---- --quiet: record/link/show drop summary + evidence; list rejects it ----
+# ---- --quiet: record/link/show/list drop summary + evidence ----
 
 # A second later, so this report moves swe/denial's last_seen_at past
 # khora/timeout's (timestamps are whole seconds) and the list order below
@@ -197,10 +197,12 @@ run 0 "$MESA" retro finding show "$F1"
 [ "$(jqs .count)" = "3" ] || fail "show reflects the third report: $STDOUT"
 run 0 "$MESA" retro finding get "$F1"
 [ "$(jqs .id)" = "$F1" ] || fail "get is an alias for show"
-PLAIN=$("$MESA" retro finding list)
+PLAIN_IDS=$("$MESA" retro finding list | jq -r 'map(.id) | join(",")')
 run 0 "$MESA" retro finding list --quiet
-[ "$STDOUT" = "$PLAIN" ] || fail "finding list --quiet must equal the plain list"
-ok "--quiet drops summary and evidence (keeping session_ids) on record/show and is an accepted no-op on list"
+[ "$(jqs 'map(has("summary") or has("evidence")) | any')" = "false" ] || fail "finding list --quiet drops summary/evidence per row: $STDOUT"
+[ "$(jqs 'map(has("id") and has("fingerprint") and has("session_ids")) | all')" = "true" ] || fail "finding list --quiet keeps id/fingerprint/session_ids: $STDOUT"
+[ "$(jqs 'map(.id) | join(",")')" = "$PLAIN_IDS" ] || fail "finding list --quiet keeps the plain list's ids and order: $STDOUT"
+ok "--quiet drops summary and evidence (keeping session_ids) on record/show/list"
 
 # ---- list: newest-seen first, bare array, --limit ----
 
@@ -281,6 +283,10 @@ run 0 "$MESA" retro fix show "$FIX1" --quiet
   fail "quiet fix key set: $(keys "$STDOUT")"
 run 0 "$MESA" retro fix list
 [ "$(jqs 'map(.id) | join(",")')" = "$FIX1" ] || fail "fix list shows the fix: $STDOUT"
+PLAIN_IDS=$(jqs 'map(.id) | join(",")')
+run 0 "$MESA" retro fix list --quiet
+[ "$(jqs 'map(has("evidence")) | any')" = "false" ] || fail "fix list --quiet drops evidence per row: $STDOUT"
+[ "$(jqs 'map(.id) | join(",")')" = "$PLAIN_IDS" ] || fail "fix list --quiet keeps the plain list's ids and order: $STDOUT"
 run 0 "$MESA" retro fix list --finding "$F2"
 [ "$(jqs 'length')" = "0" ] || fail "fix list --finding filters: $STDOUT"
 run 0 "$MESA" retro finding show "$F1"
@@ -302,7 +308,7 @@ mkdir -p "$TMP/empty-tree"
 run 0 env MESA_CC_PROJECTS_DIR="$TMP/empty-tree" MESA_CC_LEDGER=/nonexistent "$MESA" retro verify
 [ "$(jqs 'map(.id) | join(",")'),$(jqs '.[0].status'),$(jqs '.[0].evidence.reason'),$(jqs '.[0].evidence.after.sessions')" = \
   "$FIX1,pending,waiting,0" ] || fail "verify with no sessions leaves the fix pending: $STDOUT"
-[ -n "$(jqs '.[0].checked_at')" ] && [ "$(jqs '.[0].evidence.before | keys | join(",")')" = "from,hits,rate,sessions,to" ] ||
+[ -n "$(jqs '.[0].checked_at')" ] && [ "$(jqs '.[0].evidence.before | keys | join(",")')" = "all_sessions,from,hits,rate,sessions,to" ] ||
   fail "verify stamps checked_at and before/after evidence: $STDOUT"
 run 0 env MESA_CC_PROJECTS_DIR="$TMP/empty-tree" MESA_CC_LEDGER=/nonexistent "$MESA" retro fix verify
 [ "$(jqs '.[0].status'),$(jqs '.[0].evidence.reason')" = "pending,waiting" ] || fail "fix verify is the same check: $STDOUT"

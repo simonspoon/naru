@@ -4040,7 +4040,7 @@ EXAMPLES
         #[arg(long)]
         quiet: bool,
     },
-    /// List fixes, newest first (no --quiet: already compact)
+    /// List fixes, newest first
     List {
         /// Only fixes answering this finding
         #[arg(long, value_name = "ID")]
@@ -4048,6 +4048,9 @@ EXAMPLES
         /// At most this many
         #[arg(long, default_value_t = 50)]
         limit: i64,
+        /// Print each fix without its evidence instead of in full
+        #[arg(long)]
+        quiet: bool,
     },
     /// Print one fix in full
     #[command(visible_alias = "get")]
@@ -4121,11 +4124,14 @@ EXAMPLES
         #[arg(long)]
         quiet: bool,
     },
-    /// List findings, most recently seen first (no --quiet: already compact)
+    /// List findings, most recently seen first
     List {
         /// At most this many (clamped into 1..=500)
         #[arg(long, default_value_t = 50)]
         limit: i64,
+        /// Print each finding without its summary and evidence instead of in full
+        #[arg(long)]
+        quiet: bool,
     },
     /// Print one finding in full
     #[command(visible_alias = "get")]
@@ -9906,7 +9912,14 @@ fn run_retro_finding(store: &mut Store, cmd: RetroFindingCmd) -> Result<()> {
             let finding = store.link_retro_finding(id, inbox_item)?;
             print_record(&finding, quiet, QUIET_DROP_RETRO_FINDING);
         }
-        RetroFindingCmd::List { limit } => print_json(&store.list_retro_findings(limit)?),
+        RetroFindingCmd::List { limit, quiet } => {
+            let rows = store.list_retro_findings(limit)?;
+            if quiet {
+                print_json(&quiet_all(&rows, QUIET_DROP_RETRO_FINDING));
+            } else {
+                print_json(&rows);
+            }
+        }
         RetroFindingCmd::Show { id, quiet } => {
             print_record(
                 &store.get_retro_finding(id)?,
@@ -9970,8 +9983,17 @@ fn run_retro_fix(store: &mut Store, cmd: RetroFixCmd) -> Result<()> {
             )?;
             print_record(&fix, quiet, QUIET_DROP_RETRO_FIX);
         }
-        RetroFixCmd::List { finding, limit } => {
-            print_json(&store.list_retro_fixes(finding, limit)?)
+        RetroFixCmd::List {
+            finding,
+            limit,
+            quiet,
+        } => {
+            let rows = store.list_retro_fixes(finding, limit)?;
+            if quiet {
+                print_json(&quiet_all(&rows, QUIET_DROP_RETRO_FIX));
+            } else {
+                print_json(&rows);
+            }
         }
         RetroFixCmd::Show { id, quiet } => {
             print_record(&store.get_retro_fix(id)?, quiet, QUIET_DROP_RETRO_FIX);
@@ -14062,6 +14084,50 @@ mod tests {
             ))),
             minus(&full, QUIET_DROP_RETRO_FINDING),
         );
+    }
+
+    #[test]
+    fn retro_finding_list_quiet_drops_summary_and_evidence_per_row() {
+        let rows = vec![sample_retro_finding(), sample_retro_finding()];
+        let full = keys(&sample_retro_finding());
+        let quiet_rows = quiet_all(&rows, QUIET_DROP_RETRO_FINDING);
+        assert_eq!(quiet_rows.len(), 2);
+        for row in &quiet_rows {
+            assert_eq!(
+                sorted_owned(value_keys(row)),
+                minus(&full, QUIET_DROP_RETRO_FINDING)
+            );
+        }
+        let cli = Cli::try_parse_from([
+            "naru", "retro", "finding", "list", "--limit", "2", "--quiet",
+        ]);
+        assert!(cli.is_ok(), "{:?}", cli.err());
+    }
+
+    #[test]
+    fn retro_fix_list_quiet_drops_evidence_per_row() {
+        let rows = vec![sample_retro_fix(), sample_retro_fix()];
+        let full = keys(&sample_retro_fix());
+        let quiet_rows = quiet_all(&rows, QUIET_DROP_RETRO_FIX);
+        assert_eq!(quiet_rows.len(), 2);
+        for row in &quiet_rows {
+            assert_eq!(
+                sorted_owned(value_keys(row)),
+                minus(&full, QUIET_DROP_RETRO_FIX)
+            );
+        }
+        let cli = Cli::try_parse_from([
+            "naru",
+            "retro",
+            "fix",
+            "list",
+            "--finding",
+            "1",
+            "--limit",
+            "2",
+            "--quiet",
+        ]);
+        assert!(cli.is_ok(), "{:?}", cli.err());
     }
 
     fn listed_note(path: &str, updated: &str) -> crate::core::kb::ListedNote {

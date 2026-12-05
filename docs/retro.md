@@ -410,16 +410,16 @@ shift alone could read as `verified`.
 | `naru retro verify` (= `naru retro fix verify`) | a bare array of the fixes judged, each with its new status and evidence |
 | `naru retro act` | a bare array of the fixes acted on, each with its `acted_at` and `action` |
 
-`--quiet` is accepted on `run`, `status`, `finding record`, `finding link` and
-`finding show`, rejected (exit 2) on `finding list`. A quiet finding drops
+`--quiet` is accepted on `run`, `status`, `finding record`, `finding link`,
+`finding show` and `finding list` (naru task 3240: each row). A quiet finding drops
 `summary` and `evidence`; a run and the status have nothing unbounded and pass
 through unchanged; `session_ids` is a bounded set of pointers and is **kept**
 under `--quiet`. Validation (`validation`, exit 1): fingerprint, subject, kind
 and (when given) session id non-empty and ≤ 200 characters, summary non-empty
 and ≤ 2000, one evidence line ≤ 2000.
 
-`fix add` and `fix show` take `--quiet` (drops the fix's `evidence`); `fix
-list` rejects it. `fix add` is `validation` for an unknown finding, a bad
+`fix add`, `fix show` and `fix list` take `--quiet` (drops the fix's
+`evidence`; on `fix list`, each row's, naru task 3240). `fix add` is `validation` for an unknown finding, a bad
 kind, a `ref` naming no such task/library item/workflow, a `landed-at`
 SQLite cannot read as a date (`YYYY-MM-DD` or `YYYY-MM-DD HH:MM:SS`, stored
 normalised), an attempt outside 1..3, or a detector that is not an object
