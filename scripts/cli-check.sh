@@ -58,6 +58,21 @@ ok "project create: positional/flag name forms; both or neither is usage"
 run 0 "$MESA" project create "Other" --no-git
 P2=$(jqs .id)
 
+# ---- project show/get take an id or a name (task 3247) ----
+run 0 "$MESA" project show "$P"
+SHOW_BY_ID=$STDOUT
+run 0 "$MESA" project show "Website"
+[ "$STDOUT" = "$SHOW_BY_ID" ] || fail "project show <name> must print the same project as <id>"
+run 0 "$MESA" project show "wEBSITE"
+[ "$STDOUT" = "$SHOW_BY_ID" ] || fail "project show <name>: name match is case-insensitive"
+run 0 "$MESA" project get "website"
+[ "$STDOUT" = "$SHOW_BY_ID" ] || fail "project get <name> must print the same project as <id>"
+run 1 "$MESA" project show "no-such-name"
+[ "$(jqe .error.code)" = "not_found" ] || fail "project show unknown name: code=not_found"
+run 2 "$MESA" project delete "Website"
+[ "$(jqe .error.code)" = "usage" ] || fail "project delete stays id-only: a name is usage"
+ok "project show/get resolve a name (case-insensitive); unknown is not_found; delete stays id-only"
+
 # ---- sort_order: the field the sidebar's drag-reorder writes (task 666) ----
 # Creation order first, then the head-insert value a drag computes. jq does the
 # arithmetic: `sort_order` is a REAL, so it serializes as `1.0` and bash's

@@ -179,8 +179,8 @@ The code is the source of truth. These are the invariants you must not break:
   route (`Result<Json<T>, JsonRejection>` through `From<JsonRejection> for
   ApiError`), never axum's plain-text rejection.
 - **Every CLI project argument takes an id or a name** (task/workflow
-  create+list, task next, inbox list/assign, `project update` and its
-  `--parent`): a non-numeric value resolves via
+  create+list, task next, inbox list/assign, `project show`/`get`, `project update` and
+  its `--parent`): a non-numeric value resolves via
   `Store::find_project_by_name` — case-insensitive exact match; unknown name is
   `not_found` with a hint, duplicated name is `conflict` listing candidate ids.
 - **Create subcommands take required args positionally or as flags** —

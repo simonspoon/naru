@@ -1093,8 +1093,9 @@ EXAMPLES
     /// Print one project as a full JSON object
     #[command(visible_alias = "get")]
     Show {
-        /// Project id
-        id: i64,
+        /// Project id or name
+        #[arg(value_name = "ID|NAME")]
+        project: String,
         /// Print the project without its `description` instead of in full
         #[arg(long)]
         quiet: bool,
@@ -7793,7 +7794,10 @@ fn run_project(cmd: ProjectCmd) -> Result<()> {
             };
             print_json(&project);
         }
-        ProjectCmd::Show { id, quiet } => print_project(&store.get_project(id)?, quiet),
+        ProjectCmd::Show { project, quiet } => {
+            let id = resolve_project(&store, &project)?;
+            print_project(&store.get_project(id)?, quiet);
+        }
         ProjectCmd::Update {
             project,
             name,
