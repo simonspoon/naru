@@ -7982,7 +7982,8 @@ fn close_artifact(
     no_artifact: Option<&str>,
 ) -> Result<Option<String>> {
     let has_artifact = match &patch.artifact {
-        Some(given) => given.is_some(),
+        // A whitespace-only artifact clears the field (task 3248), so it is none.
+        Some(given) => given.as_deref().is_some_and(|s| !s.trim().is_empty()),
         None => task.artifact.is_some(),
     };
     if let Some(reason) = no_artifact {
@@ -8336,7 +8337,9 @@ fn run_task(cmd: TaskCmd) -> Result<()> {
                     );
                     std::process::exit(2);
                 }
-                if bodies.iter().any(|f| f.as_deref() == Some("")) {
+                // A whitespace-only acceptance/result would clear (task 3248).
+                let blank = |f: &Option<String>| f.as_deref().is_some_and(|s| s.trim().is_empty());
+                if description.as_deref() == Some("") || blank(&acceptance) || blank(&result) {
                     print_error(
                         "usage",
                         "--append cannot append an empty value; omit --append to clear a field",

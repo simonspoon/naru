@@ -4646,6 +4646,10 @@ impl Store {
         if let Some(pid) = parent_id {
             self.check_parent(pid, project_id)?;
         }
+        // Naru task 3248: a whitespace-only acceptance/artifact stores NULL,
+        // exactly as an empty one does.
+        let acceptance = acceptance.filter(|s| !s.trim().is_empty());
+        let artifact = artifact.filter(|s| !s.trim().is_empty());
         let tags_json = serde_json::to_string(tags).expect("tags serialize");
         let tx = self.conn.transaction()?;
         // New tasks append to the end of the board's manual order (spec 328),
@@ -4839,7 +4843,13 @@ impl Store {
             }
             task.parent_id = parent_id;
         }
-        if let Some(acceptance) = &patch.acceptance {
+        // Naru task 3248: a whitespace-only acceptance/artifact/result clears
+        // the field, exactly as an empty one (`Some(None)`) does.
+        let blank_as_none = |v: &Option<Option<String>>| {
+            v.as_ref()
+                .map(|v| v.clone().filter(|s| !s.trim().is_empty()))
+        };
+        if let Some(acceptance) = &blank_as_none(&patch.acceptance) {
             task.acceptance = if patch.append {
                 acceptance
                     .as_deref()
@@ -4848,10 +4858,10 @@ impl Store {
                 acceptance.clone()
             };
         }
-        if let Some(artifact) = &patch.artifact {
+        if let Some(artifact) = &blank_as_none(&patch.artifact) {
             task.artifact = artifact.clone();
         }
-        if let Some(result) = &patch.result {
+        if let Some(result) = &blank_as_none(&patch.result) {
             task.result = if patch.append {
                 result
                     .as_deref()
@@ -18249,6 +18259,61 @@ mod tests {
         assert!(matches!(err, Error::Validation(_)));
         // The stored body is untouched by the rejected write.
         assert_eq!(store.get_task(t.id).unwrap().description, "real work");
+    }
+
+    #[test]
+    fn blank_acceptance_artifact_result_store_null() {
+        let (mut store, _dir) = temp_store();
+        let p = store.create_project("p", None, None, None, None).unwrap();
+        // Naru task 3248: whitespace-only on create stores NULL.
+        let t = store
+            .create_task(
+                p.id,
+                "x",
+                Priority::Medium,
+                &[],
+                None,
+                Some("   "),
+                Some(" "),
+                None,
+            )
+            .unwrap();
+        assert_eq!(t.acceptance, None);
+        assert_eq!(t.artifact, None);
+
+        // Padded non-blank text is stored unchanged.
+        let padded = || Some(Some("  real  ".to_string()));
+        let t = store
+            .update_task(
+                t.id,
+                &TaskPatch {
+                    acceptance: padded(),
+                    artifact: padded(),
+                    result: padded(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(t.acceptance.as_deref(), Some("  real  "));
+        assert_eq!(t.artifact.as_deref(), Some("  real  "));
+        assert_eq!(t.result.as_deref(), Some("  real  "));
+
+        // Whitespace-only on update clears a set value.
+        let blank = || Some(Some("  \t ".to_string()));
+        let t = store
+            .update_task(
+                t.id,
+                &TaskPatch {
+                    acceptance: blank(),
+                    artifact: blank(),
+                    result: blank(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(t.acceptance, None);
+        assert_eq!(t.artifact, None);
+        assert_eq!(t.result, None);
     }
 
     #[test]
