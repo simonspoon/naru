@@ -113,9 +113,10 @@ Full text: `docs/contracts.md`.
   else. The projection is derived by removing named keys (`quiet()` in
   `src/cli.rs`, with a key-parity test per record); a task's is
   `cli.rs::compact()`. It changes stdout only. On a `delete` it waives the echo.
-  Trailing-var-args commands (`live say`, `memory add`) need `--quiet` **before**
-  the text, or it becomes message text (spoken, or filed); `task note`,
-  `inbox add`, `kb add` and `live memory add` also take a final `--quiet`.
+  Trailing-var-args commands (`live say`) need `--quiet` **before**
+  the text, or it becomes message text (spoken); `task note`, `inbox add`,
+  `kb add`, `live memory add/replace/merge` and `memory add/replace/merge` also
+  take a final `--quiet`.
 - **Exit codes:** 0 success, 1 domain/runtime error, 2 usage error. Error codes:
   `not_found | validation | cycle | conflict | usage`, plus `unavailable` for
   surfaces depending on something outside Naru.

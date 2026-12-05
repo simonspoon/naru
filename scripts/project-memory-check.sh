@@ -107,7 +107,7 @@ run 0 "$NARU" memory add --project "$P" A note that mentions --quiet in passing.
 E3=$(jqs .id)
 grep -q -- "--quiet in passing" <<<"$(jqs .body)" || fail "--quiet after the text is part of the body"
 cd "$TMP"
-ok "memory add: cwd, --project by name and by id; --quiet before the text only"
+ok "memory add: cwd, --project by name and by id; --quiet before the text; a mid-text --quiet is words"
 
 run 0 "$NARU" memory list --project "$P"
 [ "$(jqs 'map(.id) | join(",")')" = "$E1,$E2,$E3" ] || fail "memory list: oldest first (got $STDOUT)"
@@ -550,5 +550,34 @@ PJ=$(grep -n "^Naru project memory" <<<"$BOTH_CTX" | head -1 | cut -d: -f1)
 run 0 bash -c "'$HOOK' <<<'$(payload "$TMP/stranger")'"
 [ "$STDOUT" = "$STRANGER_CTX" ] || fail "the hook fed a stranger payload prints the global block (got $STDOUT)"
 ok "memory context: working-rules and machines-and-devices live entries print for any folder (stranger: header + those two only), before the project block, under 10000 bytes, and through the hook"
+
+# ---- a final standalone --quiet is the flag (naru task 3244) ----
+body_of() { "$NARU" memory list --project "$Q" --all | jq -r --argjson i "$1" '.[] | select(.id == $i) | .body'; }
+live_body_of() { "$NARU" live memory list --all | jq -r --argjson i "$1" '.[] | select(.id == $i) | .body'; }
+run 0 "$NARU" memory add --project "$Q" "tq one" --quiet
+T1=$(jqs .id)
+[ "$(jqs 'has("body")')" = "false" ] && [ "$(body_of "$T1")" = "tq one" ] || fail "memory add: final --quiet is the flag (got $STDOUT)"
+run 0 "$NARU" memory add --project "$Q" tq two --quiet
+T2=$(jqs .id)
+[ "$(jqs 'has("body")')" = "false" ] && [ "$(body_of "$T2")" = "tq two" ] || fail "memory add: final --quiet after bare words"
+run 0 "$NARU" memory replace --project "$Q" "$T1" tq replaced --quiet
+[ "$(jqs 'has("body")')" = "false" ] && [ "$(body_of "$T1")" = "tq replaced" ] || fail "memory replace: final --quiet is the flag"
+run 0 "$NARU" memory merge --project "$Q" --ids "$T1,$T2" tq merged --quiet
+T3=$(jqs .id)
+[ "$(jqs 'has("body")')" = "false" ] && [ "$(body_of "$T3")" = "tq merged" ] || fail "memory merge: final --quiet is the flag"
+run 0 "$NARU" memory add --project "$Q" -- tq literal --quiet
+[ "$(jqs .body)" = "tq literal --quiet" ] || fail "memory add: -- before the text keeps a final --quiet as words (got $STDOUT)"
+run 0 "$NARU" live memory add "lq one"
+L2=$(jqs .id)
+run 0 "$NARU" live memory add "lq two"
+L3=$(jqs .id)
+run 0 "$NARU" live memory replace "$L2" lq replaced --quiet
+[ "$(jqs 'has("body")')" = "false" ] && [ "$(live_body_of "$L2")" = "lq replaced" ] || fail "live memory replace: final --quiet is the flag"
+run 0 "$NARU" live memory merge --ids "$L2,$L3" lq merged --quiet
+L4=$(jqs .id)
+[ "$(jqs 'has("body")')" = "false" ] && [ "$(live_body_of "$L4")" = "lq merged" ] || fail "live memory merge: final --quiet is the flag"
+run 0 "$NARU" live memory replace "$L4" -- lq literal --quiet
+[ "$(jqs .body)" = "lq literal --quiet" ] || fail "live memory replace: -- keeps a final --quiet as words (got $STDOUT)"
+ok "memory add/replace/merge and live memory replace/merge read a final standalone --quiet as the flag; -- before the text keeps it as words"
 
 echo "project-memory-check: $CHECKS checks passed"

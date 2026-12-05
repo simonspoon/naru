@@ -112,9 +112,10 @@ The code is the source of truth. These are the invariants you must not break:
   **accepted and ignored** (mesa task 1513, `cli.rs::parse_args`: clap's
   unknown-argument rejection of `--quiet` is retried without it), so an agent's
   habitual flag never costs a turn — output identical to without it. A
-  trailing-var-args command (`live say`, `memory add`) still takes `--quiet`
-  after the text as message text; `task note`, `inbox add`, `kb add` and
-  `live memory add` read a final standalone `--quiet` as the flag (`--` before
+  trailing-var-args command (`live say`) still takes `--quiet`
+  after the text as message text; `task note`, `inbox add`, `kb add`,
+  `live memory add/replace/merge` and `memory add/replace/merge` read a final
+  standalone `--quiet` as the flag (`--` before
   the text keeps it as words). The quiet shape is the record minus
   its unbounded free-text field(s), derived by removing named keys from the
   serialized record — never a hand-written second projection (`quiet()` in

@@ -4939,7 +4939,11 @@ EXAMPLES
         /// Also set the entry's category (BEFORE the text); see `add`
         #[arg(long, value_name = "CATEGORY")]
         category: Option<String>,
-        /// Print the record without its `body` instead of in full (BEFORE the text)
+        /// Print the record without its `body` instead of in full
+        ///
+        /// Goes before the text or as its last word (put `--` before the text
+        /// to keep a final `--quiet` as words); any other flag after the text
+        /// is swallowed as the entry.
         #[arg(long)]
         quiet: bool,
     },
@@ -5023,8 +5027,8 @@ EXAMPLES
     /// oldest source's provenance. Judged like a replace on the notebook it
     /// would leave: `validation` when the net words removed exceed the 30%
     /// one edit may (once it holds 100); never refused for the budget, as
-    /// `add` is not. Put --ids
-    /// and --quiet BEFORE the text, exactly as `add` requires.
+    /// `add` is not. Put --ids BEFORE the text; --quiet goes before it or as
+    /// its last word, exactly as for `add`.
     #[command(after_help = "\
 EXAMPLES
   naru live memory merge --ids 3,7 Prefers short spoken replies, no lists read aloud.
@@ -5038,7 +5042,11 @@ EXAMPLES
         /// The merged entry's text (everything after the flags); quoting is optional
         #[arg(required = true, num_args = 1.., trailing_var_arg = true)]
         text: Vec<String>,
-        /// Print the record without its `body` instead of in full (BEFORE the text)
+        /// Print the record without its `body` instead of in full
+        ///
+        /// Goes before the text or as its last word (put `--` before the text
+        /// to keep a final `--quiet` as words); any other flag after the text
+        /// is swallowed as the entry.
         #[arg(long)]
         quiet: bool,
     },
@@ -5129,7 +5137,8 @@ EXAMPLES
     /// One fact about the project an agent working in it will want next
     /// time: a build or test quirk, a convention, the reason behind a
     /// decision, a pointer to a task id. Type the text after `add` (quoting is
-    /// optional; words are joined) — put --project and --quiet BEFORE it.
+    /// optional; words are joined) — put --project BEFORE it; --quiet goes
+    /// before it or as its last word.
     /// Never refused or trimmed for the notebook's word budget: `naru memory
     /// dream` keeps it.
     #[command(after_help = "\
@@ -5142,7 +5151,11 @@ EXAMPLES
         /// The entry text (everything after `add`); quoting is optional
         #[arg(required = true, num_args = 1.., trailing_var_arg = true)]
         text: Vec<String>,
-        /// Print the record without its `body` instead of in full (BEFORE the text)
+        /// Print the record without its `body` instead of in full
+        ///
+        /// Goes before the text or as its last word (put `--` before the text
+        /// to keep a final `--quiet` as words); any other flag after the text
+        /// is swallowed as the entry.
         #[arg(long)]
         quiet: bool,
     },
@@ -5158,7 +5171,11 @@ EXAMPLES
         /// The new text (everything after ID); quoting is optional
         #[arg(required = true, num_args = 1.., trailing_var_arg = true)]
         text: Vec<String>,
-        /// Print the record without its `body` instead of in full (BEFORE the text)
+        /// Print the record without its `body` instead of in full
+        ///
+        /// Goes before the text or as its last word (put `--` before the text
+        /// to keep a final `--quiet` as words); any other flag after the text
+        /// is swallowed as the entry.
         #[arg(long)]
         quiet: bool,
     },
@@ -5186,7 +5203,8 @@ EXAMPLES
     ///
     /// Every source is retired as `merged` with `merged_into` pointing at the
     /// new row. Entries from two different notebooks are `validation`. Put
-    /// --project, --ids and --quiet BEFORE the text.
+    /// --project and --ids BEFORE the text; --quiet goes before it or as its
+    /// last word.
     Merge {
         #[arg(long, value_name = "PROJECT")]
         project: Option<String>,
@@ -5196,7 +5214,11 @@ EXAMPLES
         /// The merged entry's text (everything after the flags); quoting is optional
         #[arg(required = true, num_args = 1.., trailing_var_arg = true)]
         text: Vec<String>,
-        /// Print the record without its `body` instead of in full (BEFORE the text)
+        /// Print the record without its `body` instead of in full
+        ///
+        /// Goes before the text or as its last word (put `--` before the text
+        /// to keep a final `--quiet` as words); any other flag after the text
+        /// is swallowed as the entry.
         #[arg(long)]
         quiet: bool,
     },
@@ -10089,6 +10111,7 @@ fn run_live_memory(store: &mut Store, cmd: LiveMemoryCmd) -> Result<()> {
             category,
             quiet,
         } => {
+            let (text, quiet) = add_trailing_quiet(text, quiet);
             if let Some(c) = &category {
                 live::validate_category(c)?;
             }
@@ -10118,6 +10141,7 @@ fn run_live_memory(store: &mut Store, cmd: LiveMemoryCmd) -> Result<()> {
             print_json(&store.search_live_memory(&words.join(" "), limit)?);
         }
         LiveMemoryCmd::Merge { ids, text, quiet } => {
+            let (text, quiet) = add_trailing_quiet(text, quiet);
             print_notebook_entry(&store.merge_notebook_entries(&ids, &text.join(" "))?, quiet);
         }
         LiveMemoryCmd::Restore { id, quiet } => {
@@ -10152,6 +10176,7 @@ fn run_memory(cmd: MemoryCmd) -> Result<()> {
             text,
             quiet,
         } => {
+            let (text, quiet) = add_trailing_quiet(text, quiet);
             let p = memory_project(store, project.as_deref())?;
             print_notebook_entry(
                 &store.add_notebook_entry_in(Some(p), &text.join(" "))?,
@@ -10164,6 +10189,7 @@ fn run_memory(cmd: MemoryCmd) -> Result<()> {
             text,
             quiet,
         } => {
+            let (text, quiet) = add_trailing_quiet(text, quiet);
             let p = memory_project(store, project.as_deref())?;
             print_notebook_entry(
                 &store.replace_notebook_entry_in(Some(p), id, &text.join(" "))?,
@@ -10184,6 +10210,7 @@ fn run_memory(cmd: MemoryCmd) -> Result<()> {
             text,
             quiet,
         } => {
+            let (text, quiet) = add_trailing_quiet(text, quiet);
             let p = memory_project(store, project.as_deref())?;
             print_notebook_entry(
                 &store.merge_notebook_entries_in(Some(p), &ids, &text.join(" "))?,
@@ -14705,24 +14732,37 @@ mod tests {
 
     #[test]
     fn adds_take_a_trailing_quiet_as_the_flag() {
-        // The same rule as `task note`, for `inbox add`, `kb add` and
-        // `live memory add`: only a standalone final `--quiet` is the flag.
-        let add = |argv: &[&str]| {
+        // The same rule as `task note`, for `inbox add`, `kb add`, `live
+        // memory add/replace/merge` and `memory add/replace/merge`: only a
+        // standalone final `--quiet` is the flag.
+        let add = |argv: &[&str], escaped: bool| {
             let (text, quiet) = match Cli::try_parse_from(argv).unwrap().command {
                 Command::Inbox(InboxCmd::Add { body, quiet, .. }) => (body, quiet),
                 Command::Kb(KbCmd::Add { text, quiet, .. }) => (text, quiet),
-                Command::Live(LiveCmd::Memory(LiveMemoryCmd::Add { text, quiet, .. })) => {
-                    (text, quiet)
-                }
+                Command::Live(LiveCmd::Memory(
+                    LiveMemoryCmd::Add { text, quiet, .. }
+                    | LiveMemoryCmd::Replace { text, quiet, .. }
+                    | LiveMemoryCmd::Merge { text, quiet, .. },
+                )) => (text, quiet),
+                Command::Memory(
+                    MemoryCmd::Add { text, quiet, .. }
+                    | MemoryCmd::Replace { text, quiet, .. }
+                    | MemoryCmd::Merge { text, quiet, .. },
+                ) => (text, quiet),
                 _ => panic!("not an add"),
             };
-            let (text, quiet) = note_trailing_quiet(text, quiet, false);
+            let (text, quiet) = note_trailing_quiet(text, quiet, escaped);
             (text.join(" "), quiet)
         };
         for cmd in [
             &["inbox", "add"][..],
             &["kb", "add"],
             &["live", "memory", "add"],
+            &["live", "memory", "replace", "3"],
+            &["live", "memory", "merge", "--ids", "3,7"],
+            &["memory", "add", "--project", "p"],
+            &["memory", "replace", "--project", "p", "3"],
+            &["memory", "merge", "--project", "p", "--ids", "3,7"],
         ] {
             let argv = |words: &[&'static str]| {
                 let mut v = vec!["naru"];
@@ -14731,28 +14771,33 @@ mod tests {
                 v
             };
             assert_eq!(
-                add(&argv(&["hello world", "--quiet"])),
+                add(&argv(&["hello world", "--quiet"]), false),
                 ("hello world".to_string(), true),
                 "{cmd:?}"
             );
             assert_eq!(
-                add(&argv(&["hello", "world", "--quiet"])),
+                add(&argv(&["hello", "world", "--quiet"]), false),
                 ("hello world".to_string(), true),
                 "{cmd:?}"
             );
             assert_eq!(
-                add(&argv(&["say", "--quiet", "here"])),
+                add(&argv(&["say", "--quiet", "here"]), false),
                 ("say --quiet here".to_string(), false),
                 "{cmd:?}"
             );
             assert_eq!(
-                add(&argv(&["ends", "--quiet=1"])),
+                add(&argv(&["ends", "--quiet=1"]), false),
                 ("ends --quiet=1".to_string(), false),
                 "{cmd:?}"
             );
             assert_eq!(
-                add(&argv(&["--quiet", "plain"])),
+                add(&argv(&["--quiet", "plain"]), false),
                 ("plain".to_string(), true),
+                "{cmd:?}"
+            );
+            assert_eq!(
+                add(&argv(&["--", "kept", "--quiet"]), true),
+                ("kept --quiet".to_string(), false),
                 "{cmd:?}"
             );
         }

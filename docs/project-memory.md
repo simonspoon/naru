@@ -101,7 +101,9 @@ naru live memory move <id> --project <p> [--quiet]
 
 `--quiet` follows `live memory`: accepted on `show` and the mutations (the
 record minus `body`), refused by `list`,
-`search`, `context`, `dream` and `import`. Flags go **before** trailing text.
+`search`, `context`, `dream` and `import`. Flags go **before** trailing text,
+except that on `add`, `replace` and `merge` a final standalone `--quiet` is
+read as the flag (`--` before the text keeps it as words; naru task 3244).
 
 `naru live memory move` files a live entry into a project's notebook: same
 row and id, `last_used_at` stamped, and — like an add — never refused for
