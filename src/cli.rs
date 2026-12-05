@@ -6689,13 +6689,27 @@ fn did_you_mean(err: &clap::Error, args: &[std::ffi::OsString]) -> Option<String
             }
         })
         .collect();
-    swapped.then(|| {
+    // A correction that still leaves a stray or unknown token (`task dep add
+    // 1 2` -> `task deps add 1 2`, where `deps` takes one id) would only fail
+    // again, so it is not offered. Any other parse error (a missing required
+    // flag) still means the corrected command is the right one to finish.
+    if !swapped
+        || parse_args(&words.iter().map(Into::into).collect::<Vec<_>>()).is_err_and(|e| {
+            matches!(
+                e.kind(),
+                ErrorKind::UnknownArgument | ErrorKind::InvalidSubcommand
+            )
+        })
+    {
+        return None;
+    }
+    Some(
         words
             .iter()
             .map(|w| shell_word(w))
             .collect::<Vec<_>>()
-            .join(" ")
-    })
+            .join(" "),
+    )
 }
 
 /// Each candidate of a clap suggestion, reduced to its first word (clap may
@@ -12414,6 +12428,8 @@ mod tests {
             "task edit 1",
             "task remove 1",
             "task list --priorty high",
+            "task dep add 1 2",
+            "task lst --stat todo",
         ] {
             assert_eq!(suggest(line), None, "{line}");
         }
