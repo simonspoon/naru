@@ -6225,6 +6225,7 @@ impl Store {
         let name = validate_workflow_name(name)?;
         self.ensure_script_project(project_id)?;
         self.ensure_workflow_name_free(&name, None)?;
+        let description = description.filter(|s| !s.trim().is_empty());
         self.conn.execute(
             "INSERT INTO workflows (project_id, name, description, created_at, updated_at) \
              VALUES (?1, ?2, ?3, datetime('now'), datetime('now'))",
@@ -6337,7 +6338,7 @@ impl Store {
             self.ensure_workflow_name_free(&name, Some(id))?;
         }
         if let Some(d) = patch.description {
-            description = d;
+            description = d.filter(|s| !s.trim().is_empty());
         }
         let mut types = current.types.clone();
         if let Some(t) = patch.types {
@@ -13012,6 +13013,7 @@ impl Store {
         self.ensure_script_project(project_id)?;
         self.ensure_script_name_free(&name, None)?;
         let encoded = encode_script_args(args)?;
+        let description = description.filter(|s| !s.trim().is_empty());
         self.conn.execute(
             "INSERT INTO scripts (project_id, name, description, body, args, created_at, updated_at) \
              VALUES (?1, ?2, ?3, ?4, ?5, datetime('now'), datetime('now'))",
@@ -13090,7 +13092,7 @@ impl Store {
             self.ensure_script_name_free(&next.name, Some(id))?;
         }
         if let Some(description) = &patch.description {
-            next.description = description.clone();
+            next.description = description.clone().filter(|s| !s.trim().is_empty());
         }
         if let Some(body) = &patch.body {
             next.body = validate_script_body(body)?;
@@ -17451,6 +17453,39 @@ mod tests {
             .unwrap();
         assert_eq!(cleared.local_path, None);
         assert_eq!(store.get_project(p.id).unwrap(), cleared);
+    }
+
+    #[test]
+    fn blank_script_and_workflow_description_is_null() {
+        let (mut store, _dir) = temp_store();
+        let script = store
+            .create_script(None, "s", Some("   "), "true", &[])
+            .unwrap();
+        assert_eq!(script.description, None);
+        let workflow = store.create_workflow(None, "w", Some(" \n\t")).unwrap();
+        assert_eq!(workflow.description, None);
+
+        // A padded non-blank value is kept as is; a blank one then clears it.
+        for (value, kept) in [(" d ", Some(" d ")), ("   ", None)] {
+            let patch = ScriptPatch {
+                description: Some(Some(value.into())),
+                ..Default::default()
+            };
+            let updated = store.update_script(script.id, patch).unwrap();
+            assert_eq!(updated.description.as_deref(), kept);
+            let patch = WorkflowPatch {
+                description: Some(Some(value.into())),
+                ..Default::default()
+            };
+            let updated = store.update_workflow(workflow.id, patch).unwrap();
+            assert_eq!(updated.description.as_deref(), kept);
+        }
+        let script = store
+            .create_script(None, "t", Some(" d "), "true", &[])
+            .unwrap();
+        assert_eq!(script.description.as_deref(), Some(" d "));
+        let workflow = store.create_workflow(None, "x", Some(" d ")).unwrap();
+        assert_eq!(workflow.description.as_deref(), Some(" d "));
     }
 
     #[test]
