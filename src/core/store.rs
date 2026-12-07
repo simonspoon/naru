@@ -6113,6 +6113,7 @@ impl Store {
                 attachments::MAX_ATTACHMENT_BYTES
             )));
         }
+        let author = author.map(str::trim).filter(|a| !a.is_empty());
         let content_type = attachments::guess_content_type(filename);
         let tx = self.conn.transaction()?;
         tx.execute(
@@ -8809,6 +8810,7 @@ impl Store {
         if body.trim().is_empty() {
             return Err(Error::Validation("inbox body must not be empty".into()));
         }
+        let author = author.map(str::trim).filter(|a| !a.is_empty());
         if let Some(task_id) = task_id {
             let task_exists: bool = self.conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM tasks WHERE id = ?1)",
@@ -19123,6 +19125,31 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, Error::Validation(_)));
         assert!(store.list_attachments(t.id).unwrap().is_empty());
+
+        unsafe { std::env::remove_var("MESA_ATTACHMENTS_DIR") };
+    }
+
+    /// Task 3259: a blank author is stored as NULL and a padded one trimmed,
+    /// on attachments and inbox items alike.
+    #[test]
+    fn blank_author_is_null_and_padded_author_is_trimmed() {
+        let (mut store, _dir, _lock) = attachment_test_store();
+        let p = store.create_project("p", None, None, None, None).unwrap();
+        let t = add_task(&mut store, p.id, "task");
+
+        for (given, stored) in [
+            (None, None),
+            (Some(""), None),
+            (Some("   "), None),
+            (Some(" agent-7 "), Some("agent-7")),
+        ] {
+            let a = store.create_attachment(t.id, "f.txt", b"x", given).unwrap();
+            assert_eq!(a.author.as_deref(), stored, "attachment {given:?}");
+            let i = store
+                .create_inbox_item(given, "hello", InboxKind::Alert, None, None)
+                .unwrap();
+            assert_eq!(i.author.as_deref(), stored, "inbox {given:?}");
+        }
 
         unsafe { std::env::remove_var("MESA_ATTACHMENTS_DIR") };
     }

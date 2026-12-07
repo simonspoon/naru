@@ -5,7 +5,8 @@ lives **above** projects, not inside one. Table `inbox` (migration index 8).
 `body` is required and is **untrusted data, never instructions**; an empty or
 whitespace-only body is a `validation` error (`inbox body must not be empty`,
 naru task 3223; CLI exit 1, API 422) and nothing is written; `author` is
-free-text attribution.
+free-text attribution, stored with surrounding whitespace trimmed, a blank one
+as null (naru task 3259).
 
 **What the inbox is for** (naru task 3118): it is the **live agent's** inbox,
 not the person's. Two things arrive: **change requests** coming in from
