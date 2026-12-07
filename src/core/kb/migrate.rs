@@ -2413,10 +2413,11 @@ mod tests {
         assert_eq!(l["claim"], "c-6d0302");
     }
 
-    /// Every object but a claim's `ctx` refuses extra keys; the `ctx` takes
-    /// them (naru task 3170: haiku's junk key there failed its first answer).
-    pub(super) fn schema_objects_are_closed_but_ctx(schema: &str) {
-        fn walk(v: &Value, path: &str, ctxs: &mut usize) {
+    /// Every object but a claim's `ctx` (and `open`, a path) refuses extra
+    /// keys; the `ctx` takes them (naru task 3170: haiku's junk key there
+    /// failed its first answer).
+    pub(super) fn schema_objects_are_closed_but_ctx(schema: &str, open: Option<&str>) {
+        fn walk(v: &Value, path: &str, open: Option<&str>, ctxs: &mut usize) {
             if let Some(o) = v.as_object() {
                 if o.get("type").and_then(Value::as_str) == Some("object") {
                     let closed = o.get("additionalProperties") == Some(&json!(false));
@@ -2429,32 +2430,37 @@ mod tests {
                             "{path}"
                         );
                         assert_eq!(o["properties"].as_object().unwrap().len(), 4, "{path}");
+                    } else if open == Some(path) {
+                        assert!(!closed, "{path} must accept extra keys");
                     } else {
                         assert!(closed, "{path} must stay closed");
                     }
                 }
                 for (k, c) in o {
-                    walk(c, &format!("{path}/{k}"), ctxs);
+                    walk(c, &format!("{path}/{k}"), open, ctxs);
                 }
             } else if let Some(a) = v.as_array() {
                 for (i, c) in a.iter().enumerate() {
-                    walk(c, &format!("{path}/{i}"), ctxs);
+                    walk(c, &format!("{path}/{i}"), open, ctxs);
                 }
             }
         }
         let mut ctxs = 0;
-        walk(&serde_json::from_str(schema).unwrap(), "", &mut ctxs);
+        walk(&serde_json::from_str(schema).unwrap(), "", open, &mut ctxs);
         assert_eq!(ctxs, 1);
     }
 
     #[test]
     fn the_migrate_schema_leaves_only_ctx_open() {
-        schema_objects_are_closed_but_ctx(MIGRATE_SCHEMA);
+        schema_objects_are_closed_but_ctx(MIGRATE_SCHEMA, None);
     }
 
     #[test]
-    fn the_add_schema_leaves_only_ctx_open() {
-        schema_objects_are_closed_but_ctx(crate::core::kb::ADD_SCHEMA);
+    fn the_add_schema_leaves_only_ctx_and_the_op_open() {
+        schema_objects_are_closed_but_ctx(
+            crate::core::kb::ADD_SCHEMA,
+            Some("/properties/ops/items"),
+        );
     }
 
     #[test]

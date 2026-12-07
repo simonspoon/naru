@@ -103,7 +103,7 @@ const SOURCE_MAX: usize = 200;
 pub const SESSIONS_MAX: usize = 20;
 
 pub const ASK_SCHEMA: &str = r#"{"type":"object","additionalProperties":false,"required":["answer","sources"],"properties":{"answer":{"type":"string"},"sources":{"type":"array","items":{"type":"string"}}}}"#;
-pub const ADD_SCHEMA: &str = r#"{"type":"object","additionalProperties":false,"required":["ops"],"properties":{"ops":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["op","topic","slug","title","tags","claims"],"properties":{"op":{"type":"string","enum":["create","append","skip","supersede","link"]},"topic":{"type":"string"},"slug":{"type":"string"},"title":{"type":"string"},"tags":{"type":"array","items":{"type":"string"}},"claims":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["text","about","ctx","kind","ev"],"properties":{"text":{"type":"string"},"about":{"type":"string"},"ctx":{"type":"object","required":["project","session","platform","machine"],"properties":{"project":{"type":"array","items":{"type":"string"}},"session":{"type":"array","items":{"type":"string"}},"platform":{"type":"array","items":{"type":"string"}},"machine":{"type":"array","items":{"type":"string"}}}},"kind":{"type":"string"},"ev":{"type":"string"}}}},"old":{"type":"string"},"src":{"type":"string"},"dst":{"type":"string"},"type":{"type":"string"}}}}}}"#;
+pub const ADD_SCHEMA: &str = r#"{"type":"object","additionalProperties":false,"required":["ops"],"properties":{"ops":{"type":"array","items":{"type":"object","required":["op","topic","slug","title","tags","claims"],"properties":{"op":{"type":"string","enum":["create","append","skip","supersede","link"]},"topic":{"type":"string"},"slug":{"type":"string"},"title":{"type":"string"},"tags":{"type":"array","items":{"type":"string"}},"claims":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["text","about","ctx","kind","ev"],"properties":{"text":{"type":"string"},"about":{"type":"string"},"ctx":{"type":"object","required":["project","session","platform","machine"],"properties":{"project":{"type":"array","items":{"type":"string"}},"session":{"type":"array","items":{"type":"string"}},"platform":{"type":"array","items":{"type":"string"}},"machine":{"type":"array","items":{"type":"string"}}}},"kind":{"type":"string"},"ev":{"type":"string"}}}},"old":{"type":"string"},"src":{"type":"string"},"dst":{"type":"string"},"type":{"type":"string"}}}}}}"#;
 
 /// What both ask prompts say about claims (naru task 3045): how to read the
 /// qualifiers a claim line carries and what to do with conflicts and age.
@@ -11930,6 +11930,44 @@ A free paragraph before the claims.
         for k in ["old", "src", "dst", "type"] {
             assert_eq!(item["properties"][k], json!({"type": "string"}), "{k}");
         }
+        // The op takes extra keys: haiku invents empty ones such as
+        // `slug_unused` and StructuredOutput refused the answer (naru task 3254).
+        assert!(item.get("additionalProperties").is_none());
+        assert_eq!(s["additionalProperties"], json!(false));
+        let claim = &item["properties"]["claims"]["items"];
+        assert_eq!(claim["additionalProperties"], json!(false));
+    }
+
+    #[test]
+    fn a_stray_key_on_an_op_is_ignored() {
+        let plain = claim_op(
+            "create",
+            "agents",
+            "a",
+            json!([claim(
+                "The daemon answers on port 7870.",
+                "sendmessage#port"
+            )]),
+        );
+        let mut stray = plain.clone();
+        stray["slug_unused"] = json!("");
+        let mut notes = Vec::new();
+        for op in [plain, stray] {
+            let (_d, root) = vocab_kb(&[("sendmessage", "tool", &[])]);
+            let r = apply_ops(&root, &ops(json!([op])), "t", None, None).unwrap();
+            assert!(r["failed"].as_array().unwrap().is_empty(), "{r}");
+            assert_eq!(r["applied"].as_array().unwrap().len(), 1, "{r}");
+            let n = show(&root, "topics/agents/a.md").unwrap();
+            // The claim id is random; everything else must match.
+            let body: Vec<String> = n
+                .body
+                .lines()
+                .map(|l| l.split(" ^c-").next().unwrap().to_string())
+                .collect();
+            let info = list(&root, None, None).unwrap().remove(0).info;
+            notes.push((info.title, info.tags, body));
+        }
+        assert_eq!(notes[0], notes[1]);
     }
 
     #[test]
