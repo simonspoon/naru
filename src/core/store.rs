@@ -4198,6 +4198,8 @@ impl Store {
         if let Some(hash) = root_commit {
             self.ensure_commit_free(hash, None)?;
         }
+        // Task 3262: a blank folder stores NULL; no trim, a name may end in a space.
+        let local_path = local_path.filter(|s| !s.trim().is_empty());
         // A brand-new project has no id yet, so it cannot be part of a cycle;
         // the parent only has to exist.
         if let Some(parent) = parent_id {
@@ -4385,7 +4387,8 @@ impl Store {
             project.root_commit = root_commit.map(str::to_string);
         }
         if let Some(local_path) = &patch.local_path {
-            project.local_path = local_path.clone();
+            // Task 3262: a blank folder clears; no trim.
+            project.local_path = local_path.clone().filter(|s| !s.trim().is_empty());
         }
         if let Some(sort_order) = patch.sort_order {
             project.sort_order = sort_order;
@@ -17448,6 +17451,37 @@ mod tests {
             .unwrap();
         assert_eq!(cleared.local_path, None);
         assert_eq!(store.get_project(p.id).unwrap(), cleared);
+    }
+
+    #[test]
+    fn blank_local_path_is_null() {
+        let (mut store, _dir) = temp_store();
+        for blank in ["", "   "] {
+            let p = store
+                .create_project("alpha", None, None, Some(blank), None)
+                .unwrap();
+            assert_eq!(p.local_path, None);
+
+            // A non-blank path is kept byte for byte.
+            let set = ProjectPatch {
+                local_path: Some(Some("/tmp/checkout ".into())),
+                ..Default::default()
+            };
+            let moved = store.update_project(p.id, &set).unwrap();
+            assert_eq!(moved.local_path.as_deref(), Some("/tmp/checkout "));
+
+            let clear = ProjectPatch {
+                local_path: Some(Some(blank.into())),
+                ..Default::default()
+            };
+            let cleared = store.update_project(p.id, &clear).unwrap();
+            assert_eq!(cleared.local_path, None);
+            assert_eq!(cleared.previous_paths, vec!["/tmp/checkout "]);
+        }
+        let q = store
+            .create_project("beta", None, None, Some(" /tmp/x "), None)
+            .unwrap();
+        assert_eq!(q.local_path.as_deref(), Some(" /tmp/x "));
     }
 
     #[test]

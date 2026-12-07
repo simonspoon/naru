@@ -280,7 +280,10 @@ The code is the source of truth. These are the invariants you must not break:
   `project update --root-commit ""` clears it. Opaque unique string to
   `Store`/API, except that `Store` trims it and stores a blank one as null.
 - A project may record a **`local_path`** — its last-known working folder.
-  Convenience, not identity: machine-local, not unique, no `Store` validation.
+  Convenience, not identity: machine-local, not unique, no `Store` validation,
+  except that a whitespace-only one is stored as null, on create and on update
+  (where it clears the field); a non-blank one is stored as given, untrimmed
+  (task 3262).
   Auto-learned on `project create` (unless `--no-git`/`--root-commit`/`--path`),
   cleared with `project update --path ""`. `project resolve` self-heals it
   **only when unset or stale** (stored folder gone) — a still-present checkout is
