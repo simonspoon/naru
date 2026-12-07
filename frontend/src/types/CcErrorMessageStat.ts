@@ -6,8 +6,8 @@
  */
 export type CcErrorMessageStat = { 
 /**
- * The first meaningful line of what the tool said, with paths, globs,
- * hex runs and digits masked. Untrusted text, sanitized and capped at
+ * The first meaningful line of what the tool said (or a trailing Naru
+ * error envelope), with paths, globs, hex runs and digits masked. Untrusted text, sanitized and capped at
  * ingest like every other stored transcript-derived string.
  */
 signature: string, errors: number, sidechain: number, top_level: number, 

@@ -4371,8 +4371,8 @@ pub struct CcErrorToolStat {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../frontend/src/types/")]
 pub struct CcErrorMessageStat {
-    /// The first meaningful line of what the tool said, with paths, globs,
-    /// hex runs and digits masked. Untrusted text, sanitized and capped at
+    /// The first meaningful line of what the tool said (or a trailing Naru
+    /// error envelope), with paths, globs, hex runs and digits masked. Untrusted text, sanitized and capped at
     /// ingest like every other stored transcript-derived string.
     pub signature: String,
     #[ts(type = "number")]

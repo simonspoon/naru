@@ -971,7 +971,10 @@ const SHELL_LOCATIONS: &[&str] = &["(eval):", "zsh:", "bash: line ", "sh: line "
 ///
 /// The rule, in order:
 ///
-/// * take the **first meaningful line** — the first non-blank one that is not
+/// * if the **last non-blank line** is a Naru error envelope
+///   (`{"error":{"code":…`), take it: in a compound command the earlier
+///   commands' stdout comes first and would be signed instead of the cause.
+///   Otherwise take the **first meaningful line** — the first non-blank one that is not
 ///   a bare `Exit code <n>` header, which is what Claude Code puts on line 1
 ///   of every failed `Bash` result and which says nothing about the cause. A
 ///   body that is *only* that header signs as it, rather than as nothing;
@@ -987,14 +990,14 @@ const SHELL_LOCATIONS: &[&str] = &["(eval):", "zsh:", "bash: line ", "sh: line "
 /// useful one. So only tokens that are visibly per-invocation are masked, and
 /// the words of the message are left alone.
 ///
-/// One thing it deliberately does not do is read past that first line. A
+/// One thing it deliberately does not do is scan the interior lines. A
 /// failure whose output *mentions* a recurring complaint further down —
 /// a 28-minute timeout whose stderr also holds four glob complaints — signs
 /// as the timeout, because that is what went wrong. Signing an error under
 /// every line it contains was measured and rejected: it fills the ranking
 /// with the interior lines of Python tracebacks.
 pub fn failure_signature(text: &str) -> Option<String> {
-    let line = first_meaningful_line(text)?;
+    let line = trailing_envelope(text).or_else(|| first_meaningful_line(text))?;
     let mut out: Vec<String> = Vec::new();
     for token in strip_shell_location(line).split_whitespace() {
         let masked = if is_volatile(token) {
@@ -1010,6 +1013,12 @@ pub fn failure_signature(text: &str) -> Option<String> {
         out.push(masked);
     }
     sanitize_capped(&out.join(" "))
+}
+
+/// The last non-blank line, if it is the Naru CLI's error envelope.
+fn trailing_envelope(text: &str) -> Option<&str> {
+    let last = text.lines().map(str::trim).rfind(|l| !l.is_empty())?;
+    last.starts_with(r#"{"error":{"code":"#).then_some(last)
 }
 
 /// The first line worth signing: non-blank, and not the bare `Exit code <n>`
@@ -10867,6 +10876,33 @@ pub(crate) mod tests {
         assert_ne!(
             failure_signature("Exit code 1\nNo such file or directory"),
             failure_signature("Exit code 1\nPermission denied"),
+        );
+    }
+
+    #[test]
+    fn failure_signature_takes_a_trailing_error_envelope() {
+        let envelope = r#"{"error":{"code":"not_found","message":"task 42 not found"}}"#;
+        let alone = failure_signature(envelope);
+        assert_eq!(
+            failure_signature(&format!(
+                "Exit code 1\nahead: 3\n M README.md\n{envelope}\n\n"
+            )),
+            alone
+        );
+        // An interior envelope is not the cause: the first line still signs.
+        assert_eq!(
+            failure_signature(&format!(
+                "Exit code 143\nCommand timed out after 28m 20s\n{envelope}\nstill running"
+            ))
+            .as_deref(),
+            Some("Command timed out after Nm Ns")
+        );
+        assert_eq!(
+            failure_signature(&format!(
+                "Traceback (most recent call last):\n{envelope}\nValueError: boom"
+            ))
+            .as_deref(),
+            Some("Traceback (most recent call last):")
         );
     }
 

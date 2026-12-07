@@ -109,7 +109,10 @@ comments — several entries are the bare `DELETE FROM cc_files;` cursor clear.
   link, and what lets the retro digest put a cause next to a failing command.
 
   `by_message` is the grouping that answers **why** rather than what, and the
-  reason a failure message is stored at all. `cc::failure_signature` takes the
+  reason a failure message is stored at all. `cc::failure_signature` has one
+  exception to its line choice (task 3265): when the **last non-blank line** is
+  a Naru error envelope (`{"error":{"code":…`), that line is signed, because in
+  a compound command the earlier commands' stdout comes first. Otherwise it takes the
   **first meaningful line** of the output — skipping the bare `Exit code <n>`
   header Claude Code writes on line 1 of every failed `Bash` result — strips
   the shell's own location prefix (`(eval):1:`, `zsh:`, `bash: line 4:`), and
@@ -135,7 +138,7 @@ comments — several entries are the bare `DELETE FROM cc_files;` cursor clear.
   once written like every other derived `cc_*` column: changing the rule means
   `cc sync --rebuild`.
 
-  One thing it deliberately does not do is read past that first line, and the
+  One thing it deliberately does not do is scan the interior lines, and the
   cost is worth stating. Over the author's corpus 72 failures *mention* the
   zsh glob complaint somewhere in their output, but only 33 have it as their
   first meaningful line; the other 39 are failures with a different primary
