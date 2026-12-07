@@ -6,8 +6,8 @@
 //! on whatever candidates are left.
 
 use super::migrate::{
-    LABEL_SCHEMA, SharedCall, claim_card, confirm_prompt, label_line, pooled, relation_of,
-    source_ts, with_src,
+    LABEL_SCHEMA, SharedCall, claim_card, confirm_prompt, label_line, label_text, pooled,
+    relation_of, source_ts, with_src,
 };
 use super::*;
 
@@ -1475,7 +1475,7 @@ pub fn cluster_pass(
                 }
                 let overturned = answer
                     .ok()
-                    .and_then(|v| label_line(v["answer"].as_str().unwrap_or(""), &a, &b))
+                    .and_then(|v| label_line(&label_text(&v), &a, &b))
                     .filter(|l| l["label"] != "contradicts")
                     .and_then(|l| relation_of(&l))
                     // Still a guess at which is newer: it stays a contradiction.

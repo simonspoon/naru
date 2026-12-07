@@ -1571,8 +1571,9 @@ note itself was written.
   claims) that contain a claim written by this run, one pair at a time
   (recomputed after every apply, at most 150 calls, session `naru kb label`):
   the 5-way label of the cleanup workflow's step 10 (`LABEL_PROMPT`, kept in
-  Rust beside it), asked as a short `reasoning` and one line in `answer`,
-  parsed in Rust into the `kb conflicts --apply` line and applied with
+  Rust beside it), asked as a short `reasoning` and one line in `answer`
+  (`answer` is optional: when a model folds the line into `reasoning` after
+  `<parameter name="answer">`, that text is used, naru task 3264), parsed in Rust into the `kb conflicts --apply` line and applied with
   `conflicts_apply` (so every label is written, logged and reversible as
   there), except `same`, which here only links `same-as` and removes no claim
   line, so no wording of the original notes is lost. `labels` has one entry per pair (`{a, b, about, label, applied,
