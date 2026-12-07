@@ -1392,9 +1392,9 @@ dropping `body`, `synced_body` and `builtin_body` (`QUIET_DROP_LIBRARY`)
 while keeping `name`, `kind`, `scope`, the bounded `export_command` and
 `builtin_updated` flags and the derived `path` — and on `list`, where it drops
 the same keys (`QUIET_DROP_LIBRARY`, a skill's `files` included) from every row (naru task 3227; `show`
-keeps the full item); **not defined at all** on `versions`, any `hook` or `sync`
-subcommand, or `export`/`import`, so passing it there is clap's
-unknown-argument error, exit 2 — those commands answer with a bundle, a
+keeps the full item); on `versions` it drops `body` from every row, leaving
+`id`, `item_id`, `source` and `created_at` (naru task 3266); accepted and ignored on any `hook` or `sync`
+subcommand, or `export`/`import` — those commands answer with a bundle, a
 results array or a status, not a record, so there is nothing for `--quiet` to
 project.
 On `update` it sits outside the required field `ArgGroup`, so `--quiet` alone,
@@ -1483,7 +1483,8 @@ API:
   (echoes the destroyed record, a later read is `not_found`).
 - **`--quiet`**: exactly `body`+`synced_body`+`builtin_body` dropped on `create`/`show`/
   `update`/`delete`, the same keys dropped from every `list` row (naru task
-  3227), and accepted and ignored on `versions`, `sync status` and `sync apply`.
+  3227), `body` dropped from every `versions` row (naru task 3266), and
+  accepted and ignored on `sync status` and `sync apply`.
 - **The built-in fork/restore rule**: editing an unshadowed built-in
   (`stop-notify` is the fixture) forks it — `list` stops offering it
   unshadowed the moment the fork exists — deleting the fork restores it

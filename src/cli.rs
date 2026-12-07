@@ -3304,6 +3304,9 @@ EXAMPLES
     Versions {
         /// Library item id or name
         item: String,
+        /// Print each version without `body`
+        #[arg(long)]
+        quiet: bool,
     },
     /// Answer a built-in that changed under a fork: keep the fork, take the
     /// new built-in, or save a hand-merged body
@@ -6352,6 +6355,9 @@ const QUIET_DROP_ARTIFACT: &[&str] = &["body"];
 /// flag beside it stays. A skill's sibling `files` (mesa task 1604) are
 /// unbounded bodies too, and go.
 const QUIET_DROP_LIBRARY: &[&str] = &["body", "synced_body", "builtin_body", "files"];
+/// Keys dropped from each `library versions --quiet` row (naru task 3266): the
+/// whole body every version carries.
+const QUIET_DROP_LIBRARY_VERSION: &[&str] = &["body"];
 /// Keys dropped from each `run list --quiet` row (naru task 3227): a row keeps
 /// only job_id, name, agent, status and finished_at. `last_result` is
 /// unbounded, and even `cwd`/`session_id` add up over thousands of runs.
@@ -12111,12 +12117,17 @@ fn run_library_cmd(cmd: LibraryCmd) -> Result<()> {
             };
             print_library_item(&store.delete_library_item(id)?, quiet);
         }
-        LibraryCmd::Versions { item } => {
+        LibraryCmd::Versions { item, quiet } => {
             let current = resolve_library(&store, &item)?;
-            match current.id {
-                Some(id) => print_json(&store.list_library_versions(id)?),
+            let versions = match current.id {
+                Some(id) => store.list_library_versions(id)?,
                 // An unshadowed built-in has no row, and so no history.
-                None => print_json(&Vec::<crate::core::LibraryVersion>::new()),
+                None => Vec::new(),
+            };
+            if quiet {
+                print_json(&quiet_all(&versions, QUIET_DROP_LIBRARY_VERSION));
+            } else {
+                print_json(&versions);
             }
         }
         LibraryCmd::Builtin(LibraryBuiltinCmd::Link { item, quiet }) => {
@@ -13667,6 +13678,33 @@ mod tests {
             err.to_string()
                 .contains("running|idle|finished|failed|stopped")
         );
+    }
+
+    #[test]
+    fn library_versions_quiet_drops_body_per_row() {
+        let version = crate::core::LibraryVersion {
+            id: 1,
+            item_id: 2,
+            body: "b".into(),
+            source: "edit".into(),
+            created_at: "t".into(),
+        };
+        let full = keys(&version);
+        assert_eq!(
+            full,
+            sorted(&["id", "item_id", "body", "source", "created_at"]),
+            "LibraryVersion gained/lost a field: decide whether it belongs in the \
+             --quiet shape before updating this list",
+        );
+        let rows = quiet_all(&[version.clone(), version], QUIET_DROP_LIBRARY_VERSION);
+        assert_eq!(rows.len(), 2);
+        for row in &rows {
+            assert_eq!(
+                sorted_owned(value_keys(row)),
+                minus(&full, QUIET_DROP_LIBRARY_VERSION),
+            );
+        }
+        assert!(Cli::try_parse_from(["naru", "library", "versions", "x", "--quiet"]).is_ok());
     }
 
     #[test]

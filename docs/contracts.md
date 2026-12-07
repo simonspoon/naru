@@ -93,7 +93,8 @@ The code is the source of truth. These are the invariants you must not break:
   cut to `job_id`, `name`, `agent`, `status`, `finished_at`, applied after
   `--status`/`--limit`, naru task 3231) and `library list`
   (drops each row's `body`, `synced_body`, `builtin_body`, `files`), naru task
-  3227, plus `project list` (each row cut to `id`, `name`, `local_path`,
+  3227, plus `library versions` (drops each row's `body`), naru task 3266, plus
+  `project list` (each row cut to `id`, `name`, `local_path`,
   `parent_id`, `archived`), naru task 3228, plus `cc sessions` (each row cut to
   `session_id`, `start`, `duration_minutes`, `models`, `total_tokens`,
   `est_cost_usd`, `project`, after `--limit`), naru task 3229, plus `cc summary`

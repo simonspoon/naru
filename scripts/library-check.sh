@@ -16,8 +16,9 @@
 #   2. the --quiet contract: accepted on create/update/delete/show/get,
 #      dropping exactly body+synced_body+builtin_body and keeping name;
 #      `list --quiet` drops the same bodies from every row (naru task 3227);
-#      accepted and ignored on versions and both sync subcommands; `update`
-#      with no field flag is exit 2 usage with empty stdout;
+#      `versions --quiet` drops each row's body (naru task 3266); accepted and
+#      ignored on both sync subcommands; `update` with no field flag is exit 2
+#      usage with empty stdout;
 #   3. the name rule — ../evil, a/b, .., ., and an empty name are each
 #      `validation` on both surfaces, the traversal chokepoint a synced row
 #      relies on;
@@ -403,12 +404,12 @@ run 1 "$MESA" library show "$QID"
 [ "$(jqe .error.code)" = "not_found" ] || fail "quiet delete: the record is actually gone"
 ok "--quiet on library delete: drops exactly body+synced_body+builtin_body and the record is gone"
 
-for SUBCMD in "versions $LIB_REVIEWER" "sync status"; do
+for SUBCMD in "sync status"; do
   PLAIN=$("$MESA" library $SUBCMD)
   run 0 "$MESA" library $SUBCMD --quiet
   [ "$STDOUT" = "$PLAIN" ] || fail "--quiet on $SUBCMD: output must equal the plain output"
 done
-ok "--quiet on versions/sync status: accepted and ignored (mesa task 1513), output identical"
+ok "--quiet on sync status: accepted and ignored (mesa task 1513), output identical"
 
 # ================= 3. the name rule =================
 # The traversal chokepoint every synced path depends on: no /, no \, no ..,
@@ -478,6 +479,14 @@ run 0 "$MESA" library update "$LIB_REVIEWER" --body 'be nicer'
 run 0 "$MESA" library versions "$LIB_REVIEWER"
 [ "$(jqs length)" = "2" ] || fail "CLI versions: a real body change must append a version, got $STDOUT"
 ok "a real body change appends a version"
+[ "$(jqs 'all(has("body"))')" = "true" ] || fail "CLI versions: plain rows keep body"
+FULL=$STDOUT
+run 0 "$MESA" library versions "$LIB_REVIEWER" --quiet
+[ "$(jq -c 'map(keys)|unique' <<<"$STDOUT")" = '[["created_at","id","item_id","source"]]' ] ||
+  fail "CLI versions --quiet: row keys, got $STDOUT"
+[ "$(jq -c 'map(.id)' <<<"$STDOUT")" = "$(echo "$FULL" | jq -c 'map(.id)|sort|reverse')" ] ||
+  fail "CLI versions --quiet: same rows, newest first, got $STDOUT"
+ok "library versions --quiet: each row is id, item_id, source, created_at, newest first"
 
 run 0 "$MESA" library update "$LIB_REVIEWER" --body 'be nicer'
 run 0 "$MESA" library versions "$LIB_REVIEWER"
