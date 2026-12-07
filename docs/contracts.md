@@ -248,7 +248,8 @@ The code is the source of truth. These are the invariants you must not break:
 - A project's `name` may not be empty or whitespace-only, on create or on
   update (`naru project create ""`, `project update --name "  "`,
   `POST /api/projects` / `PATCH` with a blank name): `validation` (exit 1 /
-  422), nothing written (task 3233). A non-blank name is stored as given.
+  422), nothing written (task 3233). A non-blank name is stored with leading and
+  trailing whitespace trimmed, otherwise as given (task 3258).
 - A subtask shares its parent's project.
 - Dependency self-edges and cycles are rejected (`cycle`).
 - `task list --tag X` / `GET /api/tasks?tag=X` share `Store::check_list_tag`:

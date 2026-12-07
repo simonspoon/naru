@@ -4189,6 +4189,8 @@ impl Store {
         if name.trim().is_empty() {
             return Err(Error::Validation("project name must not be empty".into()));
         }
+        // Task 3258: padding would make the name unmatchable by name.
+        let name = name.trim();
         if let Some(hash) = root_commit {
             self.ensure_commit_free(hash, None)?;
         }
@@ -4361,7 +4363,7 @@ impl Store {
             if name.trim().is_empty() {
                 return Err(Error::Validation("project name must not be empty".into()));
             }
-            project.name = name.clone();
+            project.name = name.trim().to_string();
         }
         if let Some(description) = &patch.description {
             project.description = description.clone();
@@ -21103,6 +21105,28 @@ mod tests {
         let err = store.update_project(p.id, &patch).unwrap_err();
         assert!(matches!(err, Error::Validation(_)));
         assert_eq!(store.get_project(p.id).unwrap().name, "real");
+    }
+
+    /// Task 3258: surrounding whitespace is trimmed on create and update, so
+    /// the project resolves by name; inner spaces and case stay.
+    #[test]
+    fn project_name_is_trimmed_on_create_and_update() {
+        let (mut store, _dir) = temp_store();
+        let p = store
+            .create_project("  x  ", None, None, None, None)
+            .unwrap();
+        assert_eq!(p.name, "x");
+        assert_eq!(store.find_project_by_name("x").unwrap().id, p.id);
+        let patch = ProjectPatch {
+            name: Some(" y ".into()),
+            ..Default::default()
+        };
+        assert_eq!(store.update_project(p.id, &patch).unwrap().name, "y");
+        assert_eq!(store.find_project_by_name("y").unwrap().id, p.id);
+        let inner = store
+            .create_project("My  Project", None, None, None, None)
+            .unwrap();
+        assert_eq!(inner.name, "My  Project");
     }
 
     /// Task 847: the task's name and project are **derived on every read**, so
