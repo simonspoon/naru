@@ -4191,6 +4191,8 @@ impl Store {
         }
         // Task 3258: padding would make the name unmatchable by name.
         let name = name.trim();
+        // Task 3260: a whitespace-only description stores NULL.
+        let description = description.filter(|s| !s.trim().is_empty());
         if let Some(hash) = root_commit {
             self.ensure_commit_free(hash, None)?;
         }
@@ -4366,7 +4368,8 @@ impl Store {
             project.name = name.trim().to_string();
         }
         if let Some(description) = &patch.description {
-            project.description = description.clone();
+            // Task 3260: a whitespace-only description clears the field.
+            project.description = description.clone().filter(|s| !s.trim().is_empty());
         }
         if let Some(root_commit) = &patch.root_commit {
             if let Some(hash) = root_commit {
@@ -21154,6 +21157,29 @@ mod tests {
             .create_project("My  Project", None, None, None, None)
             .unwrap();
         assert_eq!(inner.name, "My  Project");
+    }
+
+    /// Task 3260: a whitespace-only description stores NULL on create and
+    /// clears on update; non-blank text is stored unchanged.
+    #[test]
+    fn project_blank_description_stores_null() {
+        let (mut store, _dir) = temp_store();
+        let p = store
+            .create_project("p", Some(" \t\n "), None, None, None)
+            .unwrap();
+        assert_eq!(p.description, None);
+        let kept = store
+            .create_project("q", Some("  real  "), None, None, None)
+            .unwrap();
+        assert_eq!(kept.description.as_deref(), Some("  real  "));
+        let patch = |d: &str| ProjectPatch {
+            description: Some(Some(d.into())),
+            ..Default::default()
+        };
+        let p = store.update_project(p.id, &patch("  new  ")).unwrap();
+        assert_eq!(p.description.as_deref(), Some("  new  "));
+        let p = store.update_project(p.id, &patch("   ")).unwrap();
+        assert_eq!(p.description, None);
     }
 
     /// Task 847: the task's name and project are **derived on every read**, so
