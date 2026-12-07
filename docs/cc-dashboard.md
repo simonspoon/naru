@@ -230,8 +230,10 @@ comments — several entries are the bare `DELETE FROM cc_files;` cursor clear.
   the table shipped: `mesa cc sync --rebuild` clears the cursors and backfills
   the history in one re-walk. There is deliberately **no HTTP route and no web
   view** — it is a CLI verb, `mesa cc errors [--window …] [--session <id>]`,
-  taking the same windows `cc summary` does (subscription windows included)
-  and ignoring `--quiet` like every other `cc` subcommand.
+  taking the same windows `cc summary` does (subscription windows included).
+  Under `--quiet` (naru task 3252) the `sessions` list is dropped from every
+  `by_tool`, `by_command`, `by_message` and `denials` row; everything else is
+  unchanged.
 - **One API response is several transcript lines, and usage is counted once per
   response.** Claude Code writes a single assistant response as a *line per
   content-block group* — typically a `thinking` line, then the

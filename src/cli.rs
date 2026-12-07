@@ -5542,7 +5542,8 @@ EXAMPLES
   naru cc errors --window 7d
   naru cc errors --window all
   naru cc errors <session-id>     # one session (same as --session)
-  naru cc errors --cli            # only failed naru/mesa commands")]
+  naru cc errors --cli            # only failed naru/mesa commands
+  naru cc errors --quiet          # without each row's session ids")]
     Errors {
         /// Time window: 7d | 30d | 90d | all | <n>d (n >= 1), or cc-5h | cc-7d
         /// for the currently-open Claude Code subscription window (needs the
@@ -5559,6 +5560,9 @@ EXAMPLES
         /// Only failures of `Bash` calls whose command invokes `naru`/`mesa`
         #[arg(long)]
         cli: bool,
+        /// Print the object without each row's `sessions` id list
+        #[arg(long)]
+        quiet: bool,
     },
     /// Print per-skill usage as a bare JSON array, highest token use first
     Skills {
@@ -6243,6 +6247,9 @@ const QUIET_DROP_PROJECT_LIST: &[&str] = &[
 /// array is every session row in the window (~19 MB on a large db); every
 /// other key is small. `cc sessions` reads the rows.
 const QUIET_DROP_CC_SUMMARY: &[&str] = &["sessions"];
+/// Keys dropped from every row of `cc errors --quiet` (naru task 3252): the
+/// session id lists in `by_tool`, `by_command`, `by_message` and `denials`.
+const QUIET_DROP_CC_ERROR_ROW: &[&str] = &["sessions"];
 /// Keys dropped from each `cc sessions --quiet` row (naru task 3229): a row
 /// keeps only session_id, start, duration_minutes, models, total_tokens,
 /// est_cost_usd and project. `cc session <id>` prints the detail.
@@ -6596,6 +6603,17 @@ fn print_notebook_entry(entry: &LiveNotebookEntry, is_quiet: bool) {
 /// `commits`/`note` (task 920).
 fn print_receipt(receipt: &TaskReceipt, is_quiet: bool) {
     print_record(receipt, is_quiet, QUIET_DROP_RECEIPT);
+}
+
+/// `cc errors --quiet`: the object with each row of its four lists projected.
+fn quiet_cc_errors(report: &crate::core::CcErrors) -> serde_json::Value {
+    let drop = QUIET_DROP_CC_ERROR_ROW;
+    let mut v = quiet(report, &[]);
+    v["by_tool"] = json!(quiet_all(&report.by_tool, drop));
+    v["by_command"] = json!(quiet_all(&report.by_command, drop));
+    v["by_message"] = json!(quiet_all(&report.by_message, drop));
+    v["denials"] = json!(quiet_all(&report.denials, drop));
+    v
 }
 
 /// Quiet projection of a slice of records, member by member.
@@ -8697,11 +8715,17 @@ fn run_cc(cmd: CcCmd) -> Result<()> {
             session,
             session_pos,
             cli,
+            quiet: is_quiet,
         } => {
             let session = session.or(session_pos);
             let mut store = Store::open_default()?;
             crate::core::cc::sync(&mut store, false)?;
-            print_json(&cc_errors(&store, &window, session.as_deref(), cli)?)
+            let report = cc_errors(&store, &window, session.as_deref(), cli)?;
+            if is_quiet {
+                print_json(&quiet_cc_errors(&report));
+            } else {
+                print_json(&report);
+            }
         }
         CcCmd::Skills { window } => {
             let mut store = Store::open_default()?;
@@ -13341,6 +13365,42 @@ mod tests {
                 "{args:?}"
             );
         }
+    }
+
+    #[test]
+    fn cc_errors_quiet_drops_row_sessions() {
+        let row = json!({"errors": 1, "sidechain": 0, "top_level": 1, "sessions": ["s1"]});
+        let with = |extra: serde_json::Value| {
+            let mut r = row.clone();
+            r.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            r
+        };
+        let report: crate::core::CcErrors = serde_json::from_value(json!({
+            "generated_at_unix": 1,
+            "window": "all",
+            "since": null,
+            "session": null,
+            "total": {"errors": 1, "sidechain": 0, "top_level": 1, "denials": 1},
+            "by_tool": [with(json!({"name": "Bash"}))],
+            "by_command": [with(json!({"prefix": "sed", "said": ["no such file"]}))],
+            "by_message": [with(json!({"signature": "no such file"}))],
+            "denials": [{"kind": "hook", "reason": "no", "command_prefixes": ["rm"],
+                         "tools": ["Bash"], "sessions": ["s1"], "count": 1}],
+        }))
+        .unwrap();
+        let mut want = serde_json::to_value(&report).unwrap();
+        for group in ["by_tool", "by_command", "by_message", "denials"] {
+            let row = want[group][0].as_object_mut().unwrap();
+            assert!(row.remove("sessions").is_some(), "{group}");
+        }
+        assert_eq!(quiet_cc_errors(&report), want);
+        let cli = Cli::try_parse_from(["naru", "cc", "errors", "--quiet"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Cc(CcCmd::Errors { quiet: true, .. })
+        ));
     }
 
     #[test]

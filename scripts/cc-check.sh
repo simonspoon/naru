@@ -1621,7 +1621,7 @@ assert d["by_tool"]==[] and d["by_command"]==[] and d["by_message"]==[] and d["d
 print("cc errors: out-of-window is a zero state ok")
 ' || fail "cc errors --window 7d did not answer a zero state"
 
-# `--quiet` is accepted and ignored here: output identical to without it.
+# `--quiet` (naru task 3252) drops each row's `sessions` list, nothing else.
 MESA_CC_PROJECTS_DIR="$TMP/etree" MESA_DB="$TMP/errors.db" \
   "$BIN" cc errors --window all >"$TMP/errors-plain.json"
 MESA_CC_PROJECTS_DIR="$TMP/etree" MESA_DB="$TMP/errors.db" \
@@ -1630,9 +1630,15 @@ python3 -c '
 import json
 a=json.load(open("'"$TMP"'/errors-plain.json")); b=json.load(open("'"$TMP"'/errors-quiet.json"))
 a.pop("generated_at_unix"); b.pop("generated_at_unix")
+for group in ["by_tool","by_command","by_message","denials"]:
+    assert a[group] and b[group], group
+    assert all("sessions" in x for x in a[group]), ("plain lost sessions", group)
+    assert not any("sessions" in x for x in b[group]), ("quiet kept sessions", group)
+    for x in a[group]:
+        del x["sessions"]
 assert a==b, (a, b)
-' || fail "cc errors --quiet changed the output"
-echo "cc errors: --quiet ignored ok"
+' || fail "cc errors --quiet shape"
+echo "cc errors: --quiet drops row sessions ok"
 
 # Positional session id == --session.
 MESA_CC_PROJECTS_DIR="$TMP/stree" MESA_DB="$TMP/sessions.db" \

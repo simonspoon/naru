@@ -100,14 +100,16 @@ The code is the source of truth. These are the invariants you must not break:
   (drops the `sessions` array; every other key unchanged), naru task 3242, plus `cc router`
   (each row cut to `task_id`, `decided_at`, `model`, `reason`, `source`,
   `attempt`, `outcome`, `session_id`, `est_cost_usd`, after `--limit`; the
-  totals stay), naru task 3232, plus `ask list` (drops each row's `body` and
+  totals stay), naru task 3232, plus `cc errors` (drops the `sessions` list of
+  every `by_tool`, `by_command`, `by_message` and `denials` row), naru task
+  3252, plus `ask list` (drops each row's `body` and
   `answer`), naru task 3238, plus `retro finding list` (drops each row's
   `summary` and `evidence`, and each nested fix's `evidence`, naru task 3241)
   and `retro fix list` (drops each row's `evidence`), naru task 3240 — and on nothing
   else; on every other command (`list` other than `inbox`/`script`/`workflow`/
   `run`/`library`/`project`/`ask`/`retro finding`/`retro fix list`, `turns`, `deps`,
   `events`, `types`, `next`, `resolve`, `execute`, `attachment`, `cc` other than
-  `cc summary`/`cc sessions`/`cc router`, `alarm`,
+  `cc summary`/`cc sessions`/`cc router`/`cc errors`, `alarm`,
   `backup`, `serve`, `memory`'s `list`/`search`/`context`/`dream`/`import`…) it is
   **accepted and ignored** (mesa task 1513, `cli.rs::parse_args`: clap's
   unknown-argument rejection of `--quiet` is retried without it), so an agent's
