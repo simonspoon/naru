@@ -275,6 +275,21 @@ run 2 "$MESA" task search design --limit 0
 [ "$(jqe .error.code)" = "usage" ] || fail "search --limit 0: usage error"
 ok "task search --limit: newest N by id, 0 is a usage error"
 
+run 0 "$MESA" task create "$P" "commaword one" --status todo --acceptance "- x"
+TC1=$(jqs .id)
+run 0 "$MESA" task create "$P" "commaword two" --status in_progress --acceptance "- x"
+TC2=$(jqs .id)
+run 0 "$MESA" task search commaword --project "$P" --status todo --status in_progress
+SRCH_REPEATED=$STDOUT
+[ "$(jqs length)" = "2" ] || fail "search repeated --status: expected 2"
+run 0 "$MESA" task search commaword --project "$P" --status todo,in_progress
+[ "$STDOUT" = "$SRCH_REPEATED" ] || fail "search --status comma form: must equal the repeated form"
+run 2 "$MESA" task search commaword --status todo,bogus
+[ "$(jqe .error.code)" = "usage" ] || fail "search --status todo,bogus: usage error"
+run 0 "$MESA" task delete "$TC1"
+run 0 "$MESA" task delete "$TC2"
+ok "task search --status: comma form equals repeated, unknown value is a usage error"
+
 for blank in "" "   "; do
   run 2 "$MESA" task search "$blank"
   [ "$(jqe .error.code)" = "usage" ] || fail "search '$blank': usage error"

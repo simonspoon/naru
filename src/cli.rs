@@ -1406,7 +1406,7 @@ EXAMPLES
     #[command(after_help = "\
 EXAMPLES
   naru task search login redirect
-  naru task search login --status todo --status in_progress --project naru
+  naru task search login --status todo,in_progress --project naru
   naru task search login --limit 10   # the 10 highest-id matches")]
     Search {
         /// Words that must all appear in the description
@@ -1415,8 +1415,9 @@ EXAMPLES
         /// Only tasks in this project (id or name)
         #[arg(long)]
         project: Option<String>,
-        /// Only tasks with this status (repeatable): backlog|todo|in_progress|done|cancelled (`queued`/`q` = todo)
-        #[arg(long, value_parser = parse_status)]
+        /// Only tasks with this status: backlog|todo|in_progress|done|cancelled (`queued`/`q` = todo);
+        /// comma-separated and/or repeated to match any of several
+        #[arg(long, value_parser = parse_status, value_delimiter = ',', action = clap::ArgAction::Append)]
         status: Vec<Status>,
         /// Keep only the N newest (highest id) of the matching tasks, at least
         /// 1; filters apply first and the kept rows stay in the usual order
