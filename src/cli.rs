@@ -5544,7 +5544,8 @@ EXAMPLES
   naru cc errors --window all
   naru cc errors <session-id>     # one session (same as --session)
   naru cc errors --cli            # only failed naru/mesa commands
-  naru cc errors --quiet          # without each row's session ids")]
+  naru cc errors --quiet          # without each row's session ids
+  naru cc errors --limit 5        # the top 5 rows of each breakdown")]
     Errors {
         /// Time window: 7d | 30d | 90d | all | <n>d (n >= 1), or cc-5h | cc-7d
         /// for the currently-open Claude Code subscription window (needs the
@@ -5561,6 +5562,11 @@ EXAMPLES
         /// Only failures of `Bash` calls whose command invokes `naru`/`mesa`
         #[arg(long)]
         cli: bool,
+        /// Keep only the top N rows of each breakdown (by_tool, by_command,
+        /// by_message, denials); the totals still count the whole window
+        #[arg(long, value_name = "N",
+            value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
+        limit: Option<usize>,
         /// Print the object without each row's `sessions` id list
         #[arg(long)]
         quiet: bool,
@@ -8716,12 +8722,19 @@ fn run_cc(cmd: CcCmd) -> Result<()> {
             session,
             session_pos,
             cli,
+            limit,
             quiet: is_quiet,
         } => {
             let session = session.or(session_pos);
             let mut store = Store::open_default()?;
             crate::core::cc::sync(&mut store, false)?;
-            let report = cc_errors(&store, &window, session.as_deref(), cli)?;
+            let mut report = cc_errors(&store, &window, session.as_deref(), cli)?;
+            if let Some(n) = limit {
+                report.by_tool.truncate(n);
+                report.by_command.truncate(n);
+                report.by_message.truncate(n);
+                report.denials.truncate(n);
+            }
             if is_quiet {
                 print_json(&quiet_cc_errors(&report));
             } else {
@@ -13400,8 +13413,18 @@ mod tests {
         let cli = Cli::try_parse_from(["naru", "cc", "errors", "--quiet"]).unwrap();
         assert!(matches!(
             cli.command,
-            Command::Cc(CcCmd::Errors { quiet: true, .. })
+            Command::Cc(CcCmd::Errors {
+                limit: None,
+                quiet: true,
+                ..
+            })
         ));
+        let cli = Cli::try_parse_from(["naru", "cc", "errors", "--limit", "5"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Cc(CcCmd::Errors { limit: Some(5), .. })
+        ));
+        assert!(Cli::try_parse_from(["naru", "cc", "errors", "--limit", "0"]).is_err());
     }
 
     #[test]

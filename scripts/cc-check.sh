@@ -1640,6 +1640,25 @@ assert a==b, (a, b)
 ' || fail "cc errors --quiet shape"
 echo "cc errors: --quiet drops row sessions ok"
 
+# `--limit N` (naru task 3255) keeps the first N rows of each breakdown; the
+# totals still count the whole window.
+MESA_CC_PROJECTS_DIR="$TMP/etree" MESA_DB="$TMP/errors.db" \
+  "$BIN" cc errors --window all --limit 1 >"$TMP/errors-limit.json"
+python3 -c '
+import json
+a=json.load(open("'"$TMP"'/errors-plain.json")); b=json.load(open("'"$TMP"'/errors-limit.json"))
+a.pop("generated_at_unix"); b.pop("generated_at_unix")
+for group in ["by_tool","by_command","by_message","denials"]:
+    assert len(a[group])>1, ("fixture too small to prove a cap", group)
+    a[group]=a[group][:1]
+assert a==b, (a, b)
+' || fail "cc errors --limit 1 shape"
+RC=0
+MESA_CC_PROJECTS_DIR="$TMP/etree" MESA_DB="$TMP/errors.db" \
+  "$BIN" cc errors --limit 0 >/dev/null 2>&1 || RC=$?
+[ "$RC" = "2" ] || fail "cc errors --limit 0 expected exit 2, got $RC"
+echo "cc errors: --limit caps each breakdown ok"
+
 # Positional session id == --session.
 MESA_CC_PROJECTS_DIR="$TMP/stree" MESA_DB="$TMP/sessions.db" \
   "$BIN" cc errors --window all sx | python3 -c '

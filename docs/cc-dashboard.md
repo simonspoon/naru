@@ -233,7 +233,10 @@ comments — several entries are the bare `DELETE FROM cc_files;` cursor clear.
   taking the same windows `cc summary` does (subscription windows included).
   Under `--quiet` (naru task 3252) the `sessions` list is dropped from every
   `by_tool`, `by_command`, `by_message` and `denials` row; everything else is
-  unchanged.
+  unchanged. `--limit N` (naru task 3255, N >= 1; 0 is a usage error) keeps the
+  first N rows of each of those four lists, already sorted highest count first;
+  `total` still counts the whole window, and `by_message` keeps its own cap, so
+  a larger N does not raise it.
 - **One API response is several transcript lines, and usage is counted once per
   response.** Claude Code writes a single assistant response as a *line per
   content-block group* — typically a `thinking` line, then the
