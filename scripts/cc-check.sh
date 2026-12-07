@@ -1610,6 +1610,15 @@ assert d["by_tool"]==[] and d["denials"]==[], d
 print("cc errors --session <unknown> is a zero state ok")
 ' || fail "cc errors --session with an unknown id was not a zero state"
 
+# A blank id (an unset $SID) is a usage error, not a clean bill of health.
+for args in "--session=" "--session=  " "" "  "; do
+  rc=0
+  MESA_CC_PROJECTS_DIR="$TMP/stree" MESA_DB="$TMP/sessions.db" "$BIN" cc errors "$args" >/dev/null 2>"$TMP/blank-sid.err" || rc=$?
+  [ "$rc" = 2 ] && grep -q '"code":"usage"' "$TMP/blank-sid.err" \
+    || fail "cc errors '$args' (blank session) exit $rc, not a usage error"
+done
+echo "cc errors blank session is a usage error ok"
+
 # The window is the ordinary one, and an empty one is a zero-state, not an error.
 MESA_CC_PROJECTS_DIR="$TMP/etree" MESA_DB="$TMP/errors.db" \
   "$BIN" cc errors --window 7d | python3 -c '

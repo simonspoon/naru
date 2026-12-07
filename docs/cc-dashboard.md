@@ -220,7 +220,8 @@ comments — several entries are the bare `DELETE FROM cc_files;` cursor clear.
   `session` (null when unfiltered), and an unknown id is a zero state rather
   than an error, exactly as an empty window is. The session id may also be
   given positionally (`mesa cc errors <id>`, mesa task 1513); both forms
-  together are a usage error.
+  together are a usage error. Either form is trimmed, and a blank one is a
+  usage error (naru task 3269).
 
   `--cli` (mesa task 1513) keeps only the failures of `Bash` calls whose command
   invokes `naru`/`mesa` — the first word of any command segment (split on `;`,

@@ -5560,11 +5560,11 @@ EXAMPLES
         #[arg(long, default_value = "30d", value_parser = parse_cc_window)]
         window: String,
         /// Only failures from this Claude Code session; every session when
-        /// absent
-        #[arg(long, value_name = "SID", conflicts_with = "session_pos")]
+        /// absent (trimmed; blank is a usage error)
+        #[arg(long, value_name = "SID", conflicts_with = "session_pos", value_parser = parse_kb_filter)]
         session: Option<String>,
-        /// Session id (positional form of --session)
-        #[arg(value_name = "SESSION")]
+        /// Session id (positional form of --session; blank is a usage error)
+        #[arg(value_name = "SESSION", value_parser = parse_kb_filter)]
         session_pos: Option<String>,
         /// Only failures of `Bash` calls whose command invokes `naru`/`mesa`
         #[arg(long)]
@@ -6039,7 +6039,8 @@ fn parse_list_tag(s: &str) -> std::result::Result<String, String> {
     Store::check_list_tag(s).map_err(|e| format!("--{e}"))
 }
 
-/// `kb list --topic/--session`: trimmed; blank is a usage error.
+/// `kb list --topic/--session` and `cc errors`' session: trimmed; blank is a
+/// usage error.
 fn parse_kb_filter(s: &str) -> std::result::Result<String, String> {
     let t = s.trim();
     if t.is_empty() {
@@ -13441,6 +13442,19 @@ mod tests {
             Command::Cc(CcCmd::Errors { limit: Some(5), .. })
         ));
         assert!(Cli::try_parse_from(["naru", "cc", "errors", "--limit", "0"]).is_err());
+    }
+
+    #[test]
+    fn cc_errors_rejects_a_blank_session() {
+        for bad in ["", "  "] {
+            assert!(Cli::try_parse_from(["naru", "cc", "errors", bad]).is_err());
+            assert!(Cli::try_parse_from(["naru", "cc", "errors", "--session", bad]).is_err());
+        }
+        let cli = Cli::try_parse_from(["naru", "cc", "errors", "--session", " sx "]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Cc(CcCmd::Errors { session: Some(s), .. }) if s == "sx"
+        ));
     }
 
     #[test]
