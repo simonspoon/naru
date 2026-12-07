@@ -5459,7 +5459,9 @@ EXAMPLES
 EXAMPLES
   naru cc session 72c9161c-16c9-47f4-8217-39fde068a39b")]
     Session {
-        /// The session id (as printed by `naru cc sessions`)
+        /// The session id (as printed by `naru cc sessions`; trimmed; blank
+        /// is a usage error)
+        #[arg(value_parser = parse_kb_filter)]
         session_id: String,
     },
     /// Print one session's call tree as a JSON graph (nodes + edges)
@@ -5476,7 +5478,9 @@ EXAMPLES
   naru cc graph 72c9161c-16c9-47f4-8217-39fde068a39b
   naru cc graph <ID> --limit 100   # smaller tree; subagents are never dropped")]
     Graph {
-        /// The session id (as printed by `naru cc sessions`)
+        /// The session id (as printed by `naru cc sessions`; trimmed; blank
+        /// is a usage error)
+        #[arg(value_parser = parse_kb_filter)]
         session_id: String,
         /// Cap on tool nodes, applied again — as its own independent budget —
         /// to `response` nodes and to `prompt` nodes: three populations, three
@@ -5504,7 +5508,9 @@ EXAMPLES
   naru cc text <SESSION_ID> msg:6f0e...      # an assistant response
   naru cc text <SESSION_ID> prompt:6f0e...   # the human turn")]
     Text {
-        /// The session id (as printed by `naru cc sessions`)
+        /// The session id (as printed by `naru cc sessions`; trimmed; blank
+        /// is a usage error)
+        #[arg(value_parser = parse_kb_filter)]
         session_id: String,
         /// The node id (as printed by `naru cc graph`): prompt:<uuid> |
         /// msg:<uuid> | tool:<tool_use_id> | agent:<agent_id>
@@ -5525,7 +5531,9 @@ EXAMPLES
   naru cc chat <SESSION_ID> --limit 20   # just the last few turns")]
     Chat {
         /// The session id (as printed by `naru cc sessions`, or the
-        /// `sessionId` of `claude agents --json`)
+        /// `sessionId` of `claude agents --json`; trimmed; blank is a usage
+        /// error)
+        #[arg(value_parser = parse_kb_filter)]
         session_id: String,
         /// Cap on turns, newest kept — `truncated` reports whether this (or
         /// the read's own transcript-tail window) dropped anything
@@ -6040,8 +6048,8 @@ fn parse_list_tag(s: &str) -> std::result::Result<String, String> {
     Store::check_list_tag(s).map_err(|e| format!("--{e}"))
 }
 
-/// `kb list --topic/--session` and `cc errors`' session: trimmed; blank is a
-/// usage error.
+/// `kb list --topic/--session` and the session id of `cc
+/// errors|session|graph|text|chat`: trimmed; blank is a usage error.
 fn parse_kb_filter(s: &str) -> std::result::Result<String, String> {
     let t = s.trim();
     if t.is_empty() {
@@ -13456,6 +13464,31 @@ mod tests {
             cli.command,
             Command::Cc(CcCmd::Errors { session: Some(s), .. }) if s == "sx"
         ));
+    }
+
+    #[test]
+    fn cc_session_reads_reject_a_blank_session() {
+        for (verb, rest) in [
+            ("session", &[][..]),
+            ("graph", &[]),
+            ("text", &["tool:x"]),
+            ("chat", &[]),
+        ] {
+            let parse = |id| Cli::try_parse_from([&["naru", "cc", verb, id], rest].concat());
+            for bad in ["", "  "] {
+                assert!(parse(bad).is_err(), "{verb} {bad:?}");
+            }
+            let id = match parse(" sx ").unwrap().command {
+                Command::Cc(
+                    CcCmd::Session { session_id }
+                    | CcCmd::Graph { session_id, .. }
+                    | CcCmd::Text { session_id, .. }
+                    | CcCmd::Chat { session_id, .. },
+                ) => session_id,
+                _ => panic!("{verb} parsed as another command"),
+            };
+            assert_eq!(id, "sx", "{verb}");
+        }
     }
 
     #[test]

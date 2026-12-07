@@ -888,7 +888,9 @@ comments — several entries are the bare `DELETE FROM cc_files;` cursor clear.
     session id, `unavailable` for a session with no transcript on disk. There
     is deliberately **no `not_found`** — with no db consulted, "never ingested"
     and "no such session" are not distinguishable here, and both are the same
-    answer to a caller: the file isn't there.
+    answer to a caller: the file isn't there. On the CLI, `cc chat` — like
+    `cc session`, `cc graph` and `cc text` — trims the session id, and a blank
+    one is a usage error.
   - CLI `mesa cc chat <SESSION_ID> [--limit N]`; API
     `GET /api/cc/sessions/{session_id}/chat?limit=` (clamped at 2,000), same
     router-wide gate as the graph/text routes — the bodies are that route's
