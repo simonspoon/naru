@@ -1524,6 +1524,32 @@ MESA_DB="$TMP/snap.db" run 0 "$MESA" project list
 [ "$(jqs '.[0].id')" = "$P2" ] || fail "backup: snapshot contents"
 ok "backup: VACUUM INTO snapshot readable via MESA_DB"
 
+# Relative destinations resolve against a temp cwd, so nothing lands in the repo.
+BIN="$PWD/$MESA"
+BK="$TMP/bk"
+mkdir "$BK"
+pushd "$BK" >/dev/null
+run 1 "$BIN" backup "  "
+[ "$(jqe .error.code)" = "validation" ] || fail "backup blank: error.code"
+[ -z "$(ls -A)" ] || fail "backup blank: created a file"
+run 0 "$BIN" backup snap.db
+[ -f snap.db ] || fail "backup bare name: snapshot missing"
+[ "$(jqs .backed_up_to)" = "snap.db" ] || fail "backup bare name: output"
+echo keep >taken.db
+run 1 "$BIN" backup taken.db
+[ "$(jqe .error.code)" = "conflict" ] || fail "backup existing: error.code"
+[[ "$(jqe .error.message)" == *taken.db* ]] || fail "backup existing: path not named"
+[ "$(cat taken.db)" = "keep" ] || fail "backup existing: file changed"
+run 1 "$BIN" backup .
+[ "$(jqe .error.code)" = "validation" ] || fail "backup directory: error.code"
+[[ "$(jqe .error.message)" == *"directory: ."* ]] || fail "backup directory: path not named"
+run 1 "$BIN" backup nope/s.db
+[ "$(jqe .error.code)" = "validation" ] || fail "backup missing parent: error.code"
+[[ "$(jqe .error.message)" == *nope* ]] || fail "backup missing parent: parent not named"
+[ ! -e nope ] || fail "backup missing parent: created a directory"
+popd >/dev/null
+ok "backup: blank, existing, directory and missing-parent destinations are refused by name"
+
 # ---- forgiving CLI (mesa task 1513) ----
 PF=$("$MESA" project create forgiving --no-git | jq -r .id)
 

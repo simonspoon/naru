@@ -15058,7 +15058,33 @@ impl Store {
     // ---- backup ----
 
     /// Snapshots the database to `path` via `VACUUM INTO` (safe under WAL).
+    /// The destination must be a new file in an existing directory.
     pub fn backup(&self, path: &Path) -> Result<()> {
+        if path.to_string_lossy().trim().is_empty() {
+            return Err(Error::Validation("backup path must not be blank".into()));
+        }
+        if path.is_dir() {
+            return Err(Error::Validation(format!(
+                "backup destination is a directory: {}",
+                path.display()
+            )));
+        }
+        if path.exists() {
+            return Err(Error::Conflict(format!(
+                "backup destination already exists: {}",
+                path.display()
+            )));
+        }
+        // A bare file name has an empty parent: the current directory.
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+            && !parent.is_dir()
+        {
+            return Err(Error::Validation(format!(
+                "backup parent directory does not exist: {}",
+                parent.display()
+            )));
+        }
         self.conn
             .execute("VACUUM INTO ?1", [path.to_string_lossy()])?;
         Ok(())
@@ -19560,6 +19586,33 @@ mod tests {
         assert_eq!(tasks.len(), 2);
         assert!(restored.get_task(a.id).unwrap().blocked);
         assert!(!restored.get_task(b.id).unwrap().blocked);
+    }
+
+    #[test]
+    fn backup_rejects_bad_destinations() {
+        let (store, dir) = temp_store();
+        let taken = dir.path().join("taken.db");
+        std::fs::write(&taken, "keep").unwrap();
+        let missing = dir.path().join("nope");
+
+        for (path, code, named) in [
+            (Path::new("  "), "validation", None),
+            (dir.path(), "validation", Some(dir.path())),
+            (taken.as_path(), "conflict", Some(taken.as_path())),
+            (&missing.join("s.db"), "validation", Some(missing.as_path())),
+        ] {
+            let err = store.backup(path).unwrap_err();
+            assert_eq!(err.code(), code, "{err}");
+            if let Some(named) = named {
+                assert!(
+                    err.to_string().contains(&named.display().to_string()),
+                    "{err}"
+                );
+            }
+        }
+        assert_eq!(std::fs::read_to_string(&taken).unwrap(), "keep");
+        assert!(!missing.exists());
+        assert!(!Path::new("  ").exists());
     }
 
     #[test]
