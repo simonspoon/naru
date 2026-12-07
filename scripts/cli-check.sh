@@ -290,6 +290,24 @@ run 0 "$MESA" task delete "$TC1"
 run 0 "$MESA" task delete "$TC2"
 ok "task search --status: comma form equals repeated, unknown value is a usage error"
 
+run 0 "$MESA" task create "$P" "allword open" --status todo --acceptance "- x"
+TA1=$(jqs .id)
+run 0 "$MESA" task create "$P" "allword finished" --status done --acceptance "- x"
+TA2=$(jqs .id)
+run 0 "$MESA" task search allword --project "$P"
+SRCH_PLAIN=$STDOUT
+[ "$(jqs length)" = "2" ] || fail "search: every status by default, done included"
+run 0 "$MESA" task search allword --project "$P" --all
+[ "$STDOUT" = "$SRCH_PLAIN" ] || fail "search --all: must equal the search without it"
+run 0 "$MESA" task search allword --project "$P" --status done
+SRCH_DONE=$STDOUT
+[ "$(jqs length)" = "1" ] || fail "search --status done: expected 1"
+run 0 "$MESA" task search allword --project "$P" --all --status done
+[ "$STDOUT" = "$SRCH_DONE" ] || fail "search --all --status done: must equal --status done"
+run 0 "$MESA" task delete "$TA1"
+run 0 "$MESA" task delete "$TA2"
+ok "task search --all: accepted and ignored, --status still filters"
+
 for blank in "" "   "; do
   run 2 "$MESA" task search "$blank"
   [ "$(jqe .error.code)" = "usage" ] || fail "search '$blank': usage error"

@@ -1402,7 +1402,8 @@ EXAMPLES
     /// Each word is a literal substring of the task's description (its first
     /// line is the name), so `%` and `_` match themselves. Prints a bare array
     /// of compact objects, like `task list`; unscoped, an archived project's
-    /// tasks are hidden, `--project` still sees them.
+    /// tasks are hidden, `--project` still sees them. Every status is searched
+    /// by default.
     #[command(after_help = "\
 EXAMPLES
   naru task search login redirect
@@ -1419,6 +1420,9 @@ EXAMPLES
         /// comma-separated and/or repeated to match any of several
         #[arg(long, value_parser = parse_status, value_delimiter = ',', action = clap::ArgAction::Append)]
         status: Vec<Status>,
+        /// Accepted and ignored: search already covers every status
+        #[arg(long)]
+        all: bool,
         /// Keep only the N newest (highest id) of the matching tasks, at least
         /// 1; filters apply first and the kept rows stay in the usual order
         #[arg(long, value_name = "N",
@@ -8281,6 +8285,7 @@ fn run_task(cmd: TaskCmd) -> Result<()> {
             words,
             project,
             status,
+            all: _,
             limit,
         } => {
             if words.iter().any(|w| w.trim().is_empty()) {
