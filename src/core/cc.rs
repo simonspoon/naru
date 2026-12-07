@@ -2983,7 +2983,11 @@ impl Agg {
         let mut durations: Vec<f64> = Vec::new();
         let mut first: Option<String> = None;
         let mut last: Option<String> = None;
-        for s in self.sessions.values() {
+        // Summed in session_id order: float addition is order-sensitive and a
+        // `HashMap` has no order of its own.
+        let mut by_id: Vec<(&String, &SessionAcc)> = self.sessions.iter().collect();
+        by_id.sort_unstable_by_key(|(id, _)| *id);
+        for (_, s) in by_id {
             tok.input += s.tokens.input;
             tok.output += s.tokens.output;
             tok.cache_read += s.tokens.cache_read;
@@ -3056,7 +3060,7 @@ impl Agg {
             })
             .collect();
 
-        // ---- breakdowns (by total tokens, descending) ----
+        // ---- breakdowns (by total tokens, descending; name/path tiebreak) ----
         let mut models: Vec<CcModelStat> = self
             .models
             .into_iter()
@@ -3069,7 +3073,11 @@ impl Agg {
                 est_cost_usd: round4(g.cost),
             })
             .collect();
-        models.sort_by_key(|b| std::cmp::Reverse(b.total_tokens));
+        models.sort_by(|a, b| {
+            b.total_tokens
+                .cmp(&a.total_tokens)
+                .then_with(|| a.model.cmp(&b.model))
+        });
 
         let mut skills: Vec<CcSkillStat> = self
             .skills
@@ -3083,7 +3091,11 @@ impl Agg {
                 est_cost_usd: round4(g.cost),
             })
             .collect();
-        skills.sort_by_key(|b| std::cmp::Reverse(b.total_tokens));
+        skills.sort_by(|a, b| {
+            b.total_tokens
+                .cmp(&a.total_tokens)
+                .then_with(|| a.skill.cmp(&b.skill))
+        });
 
         let mut agents: Vec<CcAgentStat> = self
             .agents
@@ -3097,7 +3109,11 @@ impl Agg {
                 est_cost_usd: round4(g.cost),
             })
             .collect();
-        agents.sort_by_key(|b| std::cmp::Reverse(b.total_tokens));
+        agents.sort_by(|a, b| {
+            b.total_tokens
+                .cmp(&a.total_tokens)
+                .then_with(|| a.agent.cmp(&b.agent))
+        });
 
         let mut projects: Vec<CcProjectStat> = self
             .projects
@@ -3111,7 +3127,11 @@ impl Agg {
                 est_cost_usd: round4(p.cost),
             })
             .collect();
-        projects.sort_by_key(|b| std::cmp::Reverse(b.total_tokens));
+        projects.sort_by(|a, b| {
+            b.total_tokens
+                .cmp(&a.total_tokens)
+                .then_with(|| a.path.cmp(&b.path))
+        });
 
         // ---- tool calls (most calls first; name/caller tiebreak for stability) ----
         let mut tools: Vec<CcToolStat> = self
@@ -3130,7 +3150,7 @@ impl Agg {
                 .then_with(|| (&a.name, &a.caller).cmp(&(&b.name, &b.caller)))
         });
 
-        // ---- session rows (newest first; ISO strings sort chronologically) ----
+        // ---- session rows (newest first, then session_id; ISO strings sort chronologically) ----
         let tool_counts = self.session_tool_calls;
         let run_counts = self.agent_runs;
         let mut sessions: Vec<CcSessionRow> = self
@@ -3168,7 +3188,11 @@ impl Agg {
                 }
             })
             .collect();
-        sessions.sort_by(|a, b| b.start.cmp(&a.start));
+        sessions.sort_by(|a, b| {
+            b.start
+                .cmp(&a.start)
+                .then_with(|| a.session_id.cmp(&b.session_id))
+        });
 
         CcDashboard {
             generated_at_unix: now,
@@ -11391,6 +11415,58 @@ pub(crate) mod tests {
         assert_eq!(d.daily[0].est_cost_usd, want);
         assert_eq!(d.models[0].est_cost_usd, want);
         assert_eq!(d.projects[0].est_cost_usd, want);
+    }
+
+    #[test]
+    fn cc_summary_ties_come_out_in_a_stated_order() {
+        let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        let proj = tmp.path().join("projects").join("-p");
+        fs::create_dir_all(&proj).unwrap();
+        // Eight sessions with one start and one token count, each with its own
+        // model, skill, agent and cwd, so every row ties on the sort key.
+        let ids = ["e", "b", "h", "a", "g", "c", "f", "d"];
+        let lines: Vec<String> = ids
+            .iter()
+            .map(|id| {
+                TRANSCRIPT_LINE
+                    .replace(r#""uuid":"t1""#, &format!(r#""uuid":"t-{id}""#))
+                    .replace(
+                        r#""sessionId":"s1""#,
+                        &format!(
+                            r#""sessionId":"s-{id}","attributionSkill":"k-{id}","attributionAgent":"a-{id}""#
+                        ),
+                    )
+                    .replace("claude-opus-4-8", &format!("m-{id}"))
+                    .replace("/work/widget", &format!("/work/{id}"))
+            })
+            .collect();
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        write_jsonl(&proj, "s.jsonl", &lines);
+        let mut store = Store::open(&tmp.path().join("mesa.db")).unwrap();
+        sync_with(
+            &mut store,
+            &tmp.path().join("projects"),
+            Path::new("/nonexistent/headless.jsonl"),
+        );
+        let d = collect(&store, "all").unwrap();
+
+        let want = |prefix: &str| -> Vec<String> {
+            ["a", "b", "c", "d", "e", "f", "g", "h"]
+                .iter()
+                .map(|id| format!("{prefix}{id}"))
+                .collect()
+        };
+        let sessions: Vec<&str> = d.sessions.iter().map(|r| r.session_id.as_str()).collect();
+        assert_eq!(sessions, want("s-"));
+        let models: Vec<&str> = d.models.iter().map(|r| r.model.as_str()).collect();
+        assert_eq!(models, want("m-"));
+        let skills: Vec<&str> = d.skills.iter().map(|r| r.skill.as_str()).collect();
+        assert_eq!(skills, want("k-"));
+        let agents: Vec<&str> = d.agents.iter().map(|r| r.agent.as_str()).collect();
+        assert_eq!(agents, want("a-"));
+        let projects: Vec<&str> = d.projects.iter().map(|r| r.path.as_str()).collect();
+        assert_eq!(projects, want("/home/me/work/"));
     }
 
     #[test]
