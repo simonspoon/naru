@@ -4193,6 +4193,8 @@ impl Store {
         let name = name.trim();
         // Task 3260: a whitespace-only description stores NULL.
         let description = description.filter(|s| !s.trim().is_empty());
+        // Task 3261: a blank root commit stores NULL, padding is dropped.
+        let root_commit = root_commit.map(str::trim).filter(|s| !s.is_empty());
         if let Some(hash) = root_commit {
             self.ensure_commit_free(hash, None)?;
         }
@@ -4372,10 +4374,15 @@ impl Store {
             project.description = description.clone().filter(|s| !s.trim().is_empty());
         }
         if let Some(root_commit) = &patch.root_commit {
+            // Task 3261: a blank root commit clears, padding is dropped.
+            let root_commit = root_commit
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
             if let Some(hash) = root_commit {
                 self.ensure_commit_free(hash, Some(id))?;
             }
-            project.root_commit = root_commit.clone();
+            project.root_commit = root_commit.map(str::to_string);
         }
         if let Some(local_path) = &patch.local_path {
             project.local_path = local_path.clone();
@@ -17536,6 +17543,46 @@ mod tests {
                 },
             )
             .unwrap();
+        assert_eq!(moved.root_commit.as_deref(), Some("abc123"));
+    }
+
+    #[test]
+    fn root_commit_is_trimmed_and_blank_is_null() {
+        let (mut store, _dir) = temp_store();
+        let patch = |hash: &str| ProjectPatch {
+            root_commit: Some(Some(hash.into())),
+            ..Default::default()
+        };
+        // Blanks bind nothing, so they never conflict with each other.
+        for blank in ["", "  ", "  "] {
+            let p = store
+                .create_project("blank", None, Some(blank), None, None)
+                .unwrap();
+            assert_eq!(p.root_commit, None);
+        }
+
+        let p = store
+            .create_project("alpha", None, Some("  abc123\n"), None, None)
+            .unwrap();
+        assert_eq!(p.root_commit.as_deref(), Some("abc123"));
+        let q = store
+            .create_project("beta", None, None, None, None)
+            .unwrap();
+        assert!(matches!(
+            store.create_project("dup", None, Some(" abc123 "), None, None),
+            Err(Error::Conflict(_))
+        ));
+        assert!(matches!(
+            store.update_project(q.id, &patch(" abc123 ")),
+            Err(Error::Conflict(_))
+        ));
+
+        for blank in ["", " \t "] {
+            store.update_project(p.id, &patch("abc123")).unwrap();
+            let cleared = store.update_project(p.id, &patch(blank)).unwrap();
+            assert_eq!(cleared.root_commit, None);
+        }
+        let moved = store.update_project(q.id, &patch(" abc123 ")).unwrap();
         assert_eq!(moved.root_commit.as_deref(), Some("abc123"));
     }
 

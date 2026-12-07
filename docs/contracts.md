@@ -278,7 +278,7 @@ The code is the source of truth. These are the invariants you must not break:
   duplicate (`GET /api/projects/resolve?commit=<sha>`). `project create`
   auto-binds the cwd repo (or `--path <dir>`) unless `--no-git`/`--root-commit`;
   `project update --root-commit ""` clears it. Opaque unique string to
-  `Store`/API.
+  `Store`/API, except that `Store` trims it and stores a blank one as null.
 - A project may record a **`local_path`** — its last-known working folder.
   Convenience, not identity: machine-local, not unique, no `Store` validation.
   Auto-learned on `project create` (unless `--no-git`/`--root-commit`/`--path`),
