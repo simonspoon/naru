@@ -215,6 +215,11 @@ run 0 "$MESA" retro finding list --limit 1
 [ "$(jqs 'length')" = "1" ] || fail "--limit bounds the list: $STDOUT"
 [ "$(jqs '.[0].id')" = "$F1" ] || fail "--limit keeps the newest-seen: $STDOUT"
 ok "finding list is a bare array, newest-seen first, bounded by --limit"
+for sub in finding fix; do
+  run 2 "$MESA" retro "$sub" list --limit 0
+  [ "$(jqe .error.code)" = "usage" ] || fail "retro $sub list --limit 0: usage error"
+done
+ok "finding list and fix list --limit 0 are usage errors"
 
 # ---- link: to a real inbox item; not_found / validation otherwise ----
 

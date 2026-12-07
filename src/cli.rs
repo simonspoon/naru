@@ -4062,7 +4062,7 @@ EXAMPLES
         #[arg(long, value_name = "ID")]
         finding: Option<i64>,
         /// At most this many
-        #[arg(long, default_value_t = 50)]
+        #[arg(long, default_value_t = 50, value_parser = clap::value_parser!(i64).range(1..))]
         limit: i64,
         /// Print each fix without its evidence instead of in full
         #[arg(long)]
@@ -4142,8 +4142,8 @@ EXAMPLES
     },
     /// List findings, most recently seen first
     List {
-        /// At most this many (clamped into 1..=500)
-        #[arg(long, default_value_t = 50)]
+        /// At most this many (at least 1; clamped to at most 500)
+        #[arg(long, default_value_t = 50, value_parser = clap::value_parser!(i64).range(1..))]
         limit: i64,
         /// Print each finding without its summary and evidence, and each fix without its evidence, instead of in full
         #[arg(long)]
@@ -4544,8 +4544,8 @@ EXAMPLES
         /// Only turns with an id greater than this one (exclusive cursor)
         #[arg(long, value_name = "ID")]
         after: Option<i64>,
-        /// Maximum number of turns to print (clamped to 1..=500)
-        #[arg(long, value_name = "N", default_value_t = 500)]
+        /// Maximum number of turns to print (at least 1; clamped to at most 500)
+        #[arg(long, value_name = "N", default_value_t = 500, value_parser = clap::value_parser!(i64).range(1..))]
         limit: i64,
     },
     /// Screenshot the person's browser window; prints the path to a PNG
@@ -4771,8 +4771,8 @@ EXAMPLES
     /// Bodiless — the whole history as pointers, exactly what the web panel
     /// polls. Fetch one body with `show`.
     List {
-        /// Maximum number of boards to print (clamped to 1..=20)
-        #[arg(long, value_name = "N", default_value_t = 20)]
+        /// Maximum number of boards to print (at least 1; clamped to at most 20)
+        #[arg(long, value_name = "N", default_value_t = 20, value_parser = clap::value_parser!(i64).range(1..))]
         limit: i64,
     },
     /// Copy a board from ANY past conversation into this one, as a new board
@@ -4867,8 +4867,8 @@ EXAMPLES
   naru live summary list
   naru live summary list --limit 5")]
     List {
-        /// Maximum number of summaries to print (clamped to 1..=20)
-        #[arg(long, value_name = "N", default_value_t = 20)]
+        /// Maximum number of summaries to print (at least 1; clamped to at most 20)
+        #[arg(long, value_name = "N", default_value_t = 20, value_parser = clap::value_parser!(i64).range(1..))]
         limit: i64,
     },
 }
@@ -5033,8 +5033,8 @@ EXAMPLES
         /// The words to search for (everything after `search`)
         #[arg(required = true, num_args = 1.., trailing_var_arg = true)]
         words: Vec<String>,
-        /// Maximum number of hits to print (clamped to 1..=50)
-        #[arg(long, value_name = "N", default_value_t = 20)]
+        /// Maximum number of hits to print (at least 1; clamped to at most 50)
+        #[arg(long, value_name = "N", default_value_t = 20, value_parser = clap::value_parser!(i64).range(1..))]
         limit: i64,
     },
     /// Fold two or more entries into one new entry; prints the new record
@@ -5263,8 +5263,8 @@ EXAMPLES
         /// The words to search for (everything after `search`)
         #[arg(required = true, num_args = 1.., trailing_var_arg = true)]
         words: Vec<String>,
-        /// Maximum number of hits to print (clamped to 1..=50)
-        #[arg(long, value_name = "N", default_value_t = 20)]
+        /// Maximum number of hits to print (at least 1; clamped to at most 50)
+        #[arg(long, value_name = "N", default_value_t = 20, value_parser = clap::value_parser!(i64).range(1..))]
         limit: i64,
     },
     /// Start a dream pass that tidies a project's notebook
@@ -14824,6 +14824,35 @@ mod tests {
             assert!(Cli::try_parse_from(["naru", cmd, "list", "--limit", "5"]).is_ok());
             assert!(Cli::try_parse_from(["naru", cmd, "list", "--limit", "0"]).is_err());
             assert!(Cli::try_parse_from(["naru", cmd, "list", "--limit", "x"]).is_err());
+        }
+    }
+
+    #[test]
+    fn clamped_limits_reject_zero_and_negatives() {
+        let commands: [&[&str]; 7] = [
+            &["retro", "fix", "list"],
+            &["retro", "finding", "list"],
+            &["live", "turns"],
+            &["live", "board", "list"],
+            &["live", "summary", "list"],
+            &["live", "memory", "search"],
+            &["memory", "search"],
+        ];
+        for cmd in commands {
+            let parse = |limit: &str| {
+                let mut args = vec!["naru"];
+                args.extend_from_slice(cmd);
+                args.push(limit);
+                // The two searches take trailing words, so --limit goes first.
+                if cmd.last() == Some(&"search") {
+                    args.push("word");
+                }
+                Cli::try_parse_from(args)
+            };
+            assert!(parse("--limit=1").is_ok(), "{cmd:?}");
+            assert!(parse("--limit=100000").is_ok(), "{cmd:?}");
+            assert!(parse("--limit=0").is_err(), "{cmd:?}");
+            assert!(parse("--limit=-5").is_err(), "{cmd:?}");
         }
     }
 

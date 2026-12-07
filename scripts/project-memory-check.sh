@@ -151,6 +151,9 @@ run 0 "$NARU" memory search --project "$P" -- clippy --quiet
 run 0 "$NARU" memory search --project "$Q" clippy
 [ "$(jqs length)" = "0" ] || fail "another project's search sees nothing of this one"
 ok "memory replace/touch/delete/restore/merge/search on the project notebook"
+run 2 "$NARU" memory search --project "$P" --limit 0 clippy
+[ "$(jqe .error.code)" = "usage" ] || fail "memory search --limit 0: usage error"
+ok "memory search --limit 0 is a usage error"
 
 # ---- the notebooks never mix ----
 run 0 "$NARU" live memory add "Prefers short replies; mentions clippy too."

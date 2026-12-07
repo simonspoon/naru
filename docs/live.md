@@ -2453,7 +2453,7 @@ the group (with none live, `not_found` naming `mesa live start`).
 | --- | --- | --- |
 | `live board push [BODY]…` | exactly one source: a trailing var-arg text body, `--file <PATH>`, `--image <PATH>`, `--audio <PATH>` (repeatable, with `--label <TEXT>` per clip) or `--workflow <ID\|NAME>`; plus `--template table\|cards\|flow` (the body or `--file` is JSON; conflicts with `--image`/`--workflow`/`--kind`), `--kind markdown\|html` (text bodies only), `--title <TEXT>`, `--say <TEXT>`, `--quiet` | the created `LiveBoard` without `body` |
 | `live board show [ID]` (alias `get`) | `--quiet`; without an ID, the board that is showing | one `LiveBoard` |
-| `live board list` | `--limit <N>` (clamped to 1..=20) | a bare array of bodiless summaries, oldest first |
+| `live board list` | `--limit <N>` (at least 1; clamped to at most 20) | a bare array of bodiless summaries, oldest first |
 | `live board clear` | `--quiet` | the summaries it destroyed |
 | `live board keep` | exactly one of `--project <ID\|NAME>` / `--task <ID>`; plus `--id <BOARD>`, `--name <NAME>`, `--quiet` | the created `Artifact` / `Attachment`, plus an `ink` key when `--task` keeps a board with ink |
 
@@ -2991,11 +2991,11 @@ flag is an unknown argument, exit 2, exactly as on `turns`.
 | `live handoff <NOTE>…` | trailing var arg, `--quiet` **before** the note; takes no `--lease` | the `LiveSession` with its bumped `lease` and the successor's `agent_id` |
 | `live context` | — (no `--quiet`) | `{session_id, agent_id, lease, context_tokens}` |
 | `live notice permission` | `--quiet`; takes no `--lease` (not the agent's verb — the page's, mesa task 1157) | the notice `LiveTurn`, created or the existing one for this working span |
-| `live turns` | `--after <ID>`, `--limit <N>` (clamped to 1..=500) | a bare array of turns, oldest first |
+| `live turns` | `--after <ID>`, `--limit <N>` (at least 1; clamped to at most 500) | a bare array of turns, oldest first |
 | `live look` | `--output <PATH>` (default: a temp file named for the session) | the `LiveShot`: `path`, `window_id`, `width`, `height` |
 | `live board push [BODY]…` | exactly one source (body, `--file`, `--image`, `--audio` + `--label`, `--workflow`), `--template table\|cards\|flow` (JSON body or `--file`), `--kind`, `--title`, `--say` — put every flag **before** the body | the created `LiveBoard` |
 | `live board show [ID]` (alias `get`) | without an ID, the board that is showing | one `LiveBoard` |
-| `live board list` | `--limit <N>` (clamped to 1..=20) | a bare array of bodiless summaries, oldest first |
+| `live board list` | `--limit <N>` (at least 1; clamped to at most 20) | a bare array of bodiless summaries, oldest first |
 | `live board clear` | — | the summaries it destroyed |
 | `live board keep` | exactly one of `--project <ID\|NAME>` / `--task <ID>`, plus `--id`, `--name` | the created `Artifact` / `Attachment` — with an added `ink` key (the ink's own `Attachment`) when `--task` keeps a board the person drew on |
 
