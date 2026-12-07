@@ -1307,6 +1307,8 @@ run 0 "$MESA" kb conflicts --candidates
 [ "$(jq -c '.[0].claims[0] | keys' <<<"$STDOUT")" = '["about","ctx","ev","from","id","kind","links","note","status","text","until"]' ] || fail "a candidate claim has the kb claims shape: $STDOUT"
 run 0 "$MESA" kb conflicts --candidates --limit 2
 [ "$(jqs length)" = 2 ] || fail "--limit caps the candidates: $STDOUT"
+run 2 "$MESA" kb conflicts --candidates --limit 0
+[ "$(errcode)" = usage ] || fail "--limit 0 is a usage error: $STDERR"
 run 1 "$MESA" kb conflicts --candidates --threshold 0
 [ "$(errcode)" = validation ] || fail "a bad threshold is validation: $STDERR"
 ok "conflicts: --candidates lists exactly the 5 claim pairs (one per label), none for disjoint ctx (session=claude-bg vs claude-p); --limit, bad threshold, and the usage errors"

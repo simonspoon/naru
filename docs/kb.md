@@ -1199,8 +1199,8 @@ usage error, exit 2).
 **`--candidates [--threshold <f>] [--limit <n>]`** (read-only; a bare JSON
 array; a missing kb is `[]` and is never created; `index.db` is rebuilt first,
 as `kb claims` does). Two kinds of entry, claim pairs first, `--limit` capping
-the total (the cleanup workflow does not pass it: it orders pairs not yet
-reported first and caps itself, so a standing contradiction, never written and
+the total (at least 1; `0` is a usage error; the cleanup workflow does not
+pass it: it orders pairs not yet reported first and caps itself, so a standing contradiction, never written and
 so a candidate for ever, cannot starve new pairs):
 
 - `{kind: "claims", about, claims: [A, B]}`, A and B in the `kb claims` shape.

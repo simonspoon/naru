@@ -3855,8 +3855,9 @@ EXAMPLES
         /// Minimum note similarity for the notes clusters, 0..1 (default 0.2)
         #[arg(long)]
         threshold: Option<f64>,
-        /// At most this many candidates (claim pairs first)
-        #[arg(long)]
+        /// At most this many candidates (at least 1; claim pairs first)
+        #[arg(long,
+            value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
         limit: Option<usize>,
     },
     /// Rewrite notes with no claim line into claim lines, then label the claim pairs they join
@@ -14824,6 +14825,15 @@ mod tests {
             assert!(Cli::try_parse_from(["naru", cmd, "list", "--limit", "0"]).is_err());
             assert!(Cli::try_parse_from(["naru", cmd, "list", "--limit", "x"]).is_err());
         }
+    }
+
+    #[test]
+    fn kb_conflicts_limit_is_a_positive_integer() {
+        let parse =
+            |n| Cli::try_parse_from(["naru", "kb", "conflicts", "--candidates", "--limit", n]);
+        assert!(parse("2").is_ok());
+        assert!(parse("0").is_err());
+        assert!(parse("x").is_err());
     }
 
     #[test]
