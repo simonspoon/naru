@@ -3234,6 +3234,9 @@ EXAMPLES
     },
     /// List library items (db rows plus unshadowed built-ins) as a bare JSON
     /// array, by kind then name
+    #[command(after_help = "\
+EXAMPLES
+  naru library list --builtin-updated --quiet")]
     List {
         /// Only items usable by this project (id or name); user-scope items
         /// are always included
@@ -3245,6 +3248,10 @@ EXAMPLES
         /// Only items of this kind
         #[arg(long, value_parser = parse_library_kind)]
         kind: Option<LibraryKind>,
+        /// Only forks with a pending built-in update (`builtin_updated`), for
+        /// `library builtin keep|take|merge` to answer
+        #[arg(long)]
+        builtin_updated: bool,
         /// Print each item without `body`, `synced_body`, `builtin_body` and
         /// `files`; `library show` prints the full item
         #[arg(long)]
@@ -12099,12 +12106,16 @@ fn run_library_cmd(cmd: LibraryCmd) -> Result<()> {
             project_pos,
             project,
             kind,
+            builtin_updated,
             quiet,
         } => {
             let project = resolve_project_opt(&store, project.or(project_pos).as_deref())?;
             let mut items = library::effective_items(&store, project)?;
             if let Some(kind) = kind {
                 items.retain(|i| i.kind == kind);
+            }
+            if builtin_updated {
+                items.retain(|i| i.builtin_updated);
             }
             if quiet {
                 print_json(&quiet_all(&items, QUIET_DROP_LIBRARY));

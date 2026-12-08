@@ -367,7 +367,9 @@ fork is **flagged**, and the user decides.
   builtin merge <ITEM> (--body <TEXT> | --body-file <PATH>)`, each printing
   the updated item (`--quiet` accepted); `POST /api/library/{id}/builtin`
   with `{"action": "keep"|"take"|"merge", "body"?: string}`, answering the
-  updated `LibraryItem`. On `#/library` a flagged fork wears a **differs
+  updated `LibraryItem`. `naru library list --builtin-updated` (CLI only)
+  lists just the flagged forks, combining with `--project`, `--kind` and
+  `--quiet`; none pending prints `[]`. On `#/library` a flagged fork wears a **differs
   from built-in** badge and offers **review update**: the fork diffed against the
   new built-in (`- your fork · + the new built-in`), then **Keep my fork**,
   **Take the built-in** (confirmed first — it replaces the fork's body) and

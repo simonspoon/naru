@@ -98,7 +98,9 @@
 #      `inbox-triage` is not flagged; a legacy NULL base and a simulated
 #      upgrade (`builtin_base` set to an older body in sqlite) flag it in
 #      `list`, `show` (and `--quiet`, which keeps the flag and drops
-#      `builtin_body`) and `sync status`; `library builtin keep|take|merge`
+#      `builtin_body`) and `sync status`; `list --builtin-updated` printing
+#      only that fork (`[]` with none pending), combined with `--project`/`--kind` (naru
+#      task 3283); `library builtin keep|take|merge`
 #      each clear it (keep leaving the body, take writing the built-in and a
 #      version, merge writing the given body), with the usage/validation
 #      refusals; and `POST /api/library/{id}/builtin` doing the same with its
@@ -2069,6 +2071,10 @@ FID=$(jqs .id)
   fail "a fork must be stamped with the built-in body it forked from"
 ok "a fresh fork is stamped with its built-in's body and reads builtin_updated: false"
 
+run 0 "$MESA" library list --builtin-updated
+[ "$(jqs tostring)" = "[]" ] || fail "list --builtin-updated: nothing pending must print [], got $STDOUT"
+ok "library list --builtin-updated: prints [] and exits 0 with nothing pending"
+
 # A legacy fork (NULL base) whose body differs is flagged everywhere.
 set_base "$FID" NULL
 run 0 "$MESA" library show inbox-triage
@@ -2083,6 +2089,17 @@ run 0 "$MESA" library sync status
 [ "$(jqs '.[] | select(.path == ".claude/agents/inbox-triage.md") | .builtin_updated')" = "true" ] ||
   fail "sync status: the legacy fork's row must be flagged, got $STDOUT"
 ok "a legacy fork (NULL base) whose body differs is flagged in show, show --quiet (builtin_body dropped), list and sync status"
+
+run 0 "$MESA" library list --builtin-updated
+[ "$(jqs 'map(.id) | tostring')" = "[$FID]" ] || fail "list --builtin-updated: only the flagged fork, got $STDOUT"
+run 0 "$MESA" library list --builtin-updated --kind agent --quiet
+[ "$(jqs 'map(.id) | tostring')" = "[$FID]" ] || fail "list --builtin-updated --kind agent: the fork, got $STDOUT"
+[ "$(jqs '.[0] | has("body")')" = "false" ] || fail "list --builtin-updated --quiet: body dropped, got $STDOUT"
+run 0 "$MESA" library list --builtin-updated --project "Library project"
+[ "$(jqs 'map(.id) | tostring')" = "[$FID]" ] || fail "list --builtin-updated --project: the user-scope fork, got $STDOUT"
+run 0 "$MESA" library list --builtin-updated --kind prompt
+[ "$(jqs tostring)" = "[]" ] || fail "list --builtin-updated --kind prompt: must be [], got $STDOUT"
+ok "library list --builtin-updated: only the flagged fork; combines with --project, --kind and --quiet"
 
 # keep: the flag clears, the body and history stay.
 set_base "$FID" "'an older built-in'"
