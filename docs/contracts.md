@@ -258,6 +258,9 @@ The code is the source of truth. These are the invariants you must not break:
   (task 3260).
 - A subtask shares its parent's project.
 - Dependency self-edges and cycles are rejected (`cycle`).
+- A task's tags are stored trimmed, with blank and repeated ones dropped (first
+  occurrence wins), on create, update and import; rows already stored are left
+  as they are (task 3287).
 - `task list --tag X` / `GET /api/tasks?tag=X` share `Store::check_list_tag`:
   the tag is trimmed, and blank or a comma list is rejected (CLI usage error,
   exit 2; API 422 `validation`). Absent = no tag filter.

@@ -3635,6 +3635,18 @@ pub struct TaskPatch {
     pub append: bool,
 }
 
+/// Naru task 3287: stored tags are trimmed, with blank and repeated ones
+/// dropped (first occurrence wins), so the exact-match tag filter finds them.
+fn clean_tags(tags: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for t in tags.iter().map(|t| t.trim()) {
+        if !t.is_empty() && !out.iter().any(|x| x == t) {
+            out.push(t.to_string());
+        }
+    }
+    out
+}
+
 /// Join an appended body onto the stored one (spec 612): trailing newlines on
 /// the stored value are trimmed and exactly one blank line separates the two,
 /// so repeated appends produce a stable markdown-ish block sequence. An empty
@@ -4665,7 +4677,7 @@ impl Store {
         // exactly as an empty one does.
         let acceptance = acceptance.filter(|s| !s.trim().is_empty());
         let artifact = artifact.filter(|s| !s.trim().is_empty());
-        let tags_json = serde_json::to_string(tags).expect("tags serialize");
+        let tags_json = serde_json::to_string(&clean_tags(tags)).expect("tags serialize");
         let tx = self.conn.transaction()?;
         // New tasks append to the end of the board's manual order (spec 328),
         // regardless of how far prior reordering has spread sort_order values.
@@ -4845,7 +4857,7 @@ impl Store {
             task.priority = priority;
         }
         if let Some(tags) = &patch.tags {
-            task.tags = tags.clone();
+            task.tags = clean_tags(tags);
         }
         if let Some(parent_id) = patch.parent_id {
             if let Some(pid) = parent_id {
@@ -5191,7 +5203,7 @@ impl Store {
         // later in the doc, so resolve against the full map after this pass).
         for t in &doc.tasks {
             let priority = t.priority.unwrap_or(Priority::Medium);
-            let tags = t.tags.clone().unwrap_or_default();
+            let tags = clean_tags(t.tags.as_deref().unwrap_or_default());
             let tags_json = serde_json::to_string(&tags).expect("tags serialize");
             tx.execute(
                 "INSERT INTO tasks \
@@ -20177,6 +20189,40 @@ mod tests {
             parent: None,
             blocked_by: None,
         }
+    }
+
+    #[test]
+    fn task_tags_are_trimmed_and_deduped_on_every_write() {
+        let (mut store, _dir) = temp_store();
+        let p = store
+            .create_project("p", None, None, None, None)
+            .unwrap()
+            .id;
+        let messy: Vec<String> = [" a ", "", "a", "b"].map(String::from).to_vec();
+
+        let t = store
+            .create_task(p, "d", Priority::Medium, &messy, None, None, None, None)
+            .unwrap();
+        assert_eq!(t.tags, ["a", "b"]);
+
+        let patch = |tags: Vec<String>| TaskPatch {
+            tags: Some(tags),
+            ..Default::default()
+        };
+        let cleared = store.update_task(t.id, &patch(vec!["".into()])).unwrap();
+        assert!(cleared.tags.is_empty());
+        let updated = store.update_task(t.id, &patch(messy.clone())).unwrap();
+        assert_eq!(updated.tags, ["a", "b"]);
+
+        let mut doc_task = import_task("r", "d");
+        doc_task.tags = Some(messy);
+        let imported = store
+            .import_tasks(&ImportDoc {
+                project: p,
+                tasks: vec![doc_task],
+            })
+            .unwrap();
+        assert_eq!(imported[0].tags, ["a", "b"]);
     }
 
     #[test]
