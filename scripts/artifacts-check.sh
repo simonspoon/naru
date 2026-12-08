@@ -98,6 +98,20 @@ CODE=$?
 A_SVG=$(jqs .id)
 ok "CLI artifact create: --body-file - reads the body from stdin"
 
+# beside --project, a lone positional is the NAME
+run 0 "$MESA" artifact create --project "Artifacts project" lone-name --body x
+[ "$(jqs .name)" = "lone-name" ] || fail "CLI create --project + NAME: name"
+[ "$(jqs .project_id)" = "$P" ] || fail "CLI create --project + NAME: project_id"
+run 0 "$MESA" artifact delete "$(jqs .id)"
+ok "CLI artifact create: --project beside a positional NAME"
+
+for args in "--project $P a b" "--project $P x --name y" "--project $P" "--name n" "onlyone" ""; do
+  # shellcheck disable=SC2086
+  run 2 "$MESA" artifact create $args --body x
+  [ "$(jqe .error.code)" = "usage" ] || fail "CLI create '$args': code=usage"
+done
+ok "CLI artifact create with a doubled or missing PROJECT/NAME: exit 2, code=usage"
+
 # both positional and flag for the same required arg is a usage error
 run 2 "$MESA" artifact create "$P" dup --name dup --body x
 [ "$(jqe .error.code)" = "usage" ] || fail "CLI create positional+flag NAME: code=usage"

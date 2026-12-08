@@ -3077,16 +3077,17 @@ enum ArtifactCmd {
 EXAMPLES
   naru artifact create 1 mockup --body '<h1>hi</h1>'
   naru artifact create naru dashboard --body-file - < dashboard.html
-  naru artifact create 1 notes --content-type text/markdown --body '# Notes'")]
+  naru artifact create 1 notes --content-type text/markdown --body '# Notes'
+  naru artifact create --project naru Report --body-file report.html")]
     Create {
         /// Project the artifact belongs to, by id or name (immutable after creation)
         #[arg(value_name = "PROJECT", required_unless_present = "project")]
         project_pos: Option<String>,
         /// Unique (within the project) artifact name
-        #[arg(value_name = "NAME", required_unless_present = "name")]
+        #[arg(value_name = "NAME", required_unless_present_any = ["name", "project"])]
         name_pos: Option<String>,
         /// Project, by id or name (flag form of PROJECT)
-        #[arg(long, conflicts_with = "project_pos")]
+        #[arg(long)]
         project: Option<String>,
         /// Artifact name (flag form of NAME)
         #[arg(long, conflicts_with = "name_pos")]
@@ -11969,10 +11970,23 @@ fn run_artifact_cmd(cmd: ArtifactCmd) -> Result<()> {
             task,
             quiet,
         } => {
-            // clap guarantees exactly one of each positional/flag pair, and
-            // exactly one of the two body forms.
-            let project = resolve_project(&store, &project.or(project_pos).unwrap())?;
-            let name = name.or(name_pos).unwrap();
+            // With --project, a lone positional is the NAME, which clap cannot
+            // express, so the two pairs are checked here. clap still
+            // guarantees exactly one of the two body forms.
+            let slots = create_project_slots(project, project_pos, name_pos);
+            let (project, name) = match (slots, name) {
+                (Ok((project, Some(name))), None) | (Ok((project, None)), Some(name)) => {
+                    (project, name)
+                }
+                _ => {
+                    print_error(
+                        "usage",
+                        "give the project and the name once each: positionally or with --project/--name",
+                    );
+                    std::process::exit(2);
+                }
+            };
+            let project = resolve_project(&store, &project)?;
             let mut stdin_used = false;
             let body = resolve_field(body, body_file, &mut stdin_used)?.unwrap_or_default();
             print_artifact(

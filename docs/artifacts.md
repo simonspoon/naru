@@ -111,7 +111,8 @@ updated_at`.
 `show`, the standard posture.
 
 - `create <PROJECT> <NAME>` — each positional has an equivalent flag
-  (`--project`/`--name`); clap enforces exactly one of each pair. The body
+  (`--project`/`--name`); exactly one of each pair, else `usage` (exit 2),
+  and beside `--project` a lone positional is the NAME. The body
   arrives one of two ways: `--body <TEXT>` or `--body-file <PATH>` (`-` means
   stdin), modelled directly on `script create`'s `--body`/`--body-file` pair
   so a multi-line HTML mockup can arrive from a heredoc or a real file.
