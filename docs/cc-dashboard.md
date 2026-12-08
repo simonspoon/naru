@@ -92,15 +92,20 @@ comments — several entries are the bare `DELETE FROM cc_files;` cursor clear.
   **normalized head** of the command, derived at read time from the `target`
   the call row already holds (for a `Bash` call `tool_target` lifts
   `input.command`, so no command of Naru's own is stored a second time).
-  `cc::command_prefix` is that one pure function: `&&`/`;` split, leading `cd `
-  segments dropped, cut at the first `|`/`<`/`>`, lowercased, first token —
-  plus a second token for a multiplexer (`git push`, `mesa live`, `cargo
-  test`), since `git push` and `git status` fail for unrelated reasons. A line
-  that is **nothing but** `cd`s groups under `cd` rather than dropping out of
-  the view: a stored command has had its newlines collapsed by
-  `sanitize_capped`, so a multi-line `cd …` script arrives as one segment with
-  no separator left to split on, and answering nothing would silently lose ~3%
-  of real Bash failures.
+  `cc::command_prefix` is that one pure function: `&&`/`;` split, each
+  segment's leading `NAME=value` and `export NAME=value` words stripped (so
+  `GIT_PAGER=cat git push` groups as `git push`; a value holding a quote, a
+  backtick, a backslash, `(`, an unclosed `${`, a pipe or a redirect leaves
+  the segment as written — this is no shell parser), segments left empty and
+  leading `cd ` segments dropped, cut at the first `|`/`<`/`>`, lowercased,
+  first token — plus a second token for a multiplexer (`git push`, `mesa
+  live`, `cargo test`), since `git push` and `git status` fail for unrelated
+  reasons. A line with no command besides `cd`s and assignments groups under
+  its first segment as written (`cd`, `a=1`) rather than dropping out of the
+  view: a stored command has had its newlines collapsed by `sanitize_capped`,
+  so a multi-line `cd …` script arrives as one segment with no separator left
+  to split on, and answering nothing would silently lose ~3% of real Bash
+  failures.
 
   Each `by_command` row also carries `said` (task 2340): the distinct
   `failure_signature`s of that command's own failures, most frequent first,

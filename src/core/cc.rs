@@ -894,6 +894,44 @@ const COMMAND_MULTIPLEXERS: &[&str] = &[
     "xcodebuild",
 ];
 
+/// A chain segment without its leading `NAME=value` words and the `export` in
+/// front of them; `""` when no command is left. A value holding a quote, a
+/// backtick, a backslash, `(` (`$(…)`, an array), an unclosed `${`, a pipe or
+/// a redirect leaves the whole segment as it is: finding where such a value
+/// ends would take a shell parser.
+fn without_assignments(segment: &str) -> &str {
+    let mut rest = segment;
+    loop {
+        let mut words = rest.split_whitespace();
+        let Some(word) = words.next() else { break };
+        let assignment = if word == "export" {
+            words.next()
+        } else {
+            Some(word)
+        };
+        let Some((name, value)) = assignment.and_then(|w| w.split_once('=')) else {
+            break;
+        };
+        if name.is_empty()
+            || name.starts_with(|c: char| c.is_ascii_digit())
+            || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            break;
+        }
+        if value.contains(['\'', '"', '`', '\\', '(', '|', '<', '>'])
+            || (value.contains("${") && !value.contains('}'))
+        {
+            return segment;
+        }
+        rest = rest[word.len()..].trim_start();
+    }
+    // `A=1 > log`: only a redirect is left, which is no command either.
+    if rest.len() < segment.len() && rest.starts_with(['|', '<', '>']) {
+        return "";
+    }
+    rest
+}
+
 /// The normalized head of a `Bash` command — what `by_command` groups on.
 ///
 /// A whole command line is unique per invocation, so counting them verbatim
@@ -903,6 +941,8 @@ const COMMAND_MULTIPLEXERS: &[&str] = &[
 ///
 /// * split on `&&` and `;`, because a chain's *first real* command is the one
 ///   the line is about;
+/// * strip each segment's leading `NAME=value` and `export NAME=value` words
+///   ([`without_assignments`]), skipping a segment that is nothing else;
 /// * drop leading `cd …` segments — every agent's command line starts with
 ///   one and it is never what failed. A bare `cd` with nothing after it is
 ///   **not** dropped: then the `cd` is the command;
@@ -924,8 +964,10 @@ pub fn command_prefix(command: &str) -> Option<String> {
     let segment = segments
         .iter()
         .copied()
-        .find(|seg| !(seg.starts_with("cd ") || seg.starts_with("cd\t")))
-        // Nothing but `cd`s. Then `cd` is what ran, and it gets its own group
+        .map(without_assignments)
+        .find(|seg| !(seg.is_empty() || seg.starts_with("cd ") || seg.starts_with("cd\t")))
+        // Nothing but `cd`s and assignments. The first segment, as written, is
+        // what ran, and it gets its own group
         // rather than none: a stored command has had its whitespace collapsed
         // (`sanitize_capped`), so a multi-line `cd …\n<command>` reaches here
         // as one segment with no separator to split on, and answering `None`
@@ -10830,9 +10872,29 @@ pub(crate) mod tests {
             // A redirect or a pipe is not an argument.
             ("grep -rn foo | head -5", Some("grep")),
             ("cat <<'EOF' > /tmp/x", Some("cat")),
-            // A leading env assignment is NOT skipped: there is no such rule,
-            // and the group it makes is at least honest about what ran.
-            ("GIT_PAGER=cat git push origin main", Some("git_pager=cat")),
+            // Leading env assignments are skipped, `export` with them...
+            ("GIT_PAGER=cat git push origin main", Some("git push")),
+            ("export A=1 && cargo test", Some("cargo test")),
+            ("export A=1 naru task list", Some("naru task")),
+            ("A=1 B_2=$HOME/x export C= ls", Some("ls")),
+            ("PY=~/.venv/bin/python; $PY run.py", Some("$py")),
+            ("A=1 cd /repo && ls", Some("ls")),
+            ("A=1 > log && ls", Some("ls")),
+            // ...but a line with no command besides still gets a group.
+            ("A=1", Some("a=1")),
+            ("export A=1", Some("export")),
+            ("A=1 >log", Some("a=1")),
+            // A value that is not simple leaves the segment as written, and
+            // so does a word that is not an assignment.
+            ("s=$(cat f) ls", Some("s=$(cat")),
+            ("A=1 B=\"x y\" ls", Some("a=1")),
+            ("A=`id` ls", Some("a=`id`")),
+            ("export PATH ls", Some("export")),
+            ("1A=2 ls", Some("1a=2")),
+            ("f=(a.rs b.rs); wc -l x", Some("f=(a.rs")),
+            ("D=/tmp/a\\ b/x ls", Some("d=/tmp/a\\")),
+            ("A=${X:-a b} ls", Some("a=${x:-a")),
+            ("A=${HOME}/x ls", Some("ls")),
             // Multiplexers keep their second word; everything else does not.
             ("git push origin main", Some("git push")),
             ("mesa live say hello", Some("mesa live")),
