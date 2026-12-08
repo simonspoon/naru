@@ -109,20 +109,24 @@ comments — several entries are the bare `DELETE FROM cc_files;` cursor clear.
   link, and what lets the retro digest put a cause next to a failing command.
 
   `by_message` is the grouping that answers **why** rather than what, and the
-  reason a failure message is stored at all. `cc::failure_signature` has one
-  exception to its line choice (task 3265): when the **last non-blank line** is
+  reason a failure message is stored at all. `cc::failure_signature` has two
+  exceptions to its line choice. First (task 3265): when the **last non-blank line** is
   a Naru error envelope (`{"error":{"code":…`), that line is signed, because in
-  a compound command the earlier commands' stdout comes first. Otherwise it takes the
+  a compound command the earlier commands' stdout comes first. Second (task
+  3274): when the first meaningful line is `Traceback (most recent call last):`
+  and an indented `File "` frame follows it, the first non-indented line after
+  the frames is signed (the exception, e.g. `ValueError: boom`), since the
+  header is the same for every cause; with no frames, or output cut before the
+  exception, the header is signed. Otherwise it takes the
   **first meaningful line** of the output — skipping the bare `Exit code <n>`
   header Claude Code writes on line 1 of every failed `Bash` result — strips
   the shell's own location prefix (`(eval):1:`, `zsh:`, `bash: line 4:`), and
   masks every per-invocation token: anything holding a path separator, a glob
   character or a long hex run becomes `<arg>` (adjacent ones collapsing to
   one), then digit runs become `N`. So `(eval):1: no matches found:
-  --include=*.rs` and `zsh: no matches found: src/**/*.md` are one signature,
-  `Command timed out after 28m 20s` is `Command timed out after Nm Ns`, and a
-  Python traceback signs as `Traceback (most recent call last):` rather than
-  dragging its whole body along. It errs deliberately toward
+  --include=*.rs` and `zsh: no matches found: src/**/*.md` are one signature
+  and `Command timed out after 28m 20s` is `Command timed out after Nm Ns`.
+  It errs deliberately toward
   **under-merging**: two causes wrongly merged is a wrong answer, one cause
   split across two adjacent rows merely a less useful one, so only visibly
   volatile tokens are masked and the words are left alone. The list is the one

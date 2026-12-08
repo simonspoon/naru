@@ -974,7 +974,9 @@ const SHELL_LOCATIONS: &[&str] = &["(eval):", "zsh:", "bash: line ", "sh: line "
 /// * if the **last non-blank line** is a Naru error envelope
 ///   (`{"error":{"code":…`), take it: in a compound command the earlier
 ///   commands' stdout comes first and would be signed instead of the cause.
-///   Otherwise take the **first meaningful line** — the first non-blank one that is not
+///   Otherwise, for a Python traceback, take its
+///   [exception line](traceback_exception): the header is the same for every
+///   cause. Otherwise take the **first meaningful line** — the first non-blank one that is not
 ///   a bare `Exit code <n>` header, which is what Claude Code puts on line 1
 ///   of every failed `Bash` result and which says nothing about the cause. A
 ///   body that is *only* that header signs as it, rather than as nothing;
@@ -990,14 +992,17 @@ const SHELL_LOCATIONS: &[&str] = &["(eval):", "zsh:", "bash: line ", "sh: line "
 /// useful one. So only tokens that are visibly per-invocation are masked, and
 /// the words of the message are left alone.
 ///
-/// One thing it deliberately does not do is scan the interior lines. A
+/// Beyond the traceback case, it deliberately does not scan the interior
+/// lines. A
 /// failure whose output *mentions* a recurring complaint further down —
 /// a 28-minute timeout whose stderr also holds four glob complaints — signs
 /// as the timeout, because that is what went wrong. Signing an error under
 /// every line it contains was measured and rejected: it fills the ranking
 /// with the interior lines of Python tracebacks.
 pub fn failure_signature(text: &str) -> Option<String> {
-    let line = trailing_envelope(text).or_else(|| first_meaningful_line(text))?;
+    let line = trailing_envelope(text)
+        .or_else(|| traceback_exception(text))
+        .or_else(|| first_meaningful_line(text))?;
     let mut out: Vec<String> = Vec::new();
     for token in strip_shell_location(line).split_whitespace() {
         let masked = if is_volatile(token) {
@@ -1019,6 +1024,26 @@ pub fn failure_signature(text: &str) -> Option<String> {
 fn trailing_envelope(text: &str) -> Option<&str> {
     let last = text.lines().map(str::trim).rfind(|l| !l.is_empty())?;
     last.starts_with(r#"{"error":{"code":"#).then_some(last)
+}
+
+/// The exception line of a Python traceback that opens the output: the first
+/// non-indented line after its `File "` frames. `None` without a frame right
+/// under the header, or when the output stops before the exception.
+fn traceback_exception(text: &str) -> Option<&str> {
+    let mut lines = text
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .skip_while(|l| is_exit_code_line(l.trim()));
+    if lines.next()?.trim() != "Traceback (most recent call last):" {
+        return None;
+    }
+    let frame = lines.next()?;
+    if !(frame.starts_with(char::is_whitespace) && frame.trim_start().starts_with("File \"")) {
+        return None;
+    }
+    lines
+        .find(|l| !l.starts_with(char::is_whitespace))
+        .map(str::trim)
 }
 
 /// The first line worth signing: non-blank, and not the bare `Exit code <n>`
@@ -10841,7 +10866,7 @@ pub(crate) mod tests {
             glob
         );
 
-        // A stack trace does not become the signature: only its first line.
+        // A traceback cut before its exception line signs as the header.
         assert_eq!(
             failure_signature(
                 "Exit code 1\nTraceback (most recent call last):\n  File \"/a/b.py\", line 7\n    boom()"
@@ -10876,6 +10901,27 @@ pub(crate) mod tests {
         assert_ne!(
             failure_signature("Exit code 1\nNo such file or directory"),
             failure_signature("Exit code 1\nPermission denied"),
+        );
+    }
+
+    #[test]
+    fn failure_signature_signs_a_traceback_by_its_exception() {
+        let trace = |tail: &str| {
+            format!(
+                "Exit code 1\nTraceback (most recent call last):\n  File \"/a/b.py\", line 7, in <module>\n    boom()\n    ^^^^^^\n\n  File \"/a/c.py\", line 2, in boom\n{tail}"
+            )
+        };
+        let boom = failure_signature(&trace("ValueError: boom"));
+        assert_eq!(boom.as_deref(), Some("ValueError: boom"));
+        assert_eq!(
+            failure_signature(&trace("ValueError: boom\nmore output\n")),
+            boom
+        );
+        assert_ne!(failure_signature(&trace("KeyError: 'id'")), boom);
+        // Masked like any other line.
+        assert_eq!(
+            failure_signature(&trace("OSError: [Errno 2] missing: /tmp/x")).as_deref(),
+            Some("OSError: [Errno N] missing: <arg>")
         );
     }
 
