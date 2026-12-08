@@ -3664,7 +3664,12 @@ enum KbVocabCmd {
         repo: Option<PathBuf>,
     },
     /// List the entities, each id's latest line: a bare array
-    List,
+    List {
+        /// Print each entity as a compact row (id, kind, name, aliases,
+        /// state), dropping `desc`, `artifact`, `origin` and `since`
+        #[arg(long)]
+        quiet: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -9664,6 +9669,7 @@ fn run_migrate(cmd: MigrateCmd) -> Result<()> {
 /// `last_seen` and `seen` stay.
 const QUIET_DROP_KB_LIST: &[&str] = &["id", "tags", "sessions", "first_seen", "last_seen", "seen"];
 const QUIET_DROP_KB_NOTE: &[&str] = &["body", "sightings"];
+const QUIET_DROP_KB_VOCAB: &[&str] = &["desc", "artifact", "origin", "since"];
 
 /// `kb list --limit N`: the N notes with the latest `updated` (ties by path),
 /// newest first; no limit leaves the path order untouched.
@@ -9831,7 +9837,14 @@ fn run_kb(cmd: KbCmd) -> Result<()> {
             let repo = repo.unwrap_or_else(|| PathBuf::from("."));
             print_json(&kb::vocab_seed(&root, &repo, &tree)?)
         }
-        KbCmd::Vocab(KbVocabCmd::List) => print_json(&kb::vocab_list(&root)?),
+        KbCmd::Vocab(KbVocabCmd::List { quiet }) => {
+            let entities = kb::vocab_list(&root)?;
+            if quiet {
+                print_json(&quiet_all(&entities, QUIET_DROP_KB_VOCAB));
+            } else {
+                print_json(&entities);
+            }
+        }
         KbCmd::Claims { about } => print_json(&kb::claims(&root, &about)?),
         KbCmd::Conflicts {
             candidates,
@@ -14553,6 +14566,35 @@ mod tests {
             assert!(Cli::try_parse_from(["naru", "kb", "list", "--limit", bad]).is_err());
         }
         assert!(Cli::try_parse_from(["naru", "kb", "list", "--limit", "2", "--quiet"]).is_ok());
+    }
+
+    /// Key parity for a `kb vocab list` row (naru task 3275).
+    #[test]
+    fn kb_vocab_list_quiet_is_compact() {
+        let entity = crate::core::kb::Entity {
+            id: "kb".into(),
+            kind: "command".into(),
+            name: "kb".into(),
+            desc: "text".into(),
+            artifact: "src/cli.rs".into(),
+            aliases: vec!["knowledge base".into()],
+            origin: "seed".into(),
+            state: "live".into(),
+            since: "2026-01-01".into(),
+        };
+        assert_eq!(
+            sorted_owned(keys(&entity)),
+            sorted(&[
+                "id", "kind", "name", "desc", "artifact", "aliases", "origin", "state", "since"
+            ]),
+            "kb::Entity gained/lost a field: decide whether --quiet should drop it"
+        );
+        let rows = quiet_all(&[entity], QUIET_DROP_KB_VOCAB);
+        assert_eq!(
+            sorted_owned(value_keys(&rows[0])),
+            sorted(&["id", "kind", "name", "aliases", "state"]),
+        );
+        assert!(Cli::try_parse_from(["naru", "kb", "vocab", "list", "--quiet"]).is_ok());
     }
 
     /// Key parity for a kb note (naru task 1919): `--quiet` drops the body

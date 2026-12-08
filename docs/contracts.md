@@ -106,9 +106,11 @@ The code is the source of truth. These are the invariants you must not break:
   3252, plus `ask list` (drops each row's `body` and
   `answer`), naru task 3238, plus `retro finding list` (drops each row's
   `summary` and `evidence`, and each nested fix's `evidence`, naru task 3241)
-  and `retro fix list` (drops each row's `evidence`), naru task 3240 — and on nothing
+  and `retro fix list` (drops each row's `evidence`), naru task 3240, plus
+  `kb vocab list` (each row cut to `id`, `kind`, `name`, `aliases`, `state`),
+  naru task 3275 — and on nothing
   else; on every other command (`list` other than `inbox`/`script`/`workflow`/
-  `run`/`library`/`project`/`ask`/`retro finding`/`retro fix list`, `turns`, `deps`,
+  `run`/`library`/`project`/`ask`/`retro finding`/`retro fix`/`kb vocab list`, `turns`, `deps`,
   `events`, `types`, `next`, `resolve`, `execute`, `attachment`, `cc` other than
   `cc summary`/`cc sessions`/`cc router`/`cc errors`, `alarm`,
   `backup`, `serve`, `memory`'s `list`/`search`/`context`/`dream`/`import`…) it is

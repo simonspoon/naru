@@ -761,6 +761,8 @@ jq -c 'select(.id == "kb") | .desc = "edited"' "$ENTITIES" >> "$ENTITIES.edit"
 cat "$ENTITIES.edit" >> "$ENTITIES"
 run 0 "$BIN" kb vocab list
 [ "$(jqs length)" = "$LINES" ] && [ "$(jqs '.[] | select(.id == "kb") | .desc')" = edited ] || fail "vocab list must give each id's latest line"
+run 0 "$BIN" kb vocab list --quiet
+[ "$(jqs length)" = "$LINES" ] && [ "$(jq -c '[.[] | keys] | unique' <<<"$STDOUT")" = '[["aliases","id","kind","name","state"]]' ] || fail "vocab list --quiet rows must be id, kind, name, aliases, state"
 ok "vocab: seed covers every command, core module but mod, crate, topic, session type and the Claude Code tools ($LINES ids, unique, no alias an id), a second seed adds 0, list takes the latest line"
 
 # ---- claim index and kb claims (naru task 3043) ----

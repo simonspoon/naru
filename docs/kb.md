@@ -695,7 +695,8 @@ entities. Naru does not check hand-written lines; one that is not an entity
   first of session type, tool, command, setting, crate, module, topic. So the
   `workflow node` command group is the `workflow-node` session type.
 - `naru kb vocab list` prints a bare array of each id's latest line, sorted
-  by id.
+  by id. `--quiet` keeps only `id`, `kind`, `name`, `aliases` and `state` of
+  each row (naru task 3275).
 
 ### Aliases (naru task 3050)
 
