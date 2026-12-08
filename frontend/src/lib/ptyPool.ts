@@ -6,8 +6,10 @@ import type { ReactNode } from 'react'
 // drag-to-edge split, or a cross-split move) changes the keyed child set at
 // that tree position, so React unmounts/remounts the whole subtree there —
 // including whatever `PtyTerminal` used to render right at that spot, which
-// would close its websocket and (for the Terminal page, no server-side
-// session to reconnect to) permanently kill the shell process.
+// would close its websocket and, for a one-shot shell (an Agent attach has
+// none either), lose the process and its scrollback; the Terminal page's
+// shells are server-side sessions, but a remount would still reset the screen
+// and flash a reconnect.
 //
 // The fix: a leaf's `PtyTerminal` never renders at the tree position at all.
 // It renders once, here, into a plain `document.createElement('div')` this

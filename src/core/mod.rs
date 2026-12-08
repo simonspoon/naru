@@ -53,6 +53,7 @@ pub mod stop_guard;
 mod store;
 pub mod supervisor;
 pub mod system;
+pub mod terminal;
 pub mod theme;
 mod types;
 pub mod usage;

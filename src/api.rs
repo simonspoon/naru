@@ -186,6 +186,9 @@ struct AppState {
     /// so it can't reinsert a pre-spawn snapshot after the invalidation and
     /// briefly hide the just-created session.
     agents_gen: Arc<AtomicU64>,
+    /// The Terminal page's server-side shell sessions (`core::terminal`,
+    /// `docs/terminal.md`): one registry shared by every request.
+    terminals: crate::core::terminal::Registry,
     /// Files tab tree listing, one directory level per entry, keyed by
     /// `(local_path, rel)` — `rel` is `""` for the root level itself — backs
     /// `GET /api/projects/{id}/files[?path=<rel>]`. `core::files::tree_level`
@@ -3962,6 +3965,7 @@ pub fn serve(flags: ServeFlags) -> crate::core::Result<()> {
         live_offer: Arc::new(Mutex::new(None)),
         live_context_cache: Arc::new(Mutex::new(HashMap::new())),
         agents_gen: Arc::new(AtomicU64::new(0)),
+        terminals: crate::core::terminal::Registry::new(),
         git_cache: Arc::new(Mutex::new(HashMap::new())),
         git_view_cache: Arc::new(Mutex::new(HashMap::new())),
         git_worktrees_cache: Arc::new(Mutex::new(HashMap::new())),
@@ -4702,10 +4706,14 @@ fn router(state: AppState) -> Router {
         // The other end of the spawn (mesa task 1289): `claude stop <id>`, so
         // a session the sidebar can no longer act on can leave the list.
         .route("/api/agents/{id}/stop", post(stop_agent))
-        // Terminal page: a raw `$SHELL` PTY per connection, no session
-        // registry (unlike the agent routes above). Shares
-        // `require_agent_access` unchanged — see that fn's doc.
+        // Terminal page: a raw `$SHELL` PTY, per connection or (with
+        // `?session=`) a server-side session that outlives the socket.
+        // Both share `require_agent_access` unchanged — see that fn's doc.
         .route("/api/terminal/attach", get(terminal_attach))
+        .route(
+            "/api/terminal/sessions/{session}",
+            delete(close_terminal_session),
+        )
         // Sidebar decoration: working-tree git status of each project's
         // `local_path`. Read-only external state (shells `git status`).
         .route("/api/git-status", get(get_git_status))
@@ -10714,6 +10722,17 @@ struct TerminalAttachQuery {
     /// Omitted = the global Terminal page's `~/.mesa/workspace` shell.
     /// Set = the project Terminal tab: the shell's cwd is that project's
     /// `local_path`.
+    #[serde(default)]
+    project: Option<i64>,
+    /// Set = a persistent session under this id (`core::terminal`); omitted =
+    /// the one-shot shell that dies with the socket.
+    #[serde(default)]
+    session: Option<String>,
+}
+
+/// [`close_terminal_session`]'s query: the same project scope as the attach.
+#[derive(Deserialize)]
+struct TerminalCloseQuery {
     #[serde(default)]
     project: Option<i64>,
 }
@@ -17025,9 +17044,13 @@ async fn stop_agent(
 
 /// Upgrades to a WebSocket bridged onto a real interactive shell in a PTY —
 /// the Terminal page. Distinct from [`attach_agent`]: this spawns `$SHELL`
-/// (falling back to `/bin/sh`) directly, never `claude attach`, and has no
-/// session id — every connection is its own shell with no server-side
-/// registry (see `.scratch/arch.md` §0). Gated by the exact same
+/// (falling back to `/bin/sh`) directly, never `claude attach`. Without
+/// `?session=` every connection is its own shell that dies with the socket
+/// ([`pump_pty`]). With `?session=<id>` the shell lives in the server-side
+/// registry (`core::terminal`) under `(project, id)`: closing the socket only
+/// detaches, a reattach with the same id replays the screen and carries on
+/// ([`pump_session`]), and the shell ends when it exits, after the idle
+/// timeout, or via [`close_terminal_session`]. Gated by the exact same
 /// [`require_agent_access`] used by the agent routes above (terminal access
 /// = code execution either way); see that function's doc for the gate's
 /// mode-branched behavior.
@@ -17048,6 +17071,11 @@ async fn terminal_attach(
     ws: WebSocketUpgrade,
 ) -> ApiResult<Response> {
     require_agent_access(&state, &addr, &headers)?;
+    if let Some(id) = &q.session
+        && !crate::core::terminal::valid_session_id(id)
+    {
+        return Err(terminal_bad_session());
+    }
     let cwd = match q.project {
         None => None,
         Some(id) => {
@@ -17080,7 +17108,7 @@ async fn terminal_attach(
         pixel_width: 0,
         pixel_height: 0,
     };
-    Ok(ws.on_upgrade(move |socket| async move {
+    let make_cmd = move || {
         let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
         let mut cmd = CommandBuilder::new(shell);
         cmd.env("TERM", "xterm-256color");
@@ -17088,10 +17116,58 @@ async fn terminal_attach(
             Some(path) => cmd.cwd(path),
             None => cmd.cwd(config::workspace_dir()),
         }
-        if let Err(err) = pump_pty(socket, cmd, size).await {
+        cmd
+    };
+    let terminals = state.terminals.clone();
+    Ok(ws.on_upgrade(move |socket| async move {
+        let result = match q.session {
+            None => pump_pty(socket, make_cmd(), size).await,
+            Some(id) => {
+                // Attach (or spawn) on a blocking thread: openpty + fork.
+                let attached = tokio::task::spawn_blocking(move || {
+                    terminals.attach((q.project, id), size, make_cmd)
+                })
+                .await
+                .map_err(|e| format!("terminal attach panicked: {e}"))
+                .and_then(|r| r);
+                match attached {
+                    Ok(att) => pump_session(socket, att).await,
+                    Err(e) => Err(e),
+                }
+            }
+        };
+        if let Err(err) = result {
             eprintln!("terminal attach: {err}");
         }
     }))
+}
+
+fn terminal_bad_session() -> ApiError {
+    ApiError {
+        status: StatusCode::UNPROCESSABLE_ENTITY,
+        code: "validation",
+        message: "session must be 1 to 64 characters of A-Z a-z 0-9 _ -".into(),
+    }
+}
+
+/// `DELETE /api/terminal/sessions/{session}[?project=<id>]` — ends a
+/// persistent terminal shell (the dock closing its Terminal panel). Gated by
+/// [`require_agent_access`] like [`terminal_attach`]. Answers
+/// `{"closed": true}`, or `{"closed": false}` (still 200) when no such
+/// session exists — a repeat close, or a shell that already exited.
+async fn close_terminal_session(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Path(session): Path<String>,
+    Query(q): Query<TerminalCloseQuery>,
+) -> ApiResult<Response> {
+    require_agent_access(&state, &addr, &headers)?;
+    if !crate::core::terminal::valid_session_id(&session) {
+        return Err(terminal_bad_session());
+    }
+    let closed = state.terminals.close(&(q.project, session));
+    Ok(Json(serde_json::json!({ "closed": closed })).into_response())
 }
 
 /// Client→server text frames carry JSON control; today that is only
@@ -17124,12 +17200,83 @@ async fn bridge_attach(socket: WebSocket, id: String, size: PtySize) -> Result<(
     pump_pty(socket, cmd, size).await
 }
 
+/// Pumps a persistent terminal session ([`crate::core::terminal`]) to the
+/// WebSocket — the same wire protocol and keepalive as [`pump_pty`], but the
+/// shell is not this socket's: the first frame is the screen snapshot, then
+/// live output, and a socket that closes only detaches. Returns when the
+/// socket goes or the session ends.
+async fn pump_session(
+    mut socket: WebSocket,
+    mut att: crate::core::terminal::Attachment,
+) -> Result<(), String> {
+    use crate::core::terminal::Event;
+    let snap = att.take_snapshot();
+    if socket.send(Message::Binary(snap.into())).await.is_err() {
+        return Ok(());
+    }
+    let mut keepalive = tokio::time::interval(Duration::from_secs(30));
+    keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut last_seen = Instant::now();
+    loop {
+        tokio::select! {
+            ev = att.recv() => match ev {
+                Event::Out(bytes) => {
+                    if socket.send(Message::Binary(bytes.into())).await.is_err() {
+                        break;
+                    }
+                }
+                // Shell exited, idle reap or explicit close: closing the
+                // socket is what shows the page its "shell closed" banner.
+                Event::Exit => {
+                    let _ = socket.send(Message::Close(None)).await;
+                    break;
+                }
+            },
+            msg = socket.recv() => {
+                if matches!(msg, Some(Ok(_))) {
+                    last_seen = Instant::now();
+                }
+                match msg {
+                    Some(Ok(Message::Binary(bytes))) => {
+                        if !att.write(bytes.to_vec()) {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Text(text))) => {
+                        if let Ok(ctl) = serde_json::from_str::<AttachControl>(&text)
+                            && let Some(r) = ctl.resize
+                        {
+                            att.resize(PtySize {
+                                rows: r.rows,
+                                cols: r.cols,
+                                pixel_width: 0,
+                                pixel_height: 0,
+                            });
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                    Some(Ok(_)) => {}
+                }
+            }
+            _ = keepalive.tick() => {
+                if last_seen.elapsed() > Duration::from_secs(90)
+                    || socket.send(Message::Ping(Vec::new().into())).await.is_err()
+                {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Spawns `cmd` inside a PTY of `size` and pumps bytes between it and the
 /// WebSocket: server→client binary frames are raw terminal output;
 /// client→server binary frames are keystrokes, text frames are control (see
 /// [`AttachControl`]). Returns when either side closes; the child is killed
 /// on the way out. Shared by [`bridge_attach`] (`claude attach <id>`) and the
-/// Terminal page's raw-shell endpoint (`terminal_attach`) — both need
+/// Terminal page's one-shot raw-shell endpoint (`terminal_attach` without
+/// `?session=`) — both need
 /// identical wire protocol, keepalive, resize, and kill-on-close semantics,
 /// differing only in which command they spawn.
 async fn pump_pty(mut socket: WebSocket, cmd: CommandBuilder, size: PtySize) -> Result<(), String> {
@@ -17579,6 +17726,7 @@ mod tests {
             live_offer: Arc::new(Mutex::new(None)),
             live_context_cache: Arc::new(Mutex::new(HashMap::new())),
             agents_gen: Arc::new(AtomicU64::new(0)),
+            terminals: crate::core::terminal::Registry::new(),
             git_cache: Arc::new(Mutex::new(HashMap::new())),
             git_view_cache: Arc::new(Mutex::new(HashMap::new())),
             git_worktrees_cache: Arc::new(Mutex::new(HashMap::new())),
@@ -24806,6 +24954,54 @@ echo "backgrounded · deadbeef (idle — send a prompt to start)"
             .map(|p| p.name)
             .collect();
         assert_eq!(names, vec!["from-the-lan".to_string()]);
+    }
+
+    /// `DELETE /api/terminal/sessions/{id}` carries `require_agent_access`
+    /// like the attach route (naru task 3276): a non-loopback peer is refused
+    /// in default mode, an unknown valid id answers `{"closed": false}` with
+    /// 200, and a malformed id is 422 `validation`. (`terminal_attach`'s own
+    /// 422 for a bad `?session=` is not driven here: it needs a
+    /// `WebSocketUpgrade`, which no test in this file can build.)
+    #[tokio::test]
+    async fn terminal_session_close_is_gated_and_validates_the_id() {
+        let (_dir, state) = test_state();
+        let close = |state: AppState, peer: SocketAddr, headers: HeaderMap, id: &'static str| async move {
+            close_terminal_session(
+                State(state),
+                ConnectInfo(peer),
+                headers,
+                Path(id.to_string()),
+                Query(TerminalCloseQuery { project: None }),
+            )
+            .await
+        };
+        let resp = close(
+            state.clone(),
+            loopback(),
+            loopback_agent_headers(),
+            "nope-1",
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v, serde_json::json!({ "closed": false }));
+        let err = close(state.clone(), loopback(), loopback_agent_headers(), "a b")
+            .await
+            .unwrap_err();
+        assert_eq!(err.status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(err.code, "validation");
+        let local = hdrs(Some("192.168.1.50:0"), Some("http://192.168.1.50:0"));
+        assert!(
+            close(state, lan_peer(), local, "nope-1")
+                .await
+                .unwrap_err()
+                .status
+                .is_client_error()
+        );
     }
 
     /// `POST /api/agents/{id}/stop` carries the agents' own

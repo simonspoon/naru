@@ -4,22 +4,25 @@ The **Terminal** page is a global nav entry (`#/terminal`,
 the Terminal row of the Panels list) showing one real interactive
 shell — plain `$SHELL` processes at `~/.mesa/workspace`, not `claude attach`
 sessions.
-Unlike Agents, there is no server-side session registry: every websocket
-connection to the backend endpoint spawns a **new** shell process and dies
-with it, and the client owns which shell it shows entirely in its own state.
+Since naru task 3276 a shell lives in a **server-side session registry**
+(`src/core/terminal.rs`): the websocket is only a view onto it, so a page
+reload or a dropped socket reattaches to the same running shell and screen
+(below). The client still owns *which* shell a scope shows, as an id it sends
+and keeps in `sessionStorage`.
 Mounted once, permanently, in `App.tsx` — never resolved into `<main>` — so
 navigating to another page and back never disturbs the open shell.
 
-- `GET /api/terminal/attach?cols=<u16>&rows=<u16>[&project=<i64>]` upgrades to
+- `GET /api/terminal/attach?cols=<u16>&rows=<u16>[&project=<i64>][&session=<id>]` upgrades to
   a **WebSocket bridged onto a real shell in a PTY** (`terminal_attach` in
   `src/api.rs`, `portable-pty`): server→client binary frames are raw terminal
   output; client→server binary frames are keystrokes, text frames are JSON
-  control (`{"resize":{cols,rows}}`) — the exact same wire protocol as
-  `/api/agents/{id}/attach`, since both now share one `pump_pty` helper.
+  control (`{"resize":{cols,rows}}`) — the same wire protocol as
+  `/api/agents/{id}/attach` (`pump_pty`, which the one-shot shell shares;
+  the session path is `pump_session`, same frames plus a leading snapshot).
   Spawn command resolution: `$SHELL` env var, falling back to `/bin/sh`;
-  `TERM=xterm-256color`. No path id — each connection is its own shell, so
-  there's nothing to select. Closing the socket (from either side) kills that
-  connection's shell process only; other open shells are unaffected.
+  `TERM=xterm-256color`. **Without `session`** each connection is its own
+  shell and closing the socket (from either side) kills it — the original
+  behaviour, unchanged. **With `session`** see "Persistent sessions" below.
 - **cwd is `~/.mesa/workspace`, or a project's folder with `?project=<id>`**
   (the project Terminal tab, below). The workspace is `config::workspace_dir()`,
   created on demand: Claude Code never persists folder trust for the home
@@ -53,6 +56,57 @@ navigating to another page and back never disturbs the open shell.
 - No new error codes — denials are `require_agent_access`'s existing
   `validation`/403 shapes, unchanged.
 
+## Persistent sessions
+
+`?session=<id>` (1..=64 of `[A-Za-z0-9_-]`, else 422 `validation` before the
+upgrade) names a shell in the registry under `(project, id)`. The page always
+sends one: the scope's shell id (`crypto.randomUUID()`), which
+`lib/terminalShells.ts` keeps in `sessionStorage` — per browser tab, so every
+tab keeps its own shell as before and a reload restores the same ids.
+
+- **Attach** to an id that exists resizes the PTY to the client's `cols`/`rows`
+  and replays the screen; an id that does not starts a shell exactly as above
+  (same `$SHELL`, `TERM`, cwd). Several sockets may attach to one session; all
+  see the output and all can type. `bridge_attach` (the Agent sidebar) never
+  uses the registry.
+- **Replay.** The session owns a `vt100::Parser` (scrollback 5000, matching
+  xterm's) fed by the PTY reader thread. Feeding the parser and broadcasting
+  the chunk happen under one lock, and an attach takes the snapshot and
+  subscribes under that same lock, so replay and live output neither overlap
+  nor leave a gap. The snapshot (`terminal::snapshot`) is the first binary
+  frame and begins with `ESC c` + `ESC [ 3 J`, so it is also a valid resync.
+  It carries the main screen's scrollback (rows written as lines, then a
+  screen-height of newlines pushes them into xterm's scrollback), the visible
+  screen with colours and attributes, the cursor position and visibility, and
+  the input modes (bracketed paste, application cursor/keypad, mouse). When a
+  full-screen program holds the alternate screen, vt100 can't show the main
+  grid, so the parser is stepped out (`?1049l`), the main screen dumped, and
+  the alternate screen put back by re-feeding its own dump after `?1049h`;
+  the snapshot then ends with `?1049h` and the alternate screen's contents.
+  A socket whose broadcast receiver lags gets a fresh snapshot the same way.
+- **A socket closing only detaches.** The keepalive (30 s ping, 90 s silence)
+  and wire protocol are the same as for a one-shot shell; a resize also
+  resizes the parser.
+- **The shell ends three ways**, each killing and reaping the process and
+  removing the entry: it exits (its sockets are closed, so the page shows the
+  "shell closed" banner; **reconnect** with the same id starts a fresh shell);
+  it has been detached for the idle timeout (default 30 minutes,
+  `NARU_TERMINAL_IDLE_SECS` / `MESA_TERMINAL_IDLE_SECS`, a reattach before it
+  fires cancels it); or `DELETE /api/terminal/sessions/{session}[?project=<id>]`
+  (same `require_agent_access` gate, answers `{"closed": true|false}`, false =
+  no such session, still 200). Closing a further Terminal dock panel
+  (`closeTerminalInstance`) calls it.
+- **Limit:** vt100 drops an alternate-screen program's scroll region
+  (DECSTBM), saved cursor and origin mode across the snapshot, and the dump
+  never carried them. After a reattach a full-screen program that had set one
+  does not get it back until it redraws (a window resize or Ctrl-L does it).
+- Duplicating a browser tab copies its `sessionStorage`, so the two tabs share
+  one shell (and its size).
+- Only dock Terminal instances send the DELETE; the global and project shells
+  rely on the idle timeout.
+- A server restart ends every session (the shells are its children); the page
+  reconnects to a fresh one.
+
 ## Single-shell UI
 
 Since naru task 3070 the page renders exactly **one** shell `PtySlot` filling
@@ -65,7 +119,8 @@ itself stays, still used by the Agent sidebar, the dock and the project panes
 (`docs/agents.md`). One page, one shell: the global page, the docked Terminal
 panel and the project Terminal tab all render the same thing.
 
-**Closing a shell** is typing `exit` in it. PtyTerminal's existing "shell
+**Closing a shell** is typing `exit` in it (or, for a further dock panel,
+closing the panel). PtyTerminal's existing "shell
 closed" banner then offers **reconnect**, which opens a fresh shell in the
 same slot. There is no close button.
 
@@ -161,9 +216,10 @@ on for its drag-to-split and cross-split moves (the reparenting a leaf under a
 freshly-minted split id would otherwise remount). A plain remount never
 removes an entry from the pool; on this page nothing does — `exit` then
 **reconnect** reuses the same pool id, and a shell left closed stays in the
-pool until reload. There is no
-backing session to reconnect to, unlike `claude attach` — a killed shell here
-is unrecoverable, which is why `reconnect` opens a fresh one.
+pool until reload. The shell is
+also kept by the server (above), so even a full page reload reattaches to it;
+only a shell that has *ended* is unrecoverable, which is why `reconnect` then
+opens a fresh one.
 
 ## Project Terminal tab
 

@@ -1158,6 +1158,12 @@ function jsonDelete(): RequestInit {
   return { method: 'DELETE', headers: { 'Content-Type': 'application/json' } }
 }
 
+/** Ends a persistent terminal shell (naru task 3276); `closed: false` = it was already gone. */
+export function closeTerminalSession(session: string, project?: number): Promise<{ closed: boolean }> {
+  const qs = project !== undefined ? `?project=${project}` : ''
+  return request(`/api/terminal/sessions/${encodeURIComponent(session)}${qs}`, jsonDelete())
+}
+
 export function listWorkflows(project?: number): Promise<Workflow[]> {
   const qs = project !== undefined ? `?project=${project}` : ''
   return request(`/api/workflows${qs}`)

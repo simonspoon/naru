@@ -1,16 +1,18 @@
 import { useState } from 'react'
 import { newSplitId } from '../lib/paneTree'
 import { PtySlot } from '../components/PtySlot'
-import { scopeKey, shellIds } from '../lib/terminalShells'
+import { rememberShell, scopeKey, shellIds } from '../lib/terminalShells'
 import { LiveFocus } from './LiveFocus'
 
 // Omitted project = the global `$HOME` shell endpoint, unchanged. A project
 // scope passes its id straight through; the server resolves the cwd from
 // that project's `local_path` (never a client-supplied path).
-function scopeEndpoint(projectId: number | null): string {
+// `session=<shell id>` is what makes the shell persistent: the server keeps it
+// under that id, so a reload or dropped socket reattaches to the same shell.
+function scopeEndpoint(projectId: number | null, session: string): string {
   return projectId === null
-    ? '/api/terminal/attach'
-    : `/api/terminal/attach?project=${projectId}`
+    ? `/api/terminal/attach?session=${session}`
+    : `/api/terminal/attach?project=${projectId}&session=${session}`
 }
 
 /**
@@ -43,7 +45,6 @@ export function TerminalPage({
   instance = null,
 }: { projectId?: number | null; active?: boolean; instance?: string | null } = {}) {
   const scope = scopeKey(projectId, instance)
-  const endpoint = scopeEndpoint(projectId)
   // Restore this scope's shell if it has one (the tab was open before), else
   // mint one. Callers render this with `key={scope}`, so a scope change is a
   // fresh mount and this initializer runs again for the new scope.
@@ -51,10 +52,11 @@ export function TerminalPage({
     let existing = shellIds.get(scope)
     if (!existing) {
       existing = newSplitId()
-      shellIds.set(scope, existing)
+      rememberShell(scope, existing)
     }
     return existing
   })
+  const endpoint = scopeEndpoint(projectId, id)
 
   return (
     <div className={`terminal-page${projectId === null ? '' : ' terminal-page-embedded'}`}>

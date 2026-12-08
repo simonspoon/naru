@@ -49,8 +49,9 @@ function ptyFontSize(): number {
  * instead of a hand-copied (and driftable) second implementation —
  * `AgentTerminal` is now a thin wrapper over this component.
  *
- * Wire protocol (see src/api.rs's shared `pump_pty`): server→client binary
- * frames are raw PTY output; client→server binary frames are keystrokes and
+ * Wire protocol (see src/api.rs's `pump_pty` and `pump_session`; on the
+ * persistent-session path the first frame is a screen snapshot): server→client
+ * binary frames are raw PTY output; client→server binary frames are keystrokes and
  * text frames are JSON control (`{"resize":{cols,rows}}`). Closing this
  * component only tears down its own socket/pty — whatever's on the other
  * end (a `claude attach` bridge or a raw shell) is the caller's concern via
