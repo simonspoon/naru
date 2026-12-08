@@ -11,6 +11,8 @@
 # HOME, NARU_KB_DIR, MESA_DB and MESA_CONFIG_FILE are throwaway; nothing here
 # touches a real db, kb or the live serve.
 set -euo pipefail
+# Close stdin: a workflow node run here falls back to `cat` on empty NARU_INPUT and would hang on an open socket.
+exec </dev/null
 # Drop inherited NARU_* vars: Naru reads them before MESA_*, so one would escape this script's isolation.
 unset $(env | sed -n 's/^\(NARU_[A-Za-z0-9_]*\)=.*/\1/p')
 # `kb add` records an ambient Claude Code session id; start with none.
