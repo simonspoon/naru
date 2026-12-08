@@ -46,6 +46,9 @@ allow() {
 }
 
 deny "cargo install" "$(bash_in 'cargo install --path .')"
+# naru task 3280: extra spaces, a tab or a +toolchain word are the same command
+deny "cargo +stable install" "$(bash_in 'cargo  +stable install --path .')"
+allow "a commit message mentioning cargo +stable install" "$(bash_in 'git commit -m "cargo  +stable install"')"
 deny "install.sh" "$(bash_in 'scripts/install.sh')"
 deny "launchctl on com.naru.serve" "$(bash_in 'launchctl kickstart -k gui/501/com.naru.serve')"
 deny "a Bash touch of the app" "$(bash_in 'cp naru /Applications/Naru.app/Contents/MacOS/naru')"

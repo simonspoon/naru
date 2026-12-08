@@ -115,11 +115,13 @@ case "$tool" in
     case "$cmd" in
       *self-deploy.sh*|*dev-env.sh*) exit 0 ;;
     esac
-    case "$cmd" in
-      *install.sh*) why="scripts/install.sh installs onto the real PATH" ;;
-      *"cargo install"*) why="cargo install overwrites the real binary" ;;
-      *launchctl*com.naru.*|*com.naru.*launchctl*) why="launchctl on a com.naru.* service restarts the real install" ;;
-    esac
+    # cargo install with extra spaces or tabs, or a +toolchain word between
+    # (naru task 3280); python below rewrites the same forms to "cargo install".
+    ci='cargo[[:blank:]]+(\+[A-Za-z0-9_.-]+[[:blank:]]+)?install'
+    if [[ "$cmd" == *install.sh* ]]; then why="scripts/install.sh installs onto the real PATH"
+    elif [[ "$cmd" =~ $ci ]]; then why="cargo install overwrites the real binary"
+    elif [[ "$cmd" == *launchctl*com.naru.* || "$cmd" == *com.naru.*launchctl* ]]; then why="launchctl on a com.naru.* service restarts the real install"
+    fi
     # The match above can only be lifted, never added to: python prints
     # "data" when every mention sits inside quotes as an argument of a
     # text-only command (git commit -m, naru task note, echo, grep ...) in a
@@ -146,7 +148,8 @@ case "$tool" in
     if [ -n "$why" ]; then
       data=$(printf '%s' "$cmd" | python3 -c '
 import re, sys
-cmd = sys.stdin.read()
+orig = sys.stdin.read()
+cmd = re.sub(r"cargo[ \t]+(?:\+[A-Za-z0-9_.-]+[ \t]+)?install", "cargo install", orig)
 FR = ("install.sh", "cargo install", "launchctl", "com.naru.")
 DATA = set("echo grep egrep fgrep cat head tail ls wc jq helios git naru mesa".split())
 SUB = {"git": set("add commit log show diff status tag".split()), "naru": set("task inbox live memory kb ask notify".split())}
@@ -175,6 +178,7 @@ def opts_ok(s):
         if r0 in ("less", "more") and re.match(r"\+|-[A-Za-z]*[oOk]|--(?:log|LOG|lesskey)", v): return False
     return True
 if "$\x27" in cmd or "$(" in cmd or "`" in cmd: sys.exit(0)
+if cmd != orig and any(f in orig for f in FR) and re.search(r"[*?\[$\\]", orig): sys.exit(0)
 segs, raw, unq, val, bare, q, w, i = [[]], "", "", "", "", "", False, 0
 def flush():
     global raw, unq, val, w
@@ -519,6 +523,27 @@ mod tests {
             ("echo \"install.sh\" >& /tmp/x", true),
             ("echo \"install.sh\" >|/dev/null", true),
             ("echo \"install.sh\">/dev/null", true),
+            // extra spaces, a tab or a +toolchain word (task 3280)
+            ("cargo  install --path .", true),
+            ("cargo\tinstall --path .", true),
+            ("cargo +stable install --path .", true),
+            ("cargo \t+nightly-2024-01-01 \tinstall x", true),
+            ("echo \"x\" && cargo  install --path .", true),
+            ("sh -c \"cargo  install --path .\"", true),
+            ("sh -c \"cargo\tinstall --path .\"", true),
+            ("sh -c \"cargo +stable install --path .\"", true),
+            (
+                "git commit -m \"cargo +stable install\" && cargo +stable install",
+                true,
+            ),
+            ("echo \"cargo  install\" > /tmp/x", true),
+            ("echo \"install.sh\"; echo \"cargo  install\" *", true),
+            ("git commit -m \"cargo  install\"", false),
+            ("git commit -m \"cargo\tinstall\"", false),
+            ("git commit -m \"cargo +stable install\"", false),
+            ("naru task note 1 \"cargo +stable install denied\"", false),
+            ("cargo +stable build", false),
+            ("cargo test install", false),
         ];
         for (cmd, want) in cases {
             match denies(cmd, &[]) {
