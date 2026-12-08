@@ -1702,7 +1702,9 @@ is `null` (docs/workflows.md, "KB: cleanup"). Later steps of the plan add their 
 
 `kb dupes` is read-only: it prints clusters of near-duplicate notes as
 `[{score, notes: [{path, title, tags}]}]`, biggest first (`--quiet` drops the
-tags; paths stay, so they feed `kb show` and `kb merge`). No model call: each
+tags; paths stay, so they feed `kb show` and `kb merge`). `--limit N` (CLI
+only, naru task 3273) keeps the first N clusters of that order; below 1 is a
+usage error. No model call: each
 pair scores 0.7 x the Jaccard overlap of the title+body words (lowercased,
 stop words and words under 3 letters dropped, crudely stemmed) + 0.15 x the
 title-word overlap + 0.15 x the tag overlap. A body is scored on its claims'

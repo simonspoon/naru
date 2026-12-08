@@ -2024,4 +2024,31 @@ KB=$OLD_KB
 export NARU_KB_DIR="$KB"
 if [ -n "$OLD_HOME" ]; then export NARU_HOME="$OLD_HOME"; else unset NARU_HOME; fi
 
+# ---- dupes --limit (task 3273) ----
+KB="$TMP/kb-dupes-limit"
+export NARU_KB_DIR="$KB"
+mkdir -p "$KB/topics/d"
+dnote() { printf -- '---\ntitle: %s\ntags: d\nupdated: 2026-10-15T03:48:22Z\n---\n%s\n' "$2" "$3" > "$KB/topics/d/$1.md"; }
+for n in a b c; do dnote "$n" "Deploy key rotation" "The deploy key rotates every ninety days on the build server."; done
+for n in x y; do dnote "$n" "Orchard harvest ladder" "Pickers carry a wooden ladder between apple trees in autumn."; done
+for q in "" --quiet; do
+  run 0 "$MESA" kb dupes $q; ALL=$STDOUT
+  [ "$(jqs length)" = 2 ] || fail "dupes fixture must hold 2 clusters: $ALL"
+  run 0 "$MESA" kb dupes --limit 1 $q
+  [ "$(jq -c . <<<"$STDOUT")" = "$(jq -c '.[:1]' <<<"$ALL")" ] || fail "dupes --limit 1 $q is the first cluster: $STDOUT"
+  run 0 "$MESA" kb dupes --limit 9 $q
+  [ "$STDOUT" = "$ALL" ] || fail "a limit over the count changes nothing: $STDOUT"
+done
+run 0 "$MESA" kb dupes --threshold 0.5 --limit 1
+[ "$(jqs length)" = 1 ] || fail "--limit combines with --threshold: $STDOUT"
+for n in 0 -1; do
+  run 2 "$MESA" kb dupes --limit="$n"
+  [ "$(errcode)" = usage ] && [ -z "$STDOUT" ] || fail "dupes --limit $n is a usage error: $STDOUT / $STDERR"
+  run 2 "$MESA" kb dupes --limit "$n"
+  [ "$(errcode)" = usage ] && [ -z "$STDOUT" ] || fail "dupes --limit $n (spaced) is a usage error: $STDOUT / $STDERR"
+done
+ok "dupes: --limit N keeps the first N clusters (with and without --quiet), 0 and -1 are usage errors"
+KB=$OLD_KB
+export NARU_KB_DIR="$KB"
+
 echo "kb-check: $CHECKS checks passed"

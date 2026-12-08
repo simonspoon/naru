@@ -3763,11 +3763,20 @@ EXAMPLES
     ///
     /// Deterministic word-overlap similarity of title, body and tags; pairs at
     /// or above the threshold are joined into clusters, biggest first.
-    /// `--quiet` drops the tags. Fold a cluster with `kb merge`.
+    /// `--limit N` keeps the first N clusters of that order. `--quiet` drops the
+    /// tags. Fold a cluster with `kb merge`.
+    #[command(after_help = "\
+EXAMPLES
+  naru kb dupes --limit 10 --quiet   # the 10 biggest clusters, compact
+  naru kb dupes --threshold 0.5")]
     Dupes {
         /// Minimum pair similarity, 0..1 (default 0.3)
         #[arg(long)]
         threshold: Option<f64>,
+        /// Keep only the first N clusters (at least 1), biggest first
+        #[arg(long, value_name = "N",
+            value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
+        limit: Option<usize>,
         /// Print only `{score, notes: [{path, title}]}` per cluster
         #[arg(long)]
         quiet: bool,
@@ -9787,8 +9796,15 @@ fn run_kb(cmd: KbCmd) -> Result<()> {
         KbCmd::Show { path, quiet } => {
             print_record(&kb::show(&root, &path)?, quiet, QUIET_DROP_KB_NOTE);
         }
-        KbCmd::Dupes { threshold, quiet } => {
-            let clusters = kb::dupes(&root, threshold.unwrap_or(kb::DUPES_THRESHOLD))?;
+        KbCmd::Dupes {
+            threshold,
+            limit,
+            quiet,
+        } => {
+            let mut clusters = kb::dupes(&root, threshold.unwrap_or(kb::DUPES_THRESHOLD))?;
+            if let Some(n) = limit {
+                clusters.truncate(n);
+            }
             if quiet {
                 let compact: Vec<Value> = clusters
                     .iter()
