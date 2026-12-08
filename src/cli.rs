@@ -1056,7 +1056,7 @@ instead of detecting it.")]
         /// Agents surface); the auto-detected root commit comes from its repo,
         /// not cwd's. Default: the cwd repo's toplevel when auto-binding git;
         /// none otherwise.
-        #[arg(long)]
+        #[arg(long, alias = "local-path")]
         path: Option<PathBuf>,
         /// Nest the new project under this parent project (id or name);
         /// omit for a top-level project
@@ -1125,7 +1125,7 @@ EXAMPLES
         root_commit: Option<String>,
         /// Record this directory as the project's working folder; pass "" to
         /// clear it
-        #[arg(long, group = "fields")]
+        #[arg(long, alias = "local-path", group = "fields")]
         path: Option<String>,
         /// New manual list position; smaller sorts earlier. Fractional, so a
         /// value between two neighbours' inserts between them without
@@ -12566,6 +12566,32 @@ mod tests {
             "task lst --stat todo",
         ] {
             assert_eq!(suggest(line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn project_local_path_is_an_alias_of_path() {
+        for flag in ["--path", "--local-path"] {
+            match Cli::try_parse_from(["naru", "project", "create", "p", flag, "/d"])
+                .unwrap()
+                .command
+            {
+                Command::Project(ProjectCmd::Create { path, .. }) => {
+                    assert_eq!(path, Some(PathBuf::from("/d")), "{flag}")
+                }
+                _ => panic!("not project create"),
+            }
+            for value in ["/d", ""] {
+                match Cli::try_parse_from(["naru", "project", "update", "p", flag, value])
+                    .unwrap()
+                    .command
+                {
+                    Command::Project(ProjectCmd::Update { path, .. }) => {
+                        assert_eq!(path.as_deref(), Some(value), "{flag}")
+                    }
+                    _ => panic!("not project update"),
+                }
+            }
         }
     }
 
