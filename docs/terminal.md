@@ -84,6 +84,11 @@ tab keeps its own shell as before and a reload restores the same ids.
   the alternate screen put back by re-feeding its own dump after `?1049h`;
   the snapshot then ends with `?1049h` and the alternate screen's contents.
   A socket whose broadcast receiver lags gets a fresh snapshot the same way.
+  Checking replayed scrollback in a browser (naru task 3277): xterm 6 scrolls
+  its own element, so `.xterm-viewport`'s `scrollHeight` always equals its
+  `clientHeight`, and one wheel event moves about three lines whatever its
+  delta. Send many wheel events and read `.xterm-rows`; neither of the first
+  two says the scrollback is empty.
 - **A socket closing only detaches.** The keepalive (30 s ping, 90 s silence)
   and wire protocol are the same as for a one-shot shell; a resize also
   resizes the parser.

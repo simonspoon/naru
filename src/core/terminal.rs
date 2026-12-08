@@ -690,6 +690,37 @@ mod tests {
             assert!(gone(pid).await);
         }
 
+        /// Lines that scrolled off a short screen before the detach come back
+        /// in the reattach snapshot as scrollback, oldest first.
+        #[tokio::test]
+        async fn reattach_replays_scrollback() {
+            let reg = Registry::with_idle(Duration::from_secs(60));
+            let mut a = reg.attach(key("sb"), size(5, 80), sh).unwrap();
+            let pid = a.pid().unwrap();
+            let _ = a.take_snapshot();
+            a.write(
+                b"printf 'MARK%s\\n' START; i=0; while [ $i -lt 30 ]; do echo n$i; i=$((i+1)); done; echo END$$\n"
+                    .to_vec(),
+            );
+            read_until(&mut a, &format!("END{pid}")).await;
+            drop(a);
+
+            let mut b = reg.attach(key("sb"), size(5, 80), sh).unwrap();
+            let mut dst = parser(5, 80);
+            dst.process(&b.take_snapshot());
+            assert!(!dst.screen().contents().contains("MARKSTART"));
+            let n = dst.screen().scrollback_len();
+            let mut rows = Vec::new();
+            for off in (1..=n).rev() {
+                dst.screen_mut().set_scrollback(off);
+                rows.push(dst.screen().rows(0, 80).next().unwrap());
+            }
+            let at = |want: &str| rows.iter().position(|r| r == want);
+            let (mark, first, later) = (at("MARKSTART"), at("n0"), at("n20"));
+            assert!(mark.is_some() && mark < first && first < later, "{rows:?}");
+            reg.close(&key("sb"));
+        }
+
         #[tokio::test]
         async fn two_sockets_share_one_session() {
             let reg = Registry::with_idle(Duration::from_secs(60));
