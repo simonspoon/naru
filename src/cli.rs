@@ -356,11 +356,12 @@ EXAMPLES
     /// the binary atomically, restart, confirm health, roll back on failure.
     /// Prints a JSON verdict (`deployed` | `rolled-back` | `aborted`).
     SelfDeploy(SelfDeployArgs),
-    /// Pause, resume or probe the queue-watcher queue (naru task 2038)
+    /// Pause, resume, read or probe the queue-watcher queue (naru task 2038)
     ///
     /// `pause` stops new dispatch until `resume` (persisted across restarts);
-    /// `idle` exits 0 only when no workflow run is running and no task is
-    /// in_progress, else 1 (the JSON says why). See docs/queue-drain.md.
+    /// `status` prints the queue state and exits 0; `idle` exits 0 only when
+    /// no workflow run is running and no task is in_progress, else 1 (the
+    /// JSON says why). See docs/queue-drain.md.
     #[command(subcommand)]
     Queue(QueueCmd),
     /// Queue a question for the live agent / the person (naru task 2014)
@@ -880,6 +881,9 @@ enum QueueCmd {
     Pause,
     /// Let the queue-watcher claim tasks again (idempotent)
     Resume,
+    /// Print the queue state; exit 0 whether busy or idle
+    #[command(visible_aliases = ["show", "get"])]
+    Status,
     /// Exit 0 only if no workflow run is running and no task is in_progress
     Idle,
 }
@@ -7501,7 +7505,7 @@ fn run_queue(cmd: QueueCmd) -> Result<()> {
             print_json(&json!({"paused": on}));
             Ok(())
         }
-        QueueCmd::Idle => {
+        QueueCmd::Status | QueueCmd::Idle => {
             let store = Store::open_default()?;
             let (in_progress, runs_active) =
                 store.queue_activity(crate::core::script_runs::pid_is_live)?;
@@ -7512,7 +7516,7 @@ fn run_queue(cmd: QueueCmd) -> Result<()> {
                 "runs_active": runs_active,
                 "paused": drain::paused(),
             }));
-            if !idle {
+            if matches!(cmd, QueueCmd::Idle) && !idle {
                 std::process::exit(1);
             }
             Ok(())
