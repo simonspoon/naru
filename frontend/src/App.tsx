@@ -790,7 +790,7 @@ function App() {
   } else if (templatesMatch) {
     page = <TemplatesView />
   } else if (pluginMatch) {
-    page = <PluginPage id={pluginMatch.id} rest={pluginMatch.rest} />
+    page = <PluginPage key={pluginMatch.id} id={pluginMatch.id} rest={pluginMatch.rest} />
   } else if (projectsPanelMatch && !docked) {
     page = (
       <ProjectsPanel
