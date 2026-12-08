@@ -124,7 +124,9 @@ comments — several entries are the bare `DELETE FROM cc_files;` cursor clear.
   header is the same for every cause; with no frames, or output cut before the
   exception, the header is signed. Otherwise it takes the
   **first meaningful line** of the output — skipping the bare `Exit code <n>`
-  header Claude Code writes on line 1 of every failed `Bash` result — strips
+  header Claude Code writes on line 1 of every failed `Bash` result, and a line
+  that is only per-invocation tokens (a lone path an earlier command printed,
+  which would sign as a bare `<arg>`) when a later line says something — strips
   the shell's own location prefix (`(eval):1:`, `zsh:`, `bash: line 4:`), and
   masks every per-invocation token: anything holding a path separator, a glob
   character or a long hex run becomes `<arg>` (adjacent ones collapsing to

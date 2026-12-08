@@ -1020,7 +1020,8 @@ const SHELL_LOCATIONS: &[&str] = &["(eval):", "zsh:", "bash: line ", "sh: line "
 ///   [exception line](traceback_exception): the header is the same for every
 ///   cause. Otherwise take the **first meaningful line** — the first non-blank one that is not
 ///   a bare `Exit code <n>` header, which is what Claude Code puts on line 1
-///   of every failed `Bash` result and which says nothing about the cause. A
+///   of every failed `Bash` result and which says nothing about the cause, nor
+///   a line that is only volatile tokens when a later line is worded. A
 ///   body that is *only* that header signs as it, rather than as nothing;
 /// * strip a [shell location](SHELL_LOCATIONS) prefix;
 /// * mask every volatile token — anything holding a path separator, a glob
@@ -1088,13 +1089,29 @@ fn traceback_exception(text: &str) -> Option<&str> {
         .map(str::trim)
 }
 
-/// The first line worth signing: non-blank, and not the bare `Exit code <n>`
-/// header. A body made of nothing else falls back to that header, since "it
-/// exited 2 and said nothing" is a real and recognisable failure.
+/// The first line worth signing: non-blank, not the bare `Exit code <n>`
+/// header, and not a line that is only volatile tokens (it would mask to a
+/// bare `<arg>`, which names no cause, so a later line that says something
+/// wins). A body made of nothing else falls back to the first non-blank line
+/// (the `Exit code <n>` header), since "it exited 2 and said nothing" is a real
+/// and recognisable failure.
 fn first_meaningful_line(text: &str) -> Option<&str> {
-    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
-    let first = lines.clone().find(|l| !is_exit_code_line(l));
-    first.or_else(|| lines.next())
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let meaningful = || lines.iter().copied().filter(|l| !is_exit_code_line(l));
+    meaningful()
+        .find(|l| !is_only_volatile(l))
+        .or_else(|| meaningful().next())
+        .or_else(|| lines.first().copied())
+}
+
+/// A line whose every token is volatile, so it signs as `<arg>` alone.
+fn is_only_volatile(line: &str) -> bool {
+    let mut tokens = strip_shell_location(line).split_whitespace().peekable();
+    tokens.peek().is_some() && tokens.all(is_volatile)
 }
 
 /// `Exit code 137` and nothing else.
@@ -10984,6 +11001,28 @@ pub(crate) mod tests {
         assert_eq!(
             failure_signature(&trace("OSError: [Errno 2] missing: /tmp/x")).as_deref(),
             Some("OSError: [Errno N] missing: <arg>")
+        );
+    }
+
+    #[test]
+    fn failure_signature_skips_a_path_only_line_for_a_worded_one() {
+        // A path printed by an earlier command in a compound call is not the
+        // cause: the worded line after it signs.
+        let worded = failure_signature("Exit code 1\nls: /x: No such file or directory");
+        assert_eq!(
+            failure_signature(
+                "Exit code 1\n/tmp/x-9f2a/out.json\nls: /x: No such file or directory"
+            ),
+            worded
+        );
+        assert_eq!(
+            worded.as_deref(),
+            Some("ls: <arg> No such file or directory")
+        );
+        // Only path lines: nothing worded to prefer, so the first one signs as `<arg>`.
+        assert_eq!(
+            failure_signature("Exit code 1\n/tmp/a.json\n/tmp/b.json").as_deref(),
+            Some("<arg>")
         );
     }
 
